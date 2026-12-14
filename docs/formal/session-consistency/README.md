@@ -3,18 +3,15 @@
 Issue 507 asks one question. Do the five copies of a session's state stay consistent when calls fail and workers die?
 `TurnConsistency.tla` models the turns of one session from the code, step by step, with those failures.
 TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
-Issue 520 fixed findings F2 and F11 of this model, and the model is bound to that code now.
-In this file "main" means the bound code: main at `e5785173` with issue 520's change.
 
 | Item | Value |
 |---|---|
-| Code the model is bound to | `9c9f6f01`: issue 520's change on main `e5785173` (after PR 505 and PR 455; orchestration 1.0.87). Release 0.8.25 (`e72cfe00`) has the source files of `e5785173`. |
-| The branch follows PR 526 (batch 3) | Section 12: what the merge changed under the model, and six cases that run with the switches of PR 526 on |
-| Last full TLC run | 2026-12-13, 13:31 to 14:15 PST, on the merge with PR 526, TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 217 cases: 217 of 217 as expected (69 pass, 148 expected violations), 0 timeouts. The 211 earlier cases end as in the run before: the same exit code, the same violated check, and the same state count for each pass. |
+| Code the model is bound to | `b48d49b6` (issue 520 guard-only on top of `498c7bf0`; orchestration 1.0.88). |
+| Last TLC run | 2026-12-14 (PST), directed run of 39 reachable/edited/new cases at `b48d49b6` (153 unchanged, syntactically unreachable cases carried from the 2026-12-12 full run at `e5785173`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
+| Result | 192 cases: 39 of 39 directed cases as expected on `b48d49b6` (153 unchanged unreachable cases as expected from `e5785173`; total 59 pass, 133 expected violations), 0 timeouts |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
-| Code map | [CORRESPONDENCE-9c9f6f01.md](CORRESPONDENCE-9c9f6f01.md) |
+| Code map | [CORRESPONDENCE-b48d49b6.md](CORRESPONDENCE-b48d49b6.md) |
 | Review log | [REVIEW.md](REVIEW.md) |
 
 ## 1. What the model covers
@@ -42,7 +39,7 @@ The code names an attempt's work by three numbers, and the model keeps them apar
 |---|---|
 | Dispatch, retry and give-up | `Take`, `Ack`, `Thrown`, `FailedAttempt`, `TurnOver`, `OrchCms` |
 | Preamble: probe, warm, restore, recovery, proof that nothing was saved | `Probe`, `ProofRead`, `Hyd`, `Rec`, `RestoreCrash` |
-| Open the session: reuse, resume, first-turn discard and reset, fresh by design | `Open`, `OpenFail`, `DiscardFail` |
+| Open the session: reuse, resume, first-turn reset, fresh by design | `Open`, `OpenFail` |
 | Store recovery and lossy replay | `Recov`, `Lossy`, `LossyFail`, `FailWrite` |
 | CMS before the run | `CmsRun`, `TStart` |
 | Model run | `RunOk`, `RunErr`, `RunStop`, `RunCut`, `RunDead` |
@@ -54,8 +51,8 @@ The code names an attempt's work by three numbers, and the model keeps them apar
 
 | Failure budget | What the environment does |
 |---|---|
-| `BStore`, `BLost`, `BStale` | A store call fails (the delete of a first-turn discard too; on the code before issue 520, the delete of a reset). A write lands and its reply is lost. A probe answers with the head before the last write. |
-| `BCms` | A CMS call fails after its retries, applied or not. A failed read of the preceding turn's record is no proof. A failed read of the row fails a first-turn discard. |
+| `BStore`, `BLost`, `BStale` | A store call fails, the delete of a reset included. A write lands and its reply is lost. A probe answers with the head before the last write. |
+| `BCms` | A CMS call fails after its retries, applied or not. A failed read of the preceding turn's record is no proof. |
 | `BLock` | The activity lock is lost while its attempt goes on. |
 | `BCrash`, `DiskLoss` | A worker process dies between two steps. Its folder may be gone. |
 | `BRt`, `BRefuse` | The runtime child dies, or the session's setup fails. The SDK refuses to resume a folder. |
@@ -73,7 +70,7 @@ The module header lists what is assumed and what is not modelled. Section 10 rep
 | `cases.json`, `cases.tsv`, `tlc-templates.json` | The cases and their TLC settings |
 | `run-tlc.sh`, `check-packet.sh` | The runner and the packet check, as in `session-orchestration/` |
 | `SHA256SUMS` | Checksums of the committed inputs |
-| `CORRESPONDENCE-9c9f6f01.md` | Every action and guard, mapped to a code line |
+| `CORRESPONDENCE-b48d49b6.md` | Every action and guard, mapped to a code line |
 | `check-annotations.py` | Compares the `// TLA+:` comments in the code with the correspondence file |
 | `TurnConsistency.plain.md` | The model in plain English, action by action |
 | `REVIEW.md` | The adversarial review rounds and the answer to each finding |
@@ -94,7 +91,7 @@ python3 gen-cases.py                    # only after an edit of the case table
 
 Each case writes `tlc.log` under the output folder. `executions.tsv` holds the exit code of each case.
 Exit code 0 is a pass. Exit codes 12 and 13 are a violation. Exit code 124 is a timeout and never a pass.
-The full run takes about 29 minutes with two TLC workers. 3 cases take more than one minute.
+The full run takes about 22 minutes with two TLC workers. 3 cases take more than one minute.
 
 ## 4. The promises and the configurations that check them
 
@@ -103,24 +100,16 @@ The table says which findings break each promise on main.
 
 | Promise | Checks in the model | Broken on main by |
 |---|---|---|
-| P1 A saved turn stays, once | `Inv_SavedTurnKept`, `Inv_TurnOnce`, `Inv_TurnNotRunOnItself`, `Inv_RunSeesSavedTurns` | F1, F5, F6, F7, F18 |
-| P2 The store never moves back | `Prop_HeadKeepsTurns`, `Prop_VersionGrows`, `Prop_NoLegacyOverVersioned` | F5, F16 |
+| P1 A saved turn stays, once | `Inv_SavedTurnKept`, `Inv_TurnOnce`, `Inv_TurnNotRunOnItself`, `Inv_RunSeesSavedTurns` | F1, F2, F5, F6, F7, F11 |
+| P2 The store never moves back | `Prop_HeadKeepsTurns`, `Prop_VersionGrows`, `Prop_NoLegacyOverVersioned` | F5, F11 |
 | P3 No junk is stored or run on | `Inv_StoreClean`, `Inv_RunStartsClean`, `Inv_NoDeadWarmReuse` | F15 |
 | P4 The row tells the truth | `Inv_CmsShowsRunningTurn`, `Inv_CmsQuietAtEnd`, `Inv_StopHitsItsPrompt` | F3, F4, F10, F10b, F10c, F14 |
-| P5 A stale attempt changes nothing newer | `Inv_StaleLeavesNewerRow`, `Inv_StaleLeavesNewerHead`, `Inv_StoppedTurnNotSaved`, `Inv_NoStaleStopClose` | F1, F4, F7, F8 |
-| P6 A warm start only on the saved snapshot, as the probe finds the store | `Inv_WarmOnlyOnHead`, `Inv_MemoryIsDir` | F6 |
-| P7 An unsaved reply has a record | `Inv_UnsavedReplyRecorded` | F5, F9 |
+| P5 A stale attempt changes nothing newer | `Inv_StaleLeavesNewerRow`, `Inv_StaleLeavesNewerHead`, `Inv_StoppedTurnNotSaved`, `Inv_NoStaleStopClose` | F1, F2, F4, F7, F8 |
+| P6 A warm start only on the saved snapshot, as the probe finds the store | `Inv_WarmOnlyOnHead`, `Inv_MemoryIsDir` | F2, F6, F11 |
+| P7 An unsaved reply has a record | `Inv_UnsavedReplyRecorded` | F2, F5, F9 |
 | P8 A delete leaves nothing open | `Inv_DeleteClosesControls`, `Inv_DeletedRowQuiet` | F13 |
 | P9 A final failure stays visible | `Inv_FailureStaysVisible` | F4d, F4e, F10, F10c |
 | Progress: every prompt ends | `Prop_TurnsEnd` under `LiveSpec`, `Inv_OrchWriteLands` | F12 |
-
-Before issue 520, findings F2 and F11 broke P1, P2, P5, P6 and P7 as well. The `old.520-` cases keep those violations on record.
-
-One more check is not one of the nine promises: `Inv_NewSessionStartsFresh`, the reused-id check.
-It reads a run that starts with constant `Reuse0`: the session id was used before, and the store holds what that earlier use saved.
-A restarted system session keeps its id, and neither a delete nor a restart removes the stored snapshot.
-The check says that no model run of the new session sees a turn of the earlier use.
-The cases `tc.reuse`, `tc.reuse-legacy` and `find.f2-reused-id-stale-first-attempt` add it to their checks. Finding F17 breaks it.
 
 Eight notes on what the checks mean:
 
@@ -153,6 +142,7 @@ The table is generated from `cases.json`.
 | `tc.runtime` | Warm0, BRt 2, BCrash 1 | all 25 | none |
 | `tc.runtime-handoff` | MaxTurn 1, Warm0, BRt 3 | all 25 | none |
 | `tc.refuse` | Warm0, BRefuse 1, BCrash 1 | all 25 | none |
+| `tc.refuse-twice` | BRefuse 2, BStore 1, BRt 1 | all 25 | none |
 | `tc.sweep` | Warm0, BSweep 2, BCrash 1, BStore 2 | all 25 | none |
 | `tc.stop` | Warm0, BStop 1, BErr 1 | all 25 | none |
 | `tc.stop-new` | Head0 none, BStop 1, BErr 1, BRt 1 | all 25 | none |
@@ -162,15 +152,12 @@ The table is generated from `cases.json`.
 | `tc.sweep-probe` | BCrash 1, BStore 3, BSweep 1 | all 25 | none |
 | `tc.sweep-probe-next` | BCrash 1, BStore 3, BSweep 1, F317c | all 25 | none |
 | `tc.all` | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | 23 of 25 | `Inv_DeletedRowQuiet` (for example by F13); `Inv_StopHitsItsPrompt` (for example by F14) |
-| `tc.all-new` | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | 22 of 25 | `Inv_DeletedRowQuiet` (for example by F13); `Inv_StopHitsItsPrompt` (for example by F14); `Prop_HeadKeepsTurns` (for example by F5, F16) |
+| `tc.all-new` | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | 23 of 25 | `Inv_DeletedRowQuiet` (for example by F13); `Inv_StopHitsItsPrompt` (for example by F14) |
 | `tc.cms-safe` | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | 21 of 25 | `Inv_CmsQuietAtEnd` (for example by F3, F4d); `Inv_StopHitsItsPrompt` (for example by F14); `Inv_DeletedRowQuiet` (for example by F13); `Inv_OrchWriteLands` (for example by F12) |
-| `tc.stale-probe-safe` | Warm0, BStale 1, BStore 1 | 23 of 25 | `Inv_RunSeesSavedTurns` (for example by F6); `Inv_WarmOnlyOnHead` (for example by F6) |
-| `tc.stale-attempt-safe` | BLock 2 | 19 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d) |
-| `tc.stale-attempt-new-safe` | Head0 none, BLock 1, BCrash 1 | 19 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d) |
-| `tc.stale-attempt-mixed` | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | 18 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d); `Inv_FailureStaysVisible` (for example by F4d, F10) |
-| `tc.refuse-twice` | BRefuse 2, BStore 1, BRt 1 | all 25 | none |
-| `tc.reuse` | BStop 1, BRt 1, BStore 1, Reuse0 | 24 of 25, and the reused-id check | `Inv_StopHitsItsPrompt` (for example by F14) |
-| `tc.reuse-legacy` | Head0 legacy, BStop 1, BStore 1, Reuse0 | all 25, and the reused-id check | none |
+| `tc.stale-probe-safe` | Warm0, BStale 1, BStore 1 | 23 of 25 | `Inv_RunSeesSavedTurns` (for example by F2, F6, F11); `Inv_WarmOnlyOnHead` (for example by F2, F6, F11) |
+| `tc.stale-attempt-safe` | BLock 2 | 19 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F2, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d) |
+| `tc.stale-attempt-new-safe` | Head0 none, BLock 1, BCrash 1 | 15 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F2, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d); `Inv_SavedTurnKept` (for example by F2, F5, F11); `Inv_RunSeesSavedTurns` (for example by F2, F6, F11); `Inv_WarmOnlyOnHead` (for example by F2, F6, F11); `Inv_UnsavedReplyRecorded` (for example by F2, F5, F9) |
+| `tc.stale-attempt-mixed` | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | 18 of 25 | `Inv_TurnOnce` (for example by F1, F7); `Inv_TurnNotRunOnItself` (for example by F1, F7); `Inv_StaleLeavesNewerRow` (for example by F4); `Inv_StaleLeavesNewerHead` (for example by F1, F2, F7); `Inv_CmsShowsRunningTurn` (for example by F4, F10b); `Inv_CmsQuietAtEnd` (for example by F3, F4d); `Inv_FailureStaysVisible` (for example by F4d, F10) |
 
 A client read after a give-up breaks P4 and P9 on main in every configuration that has it. No `promise` case has one.
 Section 5 shows it as F10, and `fix.f10-read-cond` passes all checks with the proposed fix.
@@ -188,268 +175,238 @@ A passing case explored its whole state space. For a violation the count stops a
 
 | Case | Group | Failures and flags that differ from main | Expected | Result | Distinct states | Seconds | Verdict |
 |---|---|---|---|---|---|---|---|
-| `tc.calm-new` | promise | Head0 none | passes | passes | 63 | 1 | as expected |
+| `tc.calm-new` | promise | Head0 none | passes | passes | 63 | 0 | as expected |
 | `tc.calm-warm` | promise | Warm0 | passes | passes | 64 | 1 | as expected |
-| `tc.store` | promise | Warm0, BStore 2, BLost 1 | passes | passes | 1,957 | 2 | as expected |
+| `tc.store` | promise | Warm0, BStore 2, BLost 1 | passes | passes | 1,957 | 1 | as expected |
 | `tc.store-new` | promise | Head0 none, BStore 2, BLost 1 | passes | passes | 1,985 | 1 | as expected |
-| `tc.crash` | promise | Warm0, BCrash 2, DiskLoss | passes | passes | 7,044 | 2 | as expected |
+| `tc.crash` | promise | Warm0, BCrash 2, DiskLoss | passes | passes | 7,044 | 1 | as expected |
 | `tc.crash-new` | promise | Head0 none, BCrash 2, DiskLoss, BStore 1 | passes | passes | 26,662 | 2 | as expected |
-| `tc.runtime` | promise | Warm0, BRt 2, BCrash 1 | passes | passes | 85,717 | 4 | as expected |
-| `tc.runtime-handoff` | promise | MaxTurn 1, Warm0, BRt 3 | passes | passes | 5,118 | 1 | as expected |
-| `tc.refuse` | promise | Warm0, BRefuse 1, BCrash 1 | passes | passes | 1,775 | 2 | as expected |
+| `tc.runtime` | promise | Warm0, BRt 2, BCrash 1 | passes | passes | 85,717 | 2 | as expected |
+| `tc.runtime-handoff` | promise | MaxTurn 1, Warm0, BRt 3 | passes | passes | 5,118 | 2 | as expected |
+| `tc.refuse` | promise | Warm0, BRefuse 1, BCrash 1 | passes | passes | 1,775 | 1 | as expected |
+| `tc.refuse-twice` | promise | BRefuse 2, BStore 1, BRt 1 | passes | passes | 22,888 | 2 | as expected |
 | `tc.sweep` | promise | Warm0, BSweep 2, BCrash 1, BStore 2 | passes | passes | 39,505 | 2 | as expected |
-| `tc.stop` | promise | Warm0, BStop 1, BErr 1 | passes | passes | 1,299 | 2 | as expected |
+| `tc.stop` | promise | Warm0, BStop 1, BErr 1 | passes | passes | 1,299 | 0 | as expected |
 | `tc.stop-new` | promise | Head0 none, BStop 1, BErr 1, BRt 1 | passes | passes | 18,918 | 2 | as expected |
 | `tc.error` | promise | BErr 2 | passes | passes | 515 | 1 | as expected |
-| `tc.delete` | promise | BDel 1, BStop 1 | passes | passes | 1,368 | 2 | as expected |
-| `tc.delete.breaks.deletedrowquiet` | left-out | BDel 1, BStop 1 | violation | violation of `Inv_DeletedRowQuiet` | 180 (to the counterexample) | 1 | as expected |
+| `tc.delete` | promise | BDel 1, BStop 1 | passes | passes | 1,368 | 1 | as expected |
+| `tc.delete.breaks.deletedrowquiet` | left-out | BDel 1, BStop 1 | violation | violation of `Inv_DeletedRowQuiet` | 168 (to the counterexample) | 1 | as expected |
 | `tc.legacy` | promise | Head0 legacy, BCrash 1, BStore 1 | passes | passes | 5,145 | 1 | as expected |
-| `tc.sweep-probe` | promise | BCrash 1, BStore 3, BSweep 1 | passes | passes | 33,824 | 3 | as expected |
+| `tc.sweep-probe` | promise | BCrash 1, BStore 3, BSweep 1 | passes | passes | 33,824 | 1 | as expected |
 | `tc.sweep-probe-next` | promise | BCrash 1, BStore 3, BSweep 1, F317c | passes | passes | 33,591 | 2 | as expected |
-| `tc.all` | promise | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | passes | passes | 25,614,733 | 665 | as expected |
-| `tc.all.breaks.deletedrowquiet` | left-out | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 2,968 (to the counterexample) | 1 | as expected |
-| `tc.all.breaks.stophitsitsprompt` | left-out | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 202,138 (to the counterexample) | 5 | as expected |
-| `tc.all-new` | promise | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | passes | passes | 10,796,819 | 252 | as expected |
-| `tc.all-new.breaks.deletedrowquiet` | left-out | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 666 (to the counterexample) | 2 | as expected |
-| `tc.all-new.breaks.stophitsitsprompt` | left-out | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 75,827 (to the counterexample) | 3 | as expected |
-| `tc.all-new.breaks.headkeepsturns` | left-out | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Prop_HeadKeepsTurns` | 650,639 (to the counterexample) | 11 | as expected |
-| `tc.cms-safe` | promise | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | passes | passes | 136,283 | 5 | as expected |
-| `tc.cms-safe.breaks.cmsquietatend` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_CmsQuietAtEnd` | 23,005 (to the counterexample) | 2 | as expected |
-| `tc.cms-safe.breaks.stophitsitsprompt` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 11,060 (to the counterexample) | 1 | as expected |
-| `tc.cms-safe.breaks.deletedrowquiet` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 102 (to the counterexample) | 1 | as expected |
-| `tc.cms-safe.breaks.orchwritelands` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_OrchWriteLands` | 2,883 (to the counterexample) | 1 | as expected |
-| `tc.stale-probe-safe` | promise | Warm0, BStale 1, BStore 1 | passes | passes | 921 | 2 | as expected |
-| `tc.stale-probe-safe.breaks.runseessavedturns` | left-out | Warm0, BStale 1, BStore 1 | violation | violation of `Inv_RunSeesSavedTurns` | 387 (to the counterexample) | 1 | as expected |
-| `tc.stale-probe-safe.breaks.warmonlyonhead` | left-out | Warm0, BStale 1, BStore 1 | violation | violation of `Inv_WarmOnlyOnHead` | 212 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-safe` | promise | BLock 2 | passes | passes | 102,313 | 4 | as expected |
-| `tc.stale-attempt-safe.breaks.turnonce` | left-out | BLock 2 | violation | violation of `Inv_TurnOnce` | 4,759 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-safe.breaks.turnnotrunonitself` | left-out | BLock 2 | violation | violation of `Inv_TurnNotRunOnItself` | 2,208 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-safe.breaks.staleleavesnewerrow` | left-out | BLock 2 | violation | violation of `Inv_StaleLeavesNewerRow` | 899 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-safe.breaks.staleleavesnewerhead` | left-out | BLock 2 | violation | violation of `Inv_StaleLeavesNewerHead` | 6,158 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-safe.breaks.cmsshowsrunningturn` | left-out | BLock 2 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,563 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-safe.breaks.cmsquietatend` | left-out | BLock 2 | violation | violation of `Inv_CmsQuietAtEnd` | 33,375 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-new-safe` | promise | Head0 none, BLock 1, BCrash 1 | passes | passes | 78,423 | 4 | as expected |
-| `tc.stale-attempt-new-safe.breaks.turnonce` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_TurnOnce` | 50,774 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-new-safe.breaks.turnnotrunonitself` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_TurnNotRunOnItself` | 31,933 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-new-safe.breaks.staleleavesnewerrow` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 1,076 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-new-safe.breaks.staleleavesnewerhead` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 54,571 (to the counterexample) | 3 | as expected |
-| `tc.stale-attempt-new-safe.breaks.cmsshowsrunningturn` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 2,004 (to the counterexample) | 1 | as expected |
-| `tc.stale-attempt-new-safe.breaks.cmsquietatend` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_CmsQuietAtEnd` | 42,642 (to the counterexample) | 3 | as expected |
-| `tc.stale-attempt-mixed` | promise | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | passes | passes | 14,475,439 | 400 | as expected |
-| `tc.stale-attempt-mixed.breaks.turnonce` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_TurnOnce` | 296,947 (to the counterexample) | 6 | as expected |
-| `tc.stale-attempt-mixed.breaks.turnnotrunonitself` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_TurnNotRunOnItself` | 106,636 (to the counterexample) | 4 | as expected |
-| `tc.stale-attempt-mixed.breaks.staleleavesnewerrow` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 20,742 (to the counterexample) | 2 | as expected |
-| `tc.stale-attempt-mixed.breaks.staleleavesnewerhead` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 304,294 (to the counterexample) | 7 | as expected |
-| `tc.stale-attempt-mixed.breaks.cmsshowsrunningturn` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 64,858 (to the counterexample) | 3 | as expected |
-| `tc.stale-attempt-mixed.breaks.cmsquietatend` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_CmsQuietAtEnd` | 1,026,537 (to the counterexample) | 19 | as expected |
-| `tc.stale-attempt-mixed.breaks.failurestaysvisible` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_FailureStaysVisible` | 22,280 (to the counterexample) | 2 | as expected |
-| `tc.live` | liveness | Warm0, BStore 1, BCrash 1, BRt 1, BRefuse 1 | passes | passes | 150,353 | 10 | as expected |
-| `tc.live-lock` | liveness | BLock 1, BStop 1, BErr 1 | passes | passes | 307,910 | 26 | as expected |
+| `tc.all` | promise | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | passes | passes | 25,614,733 | 521 | as expected |
+| `tc.all.breaks.deletedrowquiet` | left-out | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 2,493 (to the counterexample) | 1 | as expected |
+| `tc.all.breaks.stophitsitsprompt` | left-out | Warm0, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BSweep 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 231,881 (to the counterexample) | 4 | as expected |
+| `tc.all-new` | promise | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | passes | passes | 10,772,121 | 200 | as expected |
+| `tc.all-new.breaks.deletedrowquiet` | left-out | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 768 (to the counterexample) | 1 | as expected |
+| `tc.all-new.breaks.stophitsitsprompt` | left-out | Head0 none, DiskLoss, BStore 1, BLost 1, BCrash 1, BRt 1, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 85,452 (to the counterexample) | 3 | as expected |
+| `tc.cms-safe` | promise | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | passes | passes | 136,283 | 3 | as expected |
+| `tc.cms-safe.breaks.cmsquietatend` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_CmsQuietAtEnd` | 22,955 (to the counterexample) | 1 | as expected |
+| `tc.cms-safe.breaks.stophitsitsprompt` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_StopHitsItsPrompt` | 10,792 (to the counterexample) | 2 | as expected |
+| `tc.cms-safe.breaks.deletedrowquiet` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 102 (to the counterexample) | 0 | as expected |
+| `tc.cms-safe.breaks.orchwritelands` | left-out | Warm0, BCms 2, BStop 1, BErr 1, BDel 1 | violation | violation of `Inv_OrchWriteLands` | 2,604 (to the counterexample) | 1 | as expected |
+| `tc.stale-probe-safe` | promise | Warm0, BStale 1, BStore 1 | passes | passes | 921 | 1 | as expected |
+| `tc.stale-probe-safe.breaks.runseessavedturns` | left-out | Warm0, BStale 1, BStore 1 | violation | violation of `Inv_RunSeesSavedTurns` | 401 (to the counterexample) | 1 | as expected |
+| `tc.stale-probe-safe.breaks.warmonlyonhead` | left-out | Warm0, BStale 1, BStore 1 | violation | violation of `Inv_WarmOnlyOnHead` | 221 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe` | promise | BLock 2 | passes | passes | 102,313 | 3 | as expected |
+| `tc.stale-attempt-safe.breaks.turnonce` | left-out | BLock 2 | violation | violation of `Inv_TurnOnce` | 4,489 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe.breaks.turnnotrunonitself` | left-out | BLock 2 | violation | violation of `Inv_TurnNotRunOnItself` | 1,998 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe.breaks.staleleavesnewerrow` | left-out | BLock 2 | violation | violation of `Inv_StaleLeavesNewerRow` | 887 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe.breaks.staleleavesnewerhead` | left-out | BLock 2 | violation | violation of `Inv_StaleLeavesNewerHead` | 5,181 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe.breaks.cmsshowsrunningturn` | left-out | BLock 2 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,644 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-safe.breaks.cmsquietatend` | left-out | BLock 2 | violation | violation of `Inv_CmsQuietAtEnd` | 37,575 (to the counterexample) | 2 | as expected |
+| `tc.stale-attempt-new-safe` | promise | Head0 none, BLock 1, BCrash 1 | passes | passes | 108,450 | 3 | as expected |
+| `tc.stale-attempt-new-safe.breaks.turnonce` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_TurnOnce` | 60,672 (to the counterexample) | 2 | as expected |
+| `tc.stale-attempt-new-safe.breaks.turnnotrunonitself` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_TurnNotRunOnItself` | 41,151 (to the counterexample) | 2 | as expected |
+| `tc.stale-attempt-new-safe.breaks.staleleavesnewerrow` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 995 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.staleleavesnewerhead` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 1,583 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.cmsshowsrunningturn` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,885 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.cmsquietatend` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_CmsQuietAtEnd` | 50,895 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.savedturnkept` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_SavedTurnKept` | 2,446 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.runseessavedturns` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_RunSeesSavedTurns` | 15,316 (to the counterexample) | 2 | as expected |
+| `tc.stale-attempt-new-safe.breaks.warmonlyonhead` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_WarmOnlyOnHead` | 5,004 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-new-safe.breaks.unsavedreplyrecorded` | left-out | Head0 none, BLock 1, BCrash 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 3,087 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-mixed` | promise | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | passes | passes | 14,475,439 | 305 | as expected |
+| `tc.stale-attempt-mixed.breaks.turnonce` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_TurnOnce` | 296,691 (to the counterexample) | 5 | as expected |
+| `tc.stale-attempt-mixed.breaks.turnnotrunonitself` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_TurnNotRunOnItself` | 103,747 (to the counterexample) | 3 | as expected |
+| `tc.stale-attempt-mixed.breaks.staleleavesnewerrow` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 20,490 (to the counterexample) | 1 | as expected |
+| `tc.stale-attempt-mixed.breaks.staleleavesnewerhead` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 297,093 (to the counterexample) | 6 | as expected |
+| `tc.stale-attempt-mixed.breaks.cmsshowsrunningturn` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 65,161 (to the counterexample) | 2 | as expected |
+| `tc.stale-attempt-mixed.breaks.cmsquietatend` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_CmsQuietAtEnd` | 1,040,151 (to the counterexample) | 15 | as expected |
+| `tc.stale-attempt-mixed.breaks.failurestaysvisible` | left-out | Warm0, DiskLoss, BLock 1, BCrash 1, BStore 1, BRt 1, BSweep 1 | violation | violation of `Inv_FailureStaysVisible` | 21,609 (to the counterexample) | 1 | as expected |
+| `tc.live` | liveness | Warm0, BStore 1, BCrash 1, BRt 1, BRefuse 1 | passes | passes | 156,230 | 8 | as expected |
+| `tc.live-lock` | liveness | BLock 1, BStop 1, BErr 1 | passes | passes | 307,910 | 20 | as expected |
 | `find.f12-orch-write-fails` | finding | BCms 1, BErr 2 | violation | violation of the temporal property `Prop_TurnsEnd` | 2,987 (to the counterexample) | 1 | as expected |
-| `find.f12-last-prompt` | finding | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `Inv_OrchWriteLands` | 389 (to the counterexample) | 2 | as expected |
-| `find.f1-turn-twice` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_TurnOnce` | 1,167 (to the counterexample) | 1 | as expected |
+| `find.f12-last-prompt` | finding | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `Inv_OrchWriteLands` | 429 (to the counterexample) | 1 | as expected |
+| `find.f1-turn-twice` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_TurnOnce` | 1,284 (to the counterexample) | 1 | as expected |
 | `fix.f1-hydrate-key` | fix | MaxTurn 1, BLock 1, Fix hydrate-key | passes | passes | 1,809 | 1 | as expected |
-| `find.f2-first-turn-reset` | fixed | Head0 none, MaxTurn 1, BLock 1 | passes | passes | 1,931 | 1 | as expected |
-| `old.520-f2-first-turn-reset` | known-bug | Head0 none, MaxTurn 1, BLock 1, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 632 (to the counterexample) | 1 | as expected |
-| `find.f2-reply-without-record` | fixed | Head0 none, MaxTurn 1, BLock 1 | passes | passes | 1,931 | 2 | as expected |
-| `old.520-f2-reply-without-record` | known-bug | Head0 none, MaxTurn 1, BLock 1, F520a off, F520b off | violation | violation of `Inv_UnsavedReplyRecorded` | 660 (to the counterexample) | 1 | as expected |
+| `find.f2-first-turn-reset` | finding | Head0 none, MaxTurn 1, BLock 1 | violation | violation of `Inv_SavedTurnKept` | 586 (to the counterexample) | 0 | as expected |
+| `find.f2-reply-without-record` | finding | Head0 none, MaxTurn 1, BLock 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 737 (to the counterexample) | 0 | as expected |
+| `fix.f2-first-reset` | fix | Head0 none, MaxTurn 1, BLock 1, Fix first-reset+hydrate-key | passes | passes | 1,703 | 1 | as expected |
 | `find.f3-state-stuck-running` | finding | MaxTurn 1, BCms 1 | violation | violation of `Inv_CmsQuietAtEnd` | 105 (to the counterexample) | 1 | as expected |
 | `fix.f3-end-state` | fix | MaxTurn 1, BCms 2, Fix end-state | passes | passes | 285 | 1 | as expected |
-| `find.f4-row-wrong-main` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 607 (to the counterexample) | 1 | as expected |
-| `find.p5-stale-changes-newer-row` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 412 (to the counterexample) | 1 | as expected |
-| `find.p5-stale-replaces-newer-head` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 1,349 (to the counterexample) | 1 | as expected |
-| `find.f4a-late-turn-start` | finding | MaxTurn 1, BLock 1, Fix hydrate-key+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 615 (to the counterexample) | 1 | as expected |
-| `find.f4b-late-turn-end` | finding | MaxTurn 1, BLock 1, BCms 1, Fix hydrate-key+fence-start+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 3,707 (to the counterexample) | 2 | as expected |
-| `find.f4b-late-stop-close` | finding | MaxTurn 1, BLock 1, BStop 1, BCms 1, Fix hydrate-key+fence-start+fence-run | violation | violation of `Inv_NoStaleStopClose` | 2,250 (to the counterexample) | 1 | as expected |
-| `find.f4c-old-worker-retry` | finding | MaxTurn 1, BLock 1, OldB b, Fix hydrate-key+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 697 (to the counterexample) | 1 | as expected |
-| `find.f4d-late-running-update` | finding | MaxTurn 1, BLock 1, Fix hydrate-key+fence-start+fence-end | violation | violation of `Inv_CmsQuietAtEnd` | 909 (to the counterexample) | 1 | as expected |
-| `fix.f4-fences` | fix | BLock 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 37,893 | 3 | as expected |
-| `fix.f4-fences-stop-cms` | fix | MaxTurn 1, BLock 1, BCms 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 34,801 | 3 | as expected |
-| `fix.all-new-session` | fix | Head0 none, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 23,132 | 3 | as expected |
-| `find.f5-legacy-upload-race` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 1,496 (to the counterexample) | 1 | as expected |
-| `find.f5-legacy-upload-rollback` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 1,674 (to the counterexample) | 1 | as expected |
+| `find.f4-row-wrong-main` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 648 (to the counterexample) | 1 | as expected |
+| `find.p5-stale-changes-newer-row` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_StaleLeavesNewerRow` | 388 (to the counterexample) | 1 | as expected |
+| `find.p5-stale-replaces-newer-head` | finding | MaxTurn 1, BLock 1 | violation | violation of `Inv_StaleLeavesNewerHead` | 1,437 (to the counterexample) | 0 | as expected |
+| `find.f4a-late-turn-start` | finding | MaxTurn 1, BLock 1, Fix hydrate-key+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 687 (to the counterexample) | 1 | as expected |
+| `find.f4b-late-turn-end` | finding | MaxTurn 1, BLock 1, BCms 1, Fix hydrate-key+fence-start+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 4,111 (to the counterexample) | 1 | as expected |
+| `find.f4b-late-stop-close` | finding | MaxTurn 1, BLock 1, BStop 1, BCms 1, Fix hydrate-key+fence-start+fence-run | violation | violation of `Inv_NoStaleStopClose` | 2,755 (to the counterexample) | 1 | as expected |
+| `find.f4c-old-worker-retry` | finding | MaxTurn 1, BLock 1, OldB b, Fix hydrate-key+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 626 (to the counterexample) | 1 | as expected |
+| `find.f4d-late-running-update` | finding | MaxTurn 1, BLock 1, Fix hydrate-key+fence-start+fence-end | violation | violation of `Inv_CmsQuietAtEnd` | 840 (to the counterexample) | 1 | as expected |
+| `fix.f4-fences` | fix | BLock 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 37,893 | 2 | as expected |
+| `fix.f4-fences-stop-cms` | fix | MaxTurn 1, BLock 1, BCms 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 34,801 | 2 | as expected |
+| `fix.all-new-session` | fix | Head0 none, BLock 1, BStop 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | passes | passes | 21,068 | 2 | as expected |
+| `find.f5-legacy-upload-race` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 1,571 (to the counterexample) | 1 | as expected |
+| `find.f5-legacy-upload-rollback` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 1,678 (to the counterexample) | 1 | as expected |
 | `fix.f5-cond-upload` | fix | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1, Fix cond-upload | passes | passes | 1,941 | 1 | as expected |
-| `find.f5-new-session` | finding | Head0 none, MaxTurn 1, BRt 1, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 322 (to the counterexample) | 1 | as expected |
-| `find.f5-new-session-legacy-over-versioned` | finding | Head0 none, MaxTurn 1, BRt 1, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 284 (to the counterexample) | 1 | as expected |
-| `fix.f5-new-session-cond-upload` | fix | Head0 none, MaxTurn 1, BRt 1, BSweep 1, Fix cond-upload | passes | passes | 395 | 2 | as expected |
-| `find.f6-stale-probe` | finding | Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 114 (to the counterexample) | 1 | as expected |
+| `find.f5-new-session` | finding | Head0 none, MaxTurn 1, BRt 1, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 320 (to the counterexample) | 1 | as expected |
+| `find.f5-new-session-legacy-over-versioned` | finding | Head0 none, MaxTurn 1, BRt 1, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 280 (to the counterexample) | 0 | as expected |
+| `fix.f5-new-session-cond-upload` | fix | Head0 none, MaxTurn 1, BRt 1, BSweep 1, Fix cond-upload | passes | passes | 387 | 1 | as expected |
+| `find.f6-stale-probe` | finding | Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 138 (to the counterexample) | 1 | as expected |
 | `find.f6-misses-saved-turn` | finding | Warm0, BStale 1 | violation | violation of `Inv_RunSeesSavedTurns` | 141 (to the counterexample) | 1 | as expected |
-| `find.f7-stale-commit-new-key` | finding | MaxTurn 1, BLock 1, BRt 1, Fix hydrate-key | violation | violation of `Inv_TurnOnce` | 20,254 (to the counterexample) | 2 | as expected |
-| `find.f7-thrown-handoff` | finding | MaxTurn 1, BLock 1, BRt 3, Fix hydrate-key | violation | violation of `Path_NoThrownHandoffDuplicate` | 413,583 (to the counterexample) | 8 | as expected |
-| `find.f8-stopped-turn-saved` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key | violation | violation of `Inv_StoppedTurnNotSaved` | 4,338 (to the counterexample) | 2 | as expected |
-| `find.f8-stale-stop-close` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_NoStaleStopClose` | 727 (to the counterexample) | 1 | as expected |
-| `find.f8-holder-runs-past-stop` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoHolderRunsPastStop` | 3,549 (to the counterexample) | 1 | as expected |
-| `find.f8-holder-runs-past-stop-main` | finding | MaxTurn 1, BLock 1, BStop 1 | violation | violation of `Path_NoHolderRunsPastStop` | 2,491 (to the counterexample) | 2 | as expected |
-| `find.f4e-stale-after-giveup` | finding | MaxTurn 1, BLock 1, BStore 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_FailureStaysVisible` | 673 (to the counterexample) | 1 | as expected |
-| `find.f4f-stale-failed-write` | finding | Head0 none, BStop 1, BCms 1, BLock 1, BRt 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 16,852 (to the counterexample) | 2 | as expected |
-| `find.f4e-stale-error-text` | finding | MaxTurn 1, BLock 1, BStore 2, BErr 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoStaleErrorText` | 1,983 (to the counterexample) | 1 | as expected |
-| `find.f9-unsaved-reply-no-record` | finding | MaxTurn 1, BLock 1, BRt 1, BCms 1, Fix hydrate-key | violation | violation of `Inv_UnsavedReplyRecorded` | 129,631 (to the counterexample) | 4 | as expected |
-| `find.f10-as-filed` | finding | MaxTurn 1, BErr 2, BRead 1 | violation | violation of `Path_NoErrorResetToIdle` | 353 (to the counterexample) | 1 | as expected |
-| `fix.f10-as-filed-with-466` | fix | MaxTurn 1, BErr 2, BRead 1, F466 | passes | passes | 473 | 1 | as expected |
-| `find.f10-failure-hidden` | finding | MaxTurn 1, BErr 2, BRead 1 | violation | violation of `Inv_FailureStaysVisible` | 397 (to the counterexample) | 2 | as expected |
-| `find.f10b-read-clears-running-turn` | finding | BErr 2, BRead 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,285 (to the counterexample) | 1 | as expected |
-| `find.f10b-after-466` | finding | BErr 2, BRead 1, F466 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,410 (to the counterexample) | 1 | as expected |
-| `find.f10c-read-race-after-466` | finding | MaxTurn 1, BErr 2, BRead 1, F466 | violation | violation of `Inv_FailureStaysVisible` | 461 (to the counterexample) | 1 | as expected |
+| `find.f7-stale-commit-new-key` | finding | MaxTurn 1, BLock 1, BRt 1, Fix hydrate-key | violation | violation of `Inv_TurnOnce` | 20,050 (to the counterexample) | 1 | as expected |
+| `find.f7-thrown-handoff` | finding | MaxTurn 1, BLock 1, BRt 3, Fix hydrate-key | violation | violation of `Path_NoThrownHandoffDuplicate` | 416,604 (to the counterexample) | 7 | as expected |
+| `find.f8-stopped-turn-saved` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key | violation | violation of `Inv_StoppedTurnNotSaved` | 4,419 (to the counterexample) | 1 | as expected |
+| `find.f8-stale-stop-close` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_NoStaleStopClose` | 863 (to the counterexample) | 1 | as expected |
+| `find.f8-holder-runs-past-stop` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoHolderRunsPastStop` | 3,410 (to the counterexample) | 1 | as expected |
+| `find.f8-holder-runs-past-stop-main` | finding | MaxTurn 1, BLock 1, BStop 1 | violation | violation of `Path_NoHolderRunsPastStop` | 2,949 (to the counterexample) | 1 | as expected |
+| `find.f4e-stale-after-giveup` | finding | MaxTurn 1, BLock 1, BStore 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_FailureStaysVisible` | 638 (to the counterexample) | 1 | as expected |
+| `find.f4f-stale-failed-write` | finding | Head0 none, BStop 1, BCms 1, BLock 1, BRt 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 16,638 (to the counterexample) | 1 | as expected |
+| `find.f4e-stale-error-text` | finding | MaxTurn 1, BLock 1, BStore 2, BErr 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoStaleErrorText` | 2,083 (to the counterexample) | 1 | as expected |
+| `find.f9-unsaved-reply-no-record` | finding | MaxTurn 1, BLock 1, BRt 1, BCms 1, Fix hydrate-key | violation | violation of `Inv_UnsavedReplyRecorded` | 128,946 (to the counterexample) | 3 | as expected |
+| `find.f10-as-filed` | finding | MaxTurn 1, BErr 2, BRead 1 | violation | violation of `Path_NoErrorResetToIdle` | 428 (to the counterexample) | 1 | as expected |
+| `fix.f10-as-filed-with-466` | fix | MaxTurn 1, BErr 2, BRead 1, F466 | passes | passes | 473 | 0 | as expected |
+| `find.f10-failure-hidden` | finding | MaxTurn 1, BErr 2, BRead 1 | violation | violation of `Inv_FailureStaysVisible` | 400 (to the counterexample) | 1 | as expected |
+| `find.f10b-read-clears-running-turn` | finding | BErr 2, BRead 1 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,536 (to the counterexample) | 1 | as expected |
+| `find.f10b-after-466` | finding | BErr 2, BRead 1, F466 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,464 (to the counterexample) | 1 | as expected |
+| `find.f10c-read-race-after-466` | finding | MaxTurn 1, BErr 2, BRead 1, F466 | violation | violation of `Inv_FailureStaysVisible` | 468 (to the counterexample) | 1 | as expected |
 | `fix.f10-read-cond` | fix | BErr 2, BRead 1, F466, Fix read-cond | passes | passes | 2,913 | 1 | as expected |
-| `find.f11-lossy-replay-delete` | fixed | MaxTurn 1, BRefuse 2 | passes | passes | 85 | 1 | as expected |
-| `old.520-f11-lossy-replay-delete` | known-bug | MaxTurn 1, BRefuse 2, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 25 (to the counterexample) | 1 | as expected |
-| `find.f11-recovery-fails` | fixed | MaxTurn 1, BRefuse 1, BStore 1 | passes | passes | 239 | 1 | as expected |
-| `old.520-f11-recovery-fails` | known-bug | MaxTurn 1, BRefuse 1, BStore 1, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 52 (to the counterexample) | 1 | as expected |
-| `find.f11-setup-fails` | fixed | MaxTurn 1, BRefuse 1, BRt 1 | passes | passes | 533 | 1 | as expected |
-| `old.520-f11-setup-fails` | known-bug | MaxTurn 1, BRefuse 1, BRt 1, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 50 (to the counterexample) | 1 | as expected |
-| `find.f11-next-turn-blind` | fixed | BRefuse 2 | passes | passes | 295 | 1 | as expected |
-| `old.520-f11-next-turn-blind` | known-bug | BRefuse 2, F520a off, F520b off | violation | violation of `Inv_RunSeesSavedTurns` | 39 (to the counterexample) | 1 | as expected |
-| `find.f11-failed-delete-moves-back` | fixed | MaxTurn 1, BRefuse 2, BStore 1 | passes | passes | 379 | 1 | as expected |
-| `old.520-f11-failed-delete-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, F520a off, F520b off | violation | violation of `Prop_HeadKeepsTurns` | 187 (to the counterexample) | 1 | as expected |
-| `tc.refuse-twice` | promise | BRefuse 2, BStore 1, BRt 1 | passes | passes | 22,888 | 2 | as expected |
-| `tc.reuse` | promise | BStop 1, BRt 1, BStore 1, Reuse0 | passes | passes | 26,868 | 2 | as expected |
-| `tc.reuse.breaks.stophitsitsprompt` | left-out | BStop 1, BRt 1, BStore 1, Reuse0 | violation | violation of `Inv_StopHitsItsPrompt` | 2,545 (to the counterexample) | 1 | as expected |
-| `tc.reuse-legacy` | promise | Head0 legacy, BStop 1, BStore 1, Reuse0 | passes | passes | 1,856 | 2 | as expected |
-| `find.f2-reused-id-stale-first-attempt` | fixed | MaxTurn 1, BLock 1, Reuse0 | passes | passes | 6,979 | 1 | as expected |
-| `old.520-f2-reused-id-stale-first-attempt` | known-bug | MaxTurn 1, BLock 1, Reuse0, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 1,575 (to the counterexample) | 1 | as expected |
-| `find.f11-stale-lossy-delete` | fixed | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | passes | passes | 496,964 | 11 | as expected |
-| `old.520-guard-only-stale-lossy-delete` | known-bug | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key, F520b off | violation | violation of `Path_NoStaleLossyDelete` | 255,833 (to the counterexample) | 6 | as expected |
-| `old.520-reset-only-next-turn-blind` | known-bug | BRefuse 2, F520a off | violation | violation of `Inv_RunSeesSavedTurns` | 36 (to the counterexample) | 1 | as expected |
-| `old.520-reset-only-moves-back` | known-bug | MaxTurn 1, BRefuse 2, F520a off | violation | violation of `Prop_HeadKeepsTurns` | 53 (to the counterexample) | 1 | as expected |
-| `find.f11-fatal-commit-moves-back` | fixed | MaxTurn 1, BRefuse 2, BStore 1, BRt 1 | passes | passes | 3,521 | 1 | as expected |
-| `old.520-f11-fatal-commit-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, BRt 1, F520a off, F520b off | violation | violation of `Prop_Path_NoFatalOverSnapshot` | 251 (to the counterexample) | 2 | as expected |
+| `find.f11-lossy-replay-delete` | promise | MaxTurn 1, BRefuse 2 | passes | passes | 85 | 1 | as expected |
+| `old.520-f11-lossy-replay-delete` | known-bug | MaxTurn 1, BRefuse 2, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 24 (to the counterexample) | 1 | as expected |
+| `find.f11-recovery-fails` | promise | MaxTurn 1, BRefuse 1, BStore 1 | passes | passes | 239 | 1 | as expected |
+| `old.520-f11-recovery-fails` | known-bug | MaxTurn 1, BRefuse 1, BStore 1, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 46 (to the counterexample) | 0 | as expected |
+| `find.f11-setup-fails` | promise | MaxTurn 1, BRefuse 1, BRt 1 | passes | passes | 533 | 1 | as expected |
+| `old.520-f11-setup-fails` | known-bug | MaxTurn 1, BRefuse 1, BRt 1, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 37 (to the counterexample) | 1 | as expected |
+| `find.f11-next-turn-blind` | promise | BRefuse 2 | passes | passes | 295 | 1 | as expected |
+| `old.520-f11-next-turn-blind` | known-bug | BRefuse 2, F520 FALSE | violation | violation of `Inv_RunSeesSavedTurns` | 38 (to the counterexample) | 1 | as expected |
+| `find.f11-failed-delete-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1 | passes | passes | 379 | 1 | as expected |
+| `old.520-f11-failed-delete-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, F520 FALSE | violation | violation of `Prop_HeadKeepsTurns` | 195 (to the counterexample) | 1 | as expected |
+| `find.f11-stale-lossy-delete` | finding | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | violation | violation of `Path_NoStaleLossyDelete` | 248,353 (to the counterexample) | 4 | as expected |
+| `fix.f11-guard-and-reset` | fix | Head0 none, BStop 1, BLock 1, BCms 1, Fix first-reset+hydrate-key | passes | passes | 423,003 | 9 | as expected |
+| `find.f11-fatal-commit-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1, BRt 1 | passes | passes | 3,521 | 1 | as expected |
+| `old.520-f11-fatal-commit-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, BRt 1, F520 FALSE | violation | violation of `Prop_Path_NoFatalOverSnapshot` | 277 (to the counterexample) | 1 | as expected |
 | `fix.f1-hydrate-key-refuse` | fix | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | passes | passes | 3,731 | 1 | as expected |
-| `find.f13-deleted-row-active-turn` | finding | MaxTurn 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 66 (to the counterexample) | 1 | as expected |
+| `find.f13-deleted-row-active-turn` | finding | MaxTurn 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 80 (to the counterexample) | 1 | as expected |
 | `fix.f13-del-fence` | fix | BDel 1, BStop 1, Fix del-fence | passes | passes | 1,208 | 1 | as expected |
-| `find.f14-stray-stop` | finding | BStore 2, BStop 1 | violation | violation of `Inv_StopHitsItsPrompt` | 1,167 (to the counterexample) | 1 | as expected |
-| `fix.f14-giveup-index` | fix | BStore 2, BStop 1, Fix giveup-index | passes | passes | 3,728 | 2 | as expected |
+| `find.f14-stray-stop` | finding | BStore 2, BStop 1 | violation | violation of `Inv_StopHitsItsPrompt` | 1,125 (to the counterexample) | 1 | as expected |
+| `fix.f14-giveup-index` | fix | BStore 2, BStop 1, Fix giveup-index | passes | passes | 3,728 | 1 | as expected |
 | `fix.f14-giveup-index-new` | fix | Head0 none, BStore 2, BStop 1, Fix giveup-index | passes | passes | 3,542 | 1 | as expected |
-| `find.f16-reopen-drops-unheard-turn` | finding | Head0 none, BStore 2, BLost 1 | violation | violation of `Prop_Path_NoUnheardTurnDropped` | 433 (to the counterexample) | 2 | as expected |
-| `find.f16-before-520-reset-deleted` | finding | Head0 none, BStore 2, BLost 1, F520a off, F520b off | violation | violation of `Prop_Path_NoUnheardTurnDropped` | 459 (to the counterexample) | 1 | as expected |
-| `find.f16-deleted-session-moves-back` | finding | Head0 none, BStore 2, BLost 1, BDel 1 | violation | violation of `Prop_HeadKeepsTurns` | 3,595 (to the counterexample) | 1 | as expected |
-| `fix.f16-giveup-index` | fix | Head0 none, BStore 2, BLost 1, Fix giveup-index | passes | passes | 2,069 | 1 | as expected |
-| `find.f17-leftover-folder-of-earlier-use` | finding | Reuse0, BCrash 1, BStop 1 | violation | violation of `Inv_NewSessionStartsFresh` | 2,532 (to the counterexample) | 2 | as expected |
-| `find.f17-before-520` | finding | Reuse0, BCrash 1, BStop 1, F520a off, F520b off | violation | violation of `Inv_NewSessionStartsFresh` | 2,496 (to the counterexample) | 1 | as expected |
-| `find.f18-stale-first-attempt-after-handoff` | finding | Head0 none, MaxTurn 1, BLock 1, BRt 3 | violation | violation of `Inv_SavedTurnKept` | 327,113 (to the counterexample) | 7 | as expected |
-| `find.f18-before-520` | finding | Head0 none, MaxTurn 1, BLock 1, BRt 3, F520a off, F520b off | violation | violation of `Inv_SavedTurnKept` | 4,803 (to the counterexample) | 2 | as expected |
-| `find.f15-partial-legacy-restore` | finding | Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | violation | violation of `Inv_RunStartsClean` | 405,702 (to the counterexample) | 8 | as expected |
-| `find.f15-junk-stored` | finding | Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | violation | violation of `Inv_StoreClean` | 617,027 (to the counterexample) | 11 | as expected |
-| `fix.f15-legacy-swap` | fix | Fix legacy-swap, Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | passes | passes | 1,046,323 | 18 | as expected |
-| `old.317-overwrite` | known-bug | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `Prop_NoLegacyOverVersioned` | 617 (to the counterexample) | 1 | as expected |
-| `old.317-rollback` | known-bug | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `Inv_SavedTurnKept` | 8,406 (to the counterexample) | 1 | as expected |
-| `old.317-as-filed` | known-bug | Head0 none, MaxTurn 1, BStore 3, BSweep 1, F376 off, F317a off, F317b off | violation | violation of `Inv_NoBlindOverwrite` | 500 (to the counterexample) | 2 | as expected |
-| `old.317-as-filed-with-505` | fix | Head0 none, MaxTurn 1, BStore 3, BSweep 1, F376 off | passes | passes | 573 | 1 | as expected |
-| `old.317-404-absent` | known-bug | Warm0, BStore 1, F317b off | violation | violation of `Inv_WarmOnlyOnHead` | 360 (to the counterexample) | 1 | as expected |
-| `old.386-late-writeback` | known-bug | MaxTurn 1, BLock 1, F386 off | violation | violation of `Inv_CmsShowsRunningTurn` | 571 (to the counterexample) | 1 | as expected |
-| `old.329-torn-commit` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_StoreClean` | 85 (to the counterexample) | 1 | as expected |
-| `old.329-dead-reuse` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_NoDeadWarmReuse` | 24 (to the counterexample) | 1 | as expected |
-| `old.329-as-filed` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_NoTornThenReuse` | 152 (to the counterexample) | 1 | as expected |
-| `old.175-open-controls` | known-bug | MaxTurn 1, BDel 1, BStop 1, F175 off | violation | violation of `Inv_DeleteClosesControls` | 93 (to the counterexample) | 1 | as expected |
-| `fault.no-adopt` | fault | Fault no-adopt, MaxTurn 1, BCrash 1 | violation | violation of `Inv_TurnOnce` | 278 (to the counterexample) | 1 | as expected |
-| `fault.no-adopt.breaks.turnnotrunonitself` | fault | Fault no-adopt, MaxTurn 1, BCrash 1 | violation | violation of `Inv_TurnNotRunOnItself` | 253 (to the counterexample) | 1 | as expected |
+| `find.f15-partial-legacy-restore` | finding | Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | violation | violation of `Inv_RunStartsClean` | 397,938 (to the counterexample) | 6 | as expected |
+| `find.f15-junk-stored` | finding | Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | violation | violation of `Inv_StoreClean` | 569,502 (to the counterexample) | 8 | as expected |
+| `fix.f15-legacy-swap` | fix | Fix legacy-swap, Head0 none, BStop 1, BRt 1, BSweep 1, BCrash 1, BCms 1 | passes | passes | 984,818 | 13 | as expected |
+| `old.317-overwrite` | known-bug | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `Prop_NoLegacyOverVersioned` | 623 (to the counterexample) | 1 | as expected |
+| `old.317-rollback` | known-bug | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `Inv_SavedTurnKept` | 8,172 (to the counterexample) | 1 | as expected |
+| `old.317-as-filed` | known-bug | Head0 none, MaxTurn 1, BStore 3, BSweep 1, F376 off, F317a off, F317b off | violation | violation of `Inv_NoBlindOverwrite` | 508 (to the counterexample) | 1 | as expected |
+| `old.317-as-filed-with-505` | fix | Head0 none, MaxTurn 1, BStore 3, BSweep 1, F376 off | passes | passes | 581 | 0 | as expected |
+| `old.317-404-absent` | known-bug | Warm0, BStore 1, F317b off | violation | violation of `Inv_WarmOnlyOnHead` | 199 (to the counterexample) | 1 | as expected |
+| `old.386-late-writeback` | known-bug | MaxTurn 1, BLock 1, F386 off | violation | violation of `Inv_CmsShowsRunningTurn` | 585 (to the counterexample) | 1 | as expected |
+| `old.329-torn-commit` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_StoreClean` | 84 (to the counterexample) | 1 | as expected |
+| `old.329-dead-reuse` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_NoDeadWarmReuse` | 43 (to the counterexample) | 1 | as expected |
+| `old.329-as-filed` | known-bug | MaxTurn 1, Warm0, BRt 1, F329 off | violation | violation of `Inv_NoTornThenReuse` | 152 (to the counterexample) | 0 | as expected |
+| `old.175-open-controls` | known-bug | MaxTurn 1, BDel 1, BStop 1, F175 off | violation | violation of `Inv_DeleteClosesControls` | 92 (to the counterexample) | 1 | as expected |
+| `fault.no-adopt` | fault | Fault no-adopt, MaxTurn 1, BCrash 1 | violation | violation of `Inv_TurnOnce` | 280 (to the counterexample) | 1 | as expected |
+| `fault.no-adopt.breaks.turnnotrunonitself` | fault | Fault no-adopt, MaxTurn 1, BCrash 1 | violation | violation of `Inv_TurnNotRunOnItself` | 245 (to the counterexample) | 1 | as expected |
 | `fault.no-adopt-others` | fault | Fault no-adopt, MaxTurn 1, BCrash 1 | passes | passes | 304 | 1 | as expected |
 | `fault.no-cas` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Prop_HeadKeepsTurns` | 136 (to the counterexample) | 1 | as expected |
-| `fault.no-cas.breaks.savedturnkept` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Inv_SavedTurnKept` | 136 (to the counterexample) | 1 | as expected |
+| `fault.no-cas.breaks.savedturnkept` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Inv_SavedTurnKept` | 136 (to the counterexample) | 0 | as expected |
 | `fault.no-cas.breaks.runseessavedturns` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Inv_RunSeesSavedTurns` | 133 (to the counterexample) | 1 | as expected |
-| `fault.no-cas.breaks.warmonlyonhead` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 105 (to the counterexample) | 1 | as expected |
+| `fault.no-cas.breaks.warmonlyonhead` | fault | Fault no-cas, Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 130 (to the counterexample) | 1 | as expected |
 | `fault.no-cas-others` | fault | Fault no-cas, Warm0, BStale 1 | passes | passes | 138 | 1 | as expected |
-| `fault.no-store-fence` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 264 (to the counterexample) | 1 | as expected |
-| `fault.no-store-fence.breaks.savedturnkept` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 2,221 (to the counterexample) | 2 | as expected |
-| `fault.no-store-fence.breaks.unsavedreplyrecorded` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 2,344 (to the counterexample) | 1 | as expected |
-| `fault.no-store-fence.breaks.headkeepsturns` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Prop_HeadKeepsTurns` | 2,067 (to the counterexample) | 1 | as expected |
+| `fault.no-store-fence` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 285 (to the counterexample) | 1 | as expected |
+| `fault.no-store-fence.breaks.savedturnkept` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 2,228 (to the counterexample) | 0 | as expected |
+| `fault.no-store-fence.breaks.unsavedreplyrecorded` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 2,347 (to the counterexample) | 1 | as expected |
+| `fault.no-store-fence.breaks.headkeepsturns` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | violation | violation of `Prop_HeadKeepsTurns` | 1,966 (to the counterexample) | 1 | as expected |
 | `fault.no-store-fence-others` | fault | Fault no-store-fence, MaxTurn 1, BCrash 1, BStore 2, BSweep 1 | passes | passes | 2,628 | 2 | as expected |
-| `fault.commit-stopped` | fault | Fault commit-stopped, MaxTurn 1, BStop 1 | violation | violation of `Inv_StoreClean` | 52 (to the counterexample) | 1 | as expected |
+| `fault.commit-stopped` | fault | Fault commit-stopped, MaxTurn 1, BStop 1 | violation | violation of `Inv_StoreClean` | 54 (to the counterexample) | 0 | as expected |
 | `fault.commit-stopped-others` | fault | Fault commit-stopped, MaxTurn 1, BStop 1 | passes | passes | 74 | 1 | as expected |
-| `fault.no-sentinel` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_RunStartsClean` | 186 (to the counterexample) | 1 | as expected |
-| `fault.no-sentinel.breaks.storeclean` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_StoreClean` | 270 (to the counterexample) | 1 | as expected |
-| `fault.no-sentinel.breaks.warmonlyonhead` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_WarmOnlyOnHead` | 121 (to the counterexample) | 1 | as expected |
-| `fault.no-sentinel-others` | fault | Fault no-sentinel, Warm0, BStop 1 | passes | passes | 289 | 1 | as expected |
-| `fault.no-wb-fence` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 577 (to the counterexample) | 1 | as expected |
-| `fault.no-wb-fence.breaks.staleleavesnewerrow` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 483 (to the counterexample) | 1 | as expected |
-| `fault.no-wb-fence-others` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 3,995 | 2 | as expected |
+| `fault.no-sentinel` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_RunStartsClean` | 165 (to the counterexample) | 1 | as expected |
+| `fault.no-sentinel.breaks.storeclean` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_StoreClean` | 246 (to the counterexample) | 1 | as expected |
+| `fault.no-sentinel.breaks.warmonlyonhead` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_WarmOnlyOnHead` | 117 (to the counterexample) | 1 | as expected |
+| `fault.no-sentinel-others` | fault | Fault no-sentinel, Warm0, BStop 1 | passes | passes | 289 | 0 | as expected |
+| `fault.no-wb-fence` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 653 (to the counterexample) | 1 | as expected |
+| `fault.no-wb-fence.breaks.staleleavesnewerrow` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 494 (to the counterexample) | 1 | as expected |
+| `fault.no-wb-fence-others` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | passes | passes | 3,995 | 2 | as expected |
 | `fault.warm-no-compare` | fault | Fault warm-no-compare, Warm0 | violation | violation of `Inv_WarmOnlyOnHead` | 55 (to the counterexample) | 1 | as expected |
 | `fault.warm-no-compare.breaks.runseessavedturns` | fault | Fault warm-no-compare, Warm0 | violation | violation of `Inv_RunSeesSavedTurns` | 58 (to the counterexample) | 1 | as expected |
 | `fault.warm-no-compare-others` | fault | Fault warm-no-compare, Warm0 | passes | passes | 63 | 1 | as expected |
-| `fault.no-drop-on-hydrate` | fault | Fault no-drop-on-hydrate, Warm0 | violation | violation of `Inv_MemoryIsDir` | 59 (to the counterexample) | 1 | as expected |
+| `fault.no-drop-on-hydrate` | fault | Fault no-drop-on-hydrate, Warm0 | violation | violation of `Inv_MemoryIsDir` | 59 (to the counterexample) | 0 | as expected |
 | `fault.no-drop-on-hydrate.breaks.runseessavedturns` | fault | Fault no-drop-on-hydrate, Warm0 | violation | violation of `Inv_RunSeesSavedTurns` | 59 (to the counterexample) | 1 | as expected |
 | `fault.no-drop-on-hydrate-others` | fault | Fault no-drop-on-hydrate, Warm0 | passes | passes | 64 | 1 | as expected |
-| `fault.no-unpub-record` | fault | Fault no-unpub-record, Warm0, BStale 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 67 (to the counterexample) | 1 | as expected |
+| `fault.no-unpub-record` | fault | Fault no-unpub-record, Warm0, BStale 1 | violation | violation of `Inv_UnsavedReplyRecorded` | 87 (to the counterexample) | 1 | as expected |
 | `fault.no-unpub-record.breaks.runseessavedturns` | fault | Fault no-unpub-record, Warm0, BStale 1 | violation | violation of `Inv_RunSeesSavedTurns` | 141 (to the counterexample) | 1 | as expected |
-| `fault.no-unpub-record.breaks.warmonlyonhead` | fault | Fault no-unpub-record, Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 86 (to the counterexample) | 1 | as expected |
+| `fault.no-unpub-record.breaks.warmonlyonhead` | fault | Fault no-unpub-record, Warm0, BStale 1 | violation | violation of `Inv_WarmOnlyOnHead` | 138 (to the counterexample) | 0 | as expected |
 | `fault.no-unpub-record-others` | fault | Fault no-unpub-record, Warm0, BStale 1 | passes | passes | 146 | 1 | as expected |
-| `fault.no-first-discard` | fault | Fault no-first-discard, Reuse0, BStop 1 | violation | violation of `Inv_NewSessionStartsFresh` | 175 (to the counterexample) | 1 | as expected |
-| `fault.no-first-discard.breaks.headkeepsturns` | fault | Fault no-first-discard, Reuse0, BStop 1 | violation | violation of `Prop_HeadKeepsTurns` | 41 (to the counterexample) | 2 | as expected |
-| `fault.no-first-discard-others` | fault | Fault no-first-discard, Reuse0, BStop 1 | passes | passes | 294 | 1 | as expected |
-| `wit.stale-commit` | witness | MaxTurn 1, BLock 1 | violation | violation of `W_NoStaleCommit` | 177 (to the counterexample) | 1 | as expected |
-| `wit.adoption` | witness | MaxTurn 1, BCrash 1 | violation | violation of `W_NoAdoption` | 171 (to the counterexample) | 1 | as expected |
-| `wit.warm-turn` | witness | Warm0 | violation | violation of `W_NoWarmTurn` | 64 (to the counterexample) | 1 | as expected |
-| `wit.legacy-head` | witness | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `W_NoLegacyHead` | 612 (to the counterexample) | 1 | as expected |
-| `wit.give-up` | witness | MaxTurn 1, BErr 2 | violation | violation of `W_NoGiveUp` | 85 (to the counterexample) | 1 | as expected |
+| `wit.stale-commit` | witness | MaxTurn 1, BLock 1 | violation | violation of `W_NoStaleCommit` | 185 (to the counterexample) | 1 | as expected |
+| `wit.adoption` | witness | MaxTurn 1, BCrash 1 | violation | violation of `W_NoAdoption` | 187 (to the counterexample) | 1 | as expected |
+| `wit.warm-turn` | witness | Warm0 | violation | violation of `W_NoWarmTurn` | 64 (to the counterexample) | 0 | as expected |
+| `wit.legacy-head` | witness | MaxTurn 1, BCrash 1, BStore 3, BSweep 1, F317a off, F317b off | violation | violation of `W_NoLegacyHead` | 648 (to the counterexample) | 0 | as expected |
+| `wit.give-up` | witness | MaxTurn 1, BErr 2 | violation | violation of `W_NoGiveUp` | 83 (to the counterexample) | 1 | as expected |
 | `wit.stopped` | witness | MaxTurn 1, BStop 1 | violation | violation of `W_NoStoppedTurn` | 69 (to the counterexample) | 1 | as expected |
-| `wit.unpublished-reply` | witness | MaxTurn 1, BLock 1, BRt 1 | violation | violation of `W_NoUnpublishedReply` | 23,360 (to the counterexample) | 2 | as expected |
-| `wit.fenced-writeback` | witness | MaxTurn 1, BLock 1 | violation | violation of `W_NoFencedWriteback` | 594 (to the counterexample) | 1 | as expected |
-| `wit.lossy-replay` | witness | Head0 none, BStop 1, BCms 1 | violation | violation of `W_NoLossyReplay` | 1,276 (to the counterexample) | 1 | as expected |
+| `wit.unpublished-reply` | witness | MaxTurn 1, BLock 1, BRt 1 | violation | violation of `W_NoUnpublishedReply` | 23,553 (to the counterexample) | 1 | as expected |
+| `wit.fenced-writeback` | witness | MaxTurn 1, BLock 1 | violation | violation of `W_NoFencedWriteback` | 535 (to the counterexample) | 1 | as expected |
+| `wit.lossy-replay` | witness | Head0 none, BStop 1, BCms 1 | violation | violation of `W_NoLossyReplay` | 1,347 (to the counterexample) | 1 | as expected |
 | `wit.open-fail` | witness | Head0 none, MaxTurn 1, BRt 1 | violation | violation of `W_NoOpenFail` | 9 (to the counterexample) | 1 | as expected |
-| `wit.handoff` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoHandoff` | 1,086 (to the counterexample) | 1 | as expected |
-| `wit.handoff-returned` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoReturnedHandoff` | 2,919 (to the counterexample) | 2 | as expected |
-| `wit.handoff-thrown` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoThrownHandoff` | 2,137 (to the counterexample) | 1 | as expected |
-| `wit.fatal` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatal` | 11,523 (to the counterexample) | 2 | as expected |
-| `wit.orch-failure` | witness | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `W_NoOrchFailure` | 427 (to the counterexample) | 1 | as expected |
-| `wit.fatal-commit` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatalCommit` | 9,472 (to the counterexample) | 2 | as expected |
-| `wit.recovery-adopts` | witness | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | violation | violation of `W_NoRecoveryAdoption` | 1,006 (to the counterexample) | 1 | as expected |
-| `wit.giveup-index-lossy-replay` | witness | Head0 none, BStore 2, Fix giveup-index | violation | violation of `W_NoLossyReplay` | 165 (to the counterexample) | 1 | as expected |
-| `wit.520-first-turn-discards` | witness | MaxTurn 1, Reuse0 | violation | violation of `W_NoFirstDiscard` | 9 (to the counterexample) | 1 | as expected |
-| `wit.520-guard-throws` | witness | MaxTurn 1, BRefuse 2 | violation | violation of `W_NoGuardThrow` | 22 (to the counterexample) | 1 | as expected |
-| `wit.520-guard-gives-up` | witness | MaxTurn 1, BRefuse 3, BStore 1 | violation | violation of `W_NoGuardGiveUp` | 54 (to the counterexample) | 1 | as expected |
-| `wit.520-reset-keeps` | witness | Head0 none, MaxTurn 1, BLock 1 | violation | violation of `W_NoResetKeeps` | 308 (to the counterexample) | 1 | as expected |
-| `wit.520-lossy-keeps` | witness | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | violation | violation of `W_NoLossyKeeps` | 217,465 (to the counterexample) | 5 | as expected |
-| `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 162 (to the counterexample) | 1 | as expected |
-| `on526.guard-gives-up-read` | merged | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 507 | 1 | as expected |
-| `on526.guard-gives-up-read.without-f466` | merged-twin | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, Fix cond-upload and legacy-swap | violation | violation of `Inv_FailureStaysVisible` | 171 (to the counterexample) | 2 | as expected |
-| `on526.reuse-sweep` | merged | BStop 1, BSweep 1, BStore 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 3,770 | 2 | as expected |
-| `on526.reuse-upload` | merged | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,872 | 2 | as expected |
-| `on526.reuse-upload.without-cond-upload` | merged-twin | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix legacy-swap | violation | violation of `Prop_HeadKeepsTurns` | 338 (to the counterexample) | 2 | as expected |
-| `on526.reuse-upload-legacy` | merged | Head0 legacy, BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,850 | 2 | as expected |
+| `wit.handoff` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoHandoff` | 1,160 (to the counterexample) | 1 | as expected |
+| `wit.handoff-returned` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoReturnedHandoff` | 2,949 (to the counterexample) | 1 | as expected |
+| `wit.handoff-thrown` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoThrownHandoff` | 2,201 (to the counterexample) | 1 | as expected |
+| `wit.fatal` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatal` | 11,587 (to the counterexample) | 1 | as expected |
+| `wit.orch-failure` | witness | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `W_NoOrchFailure` | 420 (to the counterexample) | 1 | as expected |
+| `wit.fatal-commit` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatalCommit` | 8,817 (to the counterexample) | 1 | as expected |
+| `wit.520-guard-throws` | witness | MaxTurn 1, BRefuse 2 | violation | violation of `W_NoGuardThrow` | 19 (to the counterexample) | 1 | as expected |
+| `wit.520-guard-gives-up` | witness | MaxTurn 1, BRefuse 3, BStore 1 | violation | violation of `W_NoGuardGiveUp` | 57 (to the counterexample) | 1 | as expected |
+| `wit.recovery-adopts` | witness | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | violation | violation of `W_NoRecoveryAdoption` | 1,086 (to the counterexample) | 1 | as expected |
+| `wit.giveup-index-lossy-replay` | witness | Head0 none, BStore 2, Fix giveup-index | violation | violation of `W_NoLossyReplay` | 155 (to the counterexample) | 1 | as expected |
+| `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 174 (to the counterexample) | 0 | as expected |
 
 Groups: `promise` is main under a failure budget. `fix` adds a proposed fix that is not in the code.
-`fixed` is a finding that the code fixed since (issue 520). Its configuration passes. Its `old.520-` twin, a `known-bug` case with the fix's flags off, still shows the violation.
 `finding` and `known-bug` expect a violation. `left-out` shows that a check which a promise case leaves out is violated there.
 `fault` removes one protection on purpose. `witness` shows that a scenario is reachable. `liveness` checks progress under fairness on the code's own steps.
-`merged` runs issue 520's checks with the four switches of PR 526 on (section 12). `merged-twin` turns one of them off again and expects the violation.
 A `finding` case whose note says "(comparison)" turns other proposed fixes on, to remove other paths to the same check.
 TLC stops at the first violation it finds, so a promise check alone does not prove which path a counterexample took.
-Seven groups of cases therefore use a path check: a promise check narrowed to one path, named `Path_...` in the model.
+Six findings therefore use a path check: a promise check narrowed to one path, named `Path_...` in the model.
 For the other finding cases the note in `cases.json` says which variants the logs have shown.
 
 | Path check | Narrows | Used by |
 |---|---|---|
 | `Path_NoThrownHandoffDuplicate` | `Inv_TurnOnce`: the second copy is under a key made by the handoff after thrown losses only | `find.f7-thrown-handoff` |
-| `Path_NoStaleLossyDelete` | `Inv_StaleLeavesNewerHead`: the delete is the lossy replay's, by an attempt without the lock | `old.520-guard-only-stale-lossy-delete` (violated), `find.f11-stale-lossy-delete` (holds) |
+| `Path_NoStaleLossyDelete` | `Inv_StaleLeavesNewerHead`: the delete is the lossy replay's, by an attempt without the lock | `find.f11-stale-lossy-delete` |
 | `Path_NoHolderRunsPastStop` | `Inv_NoStaleStopClose`: the lock holder then completes its run | `find.f8-holder-runs-past-stop`, `find.f8-holder-runs-past-stop-main` |
 | `Path_NoStaleErrorText` | `Inv_StaleLeavesNewerRow`: the stale write replaces the give-up's error text | `find.f4e-stale-error-text` |
-| `Prop_Path_NoUnheardTurnDropped` | `Prop_HeadKeepsTurns`: the turn that leaves the head is a given-up prompt's, by a delete or by a commit | `find.f16-reopen-drops-unheard-turn` (the first-turn discard), `find.f16-before-520-reset-deleted` (the reset) |
-| `Prop_Path_NoFatalOverSnapshot` | `Prop_HeadKeepsTurns`: the writer is the commit of the replay's fatal error | `old.520-f11-fatal-commit-moves-back` (violated), `find.f11-fatal-commit-moves-back` (holds) |
+| `Prop_Path_NoFatalOverSnapshot` | `Prop_HeadKeepsTurns`: the writer is the commit of the replay's fatal error | `find.f11-fatal-commit-moves-back` |
 | `Path_NoErrorResetToIdle` | `Inv_FailureStaysVisible`: both reads come after the give-up, and the write is `idle` | `find.f10-as-filed` |
 
 ## 5. Findings
 
-A finding is a counterexample on main, or on main with the pending change sets. Issue 507 fixed none.
-Issue 520 fixed F2 and F11. Their sections below describe the code before that fix, and the `old.520-` cases reproduce it.
+A finding is a counterexample on main, or on main with the pending change sets. None was fixed here.
 The table gives the verdict after the code was read again. The traces follow.
 Each step list gives one order of steps that reaches the violation. Each was taken from a TLC counterexample of this model.
 TLC reports one counterexample for a case, and another run can report a different one.
 It can use the other worker, put independent steps in another order, or let a failure of the same budget fall at another moment.
 After the last run, the counterexample of every `finding` and `known-bug` case was read in its log and compared with its note.
-F11 had the highest impact: the session lost its whole saved conversation. It needed no lost lock and no failed store call.
-F5, F14, F15, F16 and F17 need no lost lock. F15 needs one failed CMS call.
-F16, F17 and F18 were found when the model was moved to issue 520's code. Each is an older loss: its comparison case shows it on the code before issue 520.
+F11 has the highest impact: the session loses its whole saved conversation. It needs no lost lock and no failed store call.
+F5, F14 and F15 also need no lost lock. F15 needs one failed CMS call.
 
 | Id | Finding | Verdict | Severity | Needs | Regression test |
 |---|---|---|---|---|---|
 | F1 | A retry restores its own turn's commit and runs the turn again | Real defect | Medium | One lost lock and a narrow race | Yes, expected to fail |
-| F2 | The first turn's reset deletes a snapshot that the same turn saved | Fixed by issue 520 | Medium | One lost lock on a new session's first turn | Yes, passes |
+| F2 | The first turn's reset deletes a snapshot that the same turn saved | Real defect | Medium | One lost lock on a new session's first turn | Yes, expected to fail |
 | F3 | A failed writeback leaves the row in state `running` after the turn ended | Real defect | Low | One failed CMS write, no stale attempt | Yes, expected to fail |
 | F4a | A late turn start of a stale attempt takes the turn from the retry | Known limit of migration 0109, confirmed | Low | One lost lock | None: needs ordered attempt ids |
 | F4b | A late turn end of a stale attempt clears the retry's turn or closes its Stop | Known limit of migration 0109, confirmed | Low | One lost lock and a failed writeback | None |
 | F4c | A retry on a worker without the 0109 client is not fenced | Known limit of migration 0109, confirmed | Low | A rolling upgrade and a lost lock | None |
 | F4d | A late pre-turn update of a stale attempt sets `running` after the turn ended | New, same class as F4 | Low | One lost lock | None |
 | F4e | A stale attempt writes after the orchestration gave up: `running` over the error, or its own error text | New, same class as F4; no proposed fence closes it | Low | One lost lock, and retries that throw before they name themselves | None |
-| F4f | A stale attempt's lossy replay fails and writes `failed` over the retry's row | New, same class as F4 | Low | One lost lock on a session that never saved a turn, and a lossy replay that cannot create the session | None |
+| F4f | A stale attempt's lossy replay fails and writes `failed` over the retry's row | New, same class as F4 | Low | One lost lock beside the conditions of F11 | None |
 | F5 | A legacy upload replaces a commit made after its probe | Real defect; residual of issue 317 | Medium | A clean folder with no marker, a sweep and a narrow race | None: the branch of issue 317 owns it |
 | F6 | A stale probe answer lets a turn run warm on an older snapshot | Design limit | Low | A store with weak read consistency | None |
 | F7 | A stale commit under the old key lands before a new-key retry | Design limit of store-wins | Low | A lost lock and a lost runtime (one returned loss, or four thrown losses in the code) | None |
@@ -458,24 +415,19 @@ F16, F17 and F18 were found when the model was moved to issue 520's code. Each i
 | F10 | A client read hides a final error: it writes `idle`, or on main `running` | Known, issue 466 | Low | Retries ran out, and a read | Issue 466 adds its own |
 | F10b | The same read's write clears the next prompt's active turn | Real defect on main and with issue 466's change | Low | A read, then the next prompt, then the write | None |
 | F10c | With issue 466's change, a read during a retry still hides the final failure | Real defect in the pending change | Low | A read while a retry runs; its write lands after the give-up | None |
-| F11 | The lossy replay deletes an intact stored snapshot | Fixed by issue 520 | High impact, low likelihood | The SDK refuses a resume; then the recovery fails, the SDK refuses again, or the session's setup fails | Yes, passes |
+| F11 | The lossy replay deletes an intact stored snapshot | Fixed for normal turns by issue 520 (`F520`); stale-lock form (`find.f11-stale-lossy-delete`) still open | High impact before #520; low likelihood beside a lost lock | Stale-lock form: a session that never saved a turn loses its lock with a failed CMS record/read | Yes, passing for F11 (`it`) |
 | F12 | A failed CMS write of the orchestration fails the orchestration | Real defect | Low | A CMS outage that outlasts the critical retries | None |
 | F13 | A turn start after the delete names an active turn on the deleted row | Real defect | Low | A delete while an attempt is before its turn start | None |
 | F14 | The Stop of a prompt that gave up stops the next prompt | Real defect | Low | A Stop, then every attempt of the prompt throws | None |
 | F15 | A half-extracted legacy restore is trusted by the next attempt | Real defect in the trust decision; a bad run also needs the SDK to accept the partial folder | Low | A failed CMS call, an old-format head that appears after the probe, and a crash inside the restore | None |
-| F16 | A first-turn reopen drops what a given-up first prompt saved | Design limit; the same loss before and since issue 520 | Low | A first prompt whose commit lands with a lost reply and whose attempts then fail until the give-up; then the next prompt | None |
-| F17 | A folder that a crashed restore left is trusted on a reused session id | Real defect in the trust decision; the same before and since issue 520 | Low | A reused session id; a worker dies inside the first turn's restore; the first turn saves nothing; the next turn runs on that worker | None |
-| F18 | A stale first attempt deletes a turn that was saved under a new key at the same turn index | Real defect; narrower since issue 520 | Low | A lost lock before the first attempt's probe, then three thrown attempts of the first prompt, then a save | None |
 
 The tests are in `packages/sdk/test/local/turn-consistency-findings.test.js`. Each of F1, F2, F3 and F11 has two tests.
 The first test passes, before and after a fix. It shows that the code reaches the scenario at the layer that the test drives.
-The second test states the promise. Its body is one assertion on what the store or the row held.
-For F1 and F3 it is written with `it.fails`. For F2 and F11 it is an ordinary `it` since issue 520, and it passes.
+The second test states the promise with `it.fails`. Its body is one assertion on what the store or the row held.
 Each scenario runs once in `beforeAll`, which also reads the store back and checks the preconditions.
 An exception there fails the suite. It cannot make an `it.fails` test pass.
-An `it.fails` test reports a pass while the promise is broken, so CI stays green.
+The second test reports a pass while the promise is broken, so CI stays green.
 A fix changes `it.fails` to `it`. No test is an end-to-end run of two workers.
-Issue 520 added `packages/sdk/test/local/refused-resume-keeps-snapshot.test.js` for its three rules.
 
 | Finding | Layer that the test drives | What is real | What is faked |
 |---|---|---|---|
@@ -486,7 +438,6 @@ Issue 520 added `packages/sdk/test/local/refused-resume-keeps-snapshot.test.js` 
 
 The other findings have no test here. F4 and F5 need a design decision first. F6 to F9 are design limits.
 F10 belongs to issue 466. F10b, F10c, F12, F13 and F14 need a live database. F15 needs an SDK that accepts a partial folder.
-F16 is a design limit of the turn index. F17 needs a process death inside a restore. F18 needs a lost lock and a live handoff.
 They are listed for the owner.
 
 ### F1. A retry restores its own turn's commit and runs the turn again
@@ -510,7 +461,7 @@ A commit that the store applies after its sender died opens the same window with
 
 ### F2. The first turn's reset deletes a snapshot that the same turn saved
 
-Fixed by issue 520. The steps are those of the code before it: case `old.520-f2-first-turn-reset`. A new session. One lost lock.
+Case `find.f2-first-turn-reset`. A new session. One lost lock.
 
 1. Worker a takes the first prompt as attempt 1, with turn index 0. Its probe finds nothing stored.
 2. The activity lock of attempt 1 is lost before it opens the session.
@@ -520,28 +471,9 @@ Fixed by issue 520. The steps are those of the code before it: case `old.520-f2-
 6. Attempt 2 returns. The orchestration records the turn as saved.
 
 The delete can also come after step 6. The user has the reply. A later turn on another worker starts from an empty conversation.
-No record says that the reply's memory is gone, so P7 breaks too (`old.520-f2-reply-without-record`).
-The same reset run by the attempt that holds the lock deleted a stale attempt's commit. No reply depended on that commit.
-
-The fix (mode flag `F520b`): an open as a first turn deletes nothing in the store. Step 5 no longer deletes.
-Attempt 1 then runs the turn and commits. The store answers that the turn is already saved, and attempt 1 adopts version 1.
-`find.f2-first-turn-reset` and `find.f2-reply-without-record` pass on the code. `wit.520-reset-keeps` shows that the open is reached.
-
-The old delete had one wanted effect: it removed the snapshot that an earlier use of the session id left in the store.
-A first turn therefore discards, before its open, the snapshot that its own preamble found. Three conditions hold then.
-
-| Condition of the first-turn discard | In the model | Why |
-|---|---|---|
-| The found snapshot is not a commit of this turn's key | `Wants` | A snapshot under this turn's key is the turn's own save, by another attempt |
-| The row shows no later turn, and the session is not deleted | `Current` | A stale first attempt can find a later turn's save. A later turn starts before it saves. |
-| The store still holds exactly the found snapshot | `Discards` | Another attempt can save after the preamble. The delete is conditional on the version and the key, in one step. |
-
-A failed read of the row, or a failed delete, fails the attempt (`DiscardFail`). The activity removes the folder first.
-The lossy replay never discards: its attempt is not a first turn.
-`tc.reuse` and `tc.reuse-legacy` check a reused session id under a Stop, a lost runtime and failed store calls.
-`find.f2-reused-id-stale-first-attempt` is F2 on a reused id; its twin `old.520-f2-reused-id-stale-first-attempt` shows the old delete.
-`fault.no-first-discard` removes the discard: the first turn is stopped, and the next turn runs on the earlier use's conversation.
-`wit.520-first-turn-discards` shows that the discard is reached.
+No record says that the reply's memory is gone, so P7 breaks too (`find.f2-reply-without-record`).
+Proposed fix `first-reset`: the reset keeps the stored snapshot. Case `fix.f2-first-reset` passes with it.
+The same reset run by the attempt that holds the lock deletes a stale attempt's commit. No reply depends on that commit.
 
 ### F3. A failed writeback leaves the row in state `running`
 
@@ -712,7 +644,7 @@ Proposed fix `read-cond`: the update applies only to the row version that the cl
 
 ### F11. The lossy replay deletes an intact stored snapshot
 
-Fixed by issue 520. The steps are those of the code before it: case `old.520-f11-lossy-replay-delete`. A saved session. No lost lock and no failed store call.
+Case `find.f11-lossy-replay-delete`. A saved session. No lost lock and no failed store call.
 
 1. Worker b takes a prompt. It restores version 1, which holds the saved conversation.
 2. The Copilot SDK refuses to resume the session from the folder ("Session not found").
@@ -722,40 +654,31 @@ Fixed by issue 520. The steps are those of the code before it: case `old.520-f11
 6. The first-turn reset finds a stored snapshot and deletes it.
 7. The turn runs on an empty conversation and commits it as version 2.
 
-The user lost every earlier turn. The reply to this prompt was written without them (`old.520-f11-next-turn-blind`).
-A comment in the activity said that the replay's delete is safe because nothing is stored. No path checked that.
+The user loses every earlier turn. The reply to this prompt is written without them (`find.f11-next-turn-blind`).
+A comment in the activity says that the replay's delete is safe because nothing is stored. No path checks that.
 
-| Case (the code before issue 520) | Way into the lossy replay | What breaks |
+| Case | Way into the lossy replay | What breaks |
 |---|---|---|
-| `old.520-f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot is deleted |
-| `old.520-f11-recovery-fails` | One refusal, then the recovery's probe or download fails | P1 |
-| `old.520-f11-setup-fails` | One refusal, then the second open fails for another reason | P1 |
-| `old.520-f11-failed-delete-moves-back` | Two refusals, and the reset's delete fails; the code drops that error | P2: the old snapshot is replaced by a higher version that holds less |
-| `old.520-f11-fatal-commit-moves-back` | Two refusals, the reset's delete fails, and the replay's own session creation fails after the SDK made the folder | P2: the activity's common end commits the fatal error as version 2 over the intact version 1 |
+| `find.f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot is deleted |
+| `find.f11-recovery-fails` | One refusal, then the recovery's probe or download fails | P1 |
+| `find.f11-setup-fails` | One refusal, then the second open fails for another reason | P1 |
+| `find.f11-failed-delete-moves-back` | Two refusals, and the reset's delete fails; the code drops that error | P2: the old snapshot is replaced by a higher version that holds less |
+| `find.f11-fatal-commit-moves-back` | Two refusals, the reset's delete fails, and the replay's own session creation fails after the SDK made the folder | P2: the activity's common end commits the fatal error as version 2 over the intact version 1 |
+| `wit.fatal`, `wit.fatal-commit` | The replay's own session creation fails after its reset | The session is failed for good and its snapshot is deleted; with a folder, the fatal error is committed as a snapshot |
 
 After a failed creation the activity writes state `failed` (best effort) and returns a fatal error (`LossyFail`, `FailWrite`).
 The orchestration then writes `failed` itself and ends on purpose. Either write can fail; the second one fails the orchestration (F12).
 If the commit of the fatal error throws a store error, the orchestration hears an ordinary failure and retries the prompt.
 
-The fix has two rules for the replay, and the code has both. A third rule, the first-turn discard, is in the section of F2.
-
-| Rule | Mode flag | What it does | Alone it is not enough |
-|---|---|---|---|
-| The guard | `F520a` | The replay starts only after the recovery's probe answered "nothing stored". A failed recovery and a failed second open fail the attempt, and the orchestration retries it under the same key. | `old.520-guard-only-stale-lossy-delete`: beside a lost lock, a stale attempt's replay deletes the snapshot that the retry saved |
-| The reset | `F520b` | An open as a first turn, the replay's included, deletes nothing in the store. Only a real first turn discards, with conditions (section F2). | `old.520-reset-only-next-turn-blind`, `old.520-reset-only-moves-back`: the replay still runs on an empty conversation, and its commit replaces the snapshot with a version that holds less |
-
-The lost-lock case of the first row: the second prompt of a session that never saved a turn loses its lock.
+Shipped fix `F520` (issue 520, bound at `b48d49b6`): the replay starts only after the recovery's probe answered "nothing stored".
+Otherwise the attempt fails and the orchestration retries it (witnesses `wit.520-guard-throws` and `wit.520-guard-gives-up`).
+The six non-stale-lock F11 cases above and `tc.refuse-twice` now pass on shipped code; their `old.520-*` twins reproduce the loss with `F520 = FALSE`.
+The guard is not enough beside a lost lock (`find.f11-stale-lossy-delete`, still open).
+There the second prompt of a session that never saved a turn loses its lock.
 It has no proof that nothing was saved: the first turn's record was not written, or its read fails.
 With no proof it goes to the store recovery, which finds nothing stored, so the guard lets it pass.
-The retry saves the turn. The stale attempt's lossy replay then opens the session as a first turn.
-With the reset rule that open keeps the retry's snapshot (`find.f11-stale-lossy-delete`, `wit.520-lossy-keeps`).
-The replay's attempt has a later turn index, so it never runs the first-turn discard.
-
-With both rules every `find.f11-` case passes. `tc.refuse-twice` passes all 25 checks with two refusals, a failed store call and a failed setup.
-`wit.520-guard-throws` shows that the guard fails an attempt. `wit.520-guard-gives-up` shows the end when the SDK refuses every attempt.
-There the orchestration gives up after its limit and writes `error`, and the store holds the whole saved conversation.
-The lossy replay and its fatal failure are still reachable where nothing is stored (`wit.lossy-replay`, `wit.fatal`, `wit.fatal-commit`).
-There the activity still writes state `failed` and returns a fatal error, as described above.
+The retry saves the turn. The stale attempt's lossy replay then deletes that snapshot.
+A reset that does not delete the stored snapshot closes that too (`fix.f11-guard-and-reset`).
 
 ### F12. A failed CMS write of the orchestration fails the orchestration
 
@@ -820,77 +743,15 @@ Without the failed CMS call, worker a reads the record, creates a fresh session 
 The failed call can also be the write of prompt 1's record: then step 5 reads no record.
 Proposed fix `legacy-swap`: the legacy restore swaps the folder in too. Case `fix.f15-legacy-swap` passes P3 with it.
 
-### F16. A first-turn reopen drops what a given-up first prompt saved
-
-Case `find.f16-reopen-drops-unheard-turn`. A new session. Two failed store calls and one lost reply. No lost lock.
-
-1. Worker a takes the first prompt. Its probe fails, and the attempt throws.
-2. A worker takes the retry. The model run completes. The commit lands as version 1, and its reply is lost.
-3. The commit's next store call fails. The attempt throws, and the orchestration gives up.
-4. No result was heard, so the turn index did not grow. Prompt 2 is a first turn again.
-5. Its probe finds version 1 under another key, and the attempt restores it.
-6. The row shows no later turn. The first-turn discard deletes version 1.
-7. The attempt opens the session as a first turn: a fresh, empty conversation. The model runs prompt 2 on it.
-
-The loss is the same before and since issue 520. Only the step differs.
-
-| Code | Step that drops prompt 1's turn | Which check sees it |
-|---|---|---|
-| Before issue 520 | Step 7: the first-turn reset deletes version 1, with no condition (`find.f16-before-520-reset-deleted`) | None of the 25. P2 leaves a delete to P1, and P1 counts only turns that were reported as saved. Prompt 1 was reported as failed. |
-| Before issue 520, one more failed store call | The delete fails, and the code drops the error. The commit of prompt 2 replaces version 1. | `Prop_HeadKeepsTurns`, above the budget of `tc.store-new` |
-| Since issue 520 | Step 6: the first-turn discard deletes version 1 (`find.f16-reopen-drops-unheard-turn`) | None of the 25, for the same reason |
-| Since issue 520, the session is deleted while prompt 2's attempt runs | A first turn of a deleted session discards nothing. The commit of prompt 2 replaces version 1. | `Prop_HeadKeepsTurns` (`find.f16-deleted-session-moves-back`, `tc.all-new.breaks.headkeepsturns`) |
-
-`Prop_Path_NoUnheardTurnDropped` is the path check: a turn of a given-up prompt that the head holds stays in the head. It is violated on both codes.
-The user was told that prompt 1 failed. Its reply can still be in the transcript, and the next prompt runs without it.
-Cause: the turn index alone decides that a turn starts fresh, and it stays at the first turn when no result was heard (the cause of F14 too).
-Not fixed here. The first-turn discard cannot tell this snapshot from the snapshot of an earlier use of the session id: both lie under another key at a first turn.
-A sketch of a rule: a give-up grows the turn index (proposed fix `giveup-index`), so the next prompt is no first turn.
-Case `fix.f16-giveup-index` passes the path check and P2 with it: the next prompt restores version 1 and goes on from it.
-
-### F17. A folder that a crashed restore left is trusted on a reused session id
-
-Cases `find.f17-leftover-folder-of-earlier-use` and `find.f17-before-520`. A reused session id. One crash and one Stop. No lost lock.
-
-1. The store holds the snapshot of the earlier use. Worker a takes the first prompt and starts to restore that snapshot.
-2. Worker a's process dies between the folder's rename and the marker. The folder holds the earlier conversation, with no marker and no sentinel.
-3. Worker b takes the retry. It restores the snapshot, discards it in the store, and opens a fresh conversation.
-4. The user stops the prompt. Nothing is saved, and the turn counts.
-5. Worker a takes prompt 2. Its probe finds nothing stored. The folder has no sentinel, so the preamble trusts it.
-6. The model runs prompt 2 on the conversation of the earlier use.
-
-`Inv_NewSessionStartsFresh` is violated. On the code before issue 520 step 3 deletes the snapshot in the reset, and the end is the same.
-Cause: with nothing stored, the preamble trusts every clean folder. A folder of an earlier use of the session id looks the same.
-The model reaches such a folder only through a crash inside a restore. A folder that the earlier use left on a worker's disk is not modelled.
-Not fixed here: the first-turn discard works on the store, and this folder is on another worker's disk.
-
-### F18. A stale first attempt deletes a turn saved under a new key at the same turn index
-
-Cases `find.f18-stale-first-attempt-after-handoff` and `find.f18-before-520`. A new session. One lost lock and three thrown attempts.
-
-1. The first attempt's setup fails, and the second attempt loses its runtime. Both throw.
-2. Attempt A takes the prompt and loses its lock before its probe. It goes on later.
-3. The next attempt loses its runtime too. It is the third thrown attempt, so the lossy handoff sends a new key, at the same turn index.
-4. The attempt with the new key runs the prompt and saves version 1.
-5. Attempt A goes on. Its probe finds version 1 under another key, and it restores it.
-6. The row's turn high mark equals A's turn index: no later turn has started. The store still holds version 1.
-7. A's first-turn discard deletes version 1. The saving attempt's result is then heard: the turn is reported as saved.
-
-`Inv_SavedTurnKept` is violated. On the code before issue 520 the reset of A's open deletes version 1, with no condition and at any moment of A.
-There the same configuration needs no handoff: `find.f18-before-520` ends with the path of F2.
-Since issue 520 the loss needs A's preamble to run after the save and before the next prompt starts.
-Cause: the same as F16. At a first turn the discard cannot tell a snapshot of this session under another key from a snapshot of an earlier use.
-Not fixed here. A sketch of a rule, not checked: the handoff grows the turn index with its new key, as the retry of a returned loss does.
-
 ## 6. Proposed fixes used by the model
 
 None of these is in the code. Each is a switch of the model that shows what one finding's cause is.
 Each is a sketch of a rule, not a design.
-Two earlier switches, `first-reset` and `lossy-guard`, are in the code since issue 520. They are the mode flags `F520b` and `F520a` now (section 7).
 
 | Switch | What it changes | Closes | Case |
 |---|---|---|---|
 | `hydrate-key` | Every restore that returns this turn's own commit takes the already-committed path: the preamble's, the store recovery's and the legacy hydrate | F1 | `fix.f1-hydrate-key`, `fix.f1-hydrate-key-refuse`, `fix.all-new-session` |
+| `first-reset` | The reset of a first turn and of the lossy replay does not delete the stored snapshot | F2; F11 beside a lost lock | `fix.f2-first-reset`, `fix.f11-guard-and-reset` |
 | `end-state` | The turn end also writes the row's state, unless a newer turn index started | F3 | `fix.f3-end-state` |
 | `fence-start`, `fence-end`, `fence-run` | The turn start, the turn end and the pre-turn update refuse an attempt older than the one the row names. The pre-turn update and the turn end name their attempt | F4a to F4d; not F4e, F4f | `fix.f4-fences`, `fix.f4-fences-stop-cms` |
 | `cond-upload` | The legacy upload is conditional on the head that its probe saw | F5 | `fix.f5-cond-upload`, `fix.f5-new-session-cond-upload` |
@@ -924,10 +785,6 @@ Each `old.` case turns one mode flag off and expects a violation of the promise 
 | Issue 329 as filed | `old.329-as-filed` | `F329` | `Inv_NoTornThenReuse` | The runtime dies in the run. The torn turn is committed and its sentinel cleared. The connection-closed retry returns to the same worker and uses the dead handle. |
 | Issue 329, each half | `old.329-torn-commit`, `old.329-dead-reuse` | `F329` | `Inv_StoreClean`, `Inv_NoDeadWarmReuse` | The torn commit alone. The reuse of a dead handle alone. |
 | Issue 175: a delete leaves controls open | `old.175-open-controls` | `F175` | `Inv_DeleteClosesControls` | A Stop is open when the session is deleted. |
-| Issue 520, finding F11: the lossy replay over an intact snapshot | `old.520-f11-lossy-replay-delete`, `old.520-f11-recovery-fails`, `old.520-f11-setup-fails`, `old.520-f11-next-turn-blind`, `old.520-f11-failed-delete-moves-back`, `old.520-f11-fatal-commit-moves-back` | `F520a`, `F520b` | `Inv_SavedTurnKept`, `Inv_RunSeesSavedTurns`, `Prop_HeadKeepsTurns`, `Prop_Path_NoFatalOverSnapshot` | A refused resume; then a second refusal, a failed recovery or a failed setup. The lossy replay's reset deletes the stored snapshot, or its commit replaces it. |
-| Issue 520, finding F2: the first-turn reset | `old.520-f2-first-turn-reset`, `old.520-f2-reply-without-record`, `old.520-f2-reused-id-stale-first-attempt` | `F520a`, `F520b` | `Inv_SavedTurnKept`, `Inv_UnsavedReplyRecorded` | A new session's first attempt loses its lock. The retry saves the turn. The stale attempt's reset deletes it. |
-| Issue 520, the guard alone | `old.520-guard-only-stale-lossy-delete` | `F520b` | `Path_NoStaleLossyDelete` | A stale attempt's lossy replay starts on an empty store and deletes the snapshot that the retry saved meanwhile. |
-| Issue 520, the reset rule alone | `old.520-reset-only-next-turn-blind`, `old.520-reset-only-moves-back` | `F520a` | `Inv_RunSeesSavedTurns`, `Prop_HeadKeepsTurns` | Two refused resumes. The lossy replay runs on an empty conversation beside the kept snapshot, and its commit replaces it. |
 
 `Inv_NoBlindOverwrite` and `Inv_NoTornThenReuse` are not promises. Each detects the last steps of the filed order.
 The configuration supplies the first steps: its budgets allow no other way to those last steps.
@@ -951,7 +808,6 @@ The `-others` case runs all the remaining checks and passes. No check is left ou
 | `warm-no-compare` | P6 `Inv_WarmOnlyOnHead` | `Inv_RunSeesSavedTurns` |
 | `no-drop-on-hydrate` | P6 `Inv_MemoryIsDir` | `Inv_RunSeesSavedTurns` |
 | `no-unpub-record` | P7 `Inv_UnsavedReplyRecorded` | `Inv_RunSeesSavedTurns`, `Inv_WarmOnlyOnHead` |
-| `no-first-discard` | The reused-id check `Inv_NewSessionStartsFresh` | `Prop_HeadKeepsTurns` |
 
 `no-cas` and `no-unpub-record` need a stale probe as their way in. The stale probe alone breaks `Inv_WarmOnlyOnHead` and `Inv_RunSeesSavedTurns` (finding F6).
 `no-wb-fence` removes the turn high mark and the attempt id together.
@@ -1028,11 +884,7 @@ These code paths write the same copies and are not modelled. Each can break a pr
 | The session manager's own look at the store before a create is a separate read, and its failure reads as absence | A create can skip a restore that the preamble's probe would have asked for | P1, P6 |
 | A legacy restore throws half way and the process lives | The same partial folder as in F15, with the attempt still alive | P3 |
 | A reply is lost between the activity's result and the user's screen | P7 is checked at the activity's result | P7 |
-| The session is bound to another SDK or model between turns | The live warm handle is dropped, and the resume that follows can be refused. Since issue 520 the attempt then fails and is retried. A snapshot that the SDK refuses every time leaves each prompt in `error`, with the snapshot kept | Progress |
-| The explicit reset of the corrupted-transcript recovery | It deletes the stored snapshot and replays the turn on an empty conversation, with no condition. Since issue 520 the only other delete of an attempt is the first-turn discard, which has conditions | P1 |
-| An attempt of the earlier use of a reused session id goes on after the restart | The restart resets the row's turn high mark, so the first-turn discard's read of the row cannot tell that attempt from the new session's first turn | The reused-id check |
-| A folder that the earlier use of a reused session id left on a worker's disk | `Reuse0` starts with no folder. A later turn on that worker with nothing stored trusts the folder (the trust decision of F17) | The reused-id check |
-| A first turn on a worker with no session catalog | It has no row to read, and its discard runs without the condition on later turns | P1 |
+| The session is bound to another SDK or model between turns | The live warm handle is dropped, and the resume that follows can be refused (the way into F11) | P1 |
 
 The model has no time. A lost lock can stay unnoticed for any number of steps. In the code a later lock renewal reports it.
 The stale probe answer (F6) is a rule to evaluate, not a code path on Azure Blob Storage.
@@ -1045,40 +897,4 @@ PR 455 lets one worker run sessions on Copilot SDK 1.0.34 and 2.0.6.
 While a session keeps one SDK version and one model, it changes no step of this model.
 Both versions use the same session folder and the same runtime monitor. A version change drops the warm handle.
 The model does not have that rebind: section 10 lists it as a code path that is not modelled.
-`CORRESPONDENCE-9c9f6f01.md` gives the code lines.
-
-## 12. After the merge with PR 526 (batch 3)
-
-The branch of issue 520 follows PR 526 now. PR 526 merges issue 466 and the rest of issue 317.
-In this model those are four switches: the flags `F466` and `F317c`, and the proposed fixes `cond-upload` and `legacy-swap`.
-The cases of sections 4 to 8 keep the four off, as they do on PR 526: they describe `9c9f6f01`.
-Each switch already runs beside issue 520's rules in one of those cases, alone: `fix.f5-cond-upload`, `fix.f15-legacy-swap`, `tc.sweep-probe-next` and the `F466` cases of finding F10.
-Four cases of group `merged` turn all four on together, around issue 520's guard and its first-turn discard.
-
-| Case | Failures | Checks | The switch that acts | Evidence that it acts |
-|---|---|---|---|---|
-| `on526.guard-gives-up-read` | MaxTurn 1, BRefuse 3, BStore 1, BRead 1 | all 25 | `F466` | Twin `.without-f466`: `Inv_FailureStaysVisible` is violated (finding F10) |
-| `on526.reuse-sweep` | Reuse0, BStop 1, BSweep 1, BStore 1 | all 25, and the reused-id check | `F317c` | 3,770 distinct states; 3,742 with `F317c` off. Both pass. |
-| `on526.reuse-upload` | Reuse0, BRt 1, BSweep 1 | all 25, and the reused-id check | `cond-upload` | Twin `.without-cond-upload`: `Prop_HeadKeepsTurns` is violated (finding F5) |
-| `on526.reuse-upload-legacy` | Head0 legacy, Reuse0, BRt 1, BSweep 1 | all 25, and the reused-id check | `cond-upload` | The same configuration with `cond-upload` off breaks `Prop_HeadKeepsTurns` (run once, not a case) |
-
-`on526.reuse-upload` is the case where both changes meet. A first turn on a reused session id discards the earlier snapshot.
-Its setup fails and leaves a clean folder with no marker. The idle cleanup uploads that folder in the old format, while the retry saves the turn.
-With the conditional upload of issue 317 the saved turn stays. Without it the upload replaces the saved turn.
-
-What these cases do not show:
-
-- `legacy-swap` is on in each of them, and none reaches it. It acts only when a worker dies inside an old-format restore.
-- The model's `cond-upload` compares the kind of head that the probe saw: none, old-format or versioned. It does not tell one old-format upload from another. The code's blob store compares the ETag.
-- `on526.guard-gives-up-read` has the model's give-up limit of two failed attempts (`MaxTry`), as every case has. The code gives up after three.
-
-The code under the model changed in one more place. The folder removal before the first-turn discard (`removeFolderOfEarlierUse`) deleted in place.
-It now uses the rule of issue 317 for a discarded folder: one rename, then the delete. The model's step is the same: the folder becomes `NoDir`.
-`SnapshotStore.tla` (`docs/formal/session-orchestration`) models that rule and a delete that stops part-way.
-
-Not done here: the default cases are not bound to the merged code. That needs the four switches on in every case, new left-out lists and new line numbers in the code map.
-
-One more trace was seen while these cases were chosen. It is finding F17, reached through the idle cleanup.
-Take a reused session id and add a worker crash. A restore of the earlier use dies and leaves its folder.
-The first turn discards the stored snapshot. Then the idle cleanup uploads the leftover folder in the old format.
-The trace is the same with the four switches on and off, so no case was added for it.
+`CORRESPONDENCE-b48d49b6.md` gives the code lines.

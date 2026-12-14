@@ -5,7 +5,6 @@
       "MaxTurn",
       "MaxTry",
       "Head0",
-      "Reuse0",
       "Warm0",
       "DiskLoss",
       "BStore",
@@ -29,8 +28,7 @@
       "F329",
       "F175",
       "F466",
-      "F520a",
-      "F520b",
+      "F520",
       "OldB",
       "Fault",
       "Fix"
