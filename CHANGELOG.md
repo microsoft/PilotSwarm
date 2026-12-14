@@ -113,7 +113,7 @@ turns (Fixes #317). No setting, event or public signature changes.
 `docs/formal/session-orchestration/SnapshotStore.tla` models these paths
 across two workers.
 
-### A refused resume keeps the session's stored snapshot
+### A refused resume no longer replays over stored session state
 
 When the Copilot SDK refuses to resume a session on the versioned snapshot
 protocol and the store recovery fails or the second open fails, the guarded
@@ -121,8 +121,8 @@ fallback deletes nothing and fails the attempt with `Could not recover session
 state. No fresh replay was attempted.` (Fixes #520). Every non-typed guard failure keeps the original error in `cause`
 and worker trace and enters the generic bounded retry path: on current
 orchestration `1.0.88`, 3 attempts (15 s and 30 s delays, releasing worker
-affinity when durable storage is enabled), then state `error` with the stored
-snapshot kept; sessions on older frozen orchestration versions use their own
+affinity when durable storage is enabled), then state `error`; sessions on
+older frozen orchestration versions use their own
 exhaustion handler. The three typed second-open errors (`PackageToolBindingError`,
 `BoundAgentPackageUnavailableError`, `SessionLockAcquireTimeoutError`) pass
 through to `runTurn`'s outer catch unchanged. The lossy replay runs only when
