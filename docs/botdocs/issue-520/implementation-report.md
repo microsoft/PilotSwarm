@@ -273,6 +273,63 @@ The merge of main came while the model run was in progress. It changes no input 
 
 The `session-consistency` folder did not run again. None of its inputs changed.
 
+
+## Fix Round 2 (Batch ss5)
+
+An independent review of head `58d103f5` returned `changes_required` with 5 blockers and 3 important findings. Every finding was fixed in code, tests, model, and documents.
+
+### Pre-Existing Risks on Main vs New Mechanisms in PR 525
+
+| Risk or mechanism | On main (`498c7bf0`)? | What PR 525 changes |
+|---|---|---|
+| Stale first-turn save base overwriting a competing same-key `v1` at `v2` | Yes | Unchanged. Tracked in its own PR; `it.fails` test and Blob-only comparison cases kept. |
+| Key change at turn index 0 (F18) | Yes (unconditional reset deleted at any time) | Narrowed to matching `foundSnapshot` before `turnHigh > 0`, though delete now runs before open. Still open; needs admission/incarnation fencing. |
+| Legacy `v0` alias (two old-format snapshots share version 0 and empty key) | Yes (unconditional reset deleted any replacement) | Narrowed to old-format snapshots; still lacks ETag/incarnation identity. |
+| Filesystem stale legacy write after discard (`writeLegacySnapshot` checks only versioned absence) | Yes (exists after main's unconditional reset too) | Unchanged; fixing lock reaping alone will not close it. |
+| Re-uploading an earlier-use local folder after discard (F17) | Yes (trusting old local folder and republishing it after reset) | Unchanged; follow-up incarnation fence for built-in stores. |
+| Filesystem CAS lock reaping (issue 527) | Yes (lock reap and overwrite exist on main) | **New caller:** captured-path `discardSnapshot` under a reaped CAS lock is new because main's reset did not take that lock. Modelled accurately in batch ss5 (including orphaned newer-version archive). |
+| Partial filesystem discard leaving stale metadata over a reused archive name (P1) | No (PR 525's strict unlink loop stopped before `meta.json`) | **Fixed in Fix A:** versioned discard unlinks leftover epoch-0 legacy archive, then `meta.json`, then versioned archive. |
+| Reused session id keeping earlier snapshot on stores without `discardSnapshot` or payloads without `snapshot` (P2) | No (main's turn-0 reset deleted it) | **Fixed in Fix B:** restored main parity for custom legacy stores, custom versioned stores without `discardSnapshot`, and payloads without `snapshot`. |
+
+### Scope of the Replay Promise
+
+The lossy-replay guard covers the pre-open refused-resume recovery path (`attemptStoreRecovery` in `session-proxy.ts`). It does not change two pre-existing paths:
+
+- Live corrupted-transcript recovery (`session-proxy.ts`) still calls `resetSessionState` and replays fresh.
+- Epoch-start reset (`_resetSessionStateForEpoch` in `session-manager.ts`) still deletes its epoch chain unconditionally.
+- The retried open after `attemptStoreRecovery` still omits `transcriptEpoch` (pre-existing). Usually it resumes the folder that `attemptStoreRecovery` restored; if it re-hydrates, it can consult epoch 0. The epoch-unlink tests do not prove that retry path.
+
+### Per-Finding Disposition (Final Review + SS4-1 through SS4-8)
+
+| # | Finding | Status | Where or why |
+|---|---|---|---|
+| 1 | P1: Partial filesystem discard can expose a torn snapshot on retry (`session-store.ts`, SS4-7) | Fixed | `packages/sdk/src/session-store.ts` (`discardSnapshot` unlinks epoch-0 fixed archive, then `meta.json`, then versioned archive). Five new RED-then-GREEN tests in `refused-resume-keeps-snapshot.test.js`. They cover epoch-0 leftover legacy, epoch 0/1 meta unlink failure, and archive unlink failure with name reuse and interrupted save. |
+| 2 | P2: Stores without conditional discard and payloads without `snapshot` keep old state (`session-proxy.ts`) | Fixed | `session-manager.ts` (`keepStoredSnapshot = supportsVersionedSnapshots(this.sessionStore)`), `session-lifecycle.ts` (guarded `delete()` fallback when `discardSnapshot` is absent), `session-proxy.ts` (turn-0 probe and discard when payload omits `snapshot`). Four new tests in `refused-resume-keeps-snapshot.test.js`; `design-spec.md` row corrected. |
+| 3 | Model fused steps, missing failed-open recovery, and global FS exclusion (`SnapshotStore.tla:1238`, SS4-3, SS4-4) | Fixed | Reworked `SnapshotStore.tla` into atomic actions (`FtProbe`/`FtRestore`, `FtRemoveDir`/`FtReadRow`, `FtDiscard*`/`FtOpen`/`FtTurnStart`, `FtOpenRecover`, `InflightDeleteLand`), independent CMS/deleted-row/missing-etag/own-key-rerun outcomes, and scoped `fsLockHolder`. Updated `CORRESPONDENCE-75b59a9e-ss5.md` and `TLA+:` comments. |
+| 4 | Filesystem model did not track physical files, unlink order, or reap residue (`SnapshotStore.tla:1413`, SS4-6) | Fixed | Added `fsMeta`, `fsTars[0..MaxVer]`, `fsEpochLeftover`, ordered per-file `FtDiscardFsUnlink`, `FsLockReap`, two-step `FsCommitRenameTar`/`FsCommitRenameMeta`, `Inv_FsNoStaleMeta`, `Inv_FsNoTornSnapshot`, `fault.ss-discard-archive-first-*`, and `wit.ss-d520-fs-orphan-after-reap`. |
+| 5 | Blob absence ABA, versioned lineage, D1 ancestry, and independent D4 check (`README.md:700`, SS4-1, SS4-5) | Fixed | Added 2-worker Blob absence ABA findings (`find.ss-d520-absence-aba-blob`, `-crash-blob`), versioned lineage check, `ProtectedContent` ancestry check, reader-visible D4 check, and explicit bounds tables. |
+| 6 | Stale-base comparison scope and witness strength (`README.md:780`, SS4-8) | Fixed | Scoped stale-base comparison descriptions in `README.md` and `design-spec.md` (Blob-only, versioned head, omitted invariants, `first-base-0` keyless v0 risk). Bound `W_NoDiscardAfterCrash` to `crashedFtKey`, split 404/412 retry and cond witnesses, and added slow-hydrate span and directed-dehydrate witnesses. |
+| 7 | Separate pre-existing main risks from new discard mechanisms (`implementation-report.md:326`) | Fixed | Added the separation table above; stopped claiming captured-path reaped-lock discard is safe or unchanged from main. |
+| 8 | Scope the replay promise to the refused-open path (`session-proxy.ts`) | Fixed | Scoped the guard and limitations in `design-spec.md` and the section above. |
+| SS4-2 | Key change at turn index 0 | Fixed | Handled in ss4 (`find.ss-d520-key-change-blob`, `-fs`); kept in ss5. |
+
+### Verification of Fix Round 2
+
+| Check | Result |
+|---|---|
+| New tests on `58d103f5` before Fix A and Fix B | 6 of 6 failed for the expected reasons (stale metadata over reused `v1` archive; old snapshot kept on custom legacy store, custom versioned store without `discardSnapshot`, and no-snapshot payload). |
+| `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` | Passed; 0 privacy findings. |
+| Repository wording scan (`packages/app/web/test`) | 3 of 3 pass. |
+| `npm run test:api --workspace=pilotswarm-sdk` | 64 of 64 pass. |
+| `npm run test:unit --workspace=pilotswarm-sdk` | 3,386 tests: 3,385 pass, 0 fail, 1 skipped. |
+| 15 targeted local test files on disposable PG16 (`refused-resume-keeps-snapshot.test.js`: 34 pass + 1 `it.fails`) | 240 tests: 236 pass, 0 fail, 3 expected fail (`it.fails`), 1 skipped (`snapshot-protocol-blob.test.js`, no Azure storage). |
+| `docs/formal/session-orchestration`: `./check-packet.sh` | `OK: 463 cases; SHA256SUMS OK` (437 before, 463 after; +26 ss5 cases). |
+| `docs/formal/session-orchestration`: `./run-tlc.sh` (all 463 cases) | 463 of 463 as expected (184 PASS, 269 expected safety, 10 expected liveness), 0 PARTIAL, 0 VOID; total 6,082 s; largest overall `ss.hostile-everything-legacy` (37,732,727 distinct states); largest ss4/ss5 `ss.d520-hostile-crash-legacy` (34,779,757 distinct states). |
+| `docs/formal/session-orchestration/check-annotations.py` | `71 comments in the code, every name defined: yes; CORRESPONDENCE-75b59a9e-ss5.md: 17 rows with a comment, 17 comments that name a new definition, 0 differences`. |
+| `docs/formal/session-consistency/check-annotations.py` | `119 rows with a comment, 119 comments in the code, 0 differences`. |
+| Existing-on-main test lines changed in Fix Round 2 | None (the only 3 lines changed vs main remain the 3 owner-approved lines from earlier rounds). |
+| New public flags, settings, exports, events, or stored fields | None. |
+
 ## Compatibility
 
 No existing surface changed: no SDK export, route, tool, flag, setting, event type, stored field, migration or orchestration code. The additions are an optional store method, an optional field on the lifecycle context and two helper functions.

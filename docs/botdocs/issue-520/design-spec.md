@@ -61,7 +61,7 @@ Three rules. The first two are the issue's proposal. The third keeps the one use
 
 | Rule | What it does |
 |---|---|
-| Guard | The lossy replay starts only when the recovery's probe answered "nothing stored". If the recovery fails, or the second open fails, the attempt fails. The orchestration then retries it. |
+| Guard (refused-open path) | On the pre-open refused-resume path, the lossy replay starts only when the recovery's probe answered "nothing stored". If the recovery fails, or the second open fails, the attempt fails. The orchestration then retries it. Separate pre-existing recovery paths (live transcript corruption and epoch-start reset) are unchanged. |
 | Reset | An open as a first turn does not delete in the store. It resets when a warm session, a folder or a stored snapshot exists. The reset still removes the warm session, the SDK's record of the session and the folder. This covers a real first turn and the lossy replay. |
 | First-turn discard | A real first turn deletes the snapshot that its own start found in the store, when the three conditions below hold. The lossy replay never does. |
 
@@ -153,7 +153,8 @@ A late first attempt is the reason for the second condition.
 | Case | Example | What happens |
 |---|---|---|
 | The stored snapshot can never resume | The session was bound to another SDK version, and the SDK refuses that snapshot on every worker | Every prompt ends in state `error` after 3 attempts. The snapshot stays. No path starts the session fresh by itself. |
-| The explicit reset after a corrupted transcript | The model run fails with "tool_calls must be followed by tool messages" | That recovery still deletes the stored snapshot and replays. It is a different path with its own cause. |
+| The explicit reset after a corrupted transcript | The model run fails with "tool_calls must be followed by tool messages" | That pre-existing recovery still deletes the stored snapshot and replays. It is outside the refused-open replay promise. |
+| The epoch-start reset and the retried open's epoch argument | Session regeneration resets an epoch chain, or a refused resume retries `getOrCreate` without `transcriptEpoch` | Both predate this change. The epoch-start reset deletes its epoch unconditionally. The retried open usually resumes the folder that `attemptStoreRecovery` restored; if it re-hydrates, it can consult epoch 0. Tracked separately. |
 | A lost session during the model run | The run itself returns `Session not found` | Unchanged. The activity resumes once more. If that fails, it fails the session. |
 | A first prompt that saved its turn and then gave up | The first prompt's save lands, its reply is lost, later store calls fail, and the orchestration gives up. The next prompt has turn index 0 again. | The next prompt discards that snapshot and starts fresh. Before the change its open deleted it. The loss is the same; the model records it as finding F16. |
 | A folder of an earlier use with nothing stored | A reused session id whose old folder is still on one worker's disk, and the first turn runs on another worker and saves nothing | Unchanged. A later turn on the first worker can trust the old folder. The model records it as finding F17. |
@@ -183,13 +184,13 @@ A late first attempt is the reason for the second condition.
 | Item | Effect |
 |---|---|
 | Public surfaces | None changes: no SDK export, route, tool, flag, setting, event type or stored field. |
-| Snapshot store interface | One new optional method, `discardSnapshot`, on the internal store contract. Both stores implement it. The package does not export the contract. |
+| Snapshot store interface | One new optional method, `discardSnapshot`, on the internal store contract. Both built-in stores implement it. The package does not export the contract. |
 | Orchestration code | Not changed. The activity already throws for other open failures, and the same catch handles this one. |
 | Visible behavior, refused resume with a stored snapshot | Before: the session went on without its history, with a notice. After: the prompt fails and is retried; after 3 attempts the session shows `error`. |
 | `session.lossy_handoff` event | No longer recorded in that case, because no lossy replay runs. It is still recorded when nothing is stored. |
 | First turn over a snapshot of an earlier use | Before: the open deleted it, with no condition, and dropped a failed delete. After: the activity deletes it under the three conditions, and a failed delete fails the attempt. |
 | First turn, a stale attempt | Before: its open deleted the save of the retry or of a later turn. After: it deletes neither. |
-| Reused session id whose first turn saves nothing | Same result as before the change: the earlier snapshot is gone, and the next turn starts fresh. A test pins it. |
+| Reused session id whose first turn saves nothing | Built-in stores use conditional `discardSnapshot`. Custom legacy stores without versioned methods keep main's turn-0 reset delete. Custom versioned stores without `discardSnapshot` fall back to `delete` under the `foundSnapshot`, own-key and turn-high-mark guards. Payloads without snapshot coordinates probe and discard on turn 0. Tests pin every path. |
 | One more read of the session's row | Only in a first turn whose start found a stored snapshot. |
 | First turn after a discard | The open's reset does not run: the activity already removed the warm session and the folder, and nothing is stored. So the reset's delete of the SDK's record of the session does not run on that worker. A first-turn retry on the same worker already opens this way. |
 | Wrapped error of the second open | It keeps its cause. A package-tool binding error, an unavailable bound agent package and a session lock timeout pass through with their own type. |
@@ -237,34 +238,35 @@ A first design of the discard had no condition on the row. TLC then found that a
 
 ### The Storage Model
 
-The store's own model is `docs/formal/session-orchestration/SnapshotStore.tla`. It now has the conditional delete as a store operation, for both stores. Its README section "batch ss4" has the steps, the promises and the cases.
+The store's own model is `docs/formal/session-orchestration/SnapshotStore.tla`. Batch ss4 added the conditional delete. Batch ss5 split every fused step into atomic actions, modelled physical filesystem files and unlink order, and added custom stores without conditional discard. Its README sections "batch ss4" and "batch ss5" list all steps, promises, bounds and cases.
 
 | Item | Value |
 |---|---|
-| New steps | `FtTake`, `FtProbe`, `FtRow`, `FtDiscardHead`, `FtDiscardDelete`, `FtDiscardFs`, `FtEnter` |
-| New modes | `pr525` is this change as first published. `d520` adds the filesystem rule below. |
-| New constant | `Store`: the blob store or the filesystem store |
-| Other writers | A second worker's first turn, a commit, an old-format upload, a restore, the idle cleanup |
-| Environment | A lost reply, a failed call, a crash between steps, a retry, a lost store lock, a new turn key |
-| New cases | 73: 26 holds, 4 isolation holds, 5 comparisons, 4 faults, 24 witnesses, 10 finding cases |
+| Split steps (ss5) | `FtTake`, `FtProbe`, `FtRestore`, `FtRemoveDir`, `FtReadRow`, `FtDiscardHead`, `FtDiscardDelete`, `InflightDeleteLand`, `FtDiscardFsProbe`, `FsLockReap`, `FtDiscardFsUnlink`, `FtDiscardFallback`, `FtOpen`, `FtOpenRecover`, `FtTurnStart`, `FtStopTurn`, `FsCommitRenameTar`, `FsCommitRenameMeta` |
+| Modes | `pr525` is PR 525 as first published. `d520` adds strict filesystem unlinks, Fix A (`MetaBeforeArchive`) and Fix B (`CompatDiscard`). |
+| Stores | `blob`, `fs`, `custom-legacy`, `custom-nodiscard` |
+| Total cases | 463 in the folder (73 from ss4 plus 26 from ss5). All 463 end as expected. |
 
-The model gave one new rule for the code: the filesystem store's discard throws when it cannot delete a stored file. A missing file is not an error. Before, the discard dropped the error and reported a delete.
+Two product rules came from the storage model and its review:
 
-| Promise | Blob store | Filesystem store |
+1. In `FilesystemSessionStore.discardSnapshot`, versioned snapshots (metadata names `tarFile`) unlink any leftover epoch-0 fixed-name archive first, then `meta.json`, then the versioned archive. No partial failure leaves metadata pointing at a missing or replaced archive. Fixed-name legacy snapshots unlink the fixed-name archive first, then `meta.json`. Non-ENOENT unlink errors throw.
+2. Stores without conditional `discardSnapshot` and payloads without snapshot coordinates match main on reused session ids.
+
+| Promise | Blob store | Filesystem store | Custom stores |
+|---|---|---|---|
+| A discard never removes a saved turn of this session | Holds within one turn key per turn; fails on key change (F18). | Same; also fails after CAS lock reaping (issue 527). | Holds on brand-new session for custom versioned store without `discardSnapshot`. |
+| No write from before the discard lands after it | Holds without absence ABA; fails with two workers under absence ABA (`find.ss-d520-absence-aba-*`). | Fails: locked legacy write checks only versioned absence (`find.ss-d520-stale-legacy-write-fs`). | Not checked (uses `delete`). |
+| No partial discard leaves stale metadata or a torn snapshot | Not applicable. | Holds across epoch-0 and epoch chains with Fix A (`ss.d520-fs-*`). | Not applicable. |
+| Reused session id starts fresh after stopped turn 0 | Holds. | Holds. | Holds with Fix B (`ss.d520-custom-*`). |
+| A reported delete was made | Holds. | Holds (checked against reader-visible state). | Holds. |
+| A first turn's save does not replace another attempt's save | Fails on stale base, degraded own-key rerun, and failed-open recovery base assignment (all on main). | Same commit rule. | Not in scope. |
+
+The two stale-base comparison cases (`comparison.ss-d520-first-base-0` and `comparison.ss-d520-commit-no-head`) are Blob-only, start from a versioned head, and omit `Inv_DiscardOnlyFound` and `Inv_DiscardedStaysGone`. Neither is shipped here; the stale save base is pre-existing on main and gets its own PR.
+
+| Proposed fix | What it does | Limit or cost |
 |---|---|---|
-| A discard never removes a turn that this session saved | Holds with one turn key per turn. Fails after a key change: finding F18. | The same. It also fails after a lost store lock: issue 527. |
-| A first turn's save does not replace another attempt's save of the same turn | Fails: the stale save base. Follow-up. | The same commit rule. A test shows it. |
-| No write from before the discard lands after it | Holds | Fails: finding, follow-up |
-| A discard removes only the snapshot that the start found, not a newer copy | Fails for old-format snapshots: design limit | The same |
-| A reported delete was made | Holds | Holds with the new rule |
-| The earlier conversation is never stored again | Fails: a leftover folder can be uploaded | The same |
-
-The model checks two proposed fixes for the stale save base. Neither is in this change.
-
-| Proposed fix | What it does | Why it is not in this change |
-|---|---|---|
-| Base 0 | A first turn's save builds on no stored version | The first save on a reused id then gets version 1. An existing test of main expects the earlier version plus 1. |
-| A commit that expects no stored snapshot | The first turn's commit says so. The store adopts a save under its key and refuses any other. | It adds a field to the commit's input in both stores. The owner decides. |
+| Base 0 | Sets a first turn's save base to 0 | Changes version numbering pinned by an existing test and can overwrite a foreign keyless `v0` head. |
+| Commit expecting no head | Marks a fresh turn's commit as expecting absence | Adds a commit input field in both stores; owner decides in its own PR. |
 
 ## Source References
 

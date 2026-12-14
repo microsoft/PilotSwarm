@@ -123,14 +123,18 @@ for this (`discardSnapshot`, internal): `SessionBlobStore` sends `If-Match` on
 the ETag of its own HEAD, and `FilesystemSessionStore` compares under its CAS
 lock. No setting, event, public signature or orchestration code changes.
 
-The filesystem store's discard fails when it cannot delete the stored files;
-it no longer reports a delete that it did not make.
+The filesystem store's discard removes metadata before the versioned archive
+(after any leftover fixed-name archive) and fails on non-ENOENT unlink errors,
+so no partial discard leaves stale metadata over a missing or reused archive
+name, and it never reports a delete that it did not make. Custom stores without
+conditional `discardSnapshot` and payloads without snapshot coordinates retain
+main's reused-session-id reset behavior without adding any new public surface.
 
 `docs/formal/session-consistency/` follows the fixed code: its findings F2 and
 F11 are fixed, and their regression tests are ordinary tests now.
 `docs/formal/session-orchestration/SnapshotStore.tla` models the conditional
-delete in both stores (batch ss4). It found the defect of the paragraph above.
-Its open findings are `find.*` cases there.
+delete, split atomic steps, physical filesystem files and compatibility stores
+(batches ss4 and ss5). Its open findings are `find.*` cases there.
 
 ### Turn consistency model (TLA+)
 
