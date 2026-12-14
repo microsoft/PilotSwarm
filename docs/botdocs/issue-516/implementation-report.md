@@ -4,7 +4,7 @@
 **Repository:** `microsoft/PilotSwarm`
 **Branch:** `waldemort/issue-516-getsessionevents-after-seq-0-returns-the`
 **Base SHA (`origin/main`):** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`
-**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12`, merged in at `45a8509bd7477d4f16a0db9f5e745e5dc1ed5dbd`
+**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12`, merged in at `69160a225ab4d888be529713b75a84b440a5bff1`
 **Issue:** [microsoft/PilotSwarm#516](https://github.com/microsoft/PilotSwarm/issues/516)
 
 ---
@@ -61,6 +61,7 @@ Merge this pull request after PR `#526`.
 | 5 | Merged the batch branch again at `dafe988f4`, after it gained six commits. Merge commit: `34a1d4bac`. | No conflict. The diff against the batch branch holds only this change: 26 files. |
 | 6 | Merged the batch branch again at `dde0f176a`, which adds documents only. Merge commit: `fdb5cd017`. | No file under `packages/` differs from `34a1d4bac`. The diff against the batch branch is still the 26 files. |
 | 7 | Merged the batch branch at `45a8509bd`, the final code of PR `#526`. Merge commit: `a2f813c60`. | No conflict. The merge changes no file of this change. The diff against the batch branch is the same 26 files. |
+| 8 | Merged the batch branch at `69160a225`, which adds documents only. No test ran again. | No file under `packages/` differs from `a2f813c60`. The diff against the batch branch is the same 26 files. |
 
 **Why step 1 removed the change.** The batch branch holds the old merge of this pull request (`0e378be9a`) and the revert of that merge.
 Git reads the change as merged and then taken out, so a plain merge keeps it out.
