@@ -522,6 +522,12 @@ It also supports manual signal raising, dry runs and explicitly confirmed
 replay. Updates carry the displayed revision; a conflict requires reloading,
 not silently overwriting another operator's policy.
 
+The browser loads the optional Settings page, detailed projection and
+controller on demand; Node/SSR retains the synchronous shared APIs. Loading
+shows metadata only, and activation is fenced by the page generation and
+controller lifetime. Authorization and one-time capabilities remain in the
+shared controller. The eager startup budget stays below 1,850,000 bytes.
+
 The [Web API reference](../../api/reference.md#webhook-management) and
 [MCP tools](../../../packages/app/mcp/README.md#webhook-management) use these
 same management methods. Web API mode never accepts a wire-supplied viewer.

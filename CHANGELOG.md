@@ -3,10 +3,25 @@
 ## Unreleased
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
-workers.** New sessions start at session orchestration 1.0.88, and a worker of
-0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
-Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
-continue-as-new. A session that started at 1.0.88 does not run on 0.8.25.
+workers.** New sessions start at session orchestration 1.0.89, and a worker of
+0.8.25 does not have it. Versions 1.0.87 and 1.0.88 are frozen in their own trees.
+Versions 1.0.82–1.0.88 stay registered for replay and upgrade at
+continue-as-new. A session that started at 1.0.89 does not run on 0.8.25.
+
+### Durable signals and optional webhook ingress (orchestration 1.0.89)
+
+Signals, typed `wait_for_any` races and approved webhook prompt dispatch share
+the new explicit `pilotswarm.signals.v1` turn contract. Historical V4/V5/V6
+activity names and payloads remain unchanged. Wait identities and absolute
+deadlines survive interruption, retry and continue-as-new, with Stop,
+accepted input, matching signal and timeout precedence.
+
+Webhook schema and retention migrations append as 0111/0112 after main's
+0110. The browser's optional Webhooks Settings page, detailed projection and
+controller load lazily; Node/SSR keeps synchronous shared APIs, and page
+generation/controller lifetime guard deferred activation. The startup budget
+remains below 1,850,000 bytes. Main's SDK v2 feature flag, opening-prompt
+retry, snapshot and 100-child admission contracts remain intact.
 
 ### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
 

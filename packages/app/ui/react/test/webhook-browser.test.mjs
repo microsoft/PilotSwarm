@@ -45,6 +45,21 @@ before(async () => {
         bundle: true, write: false, platform: "browser", format: "iife", logLevel: "silent",
         define: { "process.env.NODE_ENV": '"test"' },
         loader: { ".css": "empty" },
+        plugins: [{
+            name: "production-webhook-browser-boundaries",
+            setup(build) {
+                build.onResolve({ filter: /^\.\/(?:lazy-surfaces|webhook-controller|webhook-state)\.js$/ }, args => {
+                    const importer = args.importer.replace(/\\/g, "/");
+                    const replacement = args.path === "./lazy-surfaces.js" && importer.includes("/ui/react/src/")
+                        ? "../../react/src/lazy-surfaces.browser.js"
+                        : args.path === "./webhook-controller.js" && importer.endsWith("/ui/core/src/controller.js")
+                            ? "webhook-controller.browser.js"
+                            : args.path === "./webhook-state.js" && importer.endsWith("/ui/core/src/selectors.js")
+                                ? "webhook-view.browser.js" : null;
+                    return replacement ? { path: fileURLToPath(new URL(`../../core/src/${replacement}`, import.meta.url)) } : null;
+                });
+            },
+        }],
     });
     bundle = result.outputFiles[0].text;
 });

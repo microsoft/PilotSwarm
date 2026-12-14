@@ -8,7 +8,23 @@ import {
 } from "../src/index.js";
 import { OWNER, OTHER, TEST_TOKEN, TEST_URL, binding, connector, deferred, drain, endpoint, fillWebhookForm, receipt, setupWebhooks } from "./webhook-fixture.mjs";
 import { createLazyWebhookController } from "../src/webhook-controller.browser.js";
+import { createLazyWebhookView } from "../src/webhook-view.browser.js";
 import * as sharedWebhookController from "../src/webhook-controller.js";
+
+test("browser webhook projection stays metadata-only while loading and matches the shared view after activation", async () => {
+    const pending = deferred();
+    const adapter = createLazyWebhookView(() => pending.promise);
+    const { controller } = setupWebhooks();
+    const state = controller.getState();
+    const before = adapter.selectWebhookConsole(state);
+    assert.equal(before.loading, true);
+    assert.deepEqual(before.rows, []);
+    assert.equal(before.help, "Loading webhook settings…");
+    const loading = adapter.preloadWebhookView();
+    pending.resolve({ selectWebhookConsole });
+    await loading;
+    assert.deepEqual(adapter.selectWebhookConsole(state), selectWebhookConsole(state));
+});
 
 test("browser webhook activation defers transport work and preserves the synchronous capability read and shared API", async () => {
     const pending = deferred();

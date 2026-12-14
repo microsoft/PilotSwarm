@@ -1,4 +1,5 @@
 import { webhookIsOpen } from "./webhook-state.js";
+import { preloadWebhookView } from "./webhook-view.browser.js";
 
 const methodNames = [
     "_patchWebhooks", "_webhookRequest", "setWebhookTab", "setWebhookSession", "refreshAdminWebhooks",
@@ -12,7 +13,10 @@ const methodNames = [
 ];
 
 /** @internal Browser-only loading boundary; the shared implementation owns all policy and capabilities. */
-export function createLazyWebhookController(load = () => import("./webhook-controller.js")) {
+export function createLazyWebhookController(load = async () => {
+    const [controller] = await Promise.all([import("./webhook-controller.js"), preloadWebhookView()]);
+    return controller;
+}) {
     const entries = new WeakMap();
     let modulePromise;
     const entryFor = controller => {

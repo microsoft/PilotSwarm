@@ -242,9 +242,9 @@
     "module": "SignalHandoff",
     "config": "handoff.correct.cfg",
     "expected": "PASS",
-    "note": "86->87: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+    "note": "88->89: 21 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
     "tlc": {
-      "comment": "PASS: 86->87: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+      "comment": "PASS: 88->89: 21 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
       "spec": "LiveSpec",
       "constants": {
         "RegistryOK": "TRUE",
@@ -337,9 +337,9 @@
     "module": "RollingDeploy",
     "config": "deploy.recreate.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"recreate\"",
@@ -362,9 +362,9 @@
     "module": "RollingDeploy",
     "config": "deploy.two-phase.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"two-phase\"",
@@ -387,9 +387,9 @@
     "module": "RollingDeploy",
     "config": "deploy.one-phase.cfg",
     "expected": "violation of Inv_NoPoison",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
+      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
       "spec": "Spec",
       "constants": {
         "Strategy": "\"one-phase\"",

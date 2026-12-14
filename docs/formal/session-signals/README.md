@@ -5,6 +5,8 @@ The refreshed model checks the integrated orchestration 1.0.89 and the
 The previous 86-to-87 check was bound to code commit
 `c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
 [action correspondence](CORRESPONDENCE-c209b629.md).
+The refreshed code binding is
+[`b6ad025513df28a75463b5434c7522982f6a5ebb`](CORRESPONDENCE-b6ad0255.md).
 The [85-to-86 correspondence](CORRESPONDENCE-32662381.md) is historical.
 The earlier [1.0.84 correspondence](CORRESPONDENCE-9b44e791.md) is historical;
 upstream has since released its own 1.0.84, 1.0.85 and 1.0.86.
@@ -25,6 +27,21 @@ The passing deployment cases assume weak fairness of deployment actions
 (`UpgradeOne`, `Register`, `Flip`, `Recreate`), `FetchAny`, tagged `RunTurn`
 and `LockLapse`, and check eventual turn execution. The one-phase hazard
 case checks safety with `Spec`, without fairness.
+
+## Refreshed results
+
+2026-12-14, at code head `b6ad025513df28a75463b5434c7522982f6a5ebb`,
+Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
+**18/18 expected: 6 PASS, 12 expected safety violations, 0 unexpected,
+0 PARTIAL, 0 VOID; four SANY checks passed.**
+The hand-off now represents 88-to-89 and includes 21 presence tokens,
+adding main's `bootstrap` and opening-prompt `promptRecorded` state.
+Bounds and fairness remain as tabled above. Released 82–87 files match main
+byte-for-byte; the new 88 freeze changes only its runtime version literal.
+The explicit signal contract remains separate from historical V4/V5/V6
+descriptors, including SDK v2 turns. Native regressions cover 82/86/87/88
+handoffs, and the SDK unit gates preserve opening-prompt retry, snapshot
+and child-budget behavior. This is not model-provider or deployment evidence.
 
 ## Historical recorded results
 
