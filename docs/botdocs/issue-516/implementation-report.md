@@ -231,18 +231,18 @@ the worker holds one transaction for more than 12 minutes while it deletes old i
 That run has failures of the same kind in files that it does not edit.
 
 This task checked the cluster with read-only queries on `pg_stat_activity`, `pg_locks` and `pg_class`.
-It took 31 samples, one every 30 seconds, on 2026-12-13 from 18:07 to 18:22 PST.
+It took 50 samples, one every 30 seconds, on 2026-12-13 from 18:07 to 18:31 PST.
 
 | Observation of this task | Value |
 |---|---|
 | Size of the worker's history table, `_duroxide.history` | About 33,950,000 rows and 215 GB |
-| Index builds of test files that wait on a transaction of the worker | 8 index builds, at 2 of the 31 sample times |
+| Index builds of test files that wait on a transaction of the worker | 8 index builds, at 2 of the 50 sample times |
 | Application name of the transaction they wait on | `pg_durable:worker:duroxide` |
 | Statement of that transaction | `SELECT * FROM _duroxide.get_system_metrics()`, which counts the worker's tables |
 | Longest wait of an index build in the samples | 35 seconds |
 | Longest transaction of the worker in the samples | 69 seconds |
-| A transaction of the worker of more than 12 minutes | Not seen in these 15 minutes |
-| The delete of old instances | Not seen in these 15 minutes |
+| A transaction of the worker of more than 12 minutes | Not seen in these 24 minutes |
+| The delete of old instances | Not seen in these 24 minutes |
 
 What this task confirms: index builds of the tests wait on the worker's transactions, and the worker's tables are large.
 What it does not confirm by its own observation: that the worker held a transaction for 14 to 18 minutes during run 2.
@@ -253,7 +253,7 @@ The check at 15:20 PST found no long transaction, but the stall had ended at abo
 | Full log and result files of run 2 | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/run-2/` |
 | The 4 files alone, two times each | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-5/` |
 | The 4 files together, on both commits | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-6/` |
-| Read-only samples of the cluster, 18:07 to 18:22 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-7/` |
+| Read-only samples of the cluster, 18:07 to 18:31 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-7/` |
 | Checks after the last merge | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/targeted-3/` |
 | HorizonDB activity at 15:20 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-4/` |
 
@@ -364,6 +364,43 @@ It failed 6 live-model tests on PostgreSQL and 4 tests on HorizonDB, next to the
 | Runs of the tool-list test on this branch and on the batch head | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-2/` |
 | Dumps of the model-facing input on both commits | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-3/` |
 | TLC output | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/tlc/` |
+
+---
+
+### Incident: a push moved the published branch back (2026-12-13, 18:24 PST)
+
+One push of this task moved the branch of this pull request back by three commits. No commit was lost.
+The coordinator repaired the branch within about 7 minutes.
+
+| Time (PST) | What happened |
+|---|---|
+| 18:23 | A bundle fetch moved the branch in the session clone from `e3acea0d6` to `3165a0ac6`. |
+| 18:24 | This task called `push_branch` about 20 seconds later. The answer was `forced`: it pushed `34f0e8c7b` over `e3acea0d6`. |
+| 18:24 | This task read the branch back from GitHub: `34f0e8c7b`. It stopped and reported. It made no further write. |
+| By 18:31 | The coordinator pushed `3165a0ac6` as a fast-forward from `34f0e8c7b`. |
+
+| Item | Value |
+|---|---|
+| Commits that left the published branch for that time | `e3acea0d6`, `fdb5cd017` and the batch commit `dde0f176a` that it merges |
+| Where those commits stayed | The worktree on the dev workspace, the session clone and a pinned bundle |
+| Code or tests affected | None. The three commits hold documents only. |
+| Pull request text during that time | It described `e3acea0d6`, so it was ahead of the branch. |
+
+**Cause.** The fetch wrote the new branch value to a loose ref file in the clone.
+The file `.git/packed-refs` of the clone still held the old value, `34f0e8c7b`.
+The push service did not see the new loose file yet, so it pushed the packed value.
+The branch rule allows a forced push, so GitHub accepted it.
+
+**Error of this task.** The earlier pushes waited 25 seconds after the fetch. This push did not wait.
+
+**Rule from now on, before every push.**
+
+| Step | Action |
+|---|---|
+| 1 | In the session clone, run `git pack-refs --all`. Check that the branch value and its line in `.git/packed-refs` agree, and that no loose file is left for the branch. |
+| 2 | Wait 45 seconds. |
+| 3 | Call `push_branch`. If it answers that the branch is not found, wait 45 seconds and call it again. |
+| 4 | Accept the answer only if it says fast-forward and names the head commit. Then read the branch back from GitHub. |
 
 ---
 
