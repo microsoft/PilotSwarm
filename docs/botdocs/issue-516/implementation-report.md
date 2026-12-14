@@ -4,7 +4,7 @@
 **Repository:** `microsoft/PilotSwarm`
 **Branch:** `waldemort/issue-516-getsessionevents-after-seq-0-returns-the`
 **Base SHA (`origin/main`):** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`
-**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12` at `dafe988f4a0cc545a35807114f8388f390fa4de2`
+**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12`, merged in at `dde0f176a90ad3c7ebdec3fbc6e7176ebf6b85f9`
 **Issue:** [microsoft/PilotSwarm#516](https://github.com/microsoft/PilotSwarm/issues/516)
 
 ---
@@ -59,9 +59,14 @@ Merge this pull request after PR `#526`.
 | 3 | Compared the diff against the batch branch with the diff of `79eefa18a` against `origin/main`. | Both diffs have the same patch id and the same changed lines. |
 | 4 | Changed one expected value in `client-session-subscription.test.js`. Commit: `b8a1ff4b5`. | Both cases of that test pass on both providers. |
 | 5 | Merged the batch branch again at `dafe988f4`, after it gained six commits. Merge commit: `34a1d4bac`. | No conflict. The diff against the batch branch holds only this change: 26 files. |
+| 6 | Merged the batch branch again at `dde0f176a`, which adds documents only. Merge commit: `fdb5cd017`. | No file under `packages/` differs from `34a1d4bac`. The diff against the batch branch is still the 26 files. |
 
 **Why step 1 removed the change.** The batch branch holds the old merge of this pull request (`0e378be9a`) and the revert of that merge.
 Git reads the change as merged and then taken out, so a plain merge keeps it out.
+
+**The batch branch after step 6.** On 2026-12-13 at 14:22 PST the owner decided to remove issue 517 from PR `#526`.
+The batch branch then gained commits that revert that change. At the time of this report its head is `45a8509bd`.
+This branch does not hold those commits yet. One more merge follows when the batch branch is final.
 
 **Migration number.** The newest migration on `origin/main` and on the batch branch is `0109`. Migration `0110` is still the next number.
 
@@ -105,8 +110,109 @@ The 17 files are the paging and migration tests, the edited test, and the tests 
 The model covers `PilotSwarmSession._wake` and `_poll`. Its behavior did not change: a subscriber with no seen event still reads the newest page.
 TLC ran on commit `b8a1ff4b5`. The model files and `client.ts` are identical on `34a1d4bac`.
 
-### Full all-providers run
+### Full all-providers run 2, on the merged head
 
+Run 2 used the same command and settings as run 1 (next section).
+It is the run on the code that this pull request publishes.
+
+| Item | Value |
+|---|---|
+| Code under test | Commit `fdb5cd0177c9fd88c2a3b67cb0b7615b84881c7f`. Its code and tests are identical to `34a1d4bac`. |
+| Base inside that commit | The batch branch at `dde0f176a`. That base still held the change of issue 517. |
+| Run | 2026-12-13, 13:38 to 15:31 PST, 112 minutes |
+| Providers | Local PostgreSQL `16.15`, then the live HorizonDB test cluster (PostgreSQL `17.11`) |
+| Other test runs | None on the two other dev workspaces at the start, and none at a check at 15:19 PST |
+| Exit code | `1`: 13 failed tests (see the next section) |
+
+| Provider | Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|---|
+| Local PostgreSQL 16 | SDK integration tests (499 files) | 5,137 | 5,107 | 3 | 27 |
+| Live HorizonDB | SDK integration tests (225 files) | 2,400 | 2,383 | 10 | 7 |
+| Live HorizonDB | HorizonDB store integration tests | 149 | 149 | 0 | 0 |
+
+The pass count on PostgreSQL includes the 5 tests that are written to fail.
+The skipped tests are the same files and reasons as in the batch's report.
+
+The suites that do not depend on the provider ran one time, and each passed.
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| Deploy script tests | 448 | 405 | 0 | 43 |
+| SDK unit and API tests | 3,450 | 3,449 | 0 | 1 |
+| HorizonDB store unit tests | 42 | 42 | 0 | 0 |
+| App tests: host | 28 | 28 | 0 | 0 |
+| App tests: CLI | 19 | 19 | 0 | 0 |
+| App tests: web | 352 | 352 | 0 | 0 |
+| App tests: UI core | 2,154 | 2,154 | 0 | 0 |
+| MCP server unit tests | 4 | 4 | 0 | 0 |
+
+Migration `0110` and the paging tests pass on both providers.
+
+| Test file | PostgreSQL 16 | HorizonDB |
+|---|---|---|
+| `cms-events-after-seq-zero.test.js` (includes the upgrade from `0109`) | 2 of 2 | 2 of 2 |
+| `pg-migrator.test.js` and `pg-migrator-session.test.js` | 4 of 4 | 4 of 4 |
+| `tool-composition-historical.test.js` (the migration pin) | 2 of 2 | 2 of 2 |
+| `client-session-subscription.test.js` (the edited test) | 2 of 2 | 2 of 2 |
+| `session-event-wake.test.js` | 8 of 8 | 8 of 8 |
+| `contracts.test.js` (includes the tool-list test that failed in run 1) | 16 of 16 | 16 of 16 |
+
+No test that calls a live model failed in run 2. The log holds no rate-limit refusal of the model pool.
+
+### Failures of run 2
+
+No failure of run 2 was traced to this change. The proof is not equally strong for all 13.
+
+| Tests | Provider | Cause | Evidence |
+|---|---|---|---|
+| `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error names the missing model, as in run 1. |
+| 10 tests in 4 files | HorizonDB | Not reproduced. The 4 files stalled for 14 to 18 minutes at the start of the phase. The cause of the stall was not found. | Each file passed alone on the same commit, two times: 144 of 144 tests. The stall did not return in 2 runs of the 4 files together. |
+
+The 4 files and their failed tests:
+
+| File | Failed | What failed |
+|---|---|---|
+| `workflow-sean-scenario.test.js` | 3 of 8 | 2 test timeouts (180 s). 1 follow-on error: the name `fixture-scripted` was already taken. |
+| `session-resurrection-guard.test.js` | 2 of 35 | 2 test timeouts (120 s). |
+| `sweeper-final-check.test.js` | 2 of 18 | Case T4 (prune) saw the index build of another test file wait on a lock. 1 setup timeout (360 s). |
+| `workspace-extras.test.js` | 3 of 11 | 2 test timeouts (180 s). 1 follow-on error: the name `fixture-scripted` was already taken. |
+
+What is known about the stall:
+
+| Observation | Value |
+|---|---|
+| Start of the 4 files | All four started with the HorizonDB phase, at about 14:41 PST. |
+| Duration of the 4 files | 848, 1,066, 968 and 956 seconds. Alone, each file takes 88 to 162 seconds. |
+| Setup and cleanup steps of the test files | 5 of them hit their limit of 360 seconds in these 4 files. Those steps create and drop the test schemas. |
+| Other files | Files that started after about 14:58 PST ran at normal speed. 217 of the 225 files passed. |
+| HorizonDB at 15:20 PST | 97 sessions, no lock waiter and no client transaction older than 60 seconds. |
+| This change in the 4 files | None of the 4 test files reads session events with a position. |
+
+One helper of `session-resurrection-guard.test.js` reads events from position `0` with limit `1000`. Its sessions hold far fewer events, so the page is the same before and after this change.
+
+A likely cause, not proven: an index build of one test file waits until the open transactions of other test files end.
+The four files ran together 4 times on HorizonDB after the run, 2 times on this head and 2 times on the batch head `dde0f176a`.
+
+| Commit | Run | Result |
+|---|---|---|
+| This head, `fdb5cd017` | 1 | 71 of 72. Case T4 (cleanup) failed: it saw an index build of `session-resurrection-guard` wait on a lock. |
+| Batch head, `dde0f176a` | 1 | 72 of 72 |
+| This head, `fdb5cd017` | 2 | 72 of 72 |
+| Batch head, `dde0f176a` | 2 | 72 of 72. Three of the 4 files ran about 100 seconds longer than in the other runs. |
+
+The one failure in these runs shows the wait of an index build behind another file's transaction. It lasted seconds, not minutes.
+Limit of this evidence: the long stall of run 2 was not reproduced, so its cause stays open.
+
+| Evidence | Location on the dev workspace pod |
+|---|---|
+| Full log and result files of run 2 | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/run-2/` |
+| The 4 files alone, two times each | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-5/` |
+| The 4 files together, on both commits | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-6/` |
+| HorizonDB activity at 15:20 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-4/` |
+
+### Full all-providers run 1 (history)
+
+Run 1 tested the head after the first merge of the batch branch. Run 2 replaces it as the evidence for the published code.
 The run used the command and settings of the batch's report, `docs/botdocs/batch-batch3-2026-12/all-providers-report.md`.
 
 ```bash
@@ -123,7 +229,7 @@ PILOTSWARM_TEST_RESULTS_DIR=<log folder>/results \
 | Run | 2026-12-13, 09:59 to 11:58 PST, 119 minutes |
 | Providers | Local PostgreSQL `16.15`, then the live HorizonDB test cluster (PostgreSQL `17.11`) |
 | HorizonDB data | Database `postgres`, one random schema per test file, stale cleanup off |
-| Exit code | `1`: 18 failed tests, none from this change (see the next section) |
+| Exit code | `1`: 18 failed tests (see the section on the failures of run 1) |
 
 | Provider | Suite | Tests | Pass | Fail | Skipped |
 |---|---|---|---|---|---|
@@ -147,9 +253,7 @@ The suites that do not depend on the provider ran one time, and each passed.
 | App tests: UI core | 2,154 | 2,154 | 0 | 0 |
 | MCP server unit tests | 4 | 4 | 0 | 0 |
 
-The batch branch gained its six commits while this run was in progress.
-They change the session orchestration and its tests. They change no event read and no file of this change.
-The batch's own runs test them, and the checks of the section above ran on the new head.
+The batch branch gained six commits while run 1 was in progress. Run 2 covers them.
 
 Migration `0110` and the paging tests pass on both providers.
 
@@ -161,7 +265,7 @@ Migration `0110` and the paging tests pass on both providers.
 | `client-session-subscription.test.js` (the edited test) | 2 of 2 | 2 of 2 |
 | `session-event-wake.test.js` | 8 of 8 | 8 of 8 |
 
-### Failures of the full run
+### Failures of run 1
 
 Of the 18 failures, 3 have a known cause and 14 pass on a re-run of the same commit.
 The last one is a live-model answer. A probe shows that this change does not alter what the model is shown.
@@ -269,5 +373,7 @@ Two existing test files had a line changed. `packages/sdk/test/fixtures/composit
 |---|---|
 | 1 | Release order: upgrade the portal with the workers or before them. After migration `0110`, a client of `0.8.25` that sends position `0` gets the first page. |
 | 2 | Two full test runs at the same time share one model pool and one HorizonDB cluster. Run them one after the other, or give each run its own model deployment. |
+| 5 | Run 2 stalled 4 test files on HorizonDB for 14 to 18 minutes, with no other full run in progress. Find which statements wait: record the lock waiters of the test database during a full run. |
+| 6 | After the batch branch is final: merge it once more and repeat the 17 affected files on both providers. |
 | 3 | The tool-list test asks a live model to repeat 78 tool names with no error. It failed in 5 of 9 runs on HorizonDB. It needs a tolerance, or a recorded model answer. |
 | 4 | `sweeper-final-check.test.js` case T4 reads lock waits of the whole database. It must filter the read to its own schema. |
