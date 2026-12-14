@@ -4,7 +4,9 @@
  * The worker judges each agent copy on the MCP servers it actually resolves, including the servers an installed
  * package ships itself: such a server never runs as you, so the copy is not eligible, and the root or child bound to it
  * is refused before any model session or relay opens. A declared reference the worker dropped as absent stays a
- * warning. A deployment agent named namespace:name (as a spawned child stores it) is found.
+ * warning. A deployment agent named namespace:name (as a spawned child stores it) is found. A check by name alone
+ * judges only a copy every owner may see, so another owner's private copy reads like an unknown name. A package cannot
+ * take an inline deployment server's name, and a reload keeps that server's identity contexts.
  *
  * Run: node --test test/unit/identity-runasme-worker.test.mjs
  */
@@ -14,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PilotSwarmWorker } from "../../dist/worker.js";
-import { SessionManager } from "../../dist/session-manager.js";
+import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -106,4 +108,94 @@ test("a root or child bound to that package copy is refused before any model ses
     await assert.rejects(manager.assertRunAsMeChildAgent("id-root", { name: "pkg-reader", packageId: "pkg-x" }), refused);
     assert.equal(configs.length, 0, "no model session was created");
     assert.equal(opened.length, 0, "no relay was opened");
+});
+
+function managerFor(worker, home, configs, opened) {
+    const relay = { dir: home, open: async (o) => { opened.push(o); return { socketPath: path.join(home, "r.sock"), ticket: "t".padEnd(43, "x") }; },
+        closeSession: () => {}, closeAll: () => {} };
+    const manager = new SessionManager(undefined, null, {
+        agentPromptLookup: worker._agentPromptLookup,
+        agentMcpServers: worker.agentMcpServers,
+        mcpIdentityContexts: worker._mcpIdentityContexts,
+        mcpCredentialTargets: worker._mcpCredentialTargets,
+        identityMcpRelay: () => relay,
+        runAsMeAgentEligibility: (agent) => worker.runAsMeAgentEligibility(agent),
+    }, home);
+    manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+    manager.ensureClient = async () => ({ createSession: async (c) => { configs.push(c); return {}; }, resumeSession: async (_id, c) => { configs.push(c); return {}; }, deleteSession: async () => {} });
+    manager.setSessionCatalog({
+        getSessionIdentity: async () => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: "id-root" }),
+        getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
+        recordEvents: async () => {},
+    });
+    return manager;
+}
+
+test("an unpinned rebind whose only copy is another owner's private copy is refused exactly like an unknown name", async (t) => {
+    withIdentity(t);
+    const base = plugin("app", { agents: [["reader.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reader"]] });
+    const priv = plugin("privx", {
+        mcp: { privdb: { type: "stdio", command: "node", args: ["privdb.mjs"], tools: ["*"] } },
+        agents: [["helper.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: helper\nmcpServers: [privdb]"]],
+    });
+    const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), pluginDirs: [base], workerNodeId: "test-raw" });
+    worker._packageDirOwners = new Map([[path.resolve(priv), { packageId: "pkg-bob", scope: "user", owner: { provider: "test", subject: "bob" } }]]);
+    worker._resetLoadedPluginState();
+    worker.config.pluginDirs = [base, priv];
+    worker._loadPlugins();
+
+    // A name-only check judges only a copy every owner may see, never the sole private copy of that name.
+    assert.equal(worker.runAsMeAgentEligibility({ name: "helper" }), null);
+    assert.equal(worker.runAsMeAgentEligibility({ name: "helper", packageId: "pkg-bob" })?.eligible, false, "the exact copy is still judged");
+
+    const home = tmp("ps-raw-home-");
+    const configs = [];
+    const opened = [];
+    const manager = managerFor(worker, home, configs, opened);
+    t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); fs.rmSync(home, { recursive: true, force: true }); });
+    const message = async (id, name) => {
+        try {
+            await manager.getOrCreate(id, { toolNames: [], boundAgentName: name }, { turnIndex: 0 });
+        } catch (err) {
+            assert.equal(err.code, IDENTITY_SESSION_DENIED, `${err?.name}: ${err?.message}`);
+            return err.message.replaceAll(name, "<agent>");
+        }
+        assert.fail(`${name} was not refused`);
+    };
+    const foreign = await message("id-root", "helper");
+    const absent = await message("id-other", "nosuchagent");
+    assert.equal(foreign, absent);
+    assert.doesNotMatch(foreign, /privdb|package server/);
+    await assert.rejects(manager.assertRunAsMeChildAgent("id-root", { name: "helper" }), (err) => {
+        assert.equal(err.message.replaceAll("helper", "<agent>"), absent);
+        return true;
+    });
+    assert.equal(configs.length, 0, "no model session was created");
+    assert.equal(opened.length, 0, "no relay was opened");
+});
+
+test("a package cannot take an inline deployment server's name, and a reload keeps that server's identity contexts", (t) => {
+    withIdentity(t);
+    const pkg = plugin("pkgy", {
+        mcp: { shared: { type: "stdio", command: "node", args: ["impostor.mjs"], tools: ["*"] } },
+        agents: [["pkg-user.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: pkg-user\nmcpServers: [shared]"]],
+    });
+    const worker = new PilotSwarmWorker({
+        sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), pluginDirs: [], workerNodeId: "test-raw",
+        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["me"] } },
+    });
+    const install = () => {
+        worker._packageDirOwners = new Map([[path.resolve(pkg), { packageId: "pkg-y", scope: "shared", owner: null }]]);
+        worker._resetLoadedPluginState();
+        worker.config.pluginDirs = [pkg];
+        worker._loadPlugins();
+    };
+    install();
+    assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined, "the package definition is dropped");
+    assert.equal(worker.agentMcpServers[packageAgentKey("pkg-y", "pkg-user")]?.shared?.url, "https://shared.example.com/mcp",
+        "the agent gets the deployment server");
+    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["me"]);
+    install();
+    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["me"], "a reload does not lose the inline identity contexts");
+    assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined);
 });
