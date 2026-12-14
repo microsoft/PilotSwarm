@@ -146,7 +146,7 @@ test("without identity sessions every CMS migration but Run-as-me's runs, includ
     const off = names(cmsMigrationsFor(SCHEMA, {}));
     assert.ok(off.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs without identity");
     assert.ok(off.includes("0110:session_events_after_seq_zero"), "main's 0110 runs without identity");
-    assert.deepEqual(all.filter((n) => !off.includes(n)), ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop"]);
+    assert.deepEqual(all.filter((n) => !off.includes(n)), ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility"]);
     assert.deepEqual(names(cmsMigrationsFor(SCHEMA, { includeIdentity: true })), all);
 });
 

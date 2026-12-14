@@ -537,6 +537,7 @@ test("a user-only server limited to a named agent reaches a Run-as-me tree only 
     d.agentMcpServers = { assistant: { userapi: USER_API } };
     d.agentPromptLookup = { assistant: { prompt: "assistant", kind: "app-agent", toolNames: [], descriptor: { name: "assistant" } } };
     manager.sessionCatalog.recordEvents = async () => {};
+    d.runAsMeAgentEligibility = () => ({ eligible: true, blockers: [], warnings: [] });
     ROWS["id-child"] = "user";
     ROWS["m-child"] = "managed";
     t.after(() => { delete ROWS["id-child"]; delete ROWS["m-child"]; });

@@ -536,26 +536,74 @@ test("P24: bootstrap advertises the Run as me capability from the deployment fla
     }
 });
 
-test("P25: agent and Workflow creates refuse identityMode user with 400 IDENTITY_SESSION_DENIED; no transport call", async () => {
+const SNAPSHOT = { schema: 1, catalogHash: "h", workerVersion: "t", computedAt: "t", agents: {
+    reader: { eligible: true, unsupported: [] },
+    alpha: { eligible: false, unsupported: [{ kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" }] },
+} };
+
+test("P25: an agent create as you follows the published eligibility; a Workflow create as you is refused", async () => {
     const { runtime, called } = fixture();
-    let agentCalls = 0;
-    runtime.transport.createSessionForAgent = async () => { agentCalls += 1; return { sessionId: "new-agent" }; };
-    const denied = (err) => {
+    const agentCalls = [];
+    runtime.transport.createSessionForAgent = async (name, opts) => { agentCalls.push([name, opts]); return { sessionId: "new-agent" }; };
+    runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
+    const denied = (pattern) => (err) => {
         assert.equal(err.status, 400, `expected 400, got ${err.status} ${err.code}: ${err.message}`);
         assert.equal(err.code, "IDENTITY_SESSION_DENIED");
+        assert.match(err.message, pattern);
         return true;
     };
-    for (const identityMode of ["user", "other"]) {
-        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode }, alice), denied);
-        await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode }, alice), denied);
-    }
-    assert.equal(agentCalls, 0);
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "user" }, alice),
+        denied(/^Run as me is not available for alpha\. Off as you: create_work_pod \(uses the cluster identity\)/));
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "unknown", identityMode: "user" }, alice), denied(/not known for unknown/));
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, alice), denied(/./));
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "other" }, alice),
+        (err) => err.status === 400 && err.code === "INVALID_REQUEST");
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, { principal: null, authorization: { role: "anonymous" } }),
+        (err) => err.status === 401 || err.status === 403);
+    assert.equal(agentCalls.length, 0);
     assert.equal(called("createSessionForWorkflow").length, 0);
+
+    await runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user", visibility: "shared_write" }, alice);
+    assert.equal(agentCalls.length, 1);
+    assert.equal(agentCalls[0][0], "reader");
+    assert.equal(agentCalls[0][1].identityMode, "user");
+    assert.equal(agentCalls[0][1].visibility, "private", "an identity session is always private");
+    assert.deepEqual({ provider: agentCalls[0][1].owner?.provider, subject: agentCalls[0][1].owner?.subject }, ALICE);
+
+    // Fail closed: no snapshot, or one that cannot be read.
+    for (const read of [async () => null, async () => { throw new Error("database unavailable"); }]) {
+        runtime.transport.readRunAsMeEligibility = read;
+        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not published/));
+    }
+    assert.equal(agentCalls.length, 1);
 
     await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "managed" }, alice);
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, alice);
-    assert.equal(agentCalls, 1);
+    assert.equal(agentCalls.length, 2);
+    assert.equal(agentCalls[1][1].identityMode, undefined, "a managed agent create carries no identity mode");
     assert.equal(called("createSessionForWorkflow").length, 1);
+});
+
+test("P25b: with identity sessions on, each creatable agent row says whether it can run as you, and why not", async () => {
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    try {
+        const { runtime } = fixture();
+        runtime.transport.listCreatableAgents = async () => [{ name: "reader" }, { name: "alpha" }, { name: "legacy" }];
+        runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        const rows = await runtime.call("listCreatableAgents", {}, alice);
+        const by = Object.fromEntries(rows.map((r) => [r.name, r.runAsMe]));
+        assert.deepEqual(by.reader, { eligible: true, reason: null });
+        assert.deepEqual(by.alpha, { eligible: false, reason: "Off as you: create_work_pod (uses the cluster identity)" });
+        assert.equal(by.legacy.eligible, false);
+        assert.match(by.legacy.reason, /not known for legacy/);
+        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        const plain = await runtime.call("listCreatableAgents", {}, alice);
+        assert.ok(plain.every((r) => r.runAsMe === undefined), "no Run as me field when identity sessions are off");
+    } finally {
+        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
 });
 
 test("P26: the HTTP agent and Workflow create routes carry identityMode to the server, so the refusal is reachable", async () => {

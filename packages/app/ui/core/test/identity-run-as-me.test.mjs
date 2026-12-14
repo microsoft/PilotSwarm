@@ -132,37 +132,65 @@ test("R03 a Generic create sends identityMode:'user' only when the box is on", a
     assert.equal(created?.identityMode, "user", "the new row wears the badge before the next refresh");
 });
 
-test("R04 for a named agent or a Workflow the box is off and disabled with a short reason; the create is managed", async () => {
+const AGENT_ROWS = [
+    { name: "alpha", title: "Alpha", runAsMe: { eligible: false, reason: "Off as you: create_work_pod (uses the cluster identity)" } },
+    { name: "reader", title: "Reader", runAsMe: { eligible: true, reason: null } },
+    { name: "legacy", title: "Legacy" },
+];
+const indexOf = (store, name) => store.getState().ui.modal.items.findIndex((i) => i.agentName === name || i.name === name);
+
+test("R04 a named agent's box follows its row: enabled when it can run as you, else off with the row's reason; Workflows stay off", async () => {
     const { controller, store, calls } = makeController({
+        listCreatableAgents: async () => AGENT_ROWS,
         listCreatableWorkflows: async () => [{ ref: "pkg/wf", name: "wf", title: "WF", packageName: "pkg" }],
     });
     await controller.openSessionAgentPicker({});
-    select(store, genericIndex(store));
+    select(store, indexOf(store, "reader"));
+    assert.equal(picker(store).runAsMe.enabled, true, "an eligible agent can run as you");
     setRunAsMe(controller, true);
     assert.equal(picker(store).runAsMe.checked, true);
 
     const wfIndex = store.getState().ui.modal.items.findIndex((i) => i.kind === "workflow");
     assert.ok(wfIndex >= 0, "the picker lists the Workflow");
-    for (const index of [agentIndex(store), wfIndex]) {
+    const cases = [
+        [indexOf(store, "alpha"), "Off as you: create_work_pod (uses the cluster identity)"],
+        [indexOf(store, "legacy"), "Not available as you on this deployment"],
+        [wfIndex, "Workflows cannot run as you"],
+    ];
+    for (const [index, reason] of cases) {
+        assert.ok(index >= 0);
         select(store, index);
         const view = picker(store);
-        assert.equal(view.runAsMe.enabled, false, "disabled for a named agent or a Workflow");
-        assert.equal(view.runAsMe.checked, false, "shown off");
-        assert.equal(view.runAsMe.reason, "Generic sessions only");
-        assert.match(text(view.detailsLines), /Identity: managed identity/);
-        assert.doesNotMatch(text(view.detailsLines), /Run as me is in beta/);
+        assert.equal(view.runAsMe.enabled, false);
+        assert.equal(view.runAsMe.checked, false, "shown off, and a checked box is cleared on the way");
+        assert.equal(view.runAsMe.reason, reason);
         setRunAsMe(controller, true);
         assert.equal(picker(store).runAsMe.checked, false, "cannot be turned on");
     }
 
     select(store, genericIndex(store));
-    assert.equal(picker(store).runAsMe.enabled, true, "enabled again on Generic");
-    assert.equal(picker(store).runAsMe.checked, false, "a named-agent visit turns it off");
-
-    select(store, agentIndex(store));
+    assert.equal(picker(store).runAsMe.enabled, true, "enabled on Generic");
+    select(store, indexOf(store, "reader"));
+    setRunAsMe(controller, true);
     await controller.confirmModal();
     assert.equal(calls.createSessionForAgent.length, 1);
-    assert.equal(calls.createSessionForAgent[0].options.identityMode, undefined, "a named agent is created as a managed session");
+    assert.equal(calls.createSessionForAgent[0].agentName, "reader");
+    assert.equal(calls.createSessionForAgent[0].options.identityMode, "user", "an eligible agent is created as you");
+
+    await controller.openSessionAgentPicker({});
+    select(store, indexOf(store, "alpha"));
+    await controller.confirmModal();
+    assert.equal(calls.createSessionForAgent[1].options.identityMode, undefined, "an ineligible agent is created as a managed session");
+});
+
+test("R04b an eligible agent's box is still off when the deployment or the sign-in does not allow Run as me", async () => {
+    for (const [opts, reason] of [[{ capability: "unavailable" }, "Unavailable on this deployment"], [{ principal: null }, "Sign in first"]]) {
+        const { controller, store } = makeController({ listCreatableAgents: async () => AGENT_ROWS, ...opts });
+        await controller.openSessionAgentPicker({});
+        select(store, indexOf(store, "reader"));
+        assert.equal(picker(store).runAsMe.enabled, false);
+        assert.equal(picker(store).runAsMe.reason, reason);
+    }
 });
 
 test("R05 identity refusal codes map to plain status text; the code is kept for diagnostics", async () => {
@@ -170,6 +198,9 @@ test("R05 identity refusal codes map to plain status text; the code is kept for 
     assert.equal(identityRefusalText(err(403, "IDENTITY_SESSIONS_DISABLED")), "Run as me is unavailable on this deployment. The session was not created.");
     assert.equal(identityRefusalText(err(403, "IDENTITY_SESSION_DENIED")), "This action is not allowed for the signed-in owner.");
     assert.equal(identityRefusalText(err(400, "IDENTITY_SESSION_DENIED")), "Run as me sessions cannot use this create option. The session was not created.");
+    const notEligible = Object.assign(new Error("Run as me is not available for alpha. Off as you: create_work_pod (uses the cluster identity)"),
+        { status: 400, code: "IDENTITY_SESSION_DENIED" });
+    assert.equal(identityRefusalText(notEligible), "Run as me is not available for alpha. Off as you: create_work_pod (uses the cluster identity). The session was not created.");
     assert.equal(identityRefusalText(err(403, "IDENTITY_FACTS_DISABLED")), "The fact store is off in this Run as me session.");
     assert.equal(identityRefusalText(err(500, "INTERNAL")), null);
     assert.equal(identityRefusalText(null), null);
