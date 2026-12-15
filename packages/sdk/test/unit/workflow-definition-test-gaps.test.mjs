@@ -31,7 +31,7 @@ import { WORKFLOW_TOOL_POLICY } from "../../dist/workflow/tool-policy.js";
 import { createWorkflow, previewWorkflowAgentVersions, sendTypedWorkflowInput } from "../../dist/workflow/service.js";
 import { workflowSessionGuidance, WORKFLOW_SESSION_GUIDANCE } from "../../dist/workflow/guidance.js";
 import { normalizeDecisionResponse } from "../../dist/decision-provider.js";
-import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
+import { branchScopeId, registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 import fs from "node:fs";
 
 const sha = text => createHash("sha256").update(text).digest("hex");
@@ -209,10 +209,11 @@ test("script runtime uses per-execution call identities for state/visit selectio
             + 'const second = await callTool("read_job", { id: 7 });\nawait setResult("done", { first, second });' }]));
     const executions = Object.fromEntries([
         ["root-1", "prepare", 1, "root"], ["root-2", "prepare", 2, "root"], ["next-1", "next", 1, "root"],
-        ["branch-a", "prepare", 1, "a"], ["branch-b", "prepare", 1, "b"],
+        ["branch-a", "prepare", 1, branchScopeId("fan", 0)], ["branch-b", "prepare", 1, branchScopeId("fan", 1)],
     ].map(([nodeExecutionId, nodeId, ordinal, scopeId]) => [nodeExecutionId, {
         nodeExecutionId, nodeId, ordinal, scopeId, runId: "run", nodeType: "script", state: "pending", kvRevision: null, input: {},
     }]));
+    executions.fan = { nodeExecutionId: "fan", nodeId: "fan", nodeType: "parallel", runId: "run", scopeId: "root", input: [1, 2] };
     const fixtures = parseTestFixtures([
         { tool: "audit", response: ok() },
         ...[["prepare", 1, null, "prepared"], ["prepare", 2, "prepared", "updated"], ["next", 1, "updated", "done"]]
