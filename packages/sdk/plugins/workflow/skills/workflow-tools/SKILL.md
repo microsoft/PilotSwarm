@@ -109,7 +109,7 @@ hidden test, not a Workflow. Scripts run for real (files, network); waits pass
 at once. Tool, agent, Decision, send, request and approval calls take prepared
 answers from `fixtures`; an unanswered call fails the test and is named.
 
-A fixture is `{ operation?, tool or state, arguments?, visit?, response:
+A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 { kind, value } }`:
 
 - `operation`: `tool.call` (default; names `tool`), `decision`, `agent`,
@@ -119,6 +119,16 @@ A fixture is `{ operation?, tool or state, arguments?, visit?, response:
 - `visit: n` selects only the n-th visit of the state (or tool call's script)
   in its branch/item, starting at 1. With equally specific `arguments`, it
   wins over an unbounded fixture. Use one answer per loop round.
+- For a script's `tool.call`, optional `state` names the script state
+  (1 to 256 characters). Optional `call: n` selects its n-th admitted tool
+  call in that visit (1 to 100), across all tools, not just matching calls.
+  Calls rejected before interception do not count. A new visit or parallel
+  branch starts at 1; replay uses the same numbers. These selectors do not
+  apply to real-agent tool calls. Omit either selector to match any;
+  `call: null` also means any. Fixtures are reusable, never consumed.
+- Priority is exact arguments + visit, exact arguments, visit, then neither.
+  Within each tier, a script-state selector wins, then a call selector;
+  remaining ties use list order. A mismatched selector never answers.
 - `receive`: put the message in `response.value` (no `arguments`; for a
   multi-contract receive, `{ contract, payload }` naming a listed contract).
   Delivered before the wait passes; without one it elapses (or fails without `wait`).
@@ -147,6 +157,8 @@ A fixture is `{ operation?, tool or state, arguments?, visit?, response:
 - { operation: approval, state: consent, response: { kind: success, value: { decision: approved } } }
 - { operation: receive, state: await_event, visit: 2, response: { kind: success, value: { buildId: 7, state: succeeded } } }
 - { tool: post_status, arguments: { text: done }, response: { kind: success, value: "posted" } }
+- { tool: read_job, state: prepare, call: 1, response: { kind: success, value: null } }
+- { tool: read_job, state: prepare, call: 2, response: { kind: success, value: { ready: true } } }
 ```
 
 A fixture can answer a script tool the session lacks without calling it;

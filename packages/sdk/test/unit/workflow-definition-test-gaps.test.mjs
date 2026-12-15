@@ -31,6 +31,7 @@ import { WORKFLOW_TOOL_POLICY } from "../../dist/workflow/tool-policy.js";
 import { createWorkflow, previewWorkflowAgentVersions, sendTypedWorkflowInput } from "../../dist/workflow/service.js";
 import { workflowSessionGuidance, WORKFLOW_SESSION_GUIDANCE } from "../../dist/workflow/guidance.js";
 import { normalizeDecisionResponse } from "../../dist/decision-provider.js";
+import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 import fs from "node:fs";
 
 const sha = text => createHash("sha256").update(text).digest("hex");
@@ -153,6 +154,123 @@ test("G2: visit is 1 to 10000; a fixture without one keeps its stored form (no v
 });
 
 // ─── G1: receive fixtures, parsing ───
+
+test("script fixture selectors validate bounds and round-trip without changing legacy stored bytes", () => {
+    const raw = { tool: "read_job", response: ok() };
+    const [legacy] = parseTestFixtures([raw]);
+    assert.equal(canonicalJson(legacy), canonicalJson({
+        operation: "tool.call", tool: "read_job", state: null, argumentsSha256: null, response: ok(),
+    }));
+    assert.deepEqual(parseTestFixtures([{ ...raw, call: null }]), [legacy]);
+    for (const call of [0, -1, 1.5, "2", true, 101, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.throws(() => parseTestFixtures([{ ...raw, call }]), /call must be the script visit's tool-call number/);
+        assert.throws(() => storedTestFixtures([{ ...legacy, call }]), /invalid shape/);
+    }
+    for (const state of ["", " ", "s".repeat(257), null, 2, true]) {
+        assert.throws(() => parseTestFixtures([{ ...raw, state }]), /state must name the script state/);
+    }
+    for (const operation of [...WORKFLOW_TEST_OPERATIONS.filter(op => op !== "tool.call"), "receive"]) {
+        assert.throws(() => parseTestFixtures([{ operation, state: "step", call: 1, response: ok() }], { receive: true }), /call is only valid/);
+        assert.throws(() => storedTestFixtures([{ ...legacy, operation, tool: null, state: "step", call: 1 }]), /invalid shape/);
+    }
+    for (const call of [1, 100]) {
+        const parsed = parseTestFixtures([{ ...raw, state: "s".repeat(256), visit: 10_000, call }]);
+        assert.deepEqual(storedTestFixtures(JSON.parse(canonicalJson(parsed))), parsed);
+    }
+});
+
+test("script selectors keep argument/visit priority, then prefer state, call and finally list order", () => {
+    const args = { id: 7 };
+    const effect = { operation: "tool.call", tool: "read_job", state: "prepare", visit: 2, call: 3, argumentsSha256: sha(canonicalJson(args)) };
+    const priority = [];
+    for (const exactArgs of [true, false]) for (const visit of [true, false])
+        for (const state of [true, false]) for (const call of [true, false]) {
+            priority.push({ tool: "read_job", ...(exactArgs ? { arguments: args } : {}), ...(visit ? { visit: 2 } : {}),
+                ...(state ? { state: "prepare" } : {}), ...(call ? { call: 3 } : {}), response: ok("success", priority.length) });
+        }
+    for (let first = 0; first < priority.length; first++) {
+        const fixtures = parseTestFixtures(priority.slice(first).reverse());
+        assert.equal(matchTestFixture(fixtures, effect)?.response.value, first, `priority tier ${first}`);
+    }
+    const scoped = parseTestFixtures([{ ...priority[0], response: ok("success", "first") }, { ...priority[0], response: ok("success", "second") }]);
+    for (let repeat = 0; repeat < 3; repeat++) assert.equal(matchTestFixture(scoped, effect)?.response.value, "first", "never consumed");
+    for (const change of [{ state: "other" }, { state: null }, { call: 4 }, { call: null }, { visit: 1 },
+        { tool: "other" }, { argumentsSha256: sha("{}") }]) {
+        assert.equal(matchTestFixture(scoped, { ...effect, ...change }), null, JSON.stringify(change));
+    }
+    const legacy = parseTestFixtures([{ tool: "read_job", response: ok("success", "legacy") }]);
+    assert.equal(matchTestFixture(legacy, effect)?.response.value, "legacy");
+});
+
+test("script runtime uses per-execution call identities for state/visit selection, replay and independent branches", async () => {
+    const activities = new Map(), records = new Map(), selected = [];
+    const nodes = Object.fromEntries(["prepare", "next"].map(id => [id, { id, type: "script", outcomes: ["done"], timeoutSeconds: 10,
+        source: 'const first = await callTool("read_job", { id: 7 });\nawait callTool("audit", {});\n'
+            + 'const second = await callTool("read_job", { id: 7 });\nawait setResult("done", { first, second });' }]));
+    const executions = Object.fromEntries([
+        ["root-1", "prepare", 1, "root"], ["root-2", "prepare", 2, "root"], ["next-1", "next", 1, "root"],
+        ["branch-a", "prepare", 1, "a"], ["branch-b", "prepare", 1, "b"],
+    ].map(([nodeExecutionId, nodeId, ordinal, scopeId]) => [nodeExecutionId, {
+        nodeExecutionId, nodeId, ordinal, scopeId, runId: "run", nodeType: "script", state: "pending", kvRevision: null, input: {},
+    }]));
+    const fixtures = parseTestFixtures([
+        { tool: "audit", response: ok() },
+        ...[["prepare", 1, null, "prepared"], ["prepare", 2, "prepared", "updated"], ["next", 1, "updated", "done"]]
+            .flatMap(([state, visit, first, second]) => [1, 3].map((call, index) =>
+                ({ tool: "read_job", arguments: { id: 7 }, state, visit, call, response: ok("success", index ? second : first) }))),
+    ]);
+    const store = {
+        readNodeExecution: async id => executions[id],
+        readRun: async () => ({ runId: "run", workflowSessionId: "workflow", mode: "test", status: "running", revision: 1, irSha256: "a".repeat(64), inputs: {} }),
+        readRevisionIr: async () => ({ name: "test", version: "1", nodes, schemaDefs: {} }),
+        readDefinition: async () => ({ parentSessionId: "parent" }),
+        readTestFixtures: async () => JSON.parse(canonicalJson(fixtures)),
+        recordSessionEvents: async () => {}, isNodePending: async () => true,
+        enterScript: async (_id, start) => { start(1); return { entered: true }; },
+        interceptToolCall: async input => {
+            const key = `${input.nodeExecutionId}/call-${input.call}`;
+            assert.ok(input.fixture, `missing fixture for ${key}`);
+            selected.push([key, JSON.parse(input.fixture.valueText)]);
+            const old = records.get(key);
+            if (old) return { record: old, inserted: false, mismatch: false };
+            const record = { interceptionId: key, state: "responded", response: { kind: input.fixture.kind, value: JSON.parse(input.fixture.valueText) } };
+            records.set(key, record);
+            return { record, inserted: true, mismatch: false };
+        },
+    };
+    registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
+        store, catalog: {}, enabled: () => true, resolveToolBinding: async () => null,
+        openToolExecutor: async () => { assert.fail("test opened a live tool executor"); },
+    });
+    const run = async id => {
+        const result = await activities.get(WORKFLOW_ACTIVITIES.runScript)({ isCancelled: () => false, traceWarn: () => {} },
+            { runId: "run", nodeExecutionId: id, controllerInstanceId: "controller" });
+        assert.equal(result.result.outcome, "done", JSON.stringify(result));
+        return JSON.parse(result.result.valueText);
+    };
+    assert.deepEqual(await run("root-1"), { first: null, second: "prepared" });
+    assert.deepEqual(await run("root-1"), { first: null, second: "prepared" });
+    assert.equal(records.size, 3, "replay reuses three interception identities");
+    assert.deepEqual(selected.slice(0, 3), selected.slice(3, 6), "fixture selection itself is replay-stable");
+    assert.deepEqual(await run("root-2"), { first: "prepared", second: "updated" });
+    assert.deepEqual(await run("next-1"), { first: "updated", second: "done" });
+    assert.deepEqual(await Promise.all([run("branch-a"), run("branch-b")]),
+        [{ first: null, second: "prepared" }, { first: null, second: "prepared" }]);
+    executions["root-2"].ordinal = 3;
+    const missing = await activities.get(WORKFLOW_ACTIVITIES.runScript)({ isCancelled: () => false, traceWarn: () => {} },
+        { runId: "run", nodeExecutionId: "root-2", controllerInstanceId: "controller" });
+    assert.equal(missing.result.resultKind, "runtime_error", "an unmatched call with no grant fails closed");
+    assert.match(missing.result.valueText, /no delegated tool grant/);
+});
+
+test("an unanswered script fixture skeleton names its state, visit and durable call number", () => {
+    const skeleton = definitionTestFixtureSkeleton({
+        operation: "tool.call", tool: "read_job", arguments: { id: 7 }, interceptionId: "execution/call-3",
+    }, { nodeId: "prepare", nodeType: "script", ordinal: 2, input: null });
+    assert.deepEqual(skeleton, { operation: "tool.call", tool: "read_job", state: "prepare", visit: 2, call: 3,
+        arguments: { id: 7 }, response: ok("success", "<what the tool returns>") });
+    assert.equal(parseTestFixtures([skeleton])[0].call, 3);
+});
 
 test("G1: a receive fixture is parsed only for an agent's test: a state, the message as a success value, no arguments", () => {
     const receive = { operation: "receive", state: "await_event", response: ok("success", { buildId: 7 }) };

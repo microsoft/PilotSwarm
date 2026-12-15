@@ -214,7 +214,8 @@ that output in a Decision fixture.
 
 - `operation` is `tool.call` (the default), `decision`, `agent`, `send`,
   `request`, `approval` or `spawn`. A tool-call fixture names its `tool`; the others
-  name their `state`.
+  name their `state`. A script tool-call fixture may also name its script
+  `state` (1 to 256 characters) and `call` (1 to 100).
 - `arguments` matches exact input. A tool-call fixture matches its tool and
   exact call arguments. A `decision`, `agent`, `send`, `request` or `approval`
   fixture matches its named state and the
@@ -223,9 +224,20 @@ that output in a Decision fixture.
   Decision. Key order does not matter; values do.
 - Without `arguments`, a non-tool fixture matches that state for any state
   input. Matching precedence is exact arguments plus `visit`, exact
-  arguments, `visit`, then state-only or tool-only; the first match answers at
-  once. Use `visit` for the n-th reach of a state or loop round. No match: the
+  arguments, `visit`, then state-only or tool-only. Within each tier,
+  a script-state selector wins, then a call selector, then list order.
+  A mismatched selector never answers. Use `visit` (1 to 10000) for the
+  n-th reach of a state in its branch/item or loop round. No match: the
   effect waits for you.
+- `call: n` means the script visit's n-th admitted tool call across all
+  tools, not its n-th matching call. Calls refused before interception do
+  not count. A new visit or parallel branch starts at 1; replay uses the
+  same numbers. For example, `{ tool: read_job, state: prepare, call: 1,
+  response: { kind: success, value: null } }` and the same fixture with
+  `call: 2` and a populated value answer two identical reads differently.
+  Omit `state` or `call` to match any; `call: null` also means any.
+  Fixtures are reusable, never consumed. These two selectors apply to
+  script calls, not real-agent tool calls.
 - At most 200 fixtures and 256 KB. A malformed fixture envelope refuses test
   start. If the state refuses a parsed answer (for example an undeclared
   Agent outcome), it records `workflow.test_fixture_refused` and waits for

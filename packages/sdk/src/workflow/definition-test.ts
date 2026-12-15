@@ -209,15 +209,22 @@ function decisionFixtureValue(state: WorkflowIRNode | null): JsonValue {
         probabilities: Object.fromEntries(state.question.criteria.map((_, index) => [String(index), index === 0 ? 1 : 0])) } } };
 }
 
+function scriptFixtureSelectors(call: { interceptionId?: string }, node: Pick<WorkflowNodeExecutionRow, "nodeId"> & { nodeType?: string } | null)
+    : { state?: string; call?: number } {
+    if (node?.nodeType !== "script") return {};
+    const number = Number(call.interceptionId?.match(/\/call-([1-9]\d*)$/)?.[1]);
+    return { state: node.nodeId, ...(Number.isSafeInteger(number) && number <= 100 ? { call: number } : {}) };
+}
+
 /**
- * G5: the fixture that answers an unanswered call: its operation, its tool (with the call's arguments) or its state (with
- * the state's input; none for a receive), its visit when it is not the first, and a success whose value is a placeholder.
+ * G5: the fixture that answers an unanswered call: its operation, tool or state, arguments, selectors,
+ * and a success whose value is a placeholder. Script selectors use the durable interception's call number.
  */
-export function definitionTestFixtureSkeleton(call: { operation: string; tool?: string | null; arguments?: JsonValue },
-    node: Pick<WorkflowNodeExecutionRow, "nodeId" | "ordinal" | "input"> | null, state: WorkflowIRNode | null = null): { [key: string]: JsonValue } {
+export function definitionTestFixtureSkeleton(call: { operation: string; tool?: string | null; arguments?: JsonValue; interceptionId?: string },
+    node: Pick<WorkflowNodeExecutionRow, "nodeId" | "ordinal" | "input"> & { nodeType?: string } | null, state: WorkflowIRNode | null = null): { [key: string]: JsonValue } {
     const visit: { [key: string]: JsonValue } = node && node.ordinal > 1 ? { visit: node.ordinal } : {};
     if (call.operation === "tool.call") {
-        return { operation: "tool.call", tool: call.tool ?? "?", ...skeletonArguments(call.arguments ?? null), ...visit,
+        return { operation: "tool.call", tool: call.tool ?? "?", ...skeletonArguments(call.arguments ?? null), ...visit, ...scriptFixtureSelectors(call, node),
             response: { kind: "success", value: "<what the tool returns>" } };
     }
     const value: JsonValue = call.operation === "agent"
@@ -249,7 +256,7 @@ function fixtureFor(fixtures: readonly WorkflowTestFixture[], interception: Work
     : WorkflowTestFixture | null {
     return interception.operation === "tool.call"
         ? matchTestFixture(fixtures, { operation: "tool.call", tool: interception.tool, state: null, argumentsSha256: interception.argumentsSha256,
-            visit: node?.ordinal ?? null })
+            visit: node?.ordinal ?? null, ...scriptFixtureSelectors(interception, node) })
         : matchTestFixture(fixtures, { operation: interception.operation, tool: null, state: node?.nodeId ?? null, argumentsSha256: node?.inputSha256 ?? "",
             visit: node?.ordinal ?? null });
 }

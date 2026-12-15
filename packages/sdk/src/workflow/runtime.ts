@@ -3443,8 +3443,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 let answered = false;
                 try {
                     const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`);
-                    answered = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: null, argumentsSha256: sha256Hex(argumentsText),
-                        visit: executed.ordinal }) !== null;
+                    answered = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
+                        visit: executed.ordinal, call: test.calls + 1 }) !== null;
                 } catch {
                     answered = false;
                 }
@@ -3455,8 +3455,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             test.active = true;
             try {
                 const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls}`);
-                const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: null, argumentsSha256: sha256Hex(argumentsText),
-                    visit: executed.ordinal });
+                const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
+                    visit: executed.ordinal, call: test.calls });
                 const recorded = await store.interceptToolCall({
                     runId: run.runId, nodeExecutionId: executed.nodeExecutionId, call: test.calls, tool: call.name, argumentsText,
                     fixture: fixture ? { kind: fixture.response.kind, valueText: canonicalJson(fixture.response.value) } : null,

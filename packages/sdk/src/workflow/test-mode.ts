@@ -63,7 +63,7 @@ export interface WorkflowTestFixture {
     operation: WorkflowTestFixtureOperation;
     /** The tool of a tool call; null for the other operations. */
     tool: string | null;
-    /** The state of an agent, send or request effect; null for a tool call. */
+    /** The effect's state; optional for a script tool call (null matches any script state). */
     state: string | null;
     /**
      * The hash of the arguments' canonical JSON (a tool call's arguments; an agent's input; a send's or request's message);
@@ -76,6 +76,8 @@ export interface WorkflowTestFixture {
      * visit. Absent, not null, when it names none, so fixtures without one keep their stored form (and request digest).
      */
     visit?: number | null;
+    /** A script visit's 1-based tool-call number (1 to 100), across all tools; absent or null matches any call. */
+    call?: number | null;
     response: WorkflowTestResponse;
 }
 
@@ -111,12 +113,13 @@ export function parseTestResponse(value: unknown, path = "response"): WorkflowTe
 }
 
 /**
- * Parse a test run's fixtures: a list of `{ operation?, tool?, state?, arguments?, visit?, response }`. A tool call's fixture
+ * Parse a test run's fixtures: a list of `{ operation?, tool?, state?, arguments?, visit?, call?, response }`. A tool call's fixture
  * (operation tool.call, the default) names its tool; an agent's, send's or request's names its state. Each is matched by
  * its operation, tool or state and the hash of its arguments' canonical JSON. Stage 2.2 (an agent's test): a fixture
  * without `arguments` answers any call of its tool or state, but only when no fixture gives that call's exact arguments.
  * G2: `visit` (1 to 10000) answers only that visit of its state. G1: `receive` (options.receive: an agent's test only,
  * definition-test.ts) is a receive state's message, given as the response's value; it takes no arguments.
+ * A tool.call fixture may also name its script `state` and `call` (1 to 100, across all tools within that visit).
  */
 export function parseTestFixtures(value: unknown, options: { receive?: boolean } = {}): WorkflowTestFixture[] {
     if (value === undefined || value === null) return [];
@@ -126,9 +129,9 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
     const operations: readonly string[] = options.receive === true ? [...WORKFLOW_TEST_OPERATIONS, "receive"] : WORKFLOW_TEST_OPERATIONS;
     const fixtures = value.map((item, index): WorkflowTestFixture => {
         const at = `fixtures[${index}]`;
-        if (!isJsonObject(item)) throw refuse(`${at} must be { operation?, tool?, state?, arguments?, visit?, response }.`);
+        if (!isJsonObject(item)) throw refuse(`${at} must be { operation?, tool?, state?, arguments?, visit?, call?, response }.`);
         for (const key of Object.keys(item)) {
-            if (!["operation", "tool", "state", "arguments", "visit", "response"].includes(key)) throw refuse(`${at}.${key} is not a field of a fixture.`);
+            if (!["operation", "tool", "state", "arguments", "visit", "call", "response"].includes(key)) throw refuse(`${at}.${key} is not a field of a fixture.`);
         }
         const operation = item.operation === undefined ? "tool.call" : item.operation;
         if (typeof operation !== "string" || !operations.includes(operation)) {
@@ -142,10 +145,18 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
             throw refuse(`${at}: a receive fixture gives the message as its response's value, not arguments.`);
         }
         const isTool = operation === "tool.call";
+        const call = item.call === undefined || item.call === null ? null : item.call;
+        if (item.call !== undefined && !isTool) throw refuse(`${at}.call is only valid for a script's tool.call fixture.`);
+        if (call !== null && (typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > 100)) {
+            throw refuse(`${at}.call must be the script visit's tool-call number, 1 to 100 (across all tools).`);
+        }
         const name = isTool ? item.tool : item.state;
         if (typeof name !== "string" || !name.trim() || name.length > 256) throw refuse(`${at} needs ${isTool ? "tool" : "state"}: the ${isTool ? "tool" : "state"} it answers.`);
-        if ((isTool && item.state !== undefined) || (!isTool && item.tool !== undefined)) {
+        if (!isTool && item.tool !== undefined) {
             throw refuse(`${at}: a tool call's fixture names a tool, and an ${operation} fixture names a state.`);
+        }
+        if (isTool && item.state !== undefined && (typeof item.state !== "string" || !item.state.trim() || item.state.length > 256)) {
+            throw refuse(`${at}.state must name the script state it answers (1 to 256 characters).`);
         }
         let argumentsText: string | null = null;
         if (Object.hasOwn(item, "arguments")) {
@@ -165,8 +176,9 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
             throw refuse(`${at}: a receive fixture's response is { kind: success, value: <the message> }.`);
         }
         return {
-            operation: operation as WorkflowTestFixtureOperation, tool: isTool ? name : null, state: isTool ? null : name,
-            argumentsSha256: argumentsText === null ? null : sha256Hex(argumentsText), ...(visit !== null ? { visit: visit as number } : {}), response,
+            operation: operation as WorkflowTestFixtureOperation, tool: isTool ? name : null, state: isTool ? (item.state as string | undefined) ?? null : name,
+            argumentsSha256: argumentsText === null ? null : sha256Hex(argumentsText), ...(visit !== null ? { visit: visit as number } : {}),
+            ...(call !== null ? { call: call as number } : {}), response,
         };
     });
     if (Buffer.byteLength(canonicalJson(fixtures), "utf8") > WORKFLOW_TEST_FIXTURES_MAX_BYTES) {
@@ -180,15 +192,19 @@ export function storedTestFixtures(value: JsonValue): WorkflowTestFixture[] {
     if (!Array.isArray(value)) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Stored test fixtures are not a list.");
     return value.map(item => {
         const visit = isJsonObject(item) && item.visit !== undefined ? item.visit : null;
+        const call = isJsonObject(item) && item.call !== undefined ? item.call : null;
         if (!isJsonObject(item) || typeof item.operation !== "string" || ![...WORKFLOW_TEST_OPERATIONS, "receive"].includes(item.operation)
             || (item.tool !== null && typeof item.tool !== "string") || (item.state !== null && typeof item.state !== "string")
             || (item.argumentsSha256 !== null && typeof item.argumentsSha256 !== "string") || !isJsonObject(item.response)
-            || (visit !== null && (typeof visit !== "number" || !Number.isSafeInteger(visit) || visit < 1))) {
+            || (visit !== null && (typeof visit !== "number" || !Number.isSafeInteger(visit) || visit < 1))
+            || (item.operation === "tool.call" && typeof item.state === "string" && (!item.state.trim() || item.state.length > 256))
+            || (call !== null && (item.operation !== "tool.call" || typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > 100))) {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A stored test fixture has an invalid shape.");
         }
         return {
             operation: item.operation as WorkflowTestFixtureOperation, tool: item.tool as string | null, state: item.state as string | null,
-            argumentsSha256: item.argumentsSha256 as string | null, ...(visit !== null ? { visit: visit as number } : {}), response: parseTestResponse(item.response),
+            argumentsSha256: item.argumentsSha256 as string | null, ...(visit !== null ? { visit: visit as number } : {}),
+            ...(call !== null ? { call: call as number } : {}), response: parseTestResponse(item.response),
         };
     });
 }
@@ -198,18 +214,25 @@ export function storedTestFixtures(value: JsonValue): WorkflowTestFixture[] {
  * else the first one of its operation and tool or state that gave no arguments (any arguments). G2: among those, one for
  * the effect's visit wins over one for any visit (`visit` null); a fixture for another visit never answers. An effect with
  * no visit (null) takes only fixtures for any visit.
+ * Within each arguments/visit tier, script tool calls prefer a named state, then a call number, then list order.
+ * Selectors never consume fixtures: replaying a call selects the same answer, independently in each branch.
  */
 export function matchTestFixture(fixtures: readonly WorkflowTestFixture[], effect: {
-    operation: WorkflowTestFixtureOperation; tool: string | null; state: string | null; argumentsSha256: string | null; visit?: number | null;
+    operation: WorkflowTestFixtureOperation; tool: string | null; state: string | null; argumentsSha256: string | null; visit?: number | null; call?: number | null;
 }): WorkflowTestFixture | null {
     const visit = effect.visit ?? null;
     const same = (fixture: WorkflowTestFixture): boolean => fixture.operation === effect.operation
-        && (effect.operation === "tool.call" ? fixture.tool === effect.tool : fixture.state === effect.state);
+        && (effect.operation === "tool.call" ? fixture.tool === effect.tool && (fixture.state === null || fixture.state === effect.state) : fixture.state === effect.state)
+        && ((fixture.call ?? null) === null || fixture.call === effect.call);
     const forVisit = (fixture: WorkflowTestFixture, exact: boolean): boolean => (exact ? visit !== null && fixture.visit === visit : (fixture.visit ?? null) === null);
     for (const [args, exact] of [[true, true], [true, false], [false, true], [false, false]] as const) {
-        const found = fixtures.find(fixture => same(fixture) && forVisit(fixture, exact)
-            && (args ? effect.argumentsSha256 !== null && fixture.argumentsSha256 === effect.argumentsSha256 : fixture.argumentsSha256 === null));
-        if (found) return found;
+        for (const [state, call] of [[true, true], [true, false], [false, true], [false, false]] as const) {
+            const found = fixtures.find(fixture => same(fixture) && forVisit(fixture, exact)
+                && (effect.operation === "tool.call" && fixture.state !== null) === state
+                && ((fixture.call ?? null) !== null) === call
+                && (args ? effect.argumentsSha256 !== null && fixture.argumentsSha256 === effect.argumentsSha256 : fixture.argumentsSha256 === null));
+            if (found) return found;
+        }
     }
     return null;
 }
