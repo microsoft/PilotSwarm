@@ -1,4 +1,77 @@
 /** Typed surface for pilotswarm-sdk/api (implementation is plain ESM JS). */
+import type {
+    CreateSignalEndpointOptions, CreatedSignalEndpoint, SignalEndpoint,
+    CreateWebhookConnectorInput, UpdateWebhookConnectorInput, WebhookConnector,
+    CreateWebhookBindingInput, UpdateWebhookBindingInput, WebhookBinding,
+    CreateWebhookSessionTemplateInput, UpdateWebhookSessionTemplateInput, WebhookSessionTemplate,
+    WebhookEvent, WebhookBindingTest, WebhookReceiptQuery, WebhookReceipt, WebhookMetrics,
+    UpdateWebhookRetentionPolicyInput, WebhookRetentionPolicy,
+} from "./webhook-types.js";
+export type * from "./webhook-types.js";
+
+/**
+ * Wire-only declarations must not import SDK dist: SDK source consumes this API
+ * during its own declaration emit. The type-contract test checks structural parity.
+ */
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+export interface RaiseSignalOptions {
+    data?: JsonValue;
+    payloadRef?: string;
+    signalId?: string;
+    wake?: boolean;
+}
+
+export interface RaiseSignalResult {
+    signalId: string;
+    name: string;
+    raisedAt: string;
+    status: "queued";
+}
+
+export interface PendingSignalWait {
+    waitId: string;
+    names: string[];
+    reason: string;
+    startedAt: string;
+    deadline?: string;
+    mode?: "any";
+}
+
+export interface SignalRaceOutcome {
+    version: 1;
+    waitId: string;
+    completedAt: string;
+    waitDurationMs: number;
+    winner:
+        | { kind: "signal"; signalId: string; name: string; payloadRef?: string }
+        | { kind: "user"; inputId: string; inputKind: "prompt" | "answer" }
+        | { kind: "timeout"; deadline: string }
+        | { kind: "stop" }
+        | { kind: "cancel"; disposition: "cancelled" | "replaced" | "session_terminated" };
+    losers: {
+        unconsumedSignals: "buffered";
+        otherUserInput: "queued";
+        timer: "not_scheduled" | "elapsed" | "tombstoned";
+    };
+}
+
+export interface SessionSignalState {
+    version: 1;
+    pendingWait?: PendingSignalWait;
+    interrupted: boolean;
+    lastRaceOutcome?: SignalRaceOutcome;
+    buffered: Array<{
+        version: 1;
+        signalId: string;
+        name: string;
+        source: { kind: "api" | "webhook" | "session" | "system"; receiptId?: string; actorId?: string };
+        raisedAt: string;
+        payloadRef?: string;
+        wake: boolean;
+        dataBytes?: number;
+    }>;
+}
 
 export declare const API_PREFIX: string;
 export declare const API_VERSION: number;
@@ -151,6 +224,31 @@ export declare class HttpApiTransport {
      * (no field, or null); a `workflows` that is not an object rejects WORKFLOW_CAPABILITIES_MALFORMED.
      */
     getWorkflowCapabilities(): Promise<Record<string, unknown> | null>;
+    raiseSignal(sessionId: string, name: string, options?: RaiseSignalOptions): Promise<RaiseSignalResult>;
+    getSessionSignalState(sessionId: string): Promise<SessionSignalState>;
+    createSignalEndpoint(sessionId: string, signalName: string, options?: CreateSignalEndpointOptions): Promise<CreatedSignalEndpoint>;
+    listSignalEndpoints(sessionId: string): Promise<SignalEndpoint[]>;
+    revokeSignalEndpoint(endpointId: string): Promise<SignalEndpoint>;
+    createWebhookConnector(input: CreateWebhookConnectorInput): Promise<WebhookConnector>;
+    listWebhookConnectors(): Promise<WebhookConnector[]>;
+    updateWebhookConnector(connectorId: string, patch: UpdateWebhookConnectorInput): Promise<WebhookConnector>;
+    revokeWebhookConnector(connectorId: string): Promise<WebhookConnector>;
+    createWebhookBinding(input: CreateWebhookBindingInput): Promise<WebhookBinding>;
+    listWebhookBindings(): Promise<WebhookBinding[]>;
+    updateWebhookBinding(bindingId: string, patch: UpdateWebhookBindingInput): Promise<WebhookBinding>;
+    revokeWebhookBinding(bindingId: string): Promise<WebhookBinding>;
+    createWebhookSessionTemplate(input: CreateWebhookSessionTemplateInput): Promise<WebhookSessionTemplate>;
+    listWebhookSessionTemplates(): Promise<WebhookSessionTemplate[]>;
+    updateWebhookSessionTemplate(templateId: string, patch: UpdateWebhookSessionTemplateInput): Promise<WebhookSessionTemplate>;
+    revokeWebhookSessionTemplate(templateId: string): Promise<WebhookSessionTemplate>;
+    testWebhookBinding(bindingId: string, input?: { event?: WebhookEvent }): Promise<WebhookBindingTest>;
+    listWebhookReceipts(query?: WebhookReceiptQuery): Promise<WebhookReceipt[]>;
+    getWebhookReceipt(receiptId: string): Promise<WebhookReceipt>;
+    replayWebhookReceipt(receiptId: string, input?: { confirmed?: true }): Promise<WebhookReceipt>;
+    getWebhookMetrics(): Promise<WebhookMetrics>;
+    updateWebhookRetentionPolicy(patch: UpdateWebhookRetentionPolicyInput): Promise<WebhookRetentionPolicy>;
+    /** @deprecated Use raiseSignal. */
+    sendSessionEvent(sessionId: string, eventName: string, data: unknown): Promise<void>;
     [method: string]: any;
 }
 

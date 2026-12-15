@@ -15,6 +15,27 @@ one `<server>-` prefix. It uses that method to check grants, declared tools,
 tool ceilings and restrictions on changing Workflow definitions. No settings,
 events, public signatures or orchestration versions change.
 
+### Durable signals and optional webhook ingress (orchestration 1.0.89)
+
+**Upgrade for these unreleased changes: stop every worker, upgrade the portal
+and workers together, then start them. Do not roll the workers.** New sessions
+start at session orchestration 1.0.89, which 0.8.26 and earlier do not register.
+Versions 1.0.82–1.0.88 stay frozen and registered for replay and upgrade at
+continue-as-new. A session that started at 1.0.89 cannot run on 0.8.26.
+
+Signals, typed `wait_for_any` races and approved webhook prompt dispatch share
+the new explicit `pilotswarm.signals.v1` turn contract. Historical V4/V5/V6
+activity names and payloads remain unchanged. Wait identities and absolute
+deadlines survive interruption, retry and continue-as-new, with Stop,
+accepted input, matching signal and timeout precedence.
+
+Webhook schema and retention migrations append as 0111/0112 after main's
+0110. The browser's optional Webhooks Settings page, detailed projection and
+controller load lazily; Node/SSR keeps synchronous shared APIs, and page
+generation/controller lifetime guard deferred activation. The startup budget
+remains below 1,850,000 bytes. Main's SDK v2 feature flag, opening-prompt
+retry, snapshot and 100-child admission contracts remain intact.
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

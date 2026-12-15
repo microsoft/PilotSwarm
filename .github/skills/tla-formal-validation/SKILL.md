@@ -115,8 +115,9 @@ A case is a row in its folder's tables, never a hand-written file:
   settings (`comment`, `spec`, `constants`, `invariants`, `properties`, optional `view`, `deadlock`,
   and `layout` only where the case departs from its module's template).
 - `tlc-templates.json`: per module, the order of its constants, the indentation and the layout.
-- `cases-retired.json`: cases whose code no longer exists, each with its reason; kept for the
-  record, never run.
+- `cases-retired.json` (optional): historical cases whose released code no longer exists,
+  each with its reason; kept for the record, never run. Remove redundant cases introduced
+  and superseded within the same unreleased feature instead of retaining review history.
 
 The TLC settings files (`<case>.cfg`) are **generated, never committed**
 (`docs/formal/.gitignore`). `docs/formal/tlc_cases.py` renders them; `run-tlc.sh` and
@@ -226,10 +227,12 @@ Strengthen the invariant, add the case, and record it.
 
 Each folder README states: what the models cover; the code they are bound to (file:line at a
 named full commit); the case taxonomy and expected results; and a results summary (date, head,
-counts, PARTIALs). Keep a `CORRESPONDENCE-<head8>.md` table per bound head: model action or
-definition, code file:line, and a label: **Code behavior**, **Rule to evaluate** or **Model
-simplification**. When the code moves, re-read it, update the table and the head, and re-run.
-Never claim that a model covers a code version it was not checked against.
+counts, PARTIALs). Keep a correspondence table: model action or definition, code file:line,
+and a label: **Code behavior**, **Rule to evaluate** or **Model simplification**. For a new,
+unreleased feature, maintain one current `CORRESPONDENCE.md`; Git retains intermediate
+bindings. Preserve existing `CORRESPONDENCE-<head8>.md` evidence for released behavior.
+When the code moves, re-read it, update the table and the head, and re-run. Never claim that
+a model covers a code version it was not checked against.
 
 ## Before you finish
 

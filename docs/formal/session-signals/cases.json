@@ -1,0 +1,996 @@
+[
+  {
+    "id": "wait.signal",
+    "module": "SignalWait",
+    "config": "wait.signal.cfg",
+    "expected": "PASS",
+    "note": "One wait, one input of each kind, time 0..3, one CAN; fair Tick, Decide and model return.",
+    "tlc": {
+      "comment": "PASS: One wait, one input of each kind, time 0..3, one CAN; fair Tick, Decide and model return.",
+      "spec": "LiveSpec",
+      "constants": {
+        "Mode": "\"signal\"",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "Accounting",
+        "GatePriority",
+        "AbsoluteDeadline",
+        "StopIsFinal",
+        "WaitNotLost"
+      ],
+      "properties": [
+        "WaitProgress"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "wait.any",
+    "module": "SignalWait",
+    "config": "wait.any.cfg",
+    "expected": "PASS",
+    "note": "One wait, one input of each kind, time 0..3, one CAN; fair Tick, Decide and model return.",
+    "tlc": {
+      "comment": "PASS: One wait, one input of each kind, time 0..3, one CAN; fair Tick, Decide and model return.",
+      "spec": "LiveSpec",
+      "constants": {
+        "Mode": "\"any\"",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "Accounting",
+        "GatePriority",
+        "AbsoluteDeadline",
+        "StopIsFinal",
+        "WaitNotLost"
+      ],
+      "properties": [
+        "WaitProgress"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "wait.fault-priority",
+    "module": "SignalWait",
+    "config": "wait.fault-priority.cfg",
+    "expected": "violation of GatePriority",
+    "note": "Deliberately remove one protection; not a product finding.",
+    "tlc": {
+      "comment": "violation of GatePriority: Deliberately remove one protection; not a product finding.",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"any\"",
+        "Fault": "\"priority\""
+      },
+      "invariants": [
+        "TypeOK",
+        "GatePriority"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "wait.fault-deadline",
+    "module": "SignalWait",
+    "config": "wait.fault-deadline.cfg",
+    "expected": "violation of AbsoluteDeadline",
+    "note": "Deliberately remove one protection; not a product finding.",
+    "tlc": {
+      "comment": "violation of AbsoluteDeadline: Deliberately remove one protection; not a product finding.",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"signal\"",
+        "Fault": "\"deadline\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AbsoluteDeadline"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "wait.fault-stop",
+    "module": "SignalWait",
+    "config": "wait.fault-stop.cfg",
+    "expected": "violation of StopIsFinal",
+    "note": "Deliberately remove one protection; not a product finding.",
+    "tlc": {
+      "comment": "violation of StopIsFinal: Deliberately remove one protection; not a product finding.",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"signal\"",
+        "Fault": "\"stop\""
+      },
+      "invariants": [
+        "TypeOK",
+        "StopIsFinal"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "wait.fault-carry",
+    "module": "SignalWait",
+    "config": "wait.fault-carry.cfg",
+    "expected": "violation of WaitNotLost",
+    "note": "Deliberately remove one protection; not a product finding.",
+    "tlc": {
+      "comment": "violation of WaitNotLost: Deliberately remove one protection; not a product finding.",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"any\"",
+        "Fault": "\"carry\""
+      },
+      "invariants": [
+        "TypeOK",
+        "WaitNotLost"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "scope.correct",
+    "module": "WaitScopes",
+    "config": "scope.correct.cfg",
+    "expected": "PASS",
+    "note": "Two wait IDs and one replacement turn; stale timers and wait-scoped Stop never retarget.",
+    "tlc": {
+      "comment": "PASS: Two wait IDs and one replacement turn; stale timers and wait-scoped Stop never retarget.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopedCancellation"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "scope.fault-timer",
+    "module": "WaitScopes",
+    "config": "scope.fault-timer.cfg",
+    "expected": "violation of ScopedCancellation",
+    "note": "Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+    "tlc": {
+      "comment": "violation of ScopedCancellation: Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"timer\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopedCancellation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "scope.fault-stop",
+    "module": "WaitScopes",
+    "config": "scope.fault-stop.cfg",
+    "expected": "violation of ScopedCancellation",
+    "note": "Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+    "tlc": {
+      "comment": "violation of ScopedCancellation: Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"stop\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopedCancellation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "scope.fault-turn",
+    "module": "WaitScopes",
+    "config": "scope.fault-turn.cfg",
+    "expected": "violation of ScopedCancellation",
+    "note": "Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+    "tlc": {
+      "comment": "violation of ScopedCancellation: Deliberately accept a stale timer/wait ID or turn-scoped fallback.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"turn\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopedCancellation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "handoff.correct",
+    "module": "SignalHandoff",
+    "config": "handoff.correct.cfg",
+    "expected": "PASS",
+    "note": "88->89: 21 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+    "tlc": {
+      "comment": "PASS: 88->89: 21 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+      "spec": "LiveSpec",
+      "constants": {
+        "RegistryOK": "TRUE",
+        "KeepCarry": "TRUE",
+        "FaultContract": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayPinned",
+        "CarryPreserved",
+        "SignalsOnlyOnNew",
+        "HistoricalContract"
+      ],
+      "properties": [
+        "Upgrades"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "handoff.fault-registry",
+    "module": "SignalHandoff",
+    "config": "handoff.fault-registry.cfg",
+    "expected": "violation of ReplayPinned",
+    "note": "Deliberately repoint a historical registry entry.",
+    "tlc": {
+      "comment": "violation of ReplayPinned: Deliberately repoint a historical registry entry.",
+      "spec": "Spec",
+      "constants": {
+        "RegistryOK": "FALSE",
+        "KeepCarry": "TRUE",
+        "FaultContract": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayPinned",
+        "HistoricalContract"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "handoff.fault-carry",
+    "module": "SignalHandoff",
+    "config": "handoff.fault-carry.cfg",
+    "expected": "violation of CarryPreserved",
+    "note": "Deliberately drop carried workflow intake.",
+    "tlc": {
+      "comment": "violation of CarryPreserved: Deliberately drop carried workflow intake.",
+      "spec": "Spec",
+      "constants": {
+        "RegistryOK": "TRUE",
+        "KeepCarry": "FALSE",
+        "FaultContract": "FALSE"
+      },
+      "invariants": [
+        "TypeOK",
+        "CarryPreserved",
+        "HistoricalContract"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "handoff.fault-contract",
+    "module": "SignalHandoff",
+    "config": "handoff.fault-contract.cfg",
+    "expected": "violation of HistoricalContract",
+    "note": "Implementation-shaped comparison: caller durableSignals must not switch a historical composition descriptor to signals.",
+    "tlc": {
+      "comment": "violation of HistoricalContract: Implementation-shaped comparison: caller durableSignals must not switch a historical composition descriptor to signals.",
+      "spec": "Spec",
+      "constants": {
+        "RegistryOK": "TRUE",
+        "KeepCarry": "TRUE",
+        "FaultContract": "TRUE"
+      },
+      "invariants": [
+        "TypeOK",
+        "HistoricalContract"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "deploy.recreate",
+    "module": "RollingDeploy",
+    "config": "deploy.recreate.cfg",
+    "expected": "PASS",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+    "tlc": {
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+      "spec": "LiveSpec",
+      "constants": {
+        "Strategy": "\"recreate\"",
+        "TagEverywhere": "TRUE",
+        "MaxAttempts": "2",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "Inv_NoPoison"
+      ],
+      "properties": [
+        "Prop_TurnRuns"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "deploy.two-phase",
+    "module": "RollingDeploy",
+    "config": "deploy.two-phase.cfg",
+    "expected": "PASS",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+    "tlc": {
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+      "spec": "LiveSpec",
+      "constants": {
+        "Strategy": "\"two-phase\"",
+        "TagEverywhere": "TRUE",
+        "MaxAttempts": "2",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "Inv_NoPoison"
+      ],
+      "properties": [
+        "Prop_TurnRuns"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "deploy.one-phase",
+    "module": "RollingDeploy",
+    "config": "deploy.one-phase.cfg",
+    "expected": "violation of Inv_NoPoison",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+    "tlc": {
+      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.88/1.0.89; two workers, abandon cap 2.",
+      "spec": "Spec",
+      "constants": {
+        "Strategy": "\"one-phase\"",
+        "TagEverywhere": "TRUE",
+        "MaxAttempts": "2",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "Inv_NoPoison"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.correct",
+    "module": "ReviewBoundaries",
+    "config": "review.correct.cfg",
+    "expected": "PASS",
+    "note": "One gate failure and signal, one mint/close race, two wait IDs with a version await, one outbox acknowledgement and receipt purge.",
+    "tlc": {
+      "comment": "PASS: bounded review boundaries",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "review.code-error-status",
+    "module": "ReviewBoundaries",
+    "config": "review.code-error-status.cfg",
+    "expected": "violation of ErrorPreserved",
+    "note": "Implementation-shaped pre-fix wait rearm overwrites blocked status.",
+    "tlc": {
+      "comment": "violation of ErrorPreserved: pre-fix wait rearm",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"error-status\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-error-dispatch",
+    "module": "ReviewBoundaries",
+    "config": "review.code-error-dispatch.cfg",
+    "expected": "violation of NoBlockedDispatch",
+    "note": "Implementation-shaped pre-fix signal dispatch crosses the error gate.",
+    "tlc": {
+      "comment": "violation of NoBlockedDispatch: pre-fix signal dispatch",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"error-dispatch\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-mint-fence",
+    "module": "ReviewBoundaries",
+    "config": "review.code-mint-fence.cfg",
+    "expected": "violation of MintFence",
+    "note": "Implementation-shaped pre-fix ownership awaits cross the turn-close boundary.",
+    "tlc": {
+      "comment": "violation of MintFence: missing post-await endpoint fence",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"mint-fence\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-async-retarget",
+    "module": "ReviewBoundaries",
+    "config": "review.code-async-retarget.cfg",
+    "expected": "violation of StopIdentity",
+    "note": "Explicit observe, replacement during version await, reread and Stop apply; distinct from a command cancelling the wrong ID.",
+    "tlc": {
+      "comment": "violation of StopIdentity: post-version-await observation",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"async-retarget\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.fault-pending-purge",
+    "module": "ReviewBoundaries",
+    "config": "review.fault-pending-purge.cfg",
+    "expected": "violation of PayloadPreserved",
+    "note": "Deliberately permits deletion while the outbox is actionable; PendingBytes fails without directly changing session queue data.",
+    "tlc": {
+      "comment": "violation of PayloadPreserved: purge actionable payload",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"pending-purge\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-error",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-error.cfg",
+    "expected": "violation of W_ErrorReachable",
+    "note": "Witness proves the passing error invariants reach a blocked gate.",
+    "tlc": {
+      "comment": "violation of W_ErrorReachable: blocked gate reachable",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_ErrorReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-closed-await",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-closed-await.cfg",
+    "expected": "violation of W_ClosedAwaitReachable",
+    "note": "Witness proves turn closure can happen during the endpoint ownership await.",
+    "tlc": {
+      "comment": "violation of W_ClosedAwaitReachable: asynchronous closure reachable",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_ClosedAwaitReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-async-replacement",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-async-replacement.cfg",
+    "expected": "violation of W_AsyncReplacementReachable",
+    "note": "Witness proves the full async Stop sequence reaches command application after replacement.",
+    "tlc": {
+      "comment": "violation of W_AsyncReplacementReachable: async Stop applied",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_AsyncReplacementReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-queued-copy-purge",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-queued-copy-purge.cfg",
+    "expected": "violation of W_QueuedCopyPurged",
+    "note": "Witness proves bounded receipt-copy cleanup actually runs after queue acknowledgement.",
+    "tlc": {
+      "comment": "violation of W_QueuedCopyPurged: acknowledged receipt copy purged",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_QueuedCopyPurged"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-mint",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-mint.cfg",
+    "expected": "violation of W_MintReachable",
+    "note": "A valid mint completes before turn closure.",
+    "tlc": {
+      "comment": "violation of W_MintReachable: A valid mint completes before turn closure.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_MintReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-stop",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-stop.cfg",
+    "expected": "violation of W_StopReachable",
+    "note": "A version await without replacement cancels the observed wait.",
+    "tlc": {
+      "comment": "violation of W_StopReachable: A version await without replacement cancels the observed wait.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_StopReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.correct",
+    "module": "WebhookRouting",
+    "config": "routing.correct.cfg",
+    "expected": "PASS",
+    "note": "One receipt/replay, atomic finish phases, consumed/dropped disposition before or after finish with payload clamp, creator acknowledgement/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+    "tlc": {
+      "comment": "PASS: One receipt/replay, atomic finish, consumed/dropped payload clamp, creator acknowledgement/follower and shutdown; clocks/claims/crashes abstracted.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "NoConsumedReplacement",
+        "SettledPayloadDue"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "routing.code-finish-order",
+    "module": "WebhookRouting",
+    "config": "routing.code-finish-order.cfg",
+    "expected": "violation of ReplayBytes",
+    "note": "Implementation-shaped pre-fix comparison for finish-order.",
+    "tlc": {
+      "comment": "violation of ReplayBytes: Implementation-shaped pre-fix comparison for finish-order.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"finish-order\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-row-ready",
+    "module": "WebhookRouting",
+    "config": "routing.code-row-ready.cfg",
+    "expected": "violation of FollowerReady",
+    "note": "Implementation-shaped pre-fix comparison for row-ready.",
+    "tlc": {
+      "comment": "violation of FollowerReady: Implementation-shaped pre-fix comparison for row-ready.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"row-ready\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-shutdown-timeout",
+    "module": "WebhookRouting",
+    "config": "routing.code-shutdown-timeout.cfg",
+    "expected": "violation of ShutdownDrains",
+    "note": "Implementation-shaped pre-fix comparison for shutdown-timeout.",
+    "tlc": {
+      "comment": "violation of ShutdownDrains: Implementation-shaped pre-fix comparison for shutdown-timeout.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"shutdown-timeout\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-failure",
+    "module": "WebhookRouting",
+    "config": "routing.witness-failure.cfg",
+    "expected": "violation of W_FailedFinish",
+    "note": "Positive reachability witness: failure.",
+    "tlc": {
+      "comment": "violation of W_FailedFinish: Positive reachability witness: failure.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_FailedFinish"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-replay",
+    "module": "WebhookRouting",
+    "config": "routing.witness-replay.cfg",
+    "expected": "violation of W_Replayed",
+    "note": "Positive reachability witness: replay.",
+    "tlc": {
+      "comment": "violation of W_Replayed: Positive reachability witness: replay.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_Replayed"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-cleanup",
+    "module": "WebhookRouting",
+    "config": "routing.witness-cleanup.cfg",
+    "expected": "violation of W_SuccessCleanup",
+    "note": "Positive reachability witness: cleanup.",
+    "tlc": {
+      "comment": "violation of W_SuccessCleanup: Positive reachability witness: cleanup.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_SuccessCleanup"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-drain",
+    "module": "WebhookRouting",
+    "config": "routing.witness-drain.cfg",
+    "expected": "violation of W_DrainedAfterStop",
+    "note": "Positive reachability witness: drain.",
+    "tlc": {
+      "comment": "violation of W_DrainedAfterStop: Positive reachability witness: drain.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_DrainedAfterStop"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-consume-ack",
+    "module": "WebhookRouting",
+    "config": "routing.code-consume-ack.cfg",
+    "expected": "violation of NoConsumedReplacement",
+    "note": "Pre-fix consumption deletes the creator outbox before finish can acknowledge readiness; a follower then replaces an already-consumed creator.",
+    "tlc": {
+      "comment": "violation of NoConsumedReplacement: consumption-before-finish loses creator readiness.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"consume-ack\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "NoConsumedReplacement"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-stale-ready",
+    "module": "WebhookRouting",
+    "config": "routing.code-stale-ready.cfg",
+    "expected": "violation of NoConsumedReplacement",
+    "note": "Implementation-shaped READ COMMITTED comparison: separate map and outbox snapshots permit acknowledgement before an unconditional replacement. routing.correct checks the guarded update with the same bounds.",
+    "tlc": {
+      "comment": "violation of NoConsumedReplacement: stale readiness can overwrite a committed acknowledgement.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"stale-ready\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-stale-recovered",
+    "module": "WebhookRouting",
+    "config": "routing.witness-stale-recovered.cfg",
+    "expected": "violation of W_StaleReadRecovered",
+    "note": "Positive witness: follower reads readiness false and checks the exhausted outbox before acknowledgement commits; the guarded update still preserves the original creator.",
+    "tlc": {
+      "comment": "violation of W_StaleReadRecovered: a stale follower recovers the committed creator.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "W_StaleReadRecovered"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-exhausted-recovery",
+    "module": "WebhookRouting",
+    "config": "routing.witness-exhausted-recovery.cfg",
+    "expected": "violation of W_ExhaustedRecovery",
+    "note": "Positive witness: an exhausted unacknowledged creator remains replaceable; the guard does not disable genuine recovery.",
+    "tlc": {
+      "comment": "violation of W_ExhaustedRecovery: abandoned creator recovery is reachable.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "W_ExhaustedRecovery"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-late-payload",
+    "module": "WebhookRouting",
+    "config": "routing.code-late-payload.cfg",
+    "expected": "violation of SettledPayloadDue",
+    "note": "Implementation-shaped pre-fix comparison: an already-settled failure keeps its replay payload deadline after late consumption/drop. routing.correct is the same-bound fixed comparison.",
+    "tlc": {
+      "comment": "violation of SettledPayloadDue: late disposition leaves the replay payload window active.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"late-payload\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "SettledPayloadDue"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-late-cleanup",
+    "module": "WebhookRouting",
+    "config": "routing.witness-late-cleanup.cfg",
+    "expected": "violation of W_LatePayloadCleanup",
+    "note": "Positive reachability: failed receipt captures replay window, late consumption/drop clamps payload, then sweep removes it.",
+    "tlc": {
+      "comment": "violation of W_LatePayloadCleanup: a formerly replayable late disposition reaches payload cleanup.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "SettledPayloadDue", "W_LatePayloadCleanup"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-consumed-follower",
+    "module": "WebhookRouting",
+    "config": "routing.witness-consumed-follower.cfg",
+    "expected": "violation of W_ConsumedFollower",
+    "note": "A durable consumed kickoff still admits a follower on its original coalescing identity even before finish acknowledgement.",
+    "tlc": {
+      "comment": "violation of W_ConsumedFollower: consumed kickoff and coalesced follower are reachable.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "NoConsumedReplacement",
+        "W_ConsumedFollower"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  }
+]

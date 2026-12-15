@@ -18,6 +18,8 @@ const workspacePackageAlias = {
 };
 
 const lazySurfacesBrowserPath = fileURLToPath(new URL("../ui/react/src/lazy-surfaces.browser.js", import.meta.url));
+const lazyWebhookControllerPath = fileURLToPath(new URL("../ui/core/src/webhook-controller.browser.js", import.meta.url));
+const lazyWebhookViewPath = fileURLToPath(new URL("../ui/core/src/webhook-view.browser.js", import.meta.url));
 
 const lazySurfacesBrowserPlugin = {
   name: "pilotswarm-lazy-surfaces-browser",
@@ -25,6 +27,12 @@ const lazySurfacesBrowserPlugin = {
   resolveId(source, importer) {
     if (source === "./lazy-surfaces.js" && importer && importer.replace(/\\/g, "/").includes("/ui/react/src/")) {
       return lazySurfacesBrowserPath;
+    }
+    if (source === "./webhook-controller.js" && importer && importer.replace(/\\/g, "/").endsWith("/ui/core/src/controller.js")) {
+      return lazyWebhookControllerPath;
+    }
+    if (source === "./webhook-state.js" && importer && importer.replace(/\\/g, "/").endsWith("/ui/core/src/selectors.js")) {
+      return lazyWebhookViewPath;
     }
     return null;
   },

@@ -134,7 +134,7 @@ describe(`turn control on orchestration ${DURABLE_SESSION_LATEST_VERSION} (the l
         const h = harness();
         h.run({ type: "completed", content: "done" });
         expect(h.routes.length).toBeGreaterThan(0);
-        expect(h.routes.every(route => route.contract === "tool-composition-v1")).toBe(true);
+        expect(h.routes.every(route => route.contract === "signals-v1")).toBe(true);
         expect(h.calls.some(call => call.effect === "race" && call.left?.effect === "session.runTurn")).toBe(false);
         expect(h.calls.some(call => call.effect === "dequeue" && call.name.startsWith("stopTurn."))).toBe(false);
         expect(h.calls.some(call => call.effect === "session.abortTurn")).toBe(false);
@@ -358,11 +358,11 @@ describe(`turn control on orchestration ${DURABLE_SESSION_LATEST_VERSION} (the l
         expect(source).not.toMatch(/stopTurnQueueName|abortTurn\(/);
     });
 
-    it(`a 1.0.82 input continued into ${DURABLE_SESSION_LATEST_VERSION} runs its next turn through the composition contract`, () => {
+    it(`a 1.0.82 input continued into ${DURABLE_SESSION_LATEST_VERSION} runs its next turn through the signal-capable composition contract`, () => {
         const h = harness({ sourceOrchestrationVersion: "1.0.82", iteration: 7 });
         h.run({ type: "completed", content: "done" });
         expect(h.routes.length).toBeGreaterThan(0);
-        expect(h.routes.every(route => route.contract === "tool-composition-v1")).toBe(true);
+        expect(h.routes.every(route => route.contract === "signals-v1")).toBe(true);
         expect(h.turns[0][2]).toBe(7);
     });
 

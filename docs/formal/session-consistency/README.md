@@ -6,13 +6,33 @@ TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
 
 | Item | Value |
 |---|---|
-| Code the model is bound to | `6951613a` (issue 520 guard-only with fixed constant guard message on top of `498c7bf0`; orchestration 1.0.88). |
-| Last TLC run | 2026-12-14 (PST), directed run of 22 edited/new/`BRefuse > 0` cases at `6951613a` (plus 17 unchanged `Head0 = none` / `Fix` directed cases verified at `b48d49b6` and 154 unchanged unreachable cases carried from `e5785173` / `b48d49b6`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 193 cases: 22 of 22 directed cases as expected on `6951613a` (total 59 pass, 134 expected violations), 0 timeouts |
+| Code the model is bound to | `dfeee989a3104f4164b7d3095cfbbc3336fa07ab` (integrated refused-resume guard, ordinary unparked turns, orchestration 1.0.89). The historical full action table remains bound to `6951613a`. |
+| Last TLC run | 2026-12-15, all 193 cases actually checked across the initial run and explicit continuations; Java 17, TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g`; 300-second default and documented 2,400-second long-case limit. |
+| Result | 193/193 matched: 59 PASS, 134 expected violations; all 22 guard-directed cases matched (11 PASS, 11 expected violations). Final coverage has no unexpected/PARTIAL/VOID/missing case; four initial timeouts and an interrupted case are disclosed below. |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
-| Code map | [CORRESPONDENCE-6951613a.md](CORRESPONDENCE-6951613a.md) |
+| Code map | [Current guard integration](../session-signals/CORRESPONDENCE.md#unchanged-snapshot-recovery-integration); [historical full action table](CORRESPONDENCE-6951613a.md) |
 | Review log | [REVIEW.md](REVIEW.md) |
+
+## Integration rerun (2026-12-15)
+
+The model and case settings are unchanged from merged main. The complete result
+uses 56 matched initial cases, 134 cases continued on native project storage,
+and three separate long checks. The initial Windows-mounted state directory
+produced four 300-second timeouts (`tc.all`, `tc.all-new`,
+`tc.stale-attempt-mixed`, `tc.live`); the run was interrupted in `tc.live-lock`.
+Those partial/interrupted results are retained, not relabeled as passes.
+All unfinished cases subsequently completed with unchanged settings, except
+the documented 2,400-second limit for the three long safety cases.
+
+The 134 expected violations comprise 125 state-invariant safety violations,
+eight named action-property safety violations (TLC returns exit 13), and one
+expected liveness violation. Classification checks the actual named rule
+against its configured invariant/property, not exit code alone.
+The historical per-case state/time table below is not the fresh run's timing
+table. Fresh long-case state counts are 25,614,733 (`tc.all`),
+10,765,043 (`tc.all-new`), and 14,475,439 (`tc.stale-attempt-mixed`).
+See the current correspondence for limits and regression evidence.
 
 ## 1. What the model covers
 

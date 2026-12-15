@@ -14,7 +14,7 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
         historyRef.current.path = next;
         setPath(next);
         const section = next[1]?.section;
-        if (section) controller.setAdminSection(section);
+        if (section && controller.getState().admin.section !== section) controller.setAdminSection(section);
         if (next.length === 2 && section === "packages") void controller.selectAdminPackage(null);
         const pkg = next[2], file = next[3];
         if (pkg?.kind === "package") {
@@ -40,8 +40,12 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
         const next = [{ kind: "settings" }];
         token.current ||= Array.from(window.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16)).join("-");
         window.history.pushState({ ...window.history.state, psMobileAdmin: { token: token.current, path: next } }, "");
-        publish(next);
-    }, [publish, token]);
+        if (controller.getState().admin.section === "webhooks") {
+            const sectionPath = [...next, { kind: "section", section: "webhooks" }];
+            window.history.pushState({ ...window.history.state, psMobileAdmin: { token: token.current, path: sectionPath } }, "");
+            publish(sectionPath);
+        } else publish(next);
+    }, [controller, publish, token]);
     const finishRewind = React.useCallback(() => {
         const current = historyRef.current;
         current.rewinding = false;
@@ -58,7 +62,8 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
             // An absolute destination cannot overshoot when a native Back is
             // already pending. Relative go(-depth) adds to that traversal.
             const id = ++current.rewindId;
-            void api.traverseTo(key).finished.then(() => {
+            const traversal = api.traverseTo(key);
+            void Promise.all([traversal.committed, traversal.finished]).then(() => {
                 if (mounted.current && current.rewinding && current.rewindId === id
                     && api.currentEntry.key === key) finishRewind();
             }, error => {
@@ -157,7 +162,7 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
     return { path, drill, back };
 }
 
-export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
+export function useMobileAdminOverlay(navigation, enabled, open, id, onClose, { closeOnDisable = true } = {}) {
     const tracked = React.useRef(false);
     const close = React.useRef(onClose);
     close.current = onClose;
@@ -165,7 +170,7 @@ export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
         const entry = navigation.path.at(-1);
         const ownEntry = entry?.kind === "overlay" && entry.id === id;
         if (!enabled) {
-            if (tracked.current && open) close.current();
+            if (closeOnDisable && tracked.current && open) close.current();
             tracked.current = false;
         } else if (open && !tracked.current && navigation.path.length) {
             tracked.current = true;
@@ -179,5 +184,5 @@ export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
         } else if (!tracked.current && !open && ownEntry) {
             navigation.back(navigation.path);
         }
-    }, [navigation.path, navigation.drill, navigation.back, enabled, open, id]);
+    }, [navigation.path, navigation.drill, navigation.back, enabled, open, id, closeOnDisable]);
 }

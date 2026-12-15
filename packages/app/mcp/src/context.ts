@@ -16,6 +16,7 @@ import {
     ModelProviderRegistry,
     loadSkills,
     loadAgentFiles,
+    LOCAL_DEFAULT_USER_PRINCIPAL,
     type ArtifactStore,
     type SharedManagementSurface,
     type FactStore,
@@ -297,6 +298,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             ...workflowScriptsOptionFromEnv(),
         });
         await mgmt.start();
+        await mgmt.recordUserRole(LOCAL_DEFAULT_USER_PRINCIPAL, "admin");
 
         // Enhanced facts + graph provisioning from HORIZON_* env — the same
         // mapping the worker uses, so an MCP server co-located with workers

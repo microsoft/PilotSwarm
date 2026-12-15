@@ -43,7 +43,7 @@ describe("tool composition historical contracts", () => {
             ...readdirSync(directory).map(name => `src/migrations/${name}`)].sort();
         expect(paths).toEqual(expected.map(entry => entry.path).sort());
         for (const entry of expected) {
-            const bytes = readFileSync(new URL(entry.path, root));
+            const bytes = Buffer.from(readFileSync(new URL(entry.path, root), "utf8").replace(/\r\n/g, "\n"));
             const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
             expect(blob, entry.path).toBe(entry.blob);
         }

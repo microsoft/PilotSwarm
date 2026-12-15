@@ -39,6 +39,8 @@ import { copilotSdkV2FlagMigration } from "./migrations/copilot-sdk-v2-flag-0106
 import { turnControlSoftDeleteMigration } from "./migrations/turn-control-soft-delete-0107.js";
 import { decisionPerformanceMigration } from "./migrations/decision-performance-0108.js";
 import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
+import { webhooksMigration } from "./migrations/webhooks-0111.js";
+import { webhookRetentionMigration } from "./migrations/webhook-retention-0112.js";
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 
 /**
@@ -460,6 +462,8 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0108", name: "decision_performance", steps: decisionPerformanceMigration(schema) },
         { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
+        { version: "0111", name: "durable_webhooks", sql: webhooksMigration(schema) },
+        { version: "0112", name: "webhook_retention", steps: webhookRetentionMigration(schema) },
     ];
 }
 

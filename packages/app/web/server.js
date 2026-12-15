@@ -11,6 +11,9 @@ import { authenticateRequest, getAuthConfig } from "./auth.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { createApiRouter } from "./api/router.js";
+import { createWebhookRouter } from "./api/webhooks.js";
+import { assertWebhookBindPolicy } from "../host/src/webhook-host.js";
+import { loadAuthorizationPolicy, resolveAuthProviderId } from "./auth/config.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
@@ -50,6 +53,10 @@ function createPortalServer({ app }) {
 
 const LEGACY_RPC_STATUS_BY_CODE = {
     INVALID_REQUEST: 400,
+    INVALID_SIGNAL: 400,
+    SIGNAL_TOO_LARGE: 413,
+    SIGNALS_UNSUPPORTED: 409,
+    SESSION_NOT_ACTIVE: 409,
     MODEL_AMBIGUOUS: 400,
     MODEL_UNRESOLVED: 400,
     VALIDATION_FAILED: 400,
@@ -80,8 +87,8 @@ export function createJsonRpcError(error, fallbackStatus = 500) {
 
 /**
  * The JSON body limits, per route: 2 MB unless a route carries more.
- * Mounted before any other body parser: the path-scoped parser wins, and
- * the general one skips a body already parsed.
+ * Installed after raw webhook routes: the path-scoped JSON parser wins,
+ * and the general one skips a body already parsed.
  */
 export function installJsonBodyLimits(app, { workspaceFileMb } = {}) {
     // Artifact uploads carry base64 bodies (a 4 MB image is ≈ 5.4 MB base64);
@@ -122,6 +129,8 @@ function sendSpaIndex(res) {
     res.set("Cache-Control", "no-store, max-age=0");
     res.sendFile(path.join(DIST_DIR, "index.html"));
 }
+
+export { assertWebhookBindPolicy } from "../host/src/webhook-host.js";
 
 export async function startServer(opts = {}) {
     const { port = Number(process.env.PORT) || 3001, host = process.env.PORTAL_HOST, workers } = opts;
@@ -164,6 +173,10 @@ export async function startServer(opts = {}) {
 
     const app = express();
     app.set("trust proxy", true);
+    const webhookConfig = runtime.transport.webhookConfig;
+    assertWebhookBindPolicy({ config: webhookConfig, host,
+        provider: resolveAuthProviderId({ env: process.env }), allowUnauthenticated: loadAuthorizationPolicy().allowUnauthenticated });
+    app.use("/hooks", createWebhookRouter({ runtime, config: webhookConfig }));
     app.use(createCompressionMiddleware({
         staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
     }));
@@ -431,6 +444,13 @@ export async function startServer(opts = {}) {
         });
     });
     console.log(`[portal] PilotSwarm Web at ${protocol}://localhost:${port}`);
+    if (webhookConfig.enabled) {
+        try { await runtime.start(); }
+        catch (error) {
+            await shutdown();
+            throw error;
+        }
+    }
 
     // Test/embedder handle: stops the runtime and closes the server.
     server.stopPortal = shutdown;

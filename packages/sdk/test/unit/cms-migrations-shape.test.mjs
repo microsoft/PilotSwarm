@@ -13,10 +13,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "shape_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
+
+test("the historical migration fixture pins the canonical Git blob contents, not just filenames", () => {
+    const root = new URL("../../", import.meta.url);
+    const entries = JSON.parse(readFileSync(new URL("../fixtures/composition-migrations.json", import.meta.url), "utf8"));
+    for (const entry of entries) {
+        const bytes = Buffer.from(readFileSync(new URL(entry.path, root), "utf8").replace(/\r\n/g, "\n"));
+        const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+        assert.equal(blob, entry.blob, `${entry.path}: refresh the historical fixture after intentional migration changes`);
+    }
+});
 
 test("registry is strictly ordered and includes 0028_list_sessions_page_owner", () => {
     const versions = migrations.map((m) => m.version);

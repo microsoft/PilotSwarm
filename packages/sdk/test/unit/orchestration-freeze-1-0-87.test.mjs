@@ -1,8 +1,8 @@
 /**
- * Freezing 1.0.87 and opening 1.0.88 (preserve error state, record durable
+ * Freezing 1.0.87 and opening 1.0.89 (preserve error state, record durable
  * session.error, and notify parent on retry exhaustion in handleGenericRetry).
  *
- * At generic retry exhaustion, 1.0.88 sets state.blockedError, yields
+ * At generic retry exhaustion, 1.0.89 sets state.blockedError, yields
  * writeLatestResponse, records one durable session.error event carrying
  * clientMessageIds, and notifies parentSessionId with a failed CHILD_UPDATE.
  * Duroxide compares the order and inputs of durable calls on replay, so 1.0.87
@@ -45,19 +45,19 @@ function importsOf(text) {
     return ts.preProcessFile(text, true, true).importedFiles.map(file => file.fileName);
 }
 
-test("the registry keeps 1.0.87 frozen and registers 1.0.88 from the live tree", () => {
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.88");
+test("the registry keeps 1.0.87 frozen and registers 1.0.89 from the live tree", () => {
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.89");
     const frozen = DURABLE_SESSION_ORCHESTRATION_REGISTRY.filter(entry => entry.version === "1.0.87");
     assert.equal(frozen.length, 1);
     assert.equal(frozen[0].handler.name, "durableSessionOrchestration_1_0_87");
     const latest = DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1);
-    assert.deepEqual([latest.version, latest.handler.name], ["1.0.88", "durableSessionOrchestration_1_0_88"]);
+    assert.deepEqual([latest.version, latest.handler.name], ["1.0.89", "durableSessionOrchestration_1_0_89"]);
     assert.notEqual(latest.handler, frozen[0].handler);
     const registry = read("orchestration-registry.ts");
     assert.match(registry, /import \{ durableSessionOrchestration_1_0_87 \} from "\.\/orchestration_1_0_87\/index\.js";/);
-    assert.match(registry, /import \{ durableSessionOrchestration_1_0_88 \} from "\.\/orchestration\/index\.js";/);
+    assert.match(registry, /import \{ durableSessionOrchestration_1_0_89 \} from "\.\/orchestration\/index\.js";/);
     assert.match(registry, /\{ version: "1\.0\.87", handler: durableSessionOrchestration_1_0_87 \}/);
-    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_88 \}/);
+    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_89 \}/);
 });
 
 test("frozen 1.0.87 names its version as a literal and continues as new to the live latest", () => {
@@ -149,7 +149,7 @@ test("only the registry imports the frozen 1.0.87 copy", () => {
     }
 });
 
-// ─── Replay: generic retry exhaustion order (1.0.87 vs 1.0.88) ──────────────
+// ─── Replay: generic retry exhaustion order (1.0.87 vs 1.0.89) ──────────────
 
 function exhaustChildTurn(handleTurnResult, createInitialState, deriveOptions) {
     const input = { sessionId: "child", parentSessionId: "parent", config: {}, iteration: 0, retryCount: 2 };
@@ -192,7 +192,7 @@ function exhaustChildTurn(handleTurnResult, createInitialState, deriveOptions) {
     return { calls, blockedError: state.blockedError };
 }
 
-test("replay: on retry exhaustion 1.0.87 only updates CMS; 1.0.88 sets blockedError, writes latestResponse, records session.error, and notifies parent", () => {
+test("replay: on retry exhaustion 1.0.87 only updates CMS; 1.0.89 sets blockedError, writes latestResponse, records session.error, and notifies parent", () => {
     const frozen = exhaustChildTurn(frozenTurnEnd, frozenState, frozenOptions);
     const live = exhaustChildTurn(liveTurnEnd, liveState, liveOptions);
     assert.deepEqual(frozen.calls.map(c => c.kind), ["updateCmsState"]);

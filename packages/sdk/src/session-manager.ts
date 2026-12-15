@@ -3736,7 +3736,7 @@ export class SessionManager {
         const workflowContext = workflowDecision.mode;
         config.workflowContext = workflowContext;
         const mutatingSystemToolNames = new Set(["send_session_message", "reply_session_message", "draw_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "use_package", "load_agent",
-    "update_canvas"]);
+    "update_canvas", "create_signal_webhook"]);
         const userTools = config.tools ?? [];
         // Canvas tools are declared for EVERY session — sub-agents draw
         // their own canvases (slots 1-10), independent of the parent's.
@@ -3754,6 +3754,8 @@ export class SessionManager {
         else delete config.workspaceTools;
         const systemTools = ManagedSession.systemToolDefs({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
+            durableSignals: effectiveSerializableConfig.durableSignals === true,
+            webhookEndpoints: effectiveSerializableConfig.webhookEndpoints === true,
             ...(workspaceTools ? { workspaceTools: true } : {}),
             sdkVersion,
         }).filter((tool: any) => (!isTunerSession || !mutatingSystemToolNames.has(tool.name))
@@ -5010,7 +5012,13 @@ export class SessionManager {
                             const config = this.sessionConfigs.get(sessionId) ?? {};
                             const retrySdkVersion = dehydrateSdkVersion;
                             const retryTools = prepareToolsForSdkVersion(
-                                [...ManagedSession.systemToolDefs({ sdkVersion: retrySdkVersion }), ...ManagedSession.subAgentToolDefs()],
+                                [...ManagedSession.systemToolDefs({
+                                    sdkVersion: retrySdkVersion,
+                                    agentIdentity: config.agentIdentity,
+                                    durableSignals: config.durableSignals === true,
+                                    webhookEndpoints: config.webhookEndpoints === true,
+                                    workspaceTools: config.workspaceTools === true,
+                                }), ...ManagedSession.subAgentToolDefs()],
                                 retrySdkVersion,
                             );
                             const cachedToken = this.githubToken || undefined;

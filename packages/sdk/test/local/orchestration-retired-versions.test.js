@@ -414,6 +414,7 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                 "1.0.86",
                 "1.0.87",
                 "1.0.88",
+                "1.0.89",
             ]);
 
             for (const { version, realisticHistory, sessionId, orchId } of seeded) {

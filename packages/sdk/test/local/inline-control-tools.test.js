@@ -355,6 +355,196 @@ describe("inline control tool execution", () => {
         expect(toolResults).toEqual(["No canvas has been drawn on this session yet."]);
     });
 
+    it("keeps workspace and signal declarations aligned with their combined turn handlers", async () => {
+        const fake = new FakeCopilotSession();
+        const flags = { workspaceTools: true, durableSignals: true, webhookEndpoints: true };
+        const declarations = ManagedSession.systemToolDefs(flags);
+        await new ManagedSession("workspace-signals", fake, { workspaceTools: true }).runTurn("Inspect available tools", flags);
+        for (const name of ["wait_for_signal", "wait_for_any", "create_signal_webhook", "set_session_workspace", "get_session_workspace", "load_agent"]) {
+            const declaration = declarations.find(tool => tool.name === name);
+            const handler = fake.registeredTools.find(tool => tool.name === name);
+            expect(declaration, name).toBeDefined();
+            expect(handler, name).toBeDefined();
+            expect(handler.parameters, name).toEqual(declaration.parameters);
+        }
+    });
+
+    it("mints an own-session webhook through the trusted bridge and redacts its capability from durable output", async () => {
+        const token = `pswh_${"x".repeat(43)}`;
+        const endpoint = { endpointId: "fixture-endpoint", token, url: `https://hooks.example.invalid/hooks/s/${token}` };
+        const bridge = vi.fn(async () => endpoint);
+        const fake = new FakeCopilotSession();
+        fake.scriptedToolCalls = [{ name: "create_signal_webhook", args: { signal_name: "ready", max_uses: 1 } }];
+        fake.assistantContent = `Created ${endpoint.url}`;
+        const visible = [];
+        const result = await new ManagedSession("webhook-tool", fake, {}).runTurn("Create a webhook", {
+            durableSignals: true, webhookEndpoints: true,
+            controlToolBridge: { createSignalWebhook: bridge }, onEvent: event => visible.push(event),
+        });
+        expect(bridge).toHaveBeenCalledWith({ signal_name: "ready", max_uses: 1 });
+        expect(JSON.stringify(visible)).not.toContain(token);
+        expect(JSON.stringify(result)).not.toContain(token);
+        expect(result.content).toContain("[webhook capability redacted]");
+        expect(ManagedSession.systemToolDefs({ durableSignals: true }).some(tool => tool.name === "create_signal_webhook")).toBe(false);
+        const spec = ManagedSession.systemToolDefs({ webhookEndpoints: true }).find(tool => tool.name === "create_signal_webhook");
+        expect(fake.registeredTools.find(tool => tool.name === "create_signal_webhook").parameters).toEqual(spec.parameters);
+    });
+
+    it("redacts rehydrated capabilities in messages, reasoning and split-token streams without minting again", async () => {
+        const token = `pswh_${"y".repeat(43)}`;
+        const fake = new FakeCopilotSession();
+        fake.scriptedSends = [{
+            assistantDeltas: [...`Remember https://hooks.example.invalid/hooks/s/${token}`],
+            assistantContent: `Remember ${token}`,
+            events: [...token].map(deltaContent => ({ type: "assistant.reasoning_delta", data: { deltaContent } })),
+        }];
+        const events = [], deltas = [];
+        const result = await new ManagedSession("rehydrated-webhook", fake, {}).runTurn("Recall the previous webhook", {
+            onEvent: event => events.push(event), onDelta: delta => deltas.push(delta),
+        });
+        expect(JSON.stringify(events)).not.toContain("yyyyy");
+        expect(JSON.stringify(result)).not.toContain("yyyyy");
+        expect(deltas.join("")).toBe("Remember https://hooks.example.invalid/hooks/s/");
+        expect(result.content).toBe("Remember [webhook capability redacted]");
+
+        const ordinary = new FakeCopilotSession();
+        ordinary.scriptedSends = [{ assistantDeltas: ["hel", "p"], assistantContent: "help" }];
+        const ordinaryDeltas = [];
+        await new ManagedSession("ordinary-stream", ordinary, {}).runTurn("Help", { onDelta: delta => ordinaryDeltas.push(delta) });
+        expect(ordinaryDeltas.join("")).toBe("help");
+    });
+
+    it.each(["p", "ps", "psw", "pswh"])("flushes an ordinary trailing %s prefix to durable delta consumers on idle", async ending => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedSends = [{ assistantDeltas: ["The value is ", ending], assistantContent: `The value is ${ending}` }];
+        const events = [];
+        await new ManagedSession(`ordinary-prefix-${ending}`, fake, {}).runTurn("Report the value", {
+            onEvent: event => events.push(event),
+        });
+        expect(events.filter(event => event.eventType === "assistant.message_delta")
+            .map(event => event.data.deltaContent).join("")).toBe(`The value is ${ending}`);
+    });
+
+    it.each(["onEvent", "onDelta"])("settles idle even when the %s observer throws during redaction tail flush", async observer => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedSends = [{ assistantDeltas: ["p"], assistantContent: null }];
+        const throwing = vi.fn(() => { throw new Error("observer failure"); });
+        const result = await new ManagedSession(`throwing-${observer}`, fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { [observer]: throwing });
+        expect(result.type).toBe("completed");
+        expect(throwing).toHaveBeenCalled();
+    });
+
+    it("preserves colon-containing stream IDs when flushing withheld event tails", async () => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedEvents = [{ type: "assistant.message_delta", data: { messageId: "ns:message:1", deltaContent: "p" } }];
+        const events = [];
+        const result = await new ManagedSession("colon-stream", fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { onEvent: event => events.push(event) });
+        expect(result.type).toBe("completed");
+        expect(events).toContainEqual({ eventType: "assistant.message_delta", data: { messageId: "ns:message:1", deltaContent: "p" } });
+    });
+
+    it.each(["deltaContent", "text"])("flushes matching %s tails before each full message, without idle duplicates", async field => {
+        const fake = new FakeCopilotSession(), events = [], deltas = [];
+        fake.scriptedSends = [{ assistantContent: null, events: [
+            { type: "assistant.message_delta", data: { messageId: "ns:a", [field]: "p" } },
+            { type: "assistant.message_delta", data: { messageId: "ns:b", [field]: "ps" } },
+            { type: "assistant.message", data: { messageId: "ns:a", content: "p" } },
+            { type: "assistant.message_delta", data: { messageId: "ns:b", [field]: "x" } },
+            { type: "assistant.message", data: { messageId: "ns:b", content: "psx" } },
+        ] }];
+        await new ManagedSession(`message-order-${field}`, fake, {}).runTurn("Report", {
+            onEvent: event => events.push(event), onDelta: delta => deltas.push(delta),
+        });
+        expect(events.filter(event => event.eventType === "assistant.message"
+            || event.eventType === "assistant.message_delta" && event.data[field])
+            .map(event => [event.eventType, event.data.messageId, event.data[field] ?? event.data.content]))
+            .toEqual([
+                ["assistant.message_delta", "ns:a", "p"], ["assistant.message", "ns:a", "p"],
+                ["assistant.message_delta", "ns:b", "psx"], ["assistant.message", "ns:b", "psx"],
+            ]);
+        expect(deltas.join("")).toBe(field === "deltaContent" ? "ppsx" : "");
+    });
+
+    it("accepts SDK notifications without event data", async () => {
+        const fake = new FakeCopilotSession();
+        const events = [];
+        fake.send = async () => queueMicrotask(() => {
+            for (const handler of fake.catchAllHandlers) handler({ type: "session.compaction_start", data: undefined });
+            fake.emit("session.idle");
+        });
+        const result = await new ManagedSession("undefined-data", fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { onEvent: event => events.push(event) });
+        expect(result.type).toBe("completed");
+        expect(events).toContainEqual({ eventType: "session.compaction_start", data: { type: "session.compaction_start" } });
+    });
+
+    it.each([
+        ["wait_for_signal", undefined], ["wait_for_signal", 120],
+        ["wait_for_any", undefined], ["wait_for_any", 120],
+    ])("refuses %s waits beyond a Workflow visit deadline (%s)", async (name, timeout_seconds) => {
+        const fake = new FakeCopilotSession(), results = [];
+        fake.scriptedToolCalls = [{ name, args: { names: ["ready"], reason: "External completion",
+            ...(timeout_seconds !== undefined ? { timeout_seconds } : {}) } }];
+        fake.on("tool.execution_complete", event => results.push(event.data.result));
+        const result = await new ManagedSession(`workflow-${name}`, fake, {}).runTurn("Wait for completion", {
+            durableSignals: true, controlToolBridge: {
+                workflowScheduleDeadline: async () => ({ deadlineAt: new Date(Date.now() + 60_000).toISOString() }),
+            },
+        });
+        expect(result.type).toBe("completed");
+        expect(results).toHaveLength(1);
+        expect(results[0]).toContain("Workflow visit deadline");
+    });
+
+    it("declares and executes wait_for_any on the same contract as wait_for_signal", async () => {
+        expect(ManagedSession.systemToolDefs().some(tool => tool.name === "wait_for_any")).toBe(false);
+        const declaration = ManagedSession.systemToolDefs({ durableSignals: true })
+            .find(tool => tool.name === "wait_for_any");
+        expect(declaration).toBeDefined();
+        const fake = new FakeCopilotSession();
+        fake.scriptedToolCalls = [{ name: "wait_for_any", args: { names: ["ready"], timeout_seconds: 120 } }];
+        const result = await new ManagedSession("race-tools", fake, {}).runTurn("Race", {
+            durableSignals: true,
+        });
+        expect(result).toMatchObject({ type: "signal-wait", action: "wait", waitMode: "any", names: ["ready"], timeoutSeconds: 120 });
+        expect(fake.registeredTools.find(tool => tool.name === "wait_for_any").parameters).toEqual(declaration.parameters);
+        const legacy = new FakeCopilotSession();
+        await new ManagedSession("legacy-tools", legacy, {}).runTurn("Hello");
+        expect(legacy.registeredTools.some(tool => tool.name === "wait_for_any")).toBe(false);
+    });
+
+    it("keeps signal-wait declarations and handlers gated to the new activity contract", async () => {
+        expect(ManagedSession.systemToolDefs().some(tool => tool.name === "wait_for_signal")).toBe(false);
+        const declaration = ManagedSession.systemToolDefs({ durableSignals: true }).find(tool => tool.name === "wait_for_signal");
+        expect(declaration).toBeDefined();
+        const fake = new FakeCopilotSession();
+        fake.scriptedToolCalls = [{ name: "wait_for_signal", args: { names: ["ready"] } }];
+        const managed = new ManagedSession("signal-tools", fake, {});
+        const result = await managed.runTurn("Wait for ready", { durableSignals: true });
+        expect(result).toMatchObject({ type: "signal-wait", action: "wait", names: ["ready"] });
+        expect(result).not.toHaveProperty("timeoutSeconds");
+        expect(fake.registeredTools.find(tool => tool.name === "wait_for_signal").parameters).toEqual(declaration.parameters);
+        expect(fake.sentPrompts).toHaveLength(1);
+        const legacy = new FakeCopilotSession();
+        await new ManagedSession("legacy-tools", legacy, {}).runTurn("Hi");
+        expect(legacy.registeredTools.some(tool => tool.name === "wait_for_signal")).toBe(false);
+    });
+
+    it("returns a clear signal-wait validation failure and queues explicit cancellation inline", async () => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedToolCalls = [
+            { name: "wait_for_signal", args: { names: ["ready"], timeout_seconds: -1 } },
+            { name: "wait_for_signal", args: { action: "cancel" } },
+        ];
+        const result = await new ManagedSession("signal-validation", fake, {}).runTurn("Cancel the wait", { durableSignals: true });
+        expect(result.type).toBe("completed");
+        expect(result.queuedActions).toEqual([{ type: "signal-wait", action: "cancel" }]);
+        expect(result.events.some(event => event.eventType === "tool.execution_complete"
+            && JSON.stringify(event.data).includes("timeout_seconds"))).toBe(true);
+    });
+
     it("fails before the model turn when a required tool handler is unavailable", async () => {
         const fakeSession = new FakeCopilotSession();
         const managed = new ManagedSession("required-tool-unavailable", fakeSession, {});
