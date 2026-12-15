@@ -11,7 +11,7 @@ TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
 | Result | 193/193 matched: 59 PASS, 134 expected violations; all 22 guard-directed cases matched (11 PASS, 11 expected violations). Final coverage has no unexpected/PARTIAL/VOID/missing case; four initial timeouts and an interrupted case are disclosed below. |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
-| Code map | [Current guard integration](CORRESPONDENCE-dfeee989.md); [historical full action table](CORRESPONDENCE-6951613a.md) |
+| Code map | [Current guard integration](../session-signals/CORRESPONDENCE.md#unchanged-snapshot-recovery-integration); [historical full action table](CORRESPONDENCE-6951613a.md) |
 | Review log | [REVIEW.md](REVIEW.md) |
 
 ## Integration rerun (2026-12-15)

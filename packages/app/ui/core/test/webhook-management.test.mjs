@@ -247,13 +247,15 @@ test("browser form validation matches server filter, prompt, source and quaranti
 test("Webhooks is a shared Admin Console section for ordinary, admin and auth-disabled viewers without inferring admin", async () => {
     for (const [isAdmin, authDisabled] of [[true, false], [false, false], [false, true], [true, true]]) {
         const { controller, store } = setupWebhooks({ isAdmin, authDisabled });
+        store.dispatch({ type: "admin/section", section: "providers" });
+        assert.equal((selectStatusBar(store.getState()).right.match(/\bh webhooks\b/gi) || []).length, 1,
+            "other Admin Console sections advertise the webhook shortcut exactly once");
+        store.dispatch({ type: "admin/section", section: "webhooks" });
         await controller.refreshAdminWebhooks();
         const view = selectWebhookConsole(store.getState());
         assert.equal(view.isAdmin, isAdmin);
         assert.equal(view.canCreate, isAdmin);
         assert.ok(selectAdminConsole(store.getState()).settingsTree.some(row => row.id === "webhooks"));
-        assert.ok((selectStatusBar(store.getState()).right.match(/\bh webhooks\b/gi) || []).length <= 1,
-            "the status bar never advertises the same webhook shortcut twice");
         assert.ok(view.canEdit, "the visible resource owner can edit its metadata");
         controller.openWebhookEditor("connectors", "edit");
         assert.equal(store.getState().admin.webhooks.editor.fields.some(field => field.id === "auth"), isAdmin);

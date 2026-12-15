@@ -1099,6 +1099,13 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
             payloadRetained: true, replayAvailable: true, replayExpiresAt: replayable.replayExpiresAt,
         });
         expect((await f.management.getWebhookMetrics(alice)).pending).toBe(1);
+        await expect(f.management.replayWebhookReceipt(late.receiptId, { confirmed: true }, alice))
+            .rejects.toMatchObject({ code: "WEBHOOK_CONFLICT" });
+        expect(await f.management.replayWebhookReceipt(replayable.receiptId, { confirmed: true }, alice)).toMatchObject({
+            status: "matched", replayCount: 1, replayExpiresAt: replayable.replayExpiresAt,
+            receiptExpiresAt: replayable.receiptExpiresAt,
+        });
+        expect((await f.management.getWebhookMetrics(alice)).pending).toBe(2);
         console.log(`  Late ${disposition} erased only its payload; captured deadlines and actionable work retained.`);
     }));
 
