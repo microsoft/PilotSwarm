@@ -6,7 +6,8 @@ The previous 86-to-87 check was bound to code commit
 `c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
 [action correspondence](CORRESPONDENCE-c209b629.md).
 The current review/routing code binding is
-[`cd33c013948d8bd000f14902c33aaf0f746a1741`](CORRESPONDENCE-cd33c013.md).
+[`dfeee989a3104f4164b7d3095cfbbc3336fa07ab`](CORRESPONDENCE-dfeee989.md).
+The [previous follow-up binding](CORRESPONDENCE-cd33c013.md) is historical.
 The [earlier review binding](CORRESPONDENCE-27079f62.md) is historical.
 The integration binding at [`b6ad0255`](CORRESPONDENCE-b6ad0255.md) is retained
 as historical correspondence.
@@ -23,7 +24,7 @@ This is a bounded model check, not a proof of the TypeScript implementation.
 | `SignalHandoff` | One 88-to-89 hand-off; historical replay, 21 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
 | `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 88/89. | 2 PASS, 1 expected deployment hazard |
 | `ReviewBoundaries` | TypeOK; one error plus ready signal, one turn-close/mint lookup, two wait IDs with/without replacement across a version-check await, one outbox acknowledgement/copy purge. | 1 PASS, 5 fault/comparison violations, 6 reachability witnesses |
-| `WebhookRouting` | TypeOK; one receipt, four atomic finish phases with status/delete/retention triggers, queued/failure outcome, one payload/replay, creator row/kickoff acknowledgement, one in-flight shutdown. | 1 PASS, 3 implementation-shaped violations, 4 reachability witnesses |
+| `WebhookRouting` | TypeOK; one creator receipt/abstract follower, four atomic finish phases with status/delete/retention triggers, queued/failure outcome, one payload/replay, creator row/kickoff acknowledgement, consumption before/after finish, one in-flight shutdown. | 1 PASS, 4 implementation-shaped violations, 5 reachability witnesses |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -35,11 +36,11 @@ case checks safety with `Spec`, without fairness.
 
 ## Refreshed results
 
-2026-12-15, at code head `cd33c013948d8bd000f14902c33aaf0f746a1741`,
+2026-12-15, at code head `dfeee989a3104f4164b7d3095cfbbc3336fa07ab`,
 Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
-**37/37 expected: 8 PASS, 29 expected named safety violations,
+**39/39 expected: 8 PASS, 31 expected named safety violations,
 0 unexpected, 0 PARTIAL, 0 VOID; six SANY checks passed.**
-`review.correct` explores 288 distinct states; `routing.correct` explores 88.
+`review.correct` explores 288 distinct states; `routing.correct` explores 180.
 The new routing model explicitly orders final status, outbox deletion and
 retention stamping; sweep cannot interleave inside the finish transaction.
 Its historical-stamp branch evaluates first replay-window capture after an
@@ -47,10 +48,14 @@ earlier nonreplayable settlement. The faulty comparison reproduces the old
 ordering plus old unsettled-only capture, not an independently faulty current
 trigger. Additional comparisons require creator kickoff acknowledgement and
 distinguish shutdown from actual deadline expiry.
+The new consumption comparison exposes the queue-consumption/event-disposition
+boundary before router finish: consumption must persist creator readiness
+before deleting its outbox, or a follower can allocate a duplicate session.
 
 The six review witnesses include successful mint, legitimate cancellation and
-an error with a ready signal. Four routing witnesses reach failed finish,
-replay, cleanup and a queued finish after Stop. These are reachability checks,
+an error with a ready signal. Five routing witnesses reach failed finish,
+replay, cleanup, a queued finish after Stop and a follower after consumption.
+These are reachability checks,
 not liveness proofs; existing fairness is unchanged.
 `scope.code-retarget` was byte-for-byte the same configuration as
 `scope.fault-stop` and is now retained in `cases-retired.json` with that reason.
@@ -58,6 +63,11 @@ The distinct asynchronous replacement case remains active. See the current
 correspondence for exact code anchors, regression evidence and exclusions.
 
 ### Prior review results
+
+At code head `cd33c013948d8bd000f14902c33aaf0f746a1741`, the earlier
+37-case packet matched all expectations: 8 PASS, 29 expected named
+violations, six SANY passes, no unexpected/PARTIAL/VOID. Its routing model
+had 88 states and did not model consumption racing with router finish.
 
 Review validation, at code head `27079f62b2c08eeccad3b634f2f32172e3419c38`,
 Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
