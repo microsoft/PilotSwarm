@@ -2,11 +2,35 @@
 
 ## Unreleased
 
+### Sub-agents can call their MCP servers again
+
+PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP
+calls from spawned agents and Workflow agent steps. It compared the runtime's
+`<server>-<method>` with the bare method in a grant or a declared server's
+tool list. Both Copilot runtimes 1.0.83 and 1.0.112 use this prefix.
+Top-level sessions that attach a server with `use_package` were not affected.
+
+PilotSwarm now reads the method from a matching prompt request or removes
+one `<server>-` prefix. It uses that method to check grants, declared tools,
+tool ceilings and restrictions on changing Workflow definitions. No settings,
+events, public signatures or orchestration versions change.
+
+## 0.8.26 — 2026-12-14
+
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
-workers.** New sessions start at session orchestration 1.0.88, and a worker of
-0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
-Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
-continue-as-new. A session that started at 1.0.88 does not run on 0.8.25.
+workers, and upgrade the portal and workers together.** New sessions start at
+session orchestration 1.0.88, and a worker of 0.8.25 does not have it. Version
+1.0.87 is frozen in `orchestration_1_0_87/`. Versions 1.0.82–1.0.87 stay
+registered for replay and upgrade at continue-as-new. CMS migration 0110 runs
+when the first new worker or portal starts and changes `after_seq = 0` on
+`cms_get_session_events` to return the first page instead of the latest page:
+an older portal or `pilotswarm-sdk` client that still sends `0` for "no cursor"
+gets the first page until upgraded. Migration 0110 keeps both procedure
+signatures callable and makes no table or data changes; keep it in place on
+rollback if clients are already upgraded (rolling back to 0.8.25 portals or
+clients requires restoring the prior `> 0` check for `after_seq = 0`). A
+session that started at 1.0.88 does not run on 0.8.25. The Workflow controller
+stays 1.3.0. Copilot SDK 2 stays off until `copilot.sdk_v2` is set.
 
 ### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
 
@@ -103,6 +127,37 @@ turns (Fixes #317). No setting, event or public signature changes.
 
 `docs/formal/session-orchestration/SnapshotStore.tla` models these paths
 across two workers.
+
+### A refused resume no longer replays over stored session state
+
+When the Copilot SDK refuses to resume a session on the versioned snapshot
+protocol and the store recovery fails or the second open fails, the guarded
+fallback deletes nothing and fails the attempt with `Could not recover session
+state. No fresh replay was attempted.` (Fixes #520). Every non-typed guard failure keeps the original error in `cause`
+and worker trace and enters the generic bounded retry path: on current
+orchestration `1.0.88`, 3 attempts (15 s and 30 s delays, releasing worker
+affinity when durable storage is enabled), then state `error`; sessions on
+older frozen orchestration versions use their own
+exhaustion handler. The three typed second-open errors (`PackageToolBindingError`,
+`BoundAgentPackageUnavailableError`, `SessionLockAcquireTimeoutError`) pass
+through to `runTurn`'s outer catch unchanged. The lossy replay runs only when
+the recovery probe answers "nothing stored". No setting, event, public
+signature, store method, or orchestration code changes.
+
+`docs/formal/session-consistency/` follows the fixed code (`F520`): the six
+non-stale-lock F11 cases pass on shipped code, their `old.520-*` twins
+reproduce the pre-520 loss, and F11's regression test is an ordinary test now.
+The first-turn reset (F2), stale lossy delete (`wit.520-stale-lossy-delete`),
+and other existing resets remain unchanged.
+
+### Phone: the Manage session dialog opens fully in view
+
+On a phone, the Manage session dialog could open with its title and Close
+button hidden under the portal header and toolbar (#529). The Manage session
+and Link copied dialogs now mount on `document.body`, above the Master of
+Agents dialog layer. On phones the overlay follows the visible viewport
+(`--ps-app-top` and `--ps-app-height`, now also set on `:root`) and keeps the
+top safe-area inset. Tested on Chromium phone emulation. Not run on WebKit.
 
 ### Turn consistency model (TLA+)
 
