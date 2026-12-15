@@ -33,7 +33,6 @@ export function ConnectedSessionsPane({ controller, mobile = false, buildSession
     return React.createElement("section", { className: `ps-admin-detail ps-connected-sessions${mobile ? " is-mobile" : ""}`, "aria-label": text.title },
         React.createElement("div", { className: "ps-admin-workers__head" },
             React.createElement("h3", null, text.title),
-            React.createElement("span", { className: "ps-admin-workers__summary" }, "Times are Eastern."),
             rows.length > 0
                 ? React.createElement("button", { type: "button", className: "ps-mini-button is-danger", disabled: busy,
                     onClick: confirmRevokeAll }, text.revokeAll)

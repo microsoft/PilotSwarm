@@ -17,7 +17,6 @@ export function IdentityToolCallsPane({ controller, sessionId, mobile = false })
     const columns = ["started", "ended", "tool", "host", "resource", "outcome", "step"];
     return React.createElement("section", { className: `ps-admin-detail ps-identity-tool-calls${mobile ? " is-mobile" : ""}`, "aria-label": text.title },
         React.createElement("div", { className: "ps-admin-workers__head" },
-            React.createElement("span", { className: "ps-admin-workers__summary" }, text.timesNote),
             React.createElement("button", { type: "button", className: "ps-mini-button", disabled: Boolean(state?.loading),
                 onClick: () => { void controller.refreshIdentityToolCalls(sessionId); } }, text.refresh)),
         React.createElement("p", { className: "ps-admin-console__hint" }, text.intro),

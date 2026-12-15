@@ -248,7 +248,7 @@ In the portal, a Run-as-me session's Inspector has an **As you** tab. It lists
 the calls made as you anywhere in that session's tree (the session, its agent
 steps and its Workflow script steps), newest first, at most 200. Each line shows:
 
-- when the call started and ended (Eastern time; "Running" while it is still out);
+- when the call started and ended (in your own time zone; "Running" while it is still out);
 - the tool;
 - the target host only, never the path or query of the address;
 - the service (the resource key);

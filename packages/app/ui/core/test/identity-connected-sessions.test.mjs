@@ -2,7 +2,7 @@
  * Identity sessions — "Connected sessions" in Settings.
  *
  * The owner sees each session tree that holds their token: approval time,
- * token expiry and last use, shown in Eastern time. Revoke drops one tree,
+ * token expiry and last use, shown in the viewer's own time zone. Revoke drops one tree,
  * Revoke all drops every tree. The view never holds a token.
  *
  * Run: node --test test/identity-connected-sessions.test.mjs
@@ -10,6 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectAdminConsole, connectedSessionsView, CONNECTED_SESSIONS_TEXT } from "../src/index.js";
+import { formatLocalTime } from "../src/formatting.js";
 
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
@@ -70,15 +71,17 @@ test("CS-02 opening the section lists the owner's rows; the state keeps no token
     assert.doesNotMatch(JSON.stringify(state), /envelope|must-not-survive/);
 });
 
-test("CS-03 the view shows Eastern times, remaining minutes, and the plain revoke note", () => {
-    const [row] = connectedSessionsView([ROW], NOW);
+test("CS-03 the view shows times in the viewer's time zone, remaining minutes, and the plain revoke note", () => {
+    const [row] = connectedSessionsView([ROW], NOW, { timeZone: "UTC" });
     assert.equal(row.title, "Work items");
     assert.equal(row.shortId, "11111111");
     assert.equal(row.service, "Example API", "the resource's display name");
     assert.equal(connectedSessionsView([{ ...ROW, resourceDisplayName: null }], NOW)[0].service, "example-api", "else the resource key");
-    assert.equal(row.lastApprovedAt, "Dec 3, 11:50 AM EST");
-    assert.equal(row.lastServedAt, "Dec 3, 11:59 AM EST");
-    assert.equal(row.expires, "Dec 3, 12:50 PM EST (in 50 min)");
+    assert.equal(row.lastApprovedAt, "2026-12-03 16:50:00 UTC");
+    assert.equal(row.lastServedAt, "2026-12-03 16:59:00 UTC");
+    assert.equal(row.expires, "2026-12-03 17:50:00 UTC (in 50 min)");
+    assert.equal(connectedSessionsView([ROW], NOW, { timeZone: "Asia/Tokyo" })[0].lastApprovedAt, "2026-12-04 01:50:00 GMT+9");
+    assert.equal(connectedSessionsView([ROW], NOW)[0].lastApprovedAt, formatLocalTime(ROW.lastApprovedAtUtc), "by default, the viewer's own zone");
     assert.equal(row.credentialProviderDisplayName, "Acme Sign-in");
     assert.equal(row.credentialProviderRevokeUrl, "https://example.invalid/account/security");
     assert.equal(connectedSessionsView([{ ...ROW, lastServedAtUtc: null }], NOW)[0].lastServedAt, "Not used yet");

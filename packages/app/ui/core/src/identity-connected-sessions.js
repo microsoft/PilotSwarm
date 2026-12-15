@@ -1,5 +1,6 @@
 /** Settings "Connected sessions" pane: its text and display rows. Loaded with the pane, not at portal start. */
 import { CONNECTED_SESSIONS_TITLE } from "./identity-ui.js";
+import { formatLocalTime } from "./formatting.js";
 
 /** Plain text for the Settings "Connected sessions" pane. */
 export const CONNECTED_SESSIONS_TEXT = Object.freeze({
@@ -16,14 +17,8 @@ export const CONNECTED_SESSIONS_TEXT = Object.freeze({
     open: "Open session",
 });
 
-function easternTime(iso) {
-    const ms = Date.parse(iso ?? "");
-    if (!Number.isFinite(ms)) return null;
-    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short",
-    }).formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
-    return `${parts.month} ${parts.day}, ${parts.hour}:${parts.minute} ${parts.dayPeriod} ${parts.timeZoneName}`;
-}
+// The viewer's own time zone, with its short name; `timeZone` (an IANA name) fixes it for tests.
+const displayTime = (iso, timeZone) => (typeof iso === "string" ? formatLocalTime(iso, { timeZone }) : null);
 
 function remainingText(iso, now) {
     const ms = Date.parse(iso ?? "") - now;
@@ -37,18 +32,18 @@ function remainingText(iso, now) {
  * Display rows for the owner's connected sessions. Only the listed display fields are kept, so nothing else
  * from the server row can reach the page.
  */
-export function connectedSessionsView(rows, now = Date.now()) {
+export function connectedSessionsView(rows, now = Date.now(), { timeZone } = {}) {
     return (Array.isArray(rows) ? rows : []).map((row) => {
         const sessionId = String(row?.sessionId ?? "");
-        const expiresAt = easternTime(row?.accessTokenExpiresAtUtc);
+        const expiresAt = displayTime(row?.accessTokenExpiresAtUtc, timeZone);
         const remaining = remainingText(row?.accessTokenExpiresAtUtc, now);
         return {
             sessionId,
             shortId: String(row?.sessionShortId || sessionId.slice(0, 8)),
             title: row?.sessionTitle || "Untitled session",
             service: String(row?.resourceDisplayName || row?.resource || ""),
-            lastApprovedAt: easternTime(row?.lastApprovedAtUtc) ?? "Unknown",
-            lastServedAt: easternTime(row?.lastServedAtUtc) ?? "Not used yet",
+            lastApprovedAt: displayTime(row?.lastApprovedAtUtc, timeZone) ?? "Unknown",
+            lastServedAt: displayTime(row?.lastServedAtUtc, timeZone) ?? "Not used yet",
             expires: expiresAt ? `${expiresAt}${remaining ? ` (${remaining})` : ""}` : "Unknown",
             credentialProviderDisplayName: String(row?.credentialBrowser?.displayName || "credential provider"),
             credentialProviderRevokeUrl: typeof row?.credentialBrowser?.revokeUrl === "string"

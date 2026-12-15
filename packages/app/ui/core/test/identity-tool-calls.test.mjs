@@ -15,6 +15,7 @@ import {
     IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL, identityToolCallsTabVisible, inspectorTabsForSession, pickIdentityToolCallRow,
 } from "../src/index.js";
 import { IDENTITY_TOOL_CALLS_TEXT, identityToolCallsView } from "../src/identity-tool-calls.js";
+import { formatLocalTime } from "../src/formatting.js";
 
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const PICKED_KEYS = ["endedAt", "host", "outcome", "resource", "startedAt", "step", "tool"];
@@ -74,6 +75,12 @@ test("AY-02 the view shows display fields only: times, tool, host, resource, out
     assert.ok(row.started && row.started !== ROW.startedAt, "a display time");
     assert.ok(row.ended);
     assert.ok(!JSON.stringify(row).includes("canary"));
+    // Times are shown in the viewer's own time zone, never a fixed one.
+    assert.equal(row.started, formatLocalTime(ROW.startedAt));
+    const [utc] = identityToolCallsView([ROW], { timeZone: "UTC" });
+    assert.equal(utc.started, "2026-12-03 17:00:00 UTC");
+    assert.equal(utc.ended, "2026-12-03 17:00:02 UTC");
+    assert.equal(identityToolCallsView([ROW], { timeZone: "Asia/Tokyo" })[0].started, "2026-12-04 02:00:00 GMT+9");
     // A call still running, a call with no host and a chat call (no step).
     const [running] = identityToolCallsView([{ ...ROW, endedAt: null, host: null, step: null, outcome: "attempt" }]);
     assert.deepEqual(Object.keys(running).sort(), VIEW_KEYS);
