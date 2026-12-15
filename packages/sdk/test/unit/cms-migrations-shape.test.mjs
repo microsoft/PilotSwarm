@@ -139,15 +139,16 @@ test("0028: drops the old SETOF signature and joins owners", () => {
     assert.doesNotMatch(code, /RETURNS SETOF/, "paged list must not regress to SETOF sessions");
 });
 
-test("without identity sessions every CMS migration but Run-as-me's runs, including later ones; with it, all run", async () => {
-    const { cmsMigrationsFor } = await import("../../dist/cms-migrator.js");
-    const names = (list) => list.map((m) => `${m.version}:${m.name}`);
-    const all = names(migrations);
-    const off = names(cmsMigrationsFor(SCHEMA, {}));
-    assert.ok(off.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs without identity");
-    assert.ok(off.includes("0110:session_events_after_seq_zero"), "main's 0110 runs without identity");
-    assert.deepEqual(all.filter((n) => !off.includes(n)), ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility"]);
-    assert.deepEqual(names(cmsMigrationsFor(SCHEMA, { includeIdentity: true })), all);
+test("every CMS migration runs on every deployment, Run-as-me's included: no identity option, no filtered list", async () => {
+    const migrator = await import("../../dist/cms-migrator.js");
+    assert.equal(migrator.cmsMigrationsFor, undefined, "no flag-filtered migration list: the schema is the same for everyone");
+    assert.equal(migrator.runCmsMigrations.length, 2, "runCmsMigrations(pool, schema) takes no identity option");
+    const all = migrations.map((m) => `${m.version}:${m.name}`);
+    assert.ok(all.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs");
+    assert.ok(all.includes("0110:session_events_after_seq_zero"), "main's 0110 runs");
+    for (const name of ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility"]) {
+        assert.ok(all.includes(name), `${name} runs on every deployment`);
+    }
 });
 
 test("0110 replaces both cms_get_session_events overloads with p_after_seq >= 0 and escapes quoted schemas", () => {

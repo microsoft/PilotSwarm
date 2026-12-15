@@ -8,17 +8,21 @@
 export function identitySigninPendingMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     const lit = schema.replace(/'/g, "''");
+    const handoffsLit = `${s}.identity_token_handoffs`.replace(/'/g, "''");
+    // Only this table's constraints are decompiled (MATERIALIZED keeps the filter first): pg_get_constraintdef on
+    // another schema's constraint fails while a concurrent DROP removes it ("could not open relation with OID").
     return `
 DO $$
 DECLARE c record;
 BEGIN
     FOR c IN
-        SELECT con.conname
-          FROM pg_constraint con
-          JOIN pg_class rel ON rel.oid = con.conrelid
-          JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-         WHERE nsp.nspname = '${lit}' AND rel.relname = 'identity_token_handoffs' AND con.contype = 'c'
-           AND pg_get_constraintdef(con.oid) LIKE '%expires_at <= (created_at +%'
+        WITH mine AS MATERIALIZED (
+            SELECT con.oid, con.conname
+              FROM pg_constraint con
+             WHERE con.conrelid = to_regclass('${handoffsLit}') AND con.contype = 'c'
+        )
+        SELECT mine.conname FROM mine
+         WHERE pg_get_constraintdef(mine.oid) LIKE '%expires_at <= (created_at +%'
     LOOP
         EXECUTE format('ALTER TABLE %I.identity_token_handoffs DROP CONSTRAINT %I', '${lit}', c.conname);
     END LOOP;

@@ -3,13 +3,14 @@
  *
  * identity_runasme_eligibility holds at most one row: the last snapshot a worker published. Each write replaces the
  * whole document (last writer wins). Reading returns it, or null when nothing was published or the table does not
- * exist (identity sessions off), so the portal fails closed. Synthetic values only.
+ * exist (a schema older than 0114), so the portal fails closed. Every deployment applies 0114, identity sessions on or
+ * off. Synthetic values only.
  */
 import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
-import { cmsMigrationsFor } from "../../src/cms-migrator.ts";
+import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { createPgRunAsMeEligibilityStore } from "../../src/identity-eligibility-store.ts";
 
@@ -19,16 +20,15 @@ const snap = (hash, eligible) => ({ schema: 1, catalogHash: hash, workerVersion:
     agents: { reader: { eligible, unsupported: eligible ? [] : [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] } } });
 
 describe("migration 0114: identity_runasme_eligibility holds the last published snapshot", () => {
-    it("exists only with identity sessions on; a write replaces the document; a read returns it or null", { timeout: 240000 }, async () => {
+    it("exists on every deployment; a write replaces the document; a read returns it or null", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
         const on = `iranel_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         const off = `iranel_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         try {
             const names = (list) => list.map((m) => `${m.version}:${m.name}`);
-            expect(names(cmsMigrationsFor(on, { includeIdentity: true }))).toContain("0114:identity_runasme_eligibility");
-            expect(names(cmsMigrationsFor(on, {}))).not.toContain("0114:identity_runasme_eligibility");
+            expect(names(CMS_MIGRATIONS(on))).toContain("0114:identity_runasme_eligibility");
 
-            await runMigrations(pool, on, cmsMigrationsFor(on, { includeIdentity: true }), SEED);
+            await runMigrations(pool, on, CMS_MIGRATIONS(on), SEED);
             const store = createPgRunAsMeEligibilityStore({ pool, schema: on });
             expect(await store.read()).toBeNull();
             await store.write(snap("a", true));
@@ -38,7 +38,8 @@ describe("migration 0114: identity_runasme_eligibility holds the last published 
             const { rows } = await pool.query(`SELECT count(*)::int AS n FROM "${on}".identity_runasme_eligibility`);
             expect(rows[0].n).toBe(1);
 
-            await runMigrations(pool, off, cmsMigrationsFor(off, {}), SEED);
+            // A schema older than 0114 has no table: the read is null, not an error.
+            await runMigrations(pool, off, CMS_MIGRATIONS(off).filter((m) => m.version < "0114"), SEED);
             expect(await createPgRunAsMeEligibilityStore({ pool, schema: off }).read()).toBeNull();
         } finally {
             await pool.query(`DROP SCHEMA IF EXISTS "${on}" CASCADE`).catch(() => {});

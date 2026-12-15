@@ -14,7 +14,6 @@ import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
-import { cmsMigrationsFor } from "../../src/cms-migrator.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { identityTokenStopMigration } from "../../src/migrations/identity-token-stop-0113.ts";
 import { createPgIdentityTokenStore } from "../../src/identity-token-store.ts";
@@ -26,14 +25,13 @@ const ALICE = { provider: "entra", subject: "oid-alice" };
 const ADA = { provider: "entra", subject: "oid-ada" };
 
 describe("migration 0113: identity_token_stop, the operator's emergency stop of user tokens", () => {
-    it("creates the one-row table seeded not stopped at generation 0, only with identity sessions on", { timeout: 240000 }, async () => {
+    it("creates the one-row table seeded not stopped at generation 0 on every deployment", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
         const schema = `itstop_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         const T = `"${schema}".identity_token_stop`;
         try {
             const names = (list) => list.map((m) => `${m.version}:${m.name}`);
-            expect(names(cmsMigrationsFor(schema, { includeIdentity: true }))).toContain("0113:identity_token_stop");
-            expect(names(cmsMigrationsFor(schema, {}))).not.toContain("0113:identity_token_stop");
+            expect(names(CMS_MIGRATIONS(schema))).toContain("0113:identity_token_stop");
 
             await runMigrations(pool, schema, CMS_MIGRATIONS(schema), SEED);
             const { rows: applied } = await pool.query(`SELECT version FROM "${schema}".schema_migrations WHERE version = '0113'`);
