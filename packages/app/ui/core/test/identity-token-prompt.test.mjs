@@ -226,7 +226,7 @@ test("TP-06 a sign-in failure after Allow denies the request and reaches the sta
     await controller.confirmModal();
     await settle();
     assert.equal(calls.submit.length, 0);
-    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)", why: { reason: "signin_failed", code: "consent_required" } }]);
+    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)", why: { reason: "signin_failed" } }]);
     assert.match(String(store.getState().ui.statusText ?? ""), /sign-in|consent/i);
 });
 

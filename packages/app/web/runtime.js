@@ -20,7 +20,6 @@ import {
 
 /** Denial reasons the owner's tab may report; anything else is logged as unspecified. */
 const IDENTITY_TOKEN_DENY_REASONS = new Set(["deny_button", "signin_failed"]);
-const IDENTITY_TOKEN_DENY_CODE = /^[A-Za-z0-9_]{1,64}$/;
 
 /**
  * Agent-package copy selector off the wire ({scope, ownerProvider,
@@ -1178,11 +1177,10 @@ export class PortalRuntime {
 
         if (method === "denyIdentityToken") {
             await store({ status: "denied", envelope: null, tokenExpiresAt: null });
-            // Why the owner's tab denied: a fixed reason and an allowlisted error code only, never a message or token.
+            // Why the owner's tab denied: one fixed reason from the allowlist. No caller text is logged.
             try {
                 const reason = IDENTITY_TOKEN_DENY_REASONS.has(params.reason) ? params.reason : "unspecified";
-                const code = typeof params.code === "string" && IDENTITY_TOKEN_DENY_CODE.test(params.code) ? params.code : null;
-                console.info(JSON.stringify({ event: "identity_token_denied", reason, code, requestId, sessionId: verified.sessionId ?? null }));
+                console.info(JSON.stringify({ event: "identity_token_denied", reason, requestId, sessionId: verified.sessionId ?? null }));
             } catch { /* logging never fails the request */ }
             return { ok: true, status: "denied" };
         }

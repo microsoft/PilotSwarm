@@ -552,7 +552,6 @@ export interface ManagementOps {
         requestId?: any;
         action?: any;
         reason?: any;
-        code?: any;
     }): Promise<any>;
 
     /**

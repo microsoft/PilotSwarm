@@ -97,8 +97,6 @@ export const IDENTITY_TOKEN_EXPIRED_STATUS = "Expired — the agent will ask aga
 /** Submit refusals that a fresh Allow can fix; any other refusal means the request is closed for good. */
 const IDENTITY_TOKEN_RETRYABLE_CODES = new Set(["IDENTITY_TOKEN_INVALID", "INTERNAL_ERROR", "IDENTITY_TOKEN_STORE_UNAVAILABLE", "IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE"]);
 /** Sign-in library codes for a pop-up the browser blocked or the owner closed: the owner can click Allow again. */
-/** An error code that may be logged with a denial: an MSAL or provider code, never message text. */
-const IDENTITY_TOKEN_DENY_CODE = /^[A-Za-z0-9_]{1,64}$/;
 const IDENTITY_TOKEN_POPUP_CODES = new Set(["popup_window_error", "empty_window_error", "user_cancelled", "monitor_window_timeout", "interaction_in_progress", "block_nested_popups"]);
 const IDENTITY_TOKEN_POPUP_BLOCKED_TEXT = "The sign-in pop-up was blocked or closed. Allow pop-ups for this site, then click Allow again, or Deny.";
 /** The wake sent by "Retry and ask me". It carries nothing from the expired request: the session asks again from scratch. */
@@ -9271,7 +9269,7 @@ export class PilotSwarmUiController {
                 return;
             }
             this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
-            await this._denyIdentityToken(clean, { quiet: true, reason: "signin_failed", code });
+            await this._denyIdentityToken(clean, { quiet: true, reason: "signin_failed" });
             return;
         }
         const live = await this._confirmIdentityTokenRequest(clean);
@@ -9346,10 +9344,10 @@ export class PilotSwarmUiController {
         void this._denyIdentityToken(modal.identityTokenRequest, { reason: "deny_button" });
     }
 
-    async _denyIdentityToken(request, { quiet = false, reason = "deny_button", code = "" } = {}) {
+    async _denyIdentityToken(request, { quiet = false, reason = "deny_button" } = {}) {
         try {
-            const why = { reason, ...(IDENTITY_TOKEN_DENY_CODE.test(String(code)) ? { code: String(code) } : {}) };
-            await this.transport.denyIdentityToken(request.sessionId, request.requestId, request.action, why);
+            // Only a fixed reason leaves the tab: never a provider error code or message, which could carry anything.
+            await this.transport.denyIdentityToken(request.sessionId, request.requestId, request.action, { reason });
             if (!quiet) this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(request.resource)} access denied` });
         } catch (error) {
             if (!quiet) this.dispatch({ type: "ui/status", text: identityTokenRefusalText("Deny failed", error) });

@@ -709,15 +709,18 @@ test("PT-27 a failed send keeps the waiting flag, so the Retry bar stays", async
     assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.map((w) => w.sessionId), ["idc"]);
 });
 
-test("PT-10b each denial logs its reason and an allowlisted code, never a message or token", async () => {
+test("PT-10b each denial logs one fixed reason and no caller text: a code or token-like value is never logged", async () => {
+    // A format-valid fake secret: letters, digits and underscores only, so a character allowlist would pass it.
+    const FAKE_SECRET = "zQ9fK2mWx7Lp4RtV8nB3cY6hJ1sD5gA0_FAKECREDENTIAL";
     const cases = [
-        [{ reason: "deny_button" }, { reason: "deny_button", code: null }],
-        [{ reason: "signin_failed", code: "consent_required" }, { reason: "signin_failed", code: "consent_required" }],
-        [{ reason: "signin_failed", code: "AADSTS65001: The user has not consented eyJ0eXAi" }, { reason: "signin_failed", code: null }],
-        [{ reason: "because I said so" }, { reason: "unspecified", code: null }],
-        [{}, { reason: "unspecified", code: null }],
+        [{ reason: "deny_button" }, "deny_button"],
+        [{ reason: "signin_failed", code: "consent_required" }, "signin_failed"],
+        [{ reason: "signin_failed", code: FAKE_SECRET }, "signin_failed"],
+        [{ reason: FAKE_SECRET }, "unspecified"],
+        [{ reason: "because I said so" }, "unspecified"],
+        [{}, "unspecified"],
     ];
-    for (const [why, want] of cases) {
+    for (const [why, reason] of cases) {
         const { runtime, handoffs } = fixture({ requests: REQ });
         const con = captureConsole();
         try {
@@ -727,8 +730,10 @@ test("PT-10b each denial logs its reason and an allowlisted code, never a messag
         assert.equal(handoffs[0].status, "denied");
         const lines = con.lines.filter((line) => line.includes("identity_token_denied"));
         assert.equal(lines.length, 1, JSON.stringify(why));
-        assert.deepEqual(JSON.parse(lines[0]), { event: "identity_token_denied", ...want, requestId: "r-1", sessionId: "idc" });
-        assert.ok(!lines[0].includes("eyJ") && !lines[0].includes("consented"), "no message or token text");
+        assert.deepEqual(JSON.parse(lines[0]), { event: "identity_token_denied", reason, requestId: "r-1", sessionId: "idc" });
+        const all = con.lines.join("\n");
+        assert.ok(!all.includes(FAKE_SECRET), "the fake secret reaches no log line");
+        assert.ok(!all.includes("consent_required"), "no provider code is logged");
     }
 });
 
