@@ -12,6 +12,7 @@ import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { createApiRouter } from "./api/router.js";
 import { createWebhookRouter } from "./api/webhooks.js";
+import { assertWebhookBindPolicy } from "../host/src/webhook-host.js";
 import { loadAuthorizationPolicy, resolveAuthProviderId } from "./auth/config.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
@@ -129,12 +130,7 @@ function sendSpaIndex(res) {
     res.sendFile(path.join(DIST_DIR, "index.html"));
 }
 
-export function assertWebhookBindPolicy({ config, host, provider, allowUnauthenticated }) {
-    if (config.enabled && !["127.0.0.1", "::1", "localhost"].includes(String(host).toLowerCase())
-        && (["none", "dev"].includes(String(provider).trim().toLowerCase()) || allowUnauthenticated)) {
-        throw new Error("Public webhook hosts require portal authentication. Bind the development lab to loopback instead.");
-    }
-}
+export { assertWebhookBindPolicy } from "../host/src/webhook-host.js";
 
 export async function startServer(opts = {}) {
     const { port = Number(process.env.PORT) || 3001, host = process.env.PORTAL_HOST, workers } = opts;

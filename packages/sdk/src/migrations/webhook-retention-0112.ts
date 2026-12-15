@@ -76,6 +76,9 @@ BEGIN
             END IF;
             NEW.payload_expires_at:=NEW.replay_expires_at;
             NEW.receipt_expires_at:=GREATEST(NEW.receipt_expires_at,NEW.replay_expires_at);
+        ELSE
+            -- TLA(WebhookRouting.SettledPayloadDue): late consumption/drop ends replay payload retention.
+            NEW.payload_expires_at:=LEAST(NEW.payload_expires_at,now());
         END IF;
     ELSE
         NEW.settled_at:=NULL;
@@ -161,7 +164,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_receipt_json(p_row ${s}.webhook_rece
         'status',p_row.status,'eventType',p_row.event_type,'action',p_row.event_action,'sessionId',p_row.session_id,
         'signalId',p_row.signal_id,'attempts',p_row.attempts,'duplicateCount',p_row.duplicate_count,'replayCount',p_row.replay_count,
         'lastErrorCode',p_row.last_error_code,'receivedAt',p_row.received_at,'updatedAt',p_row.updated_at,'timeline',p_row.timeline,
-        'nextAttemptAt',(SELECT next_attempt_at FROM ${s}.webhook_outbox WHERE receipt_id=p_row.receipt_id),
+        'nextAttemptAt',(SELECT GREATEST(next_attempt_at,leased_until) FROM ${s}.webhook_outbox WHERE receipt_id=p_row.receipt_id),
         'settledAt',p_row.settled_at,'receiptExpiresAt',p_row.receipt_expires_at,'replayExpiresAt',p_row.replay_expires_at,
         'payloadRetained',EXISTS(SELECT 1 FROM ${s}.webhook_payloads WHERE receipt_id=p_row.receipt_id),
         'replayAvailable',p_row.status IN ('routing_failed','dead_lettered','disabled','expired','target_terminal')

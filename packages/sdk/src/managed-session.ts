@@ -5093,6 +5093,15 @@ export class ManagedSession {
                         if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) {
                             return;
                         }
+                        for (const [key, metadata] of capabilityEventStreams) {
+                            if (metadata.eventType !== "assistant.message_delta" || metadata.streamId !== (eventData?.messageId ?? "")) continue;
+                            const tail = finishCapabilityStream(key);
+                            capabilityEventStreams.delete(key);
+                            if (tail) {
+                                try { opts?.onEvent?.({ eventType: metadata.eventType,
+                                    data: { messageId: metadata.streamId, [metadata.field]: tail } }); } catch {}
+                            }
+                        }
                         finalContent = content ?? finalContent;
                         liveTurn?.finalMessage(eventData);
                         publishReasoningSnapshot("assistant.message", true);

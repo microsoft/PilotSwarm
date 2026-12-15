@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_coalescing (
     kickoff_queued BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY(binding_id, coalesce_key)
 );
+CREATE INDEX IF NOT EXISTS webhook_coalescing_unready_creator ON ${s}.webhook_coalescing(creator_receipt_id) WHERE NOT kickoff_queued;
 CREATE TABLE IF NOT EXISTS ${s}.webhook_rate_windows (
     bucket TEXT PRIMARY KEY,
     minute TIMESTAMPTZ NOT NULL,
@@ -220,11 +221,13 @@ BEGIN
     p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(p_approve,FALSE) AND role IN ('admin','anonymous') INTO v_can_approve FROM ${s}.users WHERE user_id=v_actor;
     IF p_kind NOT IN ('connector','binding','template') OR octet_length(p_input::text)>16384 THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Invalid resource'; END IF;
-    IF p_input ? 'rateLimitPerMinute' AND (
-        jsonb_typeof(p_input->'rateLimitPerMinute') IS DISTINCT FROM 'number'
-        OR p_input->>'rateLimitPerMinute' !~ '^[0-9]{1,3}$'
-        OR (p_input->>'rateLimitPerMinute')::int NOT BETWEEN 1 AND 600)
-    THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Rate limit must be 1-600'; END IF;
+    IF p_input ? 'rateLimitPerMinute' THEN
+        IF jsonb_typeof(p_input->'rateLimitPerMinute') IS DISTINCT FROM 'number'
+            OR p_input->>'rateLimitPerMinute' !~ '^[0-9]{1,3}$'
+        THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Rate limit must be 1-600'; END IF;
+        IF (p_input->>'rateLimitPerMinute')::int NOT BETWEEN 1 AND 600
+        THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Rate limit must be 1-600'; END IF;
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-control-plane',0));
     IF p_operation='create' THEN
         v_owner := v_actor;
@@ -611,6 +614,7 @@ BEGIN
                 IF v_payload->>'pullRequestNumber' IS NULL THEN RAISE EXCEPTION 'WEBHOOK_COALESCING_KEY: Event has no PR coalescing key'; END IF;
                 v_key:=v_receipt.provider||':'||COALESCE(v_payload->>'projectId','')||':'||(v_payload->>'repositoryId')||':'||(v_payload->>'pullRequestNumber');
                 PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-coalesce:'||v_binding.resource_id||':'||v_key,0));
+                -- TLA(WebhookRouting.ReadFollower): this snapshot can precede a creator acknowledgement.
                 SELECT session_id,creator_receipt_id,kickoff_queued INTO v_session,v_creator,v_ready
                     FROM ${s}.webhook_coalescing WHERE binding_id=v_binding.resource_id AND coalesce_key=v_key AND owner_id=v_receipt.owner_id;
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session AND
@@ -618,6 +622,7 @@ BEGIN
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.session_creation_keys WHERE session_id=v_session)
                     AND NOT EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session) THEN v_session:=NULL; END IF;
                 IF v_session IS NOT NULL AND v_creator<>p_id AND NOT v_ready THEN
+                    -- TLA(WebhookRouting.CheckCreator): a separate READ COMMITTED statement snapshot.
                     IF EXISTS(SELECT 1 FROM ${s}.webhook_receipts r JOIN ${s}.webhook_outbox o USING(receipt_id)
                         WHERE r.receipt_id=v_creator AND (o.attempts<8 OR o.leased_until>now())) THEN
                         RAISE EXCEPTION 'WEBHOOK_TARGET_PENDING: The coalesced session creator is still routing';
@@ -627,6 +632,7 @@ BEGIN
                 END IF;
                 IF v_session IS NULL THEN
                     v_session:=v_reserved;
+                    -- TLA(WebhookRouting.ResolveFollower): evaluate readiness at the conflict-row lock.
                     INSERT INTO ${s}.webhook_coalescing AS existing(binding_id,coalesce_key,session_id,owner_id,creator_receipt_id)
                         VALUES(v_binding.resource_id,v_key,v_session,v_receipt.owner_id,p_id)
                         ON CONFLICT(binding_id,coalesce_key) DO UPDATE SET session_id=EXCLUDED.session_id,
@@ -683,7 +689,7 @@ BEGIN
     ELSE
         PERFORM ${s}.cms_webhook_transition(p_id,CASE WHEN p_retry THEN 'dead_lettered' ELSE p_status END,p_code);
         IF NOT p_retry AND p_status='queued' THEN
-            UPDATE ${s}.webhook_coalescing SET kickoff_queued=TRUE WHERE creator_receipt_id=p_id;
+            UPDATE ${s}.webhook_coalescing SET kickoff_queued=TRUE WHERE creator_receipt_id=p_id AND NOT kickoff_queued;
         END IF;
         DELETE FROM ${s}.webhook_outbox WHERE receipt_id=p_id;
     END IF;
@@ -700,9 +706,10 @@ BEGIN
         WHERE receipt_id=p_id AND session_id=p_session AND signal_id=p_signal
             AND attempts>0 FOR UPDATE;
     IF NOT FOUND THEN RETURN FALSE; END IF;
+    -- TLA(WebhookRouting.ConsumePrompt): acknowledgement and outbox removal commit together.
     IF p_disposition='consumed' AND v_row.status<>'dropped' THEN
         UPDATE ${s}.webhook_coalescing SET kickoff_queued=TRUE
-            WHERE creator_receipt_id=p_id AND session_id=p_session;
+            WHERE creator_receipt_id=p_id AND session_id=p_session AND NOT kickoff_queued;
     END IF;
     IF v_row.status IN ('consumed','dropped') THEN RETURN v_row.status=p_disposition; END IF;
     PERFORM ${s}.cms_webhook_transition(p_id,p_disposition);
@@ -745,7 +752,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_receipt_json(p_row ${s}.webhook_rece
         'status',p_row.status,'eventType',p_row.event_type,'action',p_row.event_action,'sessionId',p_row.session_id,
         'signalId',p_row.signal_id,'attempts',p_row.attempts,'duplicateCount',p_row.duplicate_count,'replayCount',p_row.replay_count,
         'lastErrorCode',p_row.last_error_code,'receivedAt',p_row.received_at,'updatedAt',p_row.updated_at,'timeline',p_row.timeline,
-        'nextAttemptAt',(SELECT next_attempt_at FROM ${s}.webhook_outbox WHERE receipt_id=p_row.receipt_id)));
+        'nextAttemptAt',(SELECT GREATEST(next_attempt_at,leased_until) FROM ${s}.webhook_outbox WHERE receipt_id=p_row.receipt_id)));
 $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_receipts(p_id TEXT,p_query JSONB,p_provider TEXT,p_subject TEXT,p_admin BOOLEAN)
 RETURNS JSONB LANGUAGE plpgsql AS $$

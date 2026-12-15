@@ -66,6 +66,7 @@ export function validateWebhookSource(value) {
     record(value, "Source", ["repositoryId", "projectId", "buildDefinitionId"]);
     text(value.repositoryId, "Source repositoryId");
     for (const key of ["projectId", "buildDefinitionId"]) if (value[key] !== undefined) text(value[key], `Source ${key}`);
+    if (value.buildDefinitionId !== undefined && value.projectId === undefined) throw new Error("Build-definition mapping requires a fixed projectId.");
     return value;
 }
 export function validateWebhookOwner(value) {
@@ -103,6 +104,10 @@ export function validateWebhookFilters(value) {
 export function validateWebhookPrompt(value) {
     record(value, "Prompt", ["instruction", "fields"]);
     text(value.instruction, "Prompt instruction");
+    if (new TextEncoder().encode(value.instruction).length > 4096
+        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value.instruction)) {
+        throw new Error("Prompt instruction must be valid Unicode text within 4096 UTF-8 bytes.");
+    }
     if (!Array.isArray(value.fields) || value.fields.length > WEBHOOK_EVENT_FIELDS.length
         || new Set(value.fields).size !== value.fields.length || value.fields.some(field => !WEBHOOK_EVENT_FIELDS.includes(field))) {
         throw new Error(`Prompt fields must be an array from: ${WEBHOOK_EVENT_FIELDS.join(", ")}.`);
@@ -145,14 +150,32 @@ export function validateWebhookEvent(value) {
     record(value, "Normalized event", ["version", ...WEBHOOK_EVENT_FIELDS]);
     if (value.version !== 1) throw new Error("Normalized event version must be 1.");
     oneOf(value.provider, ["github", "azure-devops"], "Event provider");
-    oneOf(value.eventType, ["workflow.completed", "check.completed", "build.completed", "pull_request.lifecycle"], "Event type");
-    oneOf(value.action, ["completed", "opened", "reopened", "closed", "synchronize", "edited", "ready_for_review",
-        "converted_to_draft", "created", "updated", "merge_attempted"], "Event action");
+    oneOf(value.eventType, value.provider === "github"
+        ? ["workflow.completed", "check.completed", "pull_request.lifecycle", "ping"]
+        : ["build.completed", "pull_request.lifecycle"], "Event type");
+    const actions = value.eventType === "pull_request.lifecycle"
+        ? value.provider === "github" ? ["opened", "reopened", "closed", "synchronize", "edited", "ready_for_review", "converted_to_draft"]
+            : ["created", "updated", "merge_attempted"] : value.eventType === "ping" ? ["ping"] : ["completed"];
+    oneOf(value.action, actions, "Event action");
     text(value.repositoryId, "Event repositoryId");
+    if (value.provider === "azure-devops") text(value.projectId, "Event projectId");
+    if (value.provider === "github" && value.projectId !== undefined) throw new Error("GitHub events do not have a projectId.");
+    if (value.eventType === "pull_request.lifecycle" && value.pullRequestNumber === undefined) throw new Error("PR lifecycle events require a PR number.");
     for (const [key, entry] of Object.entries(value)) {
         if (key === "version") continue;
         if (key === "pullRequestNumber") integer(entry, "Pull request number", 1, 2147483647);
-        else text(entry, `Event ${key}`);
+        else {
+            text(entry, `Event ${key}`);
+            if (new TextEncoder().encode(entry).length > (key === "url" ? 1024 : 256)
+                || /[\u0000-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(entry)) {
+                throw new Error(`Event ${key} must be bounded Unicode text without control characters.`);
+            }
+        }
+    }
+    if (value.url) {
+        let url;
+        try { url = new URL(value.url); } catch { throw new Error("Unsafe normalized URL."); }
+        if (url.protocol !== "https:" || url.username || url.password || url.hash || url.toString() !== value.url) throw new Error("Unsafe normalized URL.");
     }
     return value;
 }

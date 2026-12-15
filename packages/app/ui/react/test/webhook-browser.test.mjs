@@ -3,12 +3,15 @@
 // origin. Other requests are aborted; the temporary profile is never the user's.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium, webkit, expect } from "@playwright/test";
 
 let browser, bundle;
+const cssUrl = new URL("../../../web/src/index.css", import.meta.url);
+const portalCss = readFileSync(cssUrl, "utf8").replace(/url\("(\.\/assets\/fonts\/[^"]+)"\)/g,
+    (_, path) => `url("data:font/woff2;base64,${readFileSync(new URL(path, cssUrl)).toString("base64")}")`);
 before(async () => {
     const systemChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     const browserType = process.env.PS_TEST_BROWSER === "webkit" ? webkit : chromium;
@@ -82,11 +85,8 @@ async function mounted(t, options = {}, viewport = { width: 1440, height: 1000 }
     const script = bundle.replace(/<\/script/gi, "<\\/script");
     const settings = JSON.stringify(options).replace(/</g, "\\u003c");
     await context.route("http://127.0.0.1:4173/", route => route.fulfill({
-        contentType: "text/html; charset=utf-8", body: `<!doctype html><meta charset="utf-8"><div id="app"></div><style>
-            .ps-modal-backdrop{position:fixed;inset:0;display:grid;place-items:center;background:#ccc9;z-index:100}
-            .ps-modal{background:white;max-height:95vh;overflow:auto;padding:8px}
-            .ps-admin-main{min-width:0}
-        </style><script>${script}</script><script>window.mountWebhooks(${settings});</script>`,
+        contentType: "text/html; charset=utf-8", body: `<!doctype html><html><head><meta charset="utf-8"><style>${portalCss}</style></head><body><div id="app"></div>
+            <script>${script}</script><script>window.mountWebhooks(${settings});</script></body></html>`,
     }));
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
@@ -105,9 +105,8 @@ const calls = (page, name) => page.evaluate(name => window.fixture.calls.filter(
 const resizeWebhooks = async (page, width) => {
     await page.setViewportSize({ width, height: 844 });
     if (width < 768) {
-        await expect(page.getByRole("button", { name: "Back to Sessions", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Back to Settings", exact: true })).toBeVisible();
         await expect.poll(() => page.evaluate(() => window.history.state?.psMobileAdmin?.path[0]?.kind)).toBe("settings");
-        await openMobileWebhooks(page);
     } else {
         await expect(page.getByRole("button", { name: "Close admin console", exact: true })).toBeVisible();
         await expect.poll(() => page.evaluate(() => window.history.state?.psMobileAdmin || null)).toBeNull();
@@ -130,13 +129,31 @@ for (const [width, theme, reading] of [[1280, "cobalt2", false], [1440, "cobalt2
         await page.getByRole("button", { name: "Mint endpoint…", exact: true }).click();
         await fill(page, "label", "Unsaved responsive draft");
         await resizeWebhooks(page, width < 768 ? 1440 : 390);
+        await expect(page.locator("#webhook-field-label")).toBeVisible();
         await expect(page.locator("#webhook-field-label")).toHaveValue("Unsaved responsive draft");
         await resizeWebhooks(page, width);
+        await expect(page.locator("#webhook-field-label")).toBeVisible();
         await expect(page.locator("#webhook-field-label")).toHaveValue("Unsaved responsive draft");
         await page.getByRole("button", { name: "Mint one-time capability", exact: true }).click();
         await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
         await resizeWebhooks(page, width < 768 ? 1440 : 390);
         await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
+        await page.evaluate(() => {
+            document.documentElement.style.setProperty("--ps-app-top", "120px");
+            document.documentElement.style.setProperty("--ps-app-height", "400px");
+        });
+        const geometry = await page.getByRole("dialog", { name: "One-time endpoint capability" }).evaluate(dialog => {
+            const box = dialog.getBoundingClientRect();
+            const backdrop = getComputedStyle(dialog.parentElement);
+            return { top: box.top, bottom: box.bottom, bodyPortal: dialog.parentElement.parentElement === document.body,
+                backdropTop: backdrop.top, backdropHeight: backdrop.height, boxSizing: getComputedStyle(dialog).boxSizing };
+        });
+        assert.ok(geometry.bodyPortal, "responsive dialog is portaled out of hidden Settings ancestors");
+        assert.ok(geometry.top >= 120 && geometry.bottom <= 520, `dialog fits the offset visual viewport: ${JSON.stringify(geometry)}`);
+        await page.evaluate(() => {
+            document.documentElement.style.removeProperty("--ps-app-top");
+            document.documentElement.style.removeProperty("--ps-app-height");
+        });
         assert.ok(await page.evaluate(() => window.fixture.controller.getWebhookCapability()));
         await resizeWebhooks(page, width);
         await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
@@ -201,7 +218,7 @@ test("portal actual controls create/edit/revoke connectors, bindings and approve
     await completeForm(page, "Save changes");
     assert.equal((await calls(page, "updateWebhookBinding"))[0][2].expectedRevision, 3);
     await page.getByRole("button", { name: "Dry run…", exact: true }).click();
-    await fill(page, "event", { version: 1, provider: "github", eventType: "pull_request.lifecycle", action: "opened", repositoryId: "repo-1" });
+    await fill(page, "event", { version: 1, provider: "github", eventType: "pull_request.lifecycle", action: "opened", repositoryId: "repo-1", pullRequestNumber: 7 });
     await completeForm(page, "Run policy check");
     await expect(page.getByText(/Scope: persisted_policy/)).toBeVisible();
     await expect(page.getByText(/does not guarantee current host placement, model admission/)).toBeVisible();

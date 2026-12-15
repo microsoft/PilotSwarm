@@ -16730,14 +16730,16 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const packages = view.packages || {};
     const mobileScrollRef = React.useRef(null);
     const mobileScrollPositions = React.useRef(new Map());
-    const mobilePath = (navigation?.path || []).filter(step => step.kind !== "overlay");
+    const navigationPath = (navigation?.path || []).filter(step => step.kind !== "overlay");
+    const mobilePath = mobile && !navigationPath.length && view.section === "webhooks"
+        ? [{ kind: "settings" }, { kind: "section", section: "webhooks" }] : navigationPath;
     const mobilePage = mobilePath.at(-1);
     const mobilePageKey = JSON.stringify(mobilePath);
     React.useLayoutEffect(() => {
         const node = mobileScrollRef.current;
         if (!node) return;
         node.scrollTop = mobileScrollPositions.current.get(mobilePageKey) || 0;
-        if (mobilePath.length && navigation.path.at(-1)?.kind !== "overlay")
+        if (mobilePath.length && navigation?.path.at(-1)?.kind !== "overlay")
             node.parentElement.querySelector(".ps-admin-mobile-header h2")?.focus({ preventScroll: true });
     }, [mobilePageKey]);
     const showPackages = view.section === "packages";

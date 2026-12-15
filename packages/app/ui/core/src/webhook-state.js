@@ -96,8 +96,9 @@ export function reduceWebhookUi(previous, next, action) {
     } else if (old.capabilityId && action.type === "ui/modal" && action.modal) {
         value = { ...old, capabilityId: null, copyStatus: null };
     }
-    if (value.generation !== old.generation && next.ui.modal?.action?.startsWith("webhook")) {
-        next = { ...next, ui: { ...next.ui, modal: null } };
+    if (value.generation !== old.generation) {
+        value = { ...value, activating: false };
+        if (next.ui.modal?.action?.startsWith("webhook")) next = { ...next, ui: { ...next.ui, modal: null } };
     }
     return value === next.admin?.webhooks ? next : { ...next, admin: { ...next.admin, webhooks: value } };
 }

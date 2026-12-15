@@ -1,7 +1,7 @@
 ---------------------------- MODULE WebhookRouting ----------------------------
 EXTENDS Naturals
 CONSTANT Fault
-ASSUME Fault \in {"none", "finish-order", "row-ready", "shutdown-timeout", "consume-ack", "stale-ready"}
+ASSUME Fault \in {"none", "finish-order", "row-ready", "shutdown-timeout", "consume-ack", "stale-ready", "late-payload"}
 VARIABLES phase, receiptStatus, outcome, outbox, settled, replayCaptured,
           payloadDue, payload, replayCount, creatorRow, kickoff, follower,
           stopping, timedOut, promptQueued, replacement, snapshot, exhausted
@@ -62,10 +62,10 @@ QueuePrompt ==
     /\ UNCHANGED <<phase, receiptStatus, outcome, outbox, settled, replayCaptured,
         payloadDue, payload, replayCount, creatorRow, kickoff, follower, stopping, timedOut, replacement, snapshot, exhausted>>
 ConsumePrompt ==
-    /\ phase \in {0, 3} /\ promptQueued /\ receiptStatus # "consumed"
-    /\ phase' = 3 /\ receiptStatus' = "consumed" /\ outbox' = FALSE
-    /\ settled' = TRUE /\ payloadDue' = TRUE
-    /\ kickoff' = (kickoff \/ Fault # "consume-ack")
+    /\ phase \in {0, 3} /\ promptQueued /\ receiptStatus \notin {"consumed", "dropped"}
+    /\ phase' = 3 /\ receiptStatus' \in {"consumed", "dropped"} /\ outbox' = FALSE
+    /\ settled' = TRUE /\ payloadDue' = IF Fault = "late-payload" /\ settled THEN payloadDue ELSE TRUE
+    /\ kickoff' = (kickoff \/ (receiptStatus' = "consumed" /\ Fault # "consume-ack"))
     /\ UNCHANGED <<outcome, replayCaptured, payload, replayCount,
         creatorRow, follower, stopping, timedOut, promptQueued, replacement, snapshot, exhausted>>
 ExhaustCreator ==
@@ -113,7 +113,7 @@ Next == BeginFinish \/ Transition \/ DeleteOutbox \/ HistoricalStamp \/ Sweep \/
         \/ RouteFollower \/ Stop \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
 TypeOK ==
-    /\ phase \in 0..3 /\ receiptStatus \in {"routed", "queued", "failed", "consumed"}
+    /\ phase \in 0..3 /\ receiptStatus \in {"routed", "queued", "failed", "consumed", "dropped"}
     /\ outcome \in {"none", "queued", "failed"} /\ replayCount \in 0..1
     /\ \A b \in {outbox, settled, replayCaptured, payloadDue, payload,
         creatorRow, kickoff, follower, stopping, timedOut, promptQueued, exhausted}: b \in BOOLEAN
@@ -124,6 +124,7 @@ PendingBytes == outbox => payload
 FollowerReady == follower => kickoff
 ShutdownDrains == ~timedOut
 NoConsumedReplacement == replacement # "acknowledged"
+SettledPayloadDue == (receiptStatus \in {"consumed", "dropped"} /\ ~outbox) => payloadDue
 W_FailedFinish == ~(phase = 3 /\ receiptStatus = "failed" /\ replayCaptured)
 W_Replayed == replayCount = 0
 W_SuccessCleanup == payload
@@ -131,4 +132,5 @@ W_DrainedAfterStop == ~(stopping /\ phase = 3 /\ receiptStatus = "queued")
 W_ConsumedFollower == ~(receiptStatus = "consumed" /\ follower)
 W_StaleReadRecovered == ~(snapshot.stage = 3 /\ ~snapshot.ready /\ ~snapshot.ackAtCheck /\ kickoff /\ follower)
 W_ExhaustedRecovery == ~(exhausted /\ replacement = "unacknowledged")
+W_LatePayloadCleanup == ~(receiptStatus \in {"consumed", "dropped"} /\ replayCaptured /\ ~payload)
 =============================================================================

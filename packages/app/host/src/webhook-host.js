@@ -25,15 +25,21 @@ export function webhookHostConfig(env = process.env) {
         throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Webhook trusted proxy IPs must be at most 16 explicit IP addresses.");
     }
     const enabled = boolean("PILOTSWARM_WEBHOOKS_ENABLED");
-    if (enabled && String(env.PORTAL_AUTH_PROVIDER || "").trim().toLowerCase() === "dev" && publicOrigin) {
-        throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Public webhook ingress cannot use development authentication.");
-    }
     return {
         enabled,
         allowLoopbackHttp: boolean("PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP"),
         publicOrigin,
         trustedProxyIps,
     };
+}
+
+/** Bind policy consumes resolved authentication, not an incomplete raw env provider. */
+export function assertWebhookBindPolicy({ config, host, provider, allowUnauthenticated }) {
+    const publicIngress = config.publicOrigin || !["127.0.0.1", "::1", "localhost"].includes(String(host).trim().toLowerCase());
+    if (config.enabled && publicIngress
+        && (["none", "dev"].includes(String(provider).trim().toLowerCase()) || allowUnauthenticated)) {
+        throw new Error("Public webhook hosts require portal authentication. Bind the development lab to loopback without a public origin instead.");
+    }
 }
 
 /** The template's source scope is approved in CMS; agent placement is live host policy. */

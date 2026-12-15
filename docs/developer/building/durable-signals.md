@@ -120,6 +120,8 @@ For an existing authorized target, use
 Both paths start an unstarted session through its persisted creation
 configuration, without inventing a user prompt. They refuse terminal, deleted,
 service, and unsupported old-orchestration targets.
+Web API signals to system sessions retain the existing administrator
+`session:write` policy; webhook endpoints and bindings instead reject system targets.
 
 The result is `{ signalId, name, raisedAt, status: "queued" }`.
 **Queued is not consumed:** it confirms durable queue acceptance, not model

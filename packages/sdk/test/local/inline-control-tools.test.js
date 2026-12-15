@@ -445,6 +445,28 @@ describe("inline control tool execution", () => {
         expect(events).toContainEqual({ eventType: "assistant.message_delta", data: { messageId: "ns:message:1", deltaContent: "p" } });
     });
 
+    it.each(["deltaContent", "text"])("flushes matching %s tails before each full message, without idle duplicates", async field => {
+        const fake = new FakeCopilotSession(), events = [], deltas = [];
+        fake.scriptedSends = [{ assistantContent: null, events: [
+            { type: "assistant.message_delta", data: { messageId: "ns:a", [field]: "p" } },
+            { type: "assistant.message_delta", data: { messageId: "ns:b", [field]: "ps" } },
+            { type: "assistant.message", data: { messageId: "ns:a", content: "p" } },
+            { type: "assistant.message_delta", data: { messageId: "ns:b", [field]: "x" } },
+            { type: "assistant.message", data: { messageId: "ns:b", content: "psx" } },
+        ] }];
+        await new ManagedSession(`message-order-${field}`, fake, {}).runTurn("Report", {
+            onEvent: event => events.push(event), onDelta: delta => deltas.push(delta),
+        });
+        expect(events.filter(event => event.eventType === "assistant.message"
+            || event.eventType === "assistant.message_delta" && event.data[field])
+            .map(event => [event.eventType, event.data.messageId, event.data[field] ?? event.data.content]))
+            .toEqual([
+                ["assistant.message_delta", "ns:a", "p"], ["assistant.message", "ns:a", "p"],
+                ["assistant.message_delta", "ns:b", "psx"], ["assistant.message", "ns:b", "psx"],
+            ]);
+        expect(deltas.join("")).toBe(field === "deltaContent" ? "ppsx" : "");
+    });
+
     it("accepts SDK notifications without event data", async () => {
         const fake = new FakeCopilotSession();
         const events = [];

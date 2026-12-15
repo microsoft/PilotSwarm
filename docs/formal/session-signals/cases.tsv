@@ -39,4 +39,6 @@ routing.code-consume-ack	routing.code-consume-ack.cfg	WebhookRouting
 routing.code-stale-ready	routing.code-stale-ready.cfg	WebhookRouting
 routing.witness-stale-recovered	routing.witness-stale-recovered.cfg	WebhookRouting
 routing.witness-exhausted-recovery	routing.witness-exhausted-recovery.cfg	WebhookRouting
+routing.code-late-payload	routing.code-late-payload.cfg	WebhookRouting
+routing.witness-late-cleanup	routing.witness-late-cleanup.cfg	WebhookRouting
 routing.witness-consumed-follower	routing.witness-consumed-follower.cfg	WebhookRouting

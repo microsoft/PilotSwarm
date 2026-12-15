@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { selectWebhookConsole, webhookReceiptMeaning, webhookText, formatLocalTime } from "pilotswarm/ui-core";
 import { useControllerSelector } from "./use-controller-state.js";
 
@@ -19,7 +20,9 @@ const styles = `
 .ps-webhooks__field { display:flex; flex-direction:column; gap:5px; font-weight:600; }
 .ps-webhooks__field small { font-weight:normal; color:var(--ps-muted); white-space:pre-wrap; overflow-wrap:anywhere; }
 .ps-webhooks__field textarea { min-height:90px; resize:vertical; font:inherit; }
-.ps-webhooks__dialog { width:min(780px,95vw); max-height:92dvh; display:flex; flex-direction:column; }
+.ps-webhooks__backdrop { position:fixed; inset:auto 0 auto; top:var(--ps-app-top,0px); height:var(--ps-app-height,100dvh); }
+.ps-webhooks__dialog { width:min(780px,95vw); max-height:calc(var(--ps-app-height,100dvh) - 16px); display:flex; flex-direction:column; }
+.ps-webhooks__dialog .ps-webhooks__form { min-height:0; max-height:calc(var(--ps-app-height,100dvh) - 100px); }
 .ps-webhooks__capability { padding:16px; overflow:auto; }
 .ps-webhooks__capability pre { padding:8px; border:1px solid var(--ps-border); user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-all; }
 @media(max-width:920px) { .ps-webhooks__content { grid-template-columns:minmax(0,1fr); } .ps-webhooks__list { max-height:30dvh; } }
@@ -49,7 +52,7 @@ function WebhookDialog({ title, close, children }) {
         first?.focus();
         return () => previous?.isConnected && previous.focus?.();
     }, []);
-    return h("div", { className: "ps-modal-backdrop", onClick: close },
+    const overlay = h("div", { className: "ps-modal-backdrop ps-webhooks__backdrop", onClick: close },
         h("div", {
             className: "ps-modal ps-webhooks__dialog", ref, role: "dialog", "aria-modal": true, "aria-label": title,
             onClick: event => event.stopPropagation(),
@@ -67,6 +70,7 @@ function WebhookDialog({ title, close, children }) {
         h("div", { className: "ps-modal-header" }, h("h3", { className: "ps-modal-title" }, title),
             button("Close", close, false, { "aria-label": "Close webhook dialog" })),
         children));
+    return typeof document !== "undefined" && document.body ? createPortal(overlay, document.body) : overlay;
 }
 
 /** Pure form composition so interaction tests invoke the actual rendered handlers. */

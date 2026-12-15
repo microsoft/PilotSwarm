@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
     selectAdminConsole, selectStatusBar, selectWebhookConsole, webhookFormInput, validateWebhookAction,
     validateWebhookFilters, validateWebhookReceiptQuery, validateWebhookReference, validateWebhookTemplateConfig,
+    validateWebhookEvent, validateWebhookPrompt, validateWebhookSource,
     buildWebhookConsoleLines,
 } from "../src/index.js";
 import { OWNER, OTHER, TEST_TOKEN, TEST_URL, binding, connector, deferred, drain, endpoint, fillWebhookForm, receipt, setupWebhooks } from "./webhook-fixture.mjs";
@@ -156,6 +157,80 @@ test("tab and endpoint-session navigation erase stale webhook confirmations", as
     assert.equal(store.getState().ui.modal, null);
 });
 
+test("close/reopen replaces stale lazy activation while installing the loaded module only once", async () => {
+    const pending = deferred(), adapter = createLazyWebhookController(() => pending.promise);
+    const { controller, store, calls, value } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const stale = controller.openWebhookEditor("connectors");
+    store.dispatch({ type: "admin/visibility", visible: false });
+    store.dispatch({ type: "admin/visibility", visible: true });
+    const current = controller.refreshAdminWebhooks();
+    const duplicate = controller.refreshAdminWebhooks();
+    assert.notEqual(stale, current);
+    assert.equal(current, duplicate);
+    pending.resolve(sharedWebhookController);
+    await Promise.all([stale, current]);
+    assert.equal(value().editor, null);
+    assert.equal(value().activating, false);
+    assert.equal(calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+});
+
+test("reinitialization clears owned loading state and invalidates only the prior lazy epoch", async () => {
+    const pending = deferred(), adapter = createLazyWebhookController(() => pending.promise);
+    const { controller, calls, value } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const stale = controller.refreshAdminWebhooks();
+    adapter.initializeWebhookController(controller);
+    assert.equal(value().activating, false);
+    const current = controller.refreshAdminWebhooks();
+    pending.resolve(sharedWebhookController);
+    await Promise.all([stale, current]);
+    assert.equal(value().activating, false);
+    assert.equal(calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+});
+
+test("an older module rejection cannot clear a replacement module promise", async () => {
+    const old = deferred(), current = deferred();
+    let loads = 0, replacement;
+    const adapter = createLazyWebhookController(() => ++loads === 1 ? old.promise : current.promise);
+    const fixtures = Array.from({ length: 4 }, () => setupWebhooks());
+    for (const { controller } of fixtures) {
+        Object.assign(controller, adapter.webhookControllerMethods);
+        adapter.initializeWebhookController(controller);
+    }
+    fixtures[0].controller.subscribe(state => {
+        if (state.admin.webhooks.error && !replacement) replacement = fixtures[2].controller.refreshAdminWebhooks();
+    });
+    const first = fixtures[0].controller.refreshAdminWebhooks(), second = fixtures[1].controller.refreshAdminWebhooks();
+    await Promise.resolve();
+    old.reject(new Error("stale chunk"));
+    await Promise.all([first, second]);
+    const fourth = fixtures[3].controller.refreshAdminWebhooks();
+    await Promise.resolve();
+    assert.equal(loads, 2);
+    assert.equal(fixtures[2].value().activating, true);
+    current.resolve(sharedWebhookController);
+    await Promise.all([replacement, fourth]);
+    assert.equal(fixtures[2].calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+    assert.equal(fixtures[3].calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+});
+
+test("webhook forms enforce UTF-8 prompt bytes and provider-specific normalized events", () => {
+    validateWebhookPrompt({ instruction: "😀".repeat(1024), fields: [] });
+    assert.throws(() => validateWebhookPrompt({ instruction: "😀".repeat(1025), fields: [] }), /4096/);
+    assert.throws(() => validateWebhookSource({ repositoryId: "1", buildDefinitionId: "2" }), /projectId/);
+    validateWebhookEvent({ version: 1, provider: "github", repositoryId: "1", eventType: "ping", action: "ping" });
+    for (const event of [
+        { provider: "github", eventType: "build.completed", action: "completed" },
+        { provider: "azure-devops", projectId: "p", eventType: "workflow.completed", action: "completed" },
+        { provider: "github", eventType: "pull_request.lifecycle", action: "created", pullRequestNumber: 1 },
+        { provider: "github", eventType: "pull_request.lifecycle", action: "opened" },
+        { provider: "github", eventType: "workflow.completed", action: "opened" },
+    ]) assert.throws(() => validateWebhookEvent({ version: 1, repositoryId: "1", ...event }));
+});
+
 test("browser form validation matches server filter, prompt, source and quarantine limits", () => {
     assert.throws(() => validateWebhookFilters({ title: Array(17).fill("value") }));
     assert.throws(() => validateWebhookFilters({ title: -1 }));
@@ -177,6 +252,8 @@ test("Webhooks is a shared Admin Console section for ordinary, admin and auth-di
         assert.equal(view.isAdmin, isAdmin);
         assert.equal(view.canCreate, isAdmin);
         assert.ok(selectAdminConsole(store.getState()).settingsTree.some(row => row.id === "webhooks"));
+        assert.ok((selectStatusBar(store.getState()).right.match(/\bh webhooks\b/gi) || []).length <= 1,
+            "the status bar never advertises the same webhook shortcut twice");
         assert.ok(view.canEdit, "the visible resource owner can edit its metadata");
         controller.openWebhookEditor("connectors", "edit");
         assert.equal(store.getState().admin.webhooks.editor.fields.some(field => field.id === "auth"), isAdmin);

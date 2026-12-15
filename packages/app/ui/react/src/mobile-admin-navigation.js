@@ -40,8 +40,12 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
         const next = [{ kind: "settings" }];
         token.current ||= Array.from(window.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16)).join("-");
         window.history.pushState({ ...window.history.state, psMobileAdmin: { token: token.current, path: next } }, "");
-        publish(next);
-    }, [publish, token]);
+        if (controller.getState().admin.section === "webhooks") {
+            const sectionPath = [...next, { kind: "section", section: "webhooks" }];
+            window.history.pushState({ ...window.history.state, psMobileAdmin: { token: token.current, path: sectionPath } }, "");
+            publish(sectionPath);
+        } else publish(next);
+    }, [controller, publish, token]);
     const finishRewind = React.useCallback(() => {
         const current = historyRef.current;
         current.rewinding = false;

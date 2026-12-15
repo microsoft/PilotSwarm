@@ -319,10 +319,12 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await expect(f.management.updateWebhookConnector(connector.id, {
             expectedRevision: connector.revision, rateLimitPerMinute: 600,
         }, alice)).rejects.toMatchObject({ code: "WEBHOOK_FORBIDDEN" });
-        for (const rateLimitPerMinute of [0, 601, 1.5, "600"]) {
+        for (const rateLimitPerMinute of [0, 601, 1.5, "600", "invalid", null, {}, [], 1e100]) {
             await expect(pool.query(`SELECT "${f.schema}".cms_webhook_mutate('connector',$1,'update',$2,$3,$4,FALSE,FALSE)`,
                 [connector.id, JSON.stringify({ expectedRevision: connector.revision, rateLimitPerMinute }),
-                    alice.principal.provider, alice.principal.subject])).rejects.toThrow(/WEBHOOK_INVALID/);
+                    alice.principal.provider, alice.principal.subject])).rejects.toMatchObject({
+                        code: "P0001", message: expect.stringMatching(/WEBHOOK_INVALID/),
+                    });
         }
         expect((await f.management.updateWebhookConnector(connector.id, {
             expectedRevision: connector.revision, rateLimitPerMinute: 600,
@@ -686,6 +688,12 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         for (let attempt = 0; attempt < 8; attempt++) {
             const [claim] = await f.store.claim();
             expect(claim.receiptId).toBe(receipt.receiptId);
+            if (attempt === 0) {
+                const leased = await f.management.getWebhookReceipt(receipt.receiptId, alice);
+                expect(Date.parse(leased.nextAttemptAt)).toBeGreaterThan(Date.now());
+                expect(leased.receiptExpiresAt).toBe(receipt.receiptExpiresAt);
+                expect(leased.replayExpiresAt).toBe(receipt.replayExpiresAt);
+            }
             await f.store.routeContext(claim.receiptId, claim.leaseToken);
             await f.store.finish(claim.receiptId, claim.leaseToken, "routing_failed", "SYNTHETIC_TRANSIENT", true);
             await pool.query(`UPDATE "${f.schema}".webhook_outbox SET next_attempt_at=now() WHERE receipt_id=$1`, [receipt.receiptId]);
@@ -1064,6 +1072,34 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         expect((await f.management.getWebhookMetrics(bob)).retention).toMatchObject({ payloadsDeleted: 0, receiptsDeleted: 0 });
         expect((await f.management.getWebhookMetrics({ ...admin, adminScope: "cluster" })).retention.receiptsDeleted).toBe(0);
         expect((await f.management.getWebhookMetrics(admin)).retention.receiptsDeleted).toBe(1);
+    }));
+
+    it.each(["consumed", "dropped"])("clamps replayable failure payloads after a late %s without extending captured deadlines", disposition => fixture(async f => {
+        await f.store.stopRetention();
+        const endpoint = await f.management.createSignalEndpoint(f.target, "ready", {}, alice);
+        for (const id of ["late", "still-replayable"]) {
+            await f.runtime.acceptSignalEndpoint(endpoint.token, request({ id }, { "idempotency-key": id }));
+        }
+        const claims = await f.store.claim(2);
+        for (const claim of claims) {
+            await f.store.routeContext(claim.receiptId, claim.leaseToken);
+            await f.store.finish(claim.receiptId, claim.leaseToken, "dead_lettered", "WEBHOOK_ROUTE_TIMEOUT", false);
+        }
+        const [late, replayable] = await Promise.all(claims.map(claim => f.management.getWebhookReceipt(claim.receiptId, alice)));
+        expect(late.replayAvailable).toBe(true);
+        expect(await sweepRetention(f)).toMatchObject({ payloadsDeleted: 0 });
+        await f.runtime.acceptSignalEndpoint(endpoint.token, request({ id: "pending" }, { "idempotency-key": "pending" }));
+        await f.store.recordSignalDisposition({ receiptId: late.receiptId, sessionId: f.target, signalId: late.signalId, disposition });
+        const settled = await f.management.getWebhookReceipt(late.receiptId, alice);
+        expect(settled).toMatchObject({ status: disposition, replayAvailable: false,
+            receiptExpiresAt: late.receiptExpiresAt, replayExpiresAt: late.replayExpiresAt });
+        expect(await sweepRetention(f)).toMatchObject({ payloadsDeleted: 1, receiptsDeleted: 0 });
+        expect((await f.management.getWebhookReceipt(late.receiptId, alice)).payloadRetained).toBe(false);
+        expect(await f.management.getWebhookReceipt(replayable.receiptId, alice)).toMatchObject({
+            payloadRetained: true, replayAvailable: true, replayExpiresAt: replayable.replayExpiresAt,
+        });
+        expect((await f.management.getWebhookMetrics(alice)).pending).toBe(1);
+        console.log(`  Late ${disposition} erased only its payload; captured deadlines and actionable work retained.`);
     }));
 
     it("ages queued receipt copies without deleting pending or leased routing work", () => fixture(async f => {

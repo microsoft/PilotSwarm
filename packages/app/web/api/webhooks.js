@@ -107,7 +107,7 @@ export function createWebhookRouter({ runtime, config, onError = code => console
                     throw Object.assign(new Error("HTTPS is required."), { status: 400, code: "WEBHOOK_HTTPS_REQUIRED" });
                 }
                 if (!/^application\/json(?:\s*;.*)?$/i.test(context.headers["content-type"] || "")
-                    || context.headers["content-encoding"] && context.headers["content-encoding"] !== "identity") {
+                    || context.headers["content-encoding"] && context.headers["content-encoding"].toLowerCase() !== "identity") {
                     throw Object.assign(new Error("Uncompressed JSON is required."), { status: 415, code: "WEBHOOK_CONTENT_TYPE" });
                 }
             }

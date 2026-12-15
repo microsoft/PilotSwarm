@@ -5801,7 +5801,7 @@ export function selectAdminConsole(state) {
         },
     };
 
-    const actions = [{ id: "showWebhooks", label: "Webhooks", key: "h" }];
+    const actions = section === "webhooks" ? [] : [{ id: "showWebhooks", label: "Webhooks", key: "h" }];
     if (section === "webhooks") {
         return {
             visible: Boolean(admin.visible), loading: Boolean(admin.loading), loadError: admin.loadError || null,
@@ -6833,7 +6833,7 @@ export function selectStatusBar(state) {
     }
     if (state.admin?.visible && !state.admin.ghcpKey?.editing && !state.admin.modelProviders?.create?.editing && !state.ui.modal) {
         const view = selectAdminConsole(state);
-        return { left: "Admin Console", right: `h webhooks · m providers · a packages · ${view.isAdmin ? "M shared · w workers · " : ""}${view.actions.map(action => `${action.key} ${action.label}`).join(" · ")}` };
+        return { left: "Admin Console", right: `m providers · a packages · ${view.isAdmin ? "M shared · w workers · " : ""}${view.actions.map(action => `${action.key} ${action.label}`).join(" · ")}` };
     }
     const focus = state.ui.focusRegion;
     const paneFullscreen = state.ui.fullscreenPane || null;

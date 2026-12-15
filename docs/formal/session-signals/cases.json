@@ -684,9 +684,9 @@
     "module": "WebhookRouting",
     "config": "routing.correct.cfg",
     "expected": "PASS",
-    "note": "One receipt/replay, atomic finish phases, durable prompt consumption before or after finish, creator acknowledgement/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+    "note": "One receipt/replay, atomic finish phases, consumed/dropped disposition before or after finish with payload clamp, creator acknowledgement/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
     "tlc": {
-      "comment": "PASS: One receipt/replay, atomic finish phases, consumption/creator acknowledgement/follower and shutdown; clocks/claims/crashes abstracted.",
+      "comment": "PASS: One receipt/replay, atomic finish, consumed/dropped payload clamp, creator acknowledgement/follower and shutdown; clocks/claims/crashes abstracted.",
       "spec": "Spec",
       "constants": {
         "Fault": "\"none\""
@@ -697,7 +697,8 @@
         "PendingBytes",
         "FollowerReady",
         "ShutdownDrains",
-        "NoConsumedReplacement"
+        "NoConsumedReplacement",
+        "SettledPayloadDue"
       ],
       "properties": [],
       "deadlock": true
@@ -933,6 +934,36 @@
       "spec": "Spec",
       "constants": { "Fault": "\"none\"" },
       "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "W_ExhaustedRecovery"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-late-payload",
+    "module": "WebhookRouting",
+    "config": "routing.code-late-payload.cfg",
+    "expected": "violation of SettledPayloadDue",
+    "note": "Implementation-shaped pre-fix comparison: an already-settled failure keeps its replay payload deadline after late consumption/drop. routing.correct is the same-bound fixed comparison.",
+    "tlc": {
+      "comment": "violation of SettledPayloadDue: late disposition leaves the replay payload window active.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"late-payload\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "SettledPayloadDue"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-late-cleanup",
+    "module": "WebhookRouting",
+    "config": "routing.witness-late-cleanup.cfg",
+    "expected": "violation of W_LatePayloadCleanup",
+    "note": "Positive reachability: failed receipt captures replay window, late consumption/drop clamps payload, then sweep removes it.",
+    "tlc": {
+      "comment": "violation of W_LatePayloadCleanup: a formerly replayable late disposition reaches payload cleanup.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "SettledPayloadDue", "W_LatePayloadCleanup"],
       "properties": [],
       "deadlock": false
     }

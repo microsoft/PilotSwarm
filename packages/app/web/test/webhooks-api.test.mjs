@@ -71,12 +71,17 @@ test("public binds reject the resolved development provider regardless of spelli
         const provider = resolveAuthProviderId({ env, pluginAuthConfig: { provider: " Dev " } });
         assert.throws(() => assertWebhookBindPolicy({ config: { enabled: true }, host: "0.0.0.0", provider }), /portal authentication/);
         assert.doesNotThrow(() => assertWebhookBindPolicy({ config: { enabled: true }, host: "::1", provider }));
+        assert.throws(() => assertWebhookBindPolicy({ config: { enabled: true, publicOrigin: "https://example.invalid" },
+            host: "::1", provider }), /portal authentication/);
     }
 });
 
 test("public development-auth webhook hosts are rejected while explicit local development remains available", () => {
-    assert.throws(() => webhookHostConfig({ PORTAL_AUTH_PROVIDER: "dev", PILOTSWARM_WEBHOOKS_ENABLED: "true",
-        PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN: "https://example.invalid" }), /development authentication/);
+    for (const provider of [" DEV ", "none", "entra"]) {
+        const config = webhookHostConfig({ PILOTSWARM_WEBHOOKS_ENABLED: "true", PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN: "https://example.invalid" });
+        assert.throws(() => assertWebhookBindPolicy({ config, host: "127.0.0.1", provider,
+            allowUnauthenticated: provider === "entra" }), /portal authentication/);
+    }
     assert.equal(webhookHostConfig({ PORTAL_AUTH_PROVIDER: "dev", PILOTSWARM_WEBHOOKS_ENABLED: "true",
         PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP: "true" }).enabled, true);
 });
@@ -307,6 +312,8 @@ test("compressed, oversized and wrong-content-type requests fail before any dura
             assert.equal((await response.json()).ok, false);
         }
         assert.equal(fixture.accepted.length, 0);
+        assert.equal((await fixture.post(fixtureBody, { "content-encoding": "IDENTITY" })).status, 202);
+        assert.equal(fixture.accepted.length, 1);
     } finally { await fixture.close(); }
 });
 

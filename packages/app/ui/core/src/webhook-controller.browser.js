@@ -25,7 +25,11 @@ export function createLazyWebhookController(load = async () => {
         return entry;
     };
     function initializeWebhookController(controller) {
-        entryFor(controller).epoch++;
+        const entry = entryFor(controller);
+        entry.epoch++;
+        entry.activation = null;
+        controller.dispatch({ type: "admin/webhooks/patch", patch: { activating: false } });
+        entry.module?.initializeWebhookController(controller);
     }
     function disposeWebhookController(controller) {
         const entry = entryFor(controller);
@@ -44,17 +48,24 @@ export function createLazyWebhookController(load = async () => {
         }
         const state = this.getState();
         if (!webhookIsOpen(state)) return;
-        if (entry.activation) return name === "refreshAdminWebhooks" ? entry.activation.promise : undefined;
-        if (state.admin.webhooks.pending) return;
         const generation = state.admin.webhooks.generation;
+        if (entry.activation?.epoch === entry.epoch && entry.activation.generation === generation) {
+            return name === "refreshAdminWebhooks" ? entry.activation.promise : undefined;
+        }
+        if (state.admin.webhooks.pending) return;
         const epoch = entry.epoch;
         const activation = entry.activation = { epoch, generation };
         this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true, error: null }, generation });
         activation.promise = (async () => {
             let module;
-            try { module = await (modulePromise ??= load()); }
+            try {
+                if (!modulePromise) {
+                    const loading = modulePromise = Promise.resolve().then(load);
+                    void loading.catch(() => { if (modulePromise === loading) modulePromise = undefined; });
+                }
+                module = await modulePromise;
+            }
             catch {
-                modulePromise = undefined;
                 if (entry.epoch === epoch && this.getState().admin.webhooks.generation === generation && webhookIsOpen(this.getState())) {
                     this.dispatch({ type: "admin/webhooks/patch", generation, patch: {
                         activating: false, error: "Unable to load webhook settings. Refresh to try loading again, or Reload the portal.",
@@ -62,20 +73,21 @@ export function createLazyWebhookController(load = async () => {
                 }
                 return;
             }
-            if (entry.epoch !== epoch || !webhookIsOpen(this.getState())
-                || this.getState().admin.webhooks.generation !== generation) return;
+            if (entry.epoch !== epoch) return;
             if (!entry.module) {
                 entry.module = module;
                 module.initializeWebhookController(this);
                 Object.assign(this, module.webhookControllerMethods);
             }
+            if (entry.activation !== activation || !webhookIsOpen(this.getState())
+                || this.getState().admin.webhooks.generation !== generation) return;
             this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false, error: null } });
             return module.webhookControllerMethods[name].apply(this, args);
         })().finally(() => {
             if (entry.activation !== activation) return;
             entry.activation = null;
-            if (entry.epoch === epoch) {
-                this.dispatch({ type: "admin/webhooks/patch", patch: { activating: false } });
+            if (entry.epoch === epoch && this.getState().admin.webhooks.generation === generation) {
+                this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false } });
             }
         });
         return activation.promise;
