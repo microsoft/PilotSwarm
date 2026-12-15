@@ -148,7 +148,7 @@ describe("an agent's test of a revision: receive fixtures, visits, tools the ses
                                 transition: { next: { ok: "branch_done", failure: "branch_failed" } } },
                             branch_done: { type: "terminal", outcome: "succeeded", output: "${input}" },
                             branch_failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
-                        } }, transition: { next: { joined: "done", failure: "failed" } } },
+                        } }, transition: { next: { joined: "done", blocked: "failed", failure: "failed" } } },
                     done: { type: "terminal", outcome: "succeeded", output: "${input}" },
                     failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
                 },
