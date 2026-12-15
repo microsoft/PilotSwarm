@@ -88,11 +88,13 @@ BEGIN
         ON sess.group_id = g.group_id
        AND sess.deleted_at IS NULL
        -- no viewer here, so no identity session (nor any row of an identity tree) is counted:
-       -- a managed row whose canonical root exists and is managed under the same identity name.
+       -- a managed row whose canonical root is a live root row, managed under the same identity name.
        AND sess.identity_mode = 'managed'
        AND EXISTS (
             SELECT 1 FROM ${s}.sessions rr
              WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
+               AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
+               AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
                AND rr.identity_mode = 'managed'
                AND rr.identity = sess.identity
        )
@@ -186,6 +188,8 @@ BEGIN
             (sess.identity_mode = 'managed' AND ir.session_id IS NULL AND EXISTS (
             SELECT 1 FROM ${s}.sessions rr
              WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
+               AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
+               AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
                AND rr.identity_mode = 'managed'
                AND rr.identity = sess.identity
        ))
@@ -196,6 +200,8 @@ BEGIN
                 AND EXISTS (
                     SELECT 1 FROM ${s}.sessions ru
                      WHERE ru.session_id = COALESCE(sess.root_session_id, sess.session_id)
+                       AND ru.parent_session_id IS NULL AND ru.deleted_at IS NULL
+                       AND COALESCE(ru.root_session_id, ru.session_id) = ru.session_id
                        AND ru.identity_mode = 'user'
                        AND ru.identity_provider = sess.identity_provider
                        AND ru.identity_subject = sess.identity_subject
@@ -257,7 +263,7 @@ BEGIN
           AND pu.subject = BTRIM(p_placement_subject)
     )
     -- rows of another identity's tree are never listed (no placement viewer: none at all). A row is listed only with
-    -- a canonical root that exists under the same identity name: a managed tree, or the placement viewer's own
+    -- a canonical root that is a live root row under the same identity name: a managed tree, or the placement viewer's own
     -- owner-bound tree with a complete, matching binding. A row of an orphaned or malformed tree is never listed.
     AND EXISTS (
         SELECT 1 FROM ${s}.sessions ix
@@ -266,6 +272,8 @@ BEGIN
                (ix.identity_mode IS NOT DISTINCT FROM 'managed' AND EXISTS (
                     SELECT 1 FROM ${s}.sessions rr
                      WHERE rr.session_id = COALESCE(ix.root_session_id, ix.session_id)
+                       AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
+                       AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
                        AND rr.identity_mode = 'managed'
                        AND rr.identity = ix.identity
                ))
@@ -275,6 +283,8 @@ BEGIN
                    AND EXISTS (
                        SELECT 1 FROM ${s}.sessions ru
                         WHERE ru.session_id = COALESCE(ix.root_session_id, ix.session_id)
+                          AND ru.parent_session_id IS NULL AND ru.deleted_at IS NULL
+                          AND COALESCE(ru.root_session_id, ru.session_id) = ru.session_id
                           AND ru.identity_mode = 'user'
                           AND ru.identity_provider = ix.identity_provider
                           AND ru.identity_subject = ix.identity_subject
@@ -323,10 +333,13 @@ DECLARE
     v_id     TEXT := NULLIF(split_part(v_req, chr(31), 1), '');
 BEGIN
     IF NEW.parent_session_id IS NOT NULL THEN
-        SELECT p.identity INTO v_parent FROM ${s}.sessions p WHERE p.session_id = NEW.parent_session_id;
-        -- A child needs a parent that exists: a missing parent never yields an unchecked root (no bind check ran).
+        -- The parent row is locked here (shared), so a concurrent delete waits for this insert or wins before it.
+        SELECT p.identity INTO v_parent FROM ${s}.sessions p
+         WHERE p.session_id = NEW.parent_session_id AND p.deleted_at IS NULL
+           FOR SHARE;
+        -- A child needs a live parent: a missing or deleted parent never yields an unchecked root (no bind check ran).
         IF v_parent IS NULL THEN
-            RAISE EXCEPTION 'IDENTITY_SESSION_DENIED: the parent session of % does not exist', NEW.session_id
+            RAISE EXCEPTION 'IDENTITY_SESSION_DENIED: the parent session of % does not exist or was deleted', NEW.session_id
                 USING ERRCODE = 'P0001';
         END IF;
         NEW.identity := v_parent;

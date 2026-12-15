@@ -7821,8 +7821,17 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
-            // Identity sessions: this activity carries no caller session, so it lists no identity session.
-            const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), null)
+            // Identity sessions: the caller is the orchestration that scheduled this activity. Its identity decides what
+            // it sees; a caller whose identity cannot be established lists nothing (it never acts as the default).
+            const callerSessionId = sessionIdOfInstance(activityCtx?.instanceId);
+            const catalogForCaller: any = (sdkClient as any)._catalog;
+            const callerIdentity = callerSessionId && typeof catalogForCaller?.getSessionIdentity === "function"
+                ? await catalogForCaller.getSessionIdentity(callerSessionId).catch(() => null)
+                : null;
+            if (!callerIdentity) {
+                throw new Error("list_sessions refused: the calling session's identity could not be established.");
+            }
+            const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), callerIdentity)
                 .filter((session) => matchesSessionOwnerFilters(session, input));
             return JSON.stringify(sessions.map(s => ({
                 sessionId: s.sessionId,

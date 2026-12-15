@@ -537,6 +537,15 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
             release();
             throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
+        // The asking session is read again: it must still be live, in the same tree, bound to the same owner and to the
+        // same registered owner-bound identity. A session deleted or changed since admission sends nothing.
+        let now: IdentityTreeInfo | null = null;
+        try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
+        if (!now || now.mode !== "user" || now.rootSessionId !== identity.rootSessionId || now.provider !== identity.provider
+            || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
+            release();
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+        }
         // From here to the send nothing is awaited. A stopped run sends nothing.
         if (sendGateStopped(gate)) {
             release();

@@ -1445,10 +1445,21 @@ export class PilotSwarmManagementClient {
         // Identity sessions: a viewer-scoped page never shows another identity's session (the
         // catalog's viewer predicate already leaves them out; this is the backstop).
         const viewer = opts.viewer ?? null;
-        const shown = (row: any) => !isWorkflowTestBench(row)
-            && (!viewer || row?.identityMode !== "user"
-                || (row.identity?.provider === String(viewer.provider ?? "").trim()
-                    && row.identity?.subject === String(viewer.subject ?? "").trim()));
+        const viewerProvider = String(viewer?.provider ?? "").trim();
+        const viewerSubject = String(viewer?.subject ?? "").trim();
+        const registry = identityRegistry();
+        // A viewer sees a row only when it agrees with its canonical root, and a row of a private or owner-bound
+        // identity only when it is the viewer's own: each registered identity's own policy decides, also between
+        // identities of one provider.
+        const shownToViewer = (row: any): boolean => {
+            if (row?.identityRootAgrees === false) return false;
+            if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
+            const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "managed"));
+            if (!entry) return false;
+            if (!entry.ownerBound && entry.sharing !== "private") return true;
+            return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
+        };
+        const shown = (row: any) => !isWorkflowTestBench(row) && (!viewer || shownToViewer(row));
         const shownRows: any[] = [];
         let pageCursorUpdatedAt = cursorUpdatedAt;
         let pageCursorSessionId = cursorSessionId;

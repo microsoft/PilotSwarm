@@ -48,6 +48,7 @@ import {
     LEGACY_IDENTITY_SENTINELS,
     identityBindError,
     identityRegistry,
+    isAdmittedIdentityRoot,
     type LegacyIdentityPins,
 } from "./identity-registry.js";
 
@@ -242,6 +243,8 @@ export interface SessionRow {
     identity?: { provider: string; subject: string } | null;
     /** The stored identity name (migration 0115): a registered id, or a legacy sentinel for rows written before it. */
     identityId?: string | null;
+    /** Paged listing only: whether the row agrees with its canonical root (a root row with the same identity binding). */
+    identityRootAgrees?: boolean;
 }
 
 /** Sharing level of a session tree, set on the root row. */
@@ -1262,6 +1265,10 @@ export interface SessionCatalog {
         identityMode?: SessionIdentityMode;
         /** The registered identity a new ROOT binds to (migration 0115), already bind-checked; children inherit. */
         identityId?: string | null;
+        /** The create boundary's admission of an owner-bound root (admitIdentityRoot); required with an explicit registry. */
+        identityAdmission?: unknown;
+        /** An explicit trusted bootstrap of an owner-bound root by a platform-owned writer; never from a request. */
+        trustedBootstrap?: boolean;
     }): Promise<void>;
     /** Read the legacy pins (migration 0115), recording the missing ones once from the sealed registry. */
     pinLegacyIdentities?(): Promise<void>;
@@ -2024,14 +2031,19 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /**
      * Review DR-02: lock a child's parent row before the child is created, and refuse (PARENT_DELETED) when it is deleted,
-     * read after the lock wait. A parent with no row is not refused (as before). `exclusive`: FOR NO KEY UPDATE (the lock a
-     * later step of the same transaction takes on it), else FOR SHARE.
+     * read after the lock wait, or has no row at all. `exclusive`: FOR NO KEY UPDATE (the lock a later step of the same
+     * transaction takes on it), else FOR SHARE.
      */
     private async lockLiveParent(client: import("pg").PoolClient, parentSessionId: string, exclusive: boolean): Promise<void> {
         const { rows } = await client.query(
             `SELECT deleted_at FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR ${exclusive ? "NO KEY UPDATE" : "SHARE"}`, [parentSessionId]);
         if (rows[0] && rows[0].deleted_at !== null) {
             throw Object.assign(new Error(`The parent session ${parentSessionId.slice(0, 8)} was deleted; no session is created under it.`),
+                { code: PARENT_DELETED, status: 409 });
+        }
+        // A parent that does not exist creates nothing: the child would otherwise become a root that no bind check admitted.
+        if (!rows[0]) {
+            throw Object.assign(new Error(`The parent session ${parentSessionId.slice(0, 8)} does not exist; no session is created under it.`),
                 { code: PARENT_DELETED, status: 409 });
         }
     }
@@ -2130,10 +2142,18 @@ export class PgSessionCatalog implements SessionCatalog {
         identityMode?: SessionIdentityMode;
         /** The registered identity a new root binds to (migration 0115); resolved and bind-checked by the caller. */
         identityId?: string | null;
+        /** The create boundary's proof that it bind-checked `identityId` for this root (admitIdentityRoot). */
+        identityAdmission?: unknown;
+        /**
+         * An explicit trusted bootstrap: a platform-owned writer that creates an owner-bound root without the create
+         * boundary (never set from a request). Only for an owner-bound parentless create.
+         */
+        trustedBootstrap?: boolean;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         const identityName = typeof opts?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identityId) ? opts.identityId : null;
         if (opts?.identityId != null && !identityName) throw identityBindError(IDENTITY_SELECTOR_INVALID);
+        assertAdmittedRoot(sessionId, opts ?? {}, identityName);
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -2628,9 +2648,19 @@ export class PgSessionCatalog implements SessionCatalog {
     }): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity,
+                    -- The row agrees with its canonical root: a live (or, with deleted rows, any) root row under the same
+                    -- identity name and binding. A row of an orphaned or malformed tree is never shown to a viewer.
+                    (r.session_id IS NOT NULL AND r.parent_session_id IS NULL
+                        AND COALESCE(r.root_session_id, r.session_id) = r.session_id
+                        AND ($4::bool OR r.deleted_at IS NULL)
+                        AND r.identity IS NOT DISTINCT FROM s.identity
+                        AND r.identity_mode IS NOT DISTINCT FROM s.identity_mode
+                        AND r.identity_provider IS NOT DISTINCT FROM s.identity_provider
+                        AND r.identity_subject IS NOT DISTINCT FROM s.identity_subject) AS _identity_root_agrees
                FROM ${this.sql.fn.listSessionsPage}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) g
-               JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
+               JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id
+               LEFT JOIN "${this.sql.schema}".sessions r ON r.session_id = COALESCE(s.root_session_id, s.session_id)`,
             [
                 opts?.limit ?? null,
                 opts?.cursorUpdatedAt ?? null,
@@ -4775,6 +4805,27 @@ function toTurnControls(raw: unknown): TurnControl[] {
  * Validate an identity-session create request (migration 0111) and return the identity it binds.
  * Identity sessions are authenticated, non-system ROOTS created only while the feature gate is on.
  */
+/**
+ * A parentless create of an owner-bound root needs the create boundary's admission for exactly this session and
+ * identity, or an explicit trusted bootstrap: the catalog never makes an owner-bound root that no bind check admitted.
+ * The implicit deployment's only owner-bound identity is the transitional one, whose bind check is the root request
+ * check above (flag, platform, signed-in owner); a parentless ambient root binds to no credential and needs none.
+ */
+function assertAdmittedRoot(sessionId: string,
+    opts: { parentSessionId?: string; identityMode?: SessionIdentityMode; identityAdmission?: unknown; trustedBootstrap?: boolean },
+    identityName: string | null): void {
+    if (opts.parentSessionId) return;
+    const registry = identityRegistry();
+    if (registry.implicit) return;
+    const ownerBound = opts.identityMode === "user" || (identityName !== null && registry.get(identityName)?.ownerBound === true);
+    if (!ownerBound || opts.trustedBootstrap === true) return;
+    if (!isAdmittedIdentityRoot(opts.identityAdmission, sessionId, identityName)) {
+        throw new IdentitySessionError(
+            `Create refused: session ${sessionId} would be an owner-bound root that no create boundary admitted; it was not created.`,
+            IDENTITY_SESSION_DENIED, 403);
+    }
+}
+
 function assertIdentityRootRequest(
     sessionId: string,
     opts: { parentSessionId?: string; isSystem?: boolean; owner?: SessionOwnerInfo | null },
@@ -4874,6 +4925,7 @@ function rowToSessionRow(row: any): SessionRow {
             : null;
     }
     if (Object.hasOwn(row, "identity")) session.identityId = typeof row.identity === "string" && row.identity ? row.identity : null;
+    if (Object.hasOwn(row, "_identity_root_agrees")) session.identityRootAgrees = row._identity_root_agrees === true;
     return session;
 }
 

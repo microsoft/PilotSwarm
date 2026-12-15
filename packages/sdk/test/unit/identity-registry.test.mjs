@@ -460,3 +460,20 @@ test("listing decides from each row's stored identity: opposite see rules for tw
     // The hidden stored identity is never serialized.
     assert.equal(JSON.stringify(rows[0]).includes("alpha"), false);
 });
+
+test("IDR-SEAL-1 a registry sealed from the process settings refuses once the live interaction setting departs from the sealed one", async (t) => {
+    const { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } = await import("../../dist/user-session-settings.js");
+    fresh();
+    t.after(() => { resetUserSessionSettingsForTests(); fresh(); });
+    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
+    const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" } });
+    const managed = party("default", "m1", null);
+    const userTree = party("user", "u1", ANDREW);
+    assert.equal(reg.interaction(managed, userTree, "see").allow, true, "sealed open: allowed");
+    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+    const drifted = reg.interaction(managed, userTree, "see");
+    assert.equal(drifted.allow, false);
+    assert.equal(drifted.code, "IDENTITY_INTERACTION_UNAVAILABLE", "a departed live setting refuses; it never decides under the unsealed value");
+    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
+    assert.equal(reg.interaction(managed, userTree, "see").allow, true);
+});

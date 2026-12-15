@@ -920,3 +920,21 @@ test("UF-STEPA the owner's token is used only while the session's stored identit
     await (await userFetchFor(s, { resolveIdentity: tree("me") }))(REQ, ITEM_URL);
     assert.equal(s.calls.broker.length, 1, "the current registered owner-bound identity proceeds");
 });
+
+
+test("UF-STEPA-2 a session deleted (or rebound) after admission sends nothing: the dispatch check reads it again", async () => {
+    for (const change of ["deleted", "other-root", "other-identity"]) {
+        const s = setup();
+        let reads = 0;
+        const resolveIdentity = async () => {
+            reads++;
+            if (reads === 1) return { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject };
+            if (change === "deleted") return null;
+            if (change === "other-root") return { mode: "user", rootSessionId: "root-2", provider: OWNER.provider, subject: OWNER.subject };
+            return { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "someone-else" };
+        };
+        await rejectsWith((await userFetchFor(s, { resolveIdentity }))(REQ, ITEM_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        assert.equal(s.calls.fetch.length, 0, `${change}: zero transport dispatch`);
+        assert.ok(reads >= 2, `${change}: the session was read again before dispatch`);
+    }
+});

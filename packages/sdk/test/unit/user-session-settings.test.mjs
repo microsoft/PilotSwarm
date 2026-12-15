@@ -5,6 +5,7 @@
  * Run: node --test test/unit/user-session-settings.test.mjs
  */
 
+import { resetIdentityRegistryForTests } from "../../dist/identity-registry.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -93,8 +94,10 @@ const OPEN = parseUserSessionSettings({});
 
 /** Run fn with this process's settings set to `settings`, then go back to unconfigured. */
 async function withSettings(settings, fn) {
+    // The identity registry seals the interaction setting; a test that changes it seals again (startup order).
+    resetIdentityRegistryForTests();
     configureUserSessionSettings(settings);
-    try { return await fn(); } finally { resetUserSessionSettingsForTests(); }
+    try { return await fn(); } finally { resetUserSessionSettingsForTests(); resetIdentityRegistryForTests(); }
 }
 
 // The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.

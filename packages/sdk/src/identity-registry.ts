@@ -134,6 +134,12 @@ export interface IdentityBindContext {
     /** Which create route, or "discovery". */
     readonly route: "generic" | "agent" | "workflow" | "discovery";
     readonly agentName?: string;
+    /**
+     * Set by the serving surface from the caller's verified credential only (never from a request header or body):
+     * the calling client is a restricted one, or could not be established. Such a caller never sees, binds or creates
+     * an owner-bound identity: discovery omits them without a trace, and bind and create give the unknown-identity 403.
+     */
+    readonly restrictedClient?: boolean;
 }
 
 export type IdentityBindPrerequisiteResult = { ok: true } | { ok: false; code: typeof BIND_SETUP_REQUIRED };
@@ -488,6 +494,10 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
         throw bindCheckFailed();
     };
 
+    /** A restricted calling client never reaches an owner-bound identity (decided before any bind rule runs). */
+    const withheld = (identity: RegisteredIdentity, ctx: IdentityBindContext): boolean => ctx?.restrictedClient === true
+        && (identity.ownerBound || identity.providerKind === "owner-token-broker");
+
     const ordered = (): RegisteredIdentity[] => [...identities].sort((a, b) => {
         if (a.default !== b.default) return a.default ? -1 : 1;
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -506,7 +516,7 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
         listBindable(principal, ctx) {
             try {
                 // Filter the whole candidate set first; prerequisites run only on what the caller may see.
-                const visible = ordered().filter((identity) => bindable(identity, principal, ctx));
+                const visible = ordered().filter((identity) => !withheld(identity, ctx) && bindable(identity, principal, ctx));
                 const rows = visible.map((identity) => prerequisite(identity, principal, ctx)
                     ? { id: identity.id, label: identity.label, default: identity.default }
                     : { id: identity.id, label: identity.label, default: identity.default, available: false as const,
@@ -538,7 +548,9 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
             try {
                 // Every candidate must be disclosable before anything else is said about it.
                 for (const candidate of candidates) {
-                    if (!candidate || (check && !bindable(candidate, principal, ctx))) throw identityBindError(IDENTITY_NOT_BINDABLE);
+                    if (!candidate || withheld(candidate, ctx) || (check && !bindable(candidate, principal, ctx))) {
+                        throw identityBindError(IDENTITY_NOT_BINDABLE);
+                    }
                 }
             } catch (error) {
                 if (isIdentityBindError(error)) throw error;
@@ -581,7 +593,13 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
                 const asLegacy = (party: InteractionRuleParty): InteractionParty => party.ownerBound
                     ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
                     : { identityMode: "managed" };
-                const setting = decideOpts?.settings?.interaction ?? (opts.settings ? interactionSetting : userSessionSettings().interaction);
+                // The setting sealed (and fingerprinted) at startup. A registry sealed from the process settings refuses
+                // (fail closed) once the live setting no longer equals it, rather than deciding under a configuration it
+                // did not seal. Explicit seal or per-call settings are in-process test overrides (no production caller).
+                if (!decideOpts?.settings && !opts.settings && userSessionSettings().interaction !== interactionSetting) {
+                    return refuse(IDENTITY_INTERACTION_UNAVAILABLE);
+                }
+                const setting = decideOpts?.settings?.interaction ?? interactionSetting;
                 return sessionInteractionPermits(asLegacy(callerParty), asLegacy(targetParty), { interaction: setting as UserSessionSettings["interaction"] })
                     ? { allow: true }
                     : refuse(IDENTITY_INTERACTION_REFUSED);
@@ -707,6 +725,35 @@ export function toolIdentityScope(name: string): IdentityScope | undefined {
 /** Every declared tool scope (for the eligibility snapshot and the lint test). */
 export function declaredToolIdentityScopes(): ReadonlyMap<string, IdentityScope> {
     return new Map(toolScopes);
+}
+
+// ── Root admissions ────────────────────────────────────────────────
+
+/** The create boundary's proof that this process resolved and bind-checked a new root's binding (opaque). */
+export interface IdentityRootAdmission {
+    readonly sessionId: string;
+    readonly identityId: string;
+    readonly fingerprint: string;
+}
+
+const rootAdmissions = new WeakSet<object>();
+
+/**
+ * @internal Issued by the authoritative create boundary after resolveCreate bind-checked `identityId` for the new
+ * root `sessionId`; the catalog accepts an owner-bound parentless create only with one (or an explicit trusted
+ * bootstrap). A value not issued here, or issued for another session, identity or configuration, is no admission.
+ */
+export function admitIdentityRoot(sessionId: string, identityId: string): IdentityRootAdmission {
+    const admission = Object.freeze({ sessionId, identityId, fingerprint: identityRegistry().fingerprint });
+    rootAdmissions.add(admission);
+    return admission;
+}
+
+/** True when `admission` was issued by admitIdentityRoot for exactly this session and identity under this configuration. */
+export function isAdmittedIdentityRoot(admission: unknown, sessionId: string, identityId: string | null): boolean {
+    if (typeof admission !== "object" || admission === null || !rootAdmissions.has(admission)) return false;
+    const a = admission as IdentityRootAdmission;
+    return a.sessionId === sessionId && identityId !== null && a.identityId === identityId && a.fingerprint === identityRegistry().fingerprint;
 }
 
 /** @internal Tests only. */

@@ -193,6 +193,23 @@ SESSIONS_SYSTEM_VISIBILITY=read
 For now, `PORTAL_AUTHZ_ADMIN_GROUPS` and `PORTAL_AUTHZ_USER_GROUPS` are interpreted
 as comma-delimited user email allowlists, not Entra group IDs.
 
+With identity sessions on (`PILOTSWARM_IDENTITY_SESSIONS`), Entra sign-in also needs
+`PORTAL_AUTH_RESTRICTED_CLIENT_IDS`: a comma-separated list of the client IDs (the
+verified token's `azp`, or `appid` for v1 tokens) that may never act as the signed-in
+person, such as a separate app registration for the MCP server or a CLI. Other bearer
+clients can hold tokens for the same audience and user as the browser portal, so only
+the client claim tells them apart. A listed client, or a token with no `azp` or `appid`,
+never sees, binds or creates an owner-bound identity: discovery omits those identities
+without a trace, and bind and create, an omitted selector that resolves to an
+owner-bound default included, answer the same `403 IDENTITY_NOT_BINDABLE` as an unknown
+identity. A scope never matches the list and never lifts the restriction. With identity
+sessions on and the list unset or empty the portal does not start, and the error names
+the setting; with identity sessions off nothing changes.
+
+```bash
+PORTAL_AUTH_RESTRICTED_CLIENT_IDS=<mcp-client-id>,<cli-client-id>
+```
+
 For tenants that prefer to drive admission from Entra **app roles** instead of
 an email allowlist, see the operator runbook at
 [`docs/portal-entra-app-roles.md`](../deploy/entra-app-roles.md). The portal
@@ -336,6 +353,7 @@ const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 | `policy.canBind(principal, ctx)` | Optional. Who may bind a new root to the identity; `principal` is the verified caller. Must return a boolean; a throw or any other result refuses every create and discovery with `503 IDENTITY_BIND_CHECK_UNAVAILABLE`. |
 | `policy.bindPrerequisite(principal, ctx)` | Optional. A local check of something without which the binding cannot be stored: `{ ok: true }` or `{ ok: false, code: "BIND_SETUP_REQUIRED" }`. It never reads tokens or grant state. |
 | Interaction | Every session-to-session check (see, send, request, response, input, spawn, resume, control) first refuses an unregistered identity on either side, then refuses anyone but the owner driving an owner-bound tree, then applies the registered rule. A rule that throws or returns anything but `"allow"` or `{ refuse: <listed code> }` refuses. |
+| Restricted clients | A create or discovery request whose verified calling client is restricted (`PORTAL_AUTH_RESTRICTED_CLIENT_IDS`, see Portal Auth Add-Ons) never reaches an owner-bound identity. The service decides from the verified token only and passes the decision to the writer, which checks again; no request header or body sets it. |
 | Tool scopes | Every PilotSwarm tool declares `identityScope` (`"none"`, `"inherit"` or a list of identity ids) through its defining module, or is listed in `AMBIENT_DIRECT_TOOLS`. In this version scopes are published metadata only: nothing dispatches or authorizes from them. |
 
 `GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the

@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { WS_PATH } from "pilotswarm-sdk/api";
 import { buildSessionCatalogPgClientConfig, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
 import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./config.js";
-import { authenticateRequest, getAuthConfig } from "./auth.js";
+import { authenticateRequest, getAuthConfig, getAuthProvider } from "./auth.js";
+import { assertClientRestrictionConfigured } from "./auth/client-restriction.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
@@ -171,6 +172,11 @@ export async function startServer(opts = {}) {
     // the portal visibly, never silently hand out broken links.
     const apiCorsAllowedOrigins = parseApiCorsAllowedOrigins();
     const linkOrigins = parsePortalLinkOrigins();
+    // Fail-loud too: identity sessions with Entra sign-in need the restricted client list (auth/client-restriction.js).
+    {
+        const authProvider = getAuthProvider();
+        assertClientRestrictionConfigured(process.env, authProvider?.enabled ? authProvider.id : null);
+    }
     const portalConfig = {
         ...getPortalConfig(),
         ...(linkOrigins.length ? { linkOrigins } : {}),

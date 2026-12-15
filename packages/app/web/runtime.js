@@ -1,6 +1,7 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
+import { isRestrictedClient } from "./auth/client-restriction.js";
 import { identityRegistry, sealIdentityRegistry, legacyIdentityPins } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -1541,7 +1542,8 @@ export class PortalRuntime {
         const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
         const registry = identityRegistry();
         // An explicit identityId is bind-checked here too (identical 403s); a legacy or omitted selector is resolved for
-        // the route rules and keeps its existing refusals here; the writer bind-checks every create.
+        // the route rules and keeps its existing refusals here; the writer bind-checks every create. A restricted calling
+        // client (ctx.restrictedClient, from the verified token) reaches no owner-bound identity, the default included.
         const identity = registry.resolveCreate(selectors, principal, { surface: "portal", ...ctx },
             { legacyPins: legacyIdentityPins(), bindCheck: params?.identityId !== undefined });
         return { id: identity.id, mode: registry.projectedMode(identity.id), private: identity.sharing === "private", selectors };
@@ -1738,6 +1740,9 @@ export class PortalRuntime {
         // visibility so a plain caller cannot read another session's private facts.
         const role = authContext?.authorization?.role;
         const isAdmin = role === "admin" || role === "anonymous";
+        // From the verified token only (auth/client-restriction.js); forwarded to every identity decision and create.
+        const restrictedClient = isRestrictedClient(authContext);
+        const restriction = restrictedClient ? { restrictedClient: true } : {};
         const resourceAdmin = this._resourceAdmin(isAdmin);
         if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
             throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
@@ -2166,7 +2171,7 @@ export class PortalRuntime {
                 // Identity sessions: bound to the AUTHENTICATED caller
                 // (never to params). The identity is resolved here for every create, the default included, so its route
                 // rules apply; the selectors go to the writer unchanged, which checks them again.
-                const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "generic" });
+                const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "generic", ...restriction });
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSession({
                     model: safeParams.model,
@@ -2177,20 +2182,20 @@ export class PortalRuntime {
                     visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "generic" },
+                    identityBindContext: { surface: "portal", route: "generic", ...restriction },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "listBindableIdentities": {
                 // Display only: filtered by the sealed bind rule for the authenticated caller; create checks again.
                 const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
-                return identityRegistry().listBindable(principal, { surface: "portal", route: "discovery" });
+                return identityRegistry().listBindable(principal, { surface: "portal", route: "discovery", ...restriction });
             }
             case "createSessionForAgent": {
                 // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
                 // decides; the worker checks again when it binds the agent. Every create resolves its identity here, the
                 // default included; the selectors go to the writer unchanged.
-                const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "agent", agentName: safeParams.agentName });
+                const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "agent", agentName: safeParams.agentName, ...restriction });
                 if (prepared.mode === "user") {
                     // Only the copy this viewer would start is judged; another owner's copy reads like an unknown name.
                     const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
@@ -2215,7 +2220,7 @@ export class PortalRuntime {
                     visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? "") },
+                    identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
@@ -2229,7 +2234,7 @@ export class PortalRuntime {
                 // A Workflow does not run as you: a Workflow create takes no identity mode, and no owner-bound identity,
                 // the default included.
                 assertManagedOnlyCreate(safeParams.identityMode);
-                const prepared = this._resolveIdentitySelection(safeParams, owner, { route: "workflow" });
+                const prepared = this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction });
                 assertManagedOnlyCreate(prepared.mode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
@@ -2248,7 +2253,7 @@ export class PortalRuntime {
                     visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "workflow" },
+                    identityBindContext: { surface: "portal", route: "workflow", ...restriction },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }

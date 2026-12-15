@@ -118,6 +118,7 @@ async function validateSessionMessageTarget(
     fromSessionId: string,
     toSessionId: string,
     operationKind: "messages" | "replies",
+    expectsResponse = false,
 ): Promise<SessionRow> {
     if (!fromSessionId || !toSessionId) throw new Error("fromSessionId and toSessionId are required");
     if (fromSessionId === toSessionId) throw new Error("Cannot send a session message to the same session");
@@ -127,7 +128,8 @@ async function validateSessionMessageTarget(
     // Identity sessions: no message crosses an identity tree boundary (either side). A lookup failure refuses.
     await checkSessionInteraction(catalog, fromSessionId, toSessionId, {
         action: operationKind === "replies" ? "reply_session_message" : "send_session_message",
-        kind: operationKind === "replies" ? "response" : "send",
+        // A message that expects an answer is a request; a reply is a response.
+        kind: operationKind === "replies" ? "response" : expectsResponse ? "request" : "send",
     });
     if (targetRow.sessionKind === "workflow") {
         throw new Error(`Session ${toSessionId.slice(0, 8)} is a workflow session; it runs a workflow graph and takes no session ${operationKind}.`);
@@ -160,7 +162,7 @@ export async function sendInternalSessionMessage(
     if (!subject || !body) throw new Error("subject and body are required");
     if (Buffer.byteLength(body, "utf8") > 8192) throw new Error("session message body exceeds 8 KB");
 
-    const targetRow = await validateSessionMessageTarget(runtime.catalog, fromSessionId, toSessionId, "messages");
+    const targetRow = await validateSessionMessageTarget(runtime.catalog, fromSessionId, toSessionId, "messages", input.expectsResponse === true);
     const senderRow = await runtime.catalog.getSession(fromSessionId).catch(() => null);
     const { crossOwner, senderOwnerLabel } = crossOwnerContext(senderRow, targetRow);
     const rate = reserveSessionMessageRate(fromSessionId, toSessionId);

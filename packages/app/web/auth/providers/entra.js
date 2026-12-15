@@ -2,6 +2,7 @@ import * as jose from "jose";
 import { normalizeEntraPrincipal } from "../normalize/entra.js";
 import { authErrorClass } from "../error-class.js";
 import { identitySessionsEnabled } from "pilotswarm-sdk";
+import { stampClientRestriction } from "../client-restriction.js";
 
 const JWKS_CACHE = new Map();
 
@@ -34,7 +35,7 @@ async function validateToken(token, config) {
         issuer,
         audience: config.clientId,
     });
-    return normalizeEntraPrincipal(payload);
+    return stampClientRestriction(normalizeEntraPrincipal(payload), payload);
 }
 
 export function createEntraAuthProvider({ pluginAuthConfig } = {}) {

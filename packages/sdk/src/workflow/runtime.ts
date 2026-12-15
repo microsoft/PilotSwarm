@@ -3903,6 +3903,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const clientMessageId = workflowSendClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
             // A durable exchange's every copy carries the intake envelope (its count made it durable); a legacy one's none.
             const workflowIntake = begun.durable === true ? workflowSendIntakeEnvelope(begun.message) : null;
+            // Rechecked immediately before the payload is released to the recipient's queue: a policy or
+            // configuration change since the attempt began releases nothing.
+            const releaseRefusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+            if (releaseRefusal !== null) return fail(recipientRefusalResult(releaseRefusal, recipient), "refused");
             await queue.enqueue(recipient, {
                 prompt: workflowSendPrompt({ ...message, stateId: executed.nodeId }),
                 sender: workflowRuntimeSender("message"), clientMessageId,
@@ -4769,6 +4773,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const run = await runOf(message.runId);
         const ir = await irOf(run);
         const clientMessageId = workflowRequestClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
+        // Rechecked immediately before the request is released to the responder's queue (as a send's delivery).
+        const releaseRefusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+        if (releaseRefusal !== null) {
+            const { result, projection } = refusals.refused[releaseRefusal];
+            const stored = await store.failRequestDelivery(input.nodeExecutionId, result, projection);
+            return { kind: "refused", outcome: stored.node.outcome };
+        }
         await queue.enqueue(responder, {
             prompt: workflowRequestPrompt({
                 ...message, stateId: executed.nodeId, deadlineAt: request.deadlineAt,

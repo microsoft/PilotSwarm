@@ -74,6 +74,7 @@ import { describeWorkflowState, workflowLiveControllerInstanceId } from "../../s
 import {
     nodeExecutionIdFor, WORKFLOW_MAX_REQUEST_OPERATIONS, WORKFLOW_MAX_RESPONSE_BYTES, WorkflowStore,
 } from "../../src/workflow/store.ts";
+import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-request-test" };
@@ -181,6 +182,15 @@ async function expectCode(promise, code) {
     try { await promise; } catch (error) { caught = error; }
     expect(caught?.code, caught?.message).toBe(code);
     return caught;
+}
+
+
+/** Seal this process's registry as another identity configuration: the "default" identity under the given rule and version. */
+function sealIdentityConfiguration(version, rule = () => "allow") {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version });
+    sealIdentityRegistry();
 }
 
 describe("workflow request states: compiler and IR", () => {
@@ -1232,5 +1242,35 @@ describe("workflow request states: durable expiry (store)", () => {
             await rrPool.end();
             await h.stop();
         }
+    });
+
+    it("IDR-REL-2 writes no response, binding or wake under another identity configuration than the one that admitted the request", { timeout: TIMEOUT }, async () => {
+        const h = await requestHarness(getEnv());
+        try {
+            const run = await h.workflow();
+            const { exchangeId } = await h.admit(run, h.parent);
+            const writes = async () => (await h.q(`SELECT
+                    (SELECT count(*)::int FROM SCHEMA.workflow_request_operations WHERE exchange_id = $1) AS operations,
+                    (SELECT count(*)::int FROM SCHEMA.workflow_request_responses WHERE exchange_id = $1) AS responses,
+                    (SELECT count(*)::int FROM SCHEMA.workflow_response_wakes WHERE exchange_id = $1) AS wakes,
+                    (SELECT state FROM SCHEMA.workflow_node_executions WHERE node_execution_id = $1) AS node_state`, [exchangeId]))[0];
+            const before = await writes();
+            expect(before).toEqual({ operations: 0, responses: 0, wakes: 0, node_state: "pending" });
+            const events = await h.stateCompleted(run.workflowSessionId, exchangeId);
+            sealIdentityConfiguration("another-configuration");
+            await expectCode(h.respond(exchangeId, h.parent, "op-1", { response: { approved: true } }), "IDENTITY_REGISTRY_MISMATCH");
+            await expectCode(h.respond(exchangeId, h.parent, "op-2", { decline: { reason: "no" } }), "IDENTITY_REGISTRY_MISMATCH");
+            resetIdentityRegistryForTests();
+            expect(await writes()).toEqual(before);
+            expect(await h.stateCompleted(run.workflowSessionId, exchangeId)).toBe(events);
+            // Control: under the admitting configuration the same response decides the request.
+            expect(await h.respond(exchangeId, h.parent, "op-1", { response: { approved: true } })).toMatchObject({ kind: "accepted", status: "responded" });
+            expect(await writes()).toEqual({ operations: 1, responses: 1, wakes: 1, node_state: "completed" });
+            // A replay of the decided operation under another configuration writes nothing either.
+            sealIdentityConfiguration("another-configuration");
+            await expectCode(h.respond(exchangeId, h.parent, "op-1", { response: { approved: true } }), "IDENTITY_REGISTRY_MISMATCH");
+            resetIdentityRegistryForTests();
+            expect(await h.binding(exchangeId, "op-1")).toMatchObject({ count: 1 });
+        } finally { resetIdentityRegistryForTests(); await h.stop(); }
     });
 });

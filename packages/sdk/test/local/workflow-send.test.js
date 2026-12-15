@@ -65,6 +65,7 @@ import {
     workflowSendClientMessageId, workflowSendInstanceId, workflowSendPrompt,
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -364,6 +365,15 @@ function compressFinalizeSchedule(delayMs) {
         WORKFLOW_FINALIZE_DELAYS_MS.splice(0, WORKFLOW_FINALIZE_DELAYS_MS.length, ...PRODUCTION_FINALIZE_DELAYS_MS);
         expect([...WORKFLOW_FINALIZE_DELAYS_MS]).toEqual(PRODUCTION_FINALIZE_DELAYS_MS);
     };
+}
+
+
+/** Seal this process's registry as another identity configuration: the "default" identity under the given rule and version. */
+function sealIdentityConfiguration(version, rule = () => "allow") {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version });
+    sealIdentityRegistry();
 }
 
 describe("workflow messaging send", () => {
@@ -1175,5 +1185,59 @@ describe("workflow messaging send", () => {
             expect(await h.store.listOutbox(late.sender.runId)).toEqual([expect.objectContaining({ state: "failed", attempts: 1, receipt: null })]);
             expect((await h.store.listInbox(late.receiver.runId)).map(message => message.messageId)).toEqual([late.given.messageId]);
         } finally { await h.stop(); }
+    });
+
+    it("IDR-REL-1 releases no payload when the recipient or the identity configuration changes between the attempt's claim and its release", { timeout: TIMEOUT }, async () => {
+        const queue = testQueue();
+        let afterBegin = null;
+        let onRelease = null;
+        const h = await harness(getEnv(), {
+            queue,
+            wrapStore: store => {
+                const wrapped = Object.create(store);
+                wrapped.beginDelivery = async (...args) => {
+                    const begun = await store.beginDelivery(...args);
+                    if (begun.kind === "deliver" && afterBegin) { const change = afterBegin; afterBegin = null; await change(); }
+                    return begun;
+                };
+                wrapped.deliveryReleaseRefusal = async (...args) => {
+                    try { return await store.deliveryReleaseRefusal(...args); } catch (error) {
+                        if (onRelease) { const restore = onRelease; onRelease = null; restore(error); }
+                        throw error;
+                    }
+                };
+                return wrapped;
+            },
+        });
+        try {
+            const alice = { provider: "test", subject: `alice-${randomUUID()}` };
+            const parent = await sessionOf(h, alice);
+
+            // The recipient is deleted after the attempt was counted and before its payload is queued: nothing is queued.
+            const peer = await sessionOf(h, alice);
+            await inboxOf(h, peer.sessionId, 1);
+            afterBegin = () => h.catalog.softDeleteSession(peer.sessionId);
+            const deleted = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: peer.sessionId } });
+            expect(await finished(h.store, deleted.runId)).toMatchObject({ status: "failed",
+                terminalOutput: { code: "unavailable", details: { sessionId: peer.sessionId } } });
+            expect(await tellOf(h.store, deleted.runId)).toMatchObject({ outcome: "unavailable", winner: "delivery" });
+            expect(await h.store.listOutbox(deleted.runId)).toEqual([expect.objectContaining({ state: "failed", attempts: 1, receipt: null })]);
+            expect(queue.calls.enqueue).toEqual([]);
+
+            // Another identity configuration takes over after the claim: the release refuses before anything is queued. The
+            // configuration is restored when the release refuses, and the retry delivers the message once.
+            const other = await sessionOf(h, alice);
+            const otherInbox = await inboxOf(h, other.sessionId, 1);
+            let refusedWith = null;
+            let queuedAtRefusal = null;
+            afterBegin = () => sealIdentityConfiguration("another-configuration");
+            onRelease = (error) => { refusedWith = error.code; queuedAtRefusal = queue.calls.enqueue.length; resetIdentityRegistryForTests(); };
+            const changed = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: other.sessionId } });
+            expect(await finished(h.store, changed.runId)).toMatchObject({ status: "completed", terminalOutput: { attempts: 2 } });
+            expect(refusedWith).toBe("IDENTITY_REGISTRY_MISMATCH");
+            expect(queuedAtRefusal).toBe(0);
+            expect(queue.calls.enqueue).toHaveLength(1);
+            expect(await otherInbox.messages()).toHaveLength(1);
+        } finally { resetIdentityRegistryForTests(); await h.stop(); }
     });
 });

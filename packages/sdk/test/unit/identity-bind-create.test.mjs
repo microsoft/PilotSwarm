@@ -181,3 +181,69 @@ test("the worker seals the registry in its constructor, before plugins, MCP serv
     registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
     assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), { code: "IDENTITY_REGISTRY_INVALID" });
 });
+
+test("IDR-ROOT-1 the catalog makes no owner-bound parentless root without the create boundary's admission for exactly it", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const { PgSessionCatalog } = await import("../../dist/cms.js");
+    const { admitIdentityRoot, isAdmittedIdentityRoot } = await import("../../dist/identity-registry.js");
+    const touched = [];
+    const pg = Object.create(PgSessionCatalog.prototype);
+    for (const name of ["pool", "sql"]) {
+        Object.defineProperty(pg, name, { get() { touched.push(name); throw Object.assign(new Error("storage reached"), { code: "STORAGE_REACHED" }); } });
+    }
+    const attempt = async (sessionId, opts) => {
+        touched.length = 0;
+        const refused = await refusal(() => pg.createSession(sessionId, { owner: ANDREW, ...opts }));
+        return { refused, touched: [...touched] };
+    };
+    for (const [label, sessionId, opts] of [
+        ["no admission", "root-1", { identityId: "user" }],
+        ["a forged admission", "root-1", { identityId: "user", identityAdmission: { sessionId: "root-1", identityId: "user", fingerprint: identityRegistry().fingerprint } }],
+        ["an admission for another session", "root-1", { identityId: "user", identityAdmission: admitIdentityRoot("root-2", "user") }],
+        ["an admission for another identity", "root-1", { identityId: "user", identityAdmission: admitIdentityRoot("root-1", "cluster") }],
+        ["a trusted bootstrap that is not exactly true", "root-1", { identityId: "user", trustedBootstrap: "yes" }],
+    ]) {
+        const { refused, touched: reached } = await attempt(sessionId, opts);
+        assert.equal(refused?.code, "IDENTITY_SESSION_DENIED", label);
+        assert.equal(refused?.status, 403, label);
+        assert.deepEqual(reached, [], `${label}: nothing read or written`);
+    }
+    for (const [label, sessionId, opts] of [
+        ["its own admission", "root-1", { identityId: "user", identityAdmission: admitIdentityRoot("root-1", "user") }],
+        ["an explicit trusted bootstrap", "root-1", { identityId: "user", trustedBootstrap: true }],
+        ["an ambient root", "root-3", { identityId: "cluster" }],
+        ["a child (its parent is locked and checked in the transaction)", "child-1", { parentSessionId: "root-1" }],
+    ]) {
+        const { refused } = await attempt(sessionId, opts);
+        assert.equal(refused?.code, "STORAGE_REACHED", label);
+    }
+    // The create boundary issues the admission for the root it bind-checked.
+    const catalog = recordingCatalog();
+    await client(catalog).createSession({ sessionId: "me2", owner: ANDREW, identityId: "user", identityBindContext: { surface: "portal", route: "generic" } });
+    assert.equal(isAdmittedIdentityRoot(catalog.writes[0].opts.identityAdmission, "me2", "user"), true);
+});
+
+test("IDR-RC-1 the writer withholds owner-bound identities from a restricted client (registry skew included): same 403 as an unknown id, nothing written, discovery shows no trace", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const catalog = recordingCatalog();
+    const c = client(catalog);
+    const restricted = { surface: "portal", route: "generic", restrictedClient: true };
+    const unknown = await refusal(() => c.createSession({ owner: ANDREW, identityId: "not-registered", identityBindContext: restricted }));
+    assert.equal(unknown?.status, 403);
+    for (const [label, config] of [
+        ["explicit owner-bound id", { identityId: "user" }],
+        ["legacy selector", { identityMode: "user" }],
+        ["agent route", { identityId: "user", identityBindContext: { surface: "portal", route: "agent", agentName: "analyst", restrictedClient: true } }],
+    ]) {
+        assert.deepEqual(await refusal(() => c.createSession({ owner: ANDREW, identityBindContext: restricted, ...config })), unknown, label);
+    }
+    assert.equal(catalog.writes.length, 0, "no row");
+    const listed = identityRegistry().listBindable(ANDREW, { surface: "portal", route: "discovery", restrictedClient: true });
+    assert.deepEqual(listed, { identities: [{ id: "cluster", label: "As Cluster", default: true }] });
+    // The ambient identity still binds for the restricted client; an unrestricted caller still binds the owner-bound one.
+    await c.createSession({ sessionId: "rc-cluster", owner: ANDREW, identityBindContext: restricted });
+    await c.createSession({ sessionId: "rc-user", owner: ANDREW, identityId: "user", identityBindContext: { surface: "portal", route: "generic" } });
+    assert.deepEqual(catalog.writes.map((w) => w.opts.identityId), ["cluster", "user"]);
+});

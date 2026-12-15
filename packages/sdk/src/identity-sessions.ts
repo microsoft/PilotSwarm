@@ -358,7 +358,7 @@ export function filterIdentityVisibleSessions<T extends {
 }>(
     rows: T[],
     callerIdentity: SessionIdentity | null | undefined,
-    settings: Pick<UserSessionSettings, "interaction"> = userSessionSettings(),
+    settings?: Pick<UserSessionSettings, "interaction">,
 ): T[] {
     const caller: InteractionParty = callerIdentity
         ? interactionParty(callerIdentity, callerIdentity.rootSessionId || "")

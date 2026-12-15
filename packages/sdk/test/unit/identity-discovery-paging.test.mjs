@@ -11,6 +11,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
+import {
+    ambientProvider, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry,
+} from "../../dist/identity-registry.js";
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -82,4 +85,36 @@ test("SDK: visible, hidden, then one more visible row on a later page → hasMor
         const text = JSON.stringify(page);
         for (const id of hiddenIds) assert.equal(text.includes(id), false, `hidden id ${id} left in a page`);
     }
+});
+
+test("IDR-PAGE-1 opposing policies of two identities on one provider decide before the page limit; a row that disagrees with its root is never shown", async (t) => {
+    resetIdentityRegistryForTests();
+    t.after(resetIdentityRegistryForTests);
+    registerIdentity({ id: "team", label: "Team", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "solo", label: "Solo", provider: ambientProvider(), policy: { sharing: "private" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: process.env });
+    let at = 1_700_000_100_000;
+    const row = (sessionId, identityId, owner, extra = {}) => ({
+        sessionId, state: "idle", createdAt: new Date(0), updatedAt: new Date((at -= 1000)), identityMode: "managed", identity: null,
+        identityId, owner: { ...owner }, identityRootAgrees: true, ...extra,
+    });
+    const rows = [
+        row("alice-team-1", "team", ALICE),
+        row("alice-solo", "solo", ALICE),
+        row("bob-solo", "solo", BOB),
+        row("alice-team-orphan", "team", ALICE, { identityRootAgrees: false }),
+        row("alice-unknown", "removed-identity", ALICE),
+        row("alice-team-2", "team", ALICE),
+    ];
+    const first = await listPage(fakeCatalog(rows), { limit: 2, viewer: BOB });
+    assert.deepEqual(first.sessions.map((s) => s.sessionId), ["alice-team-1", "bob-solo"]);
+    assert.equal(first.hasMore, true);
+    assert.equal(first.nextCursor.sessionId, "bob-solo", "the cursor is the last row shown, never a hidden one");
+    const second = await listPage(fakeCatalog(rows), { limit: 2, viewer: BOB, cursor: first.nextCursor });
+    assert.deepEqual(second.sessions.map((s) => s.sessionId), ["alice-team-2"]);
+    assert.equal(second.hasMore, false);
+    // The owner of the private identity sees her own row; the orphan and the unknown name stay hidden for her too.
+    const own = await listPage(fakeCatalog(rows), { limit: 10, viewer: ALICE });
+    assert.deepEqual(own.sessions.map((s) => s.sessionId), ["alice-team-1", "alice-solo", "alice-team-2"]);
 });

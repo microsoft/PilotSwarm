@@ -110,6 +110,26 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
         await expect(pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["orphan", "no-such-parent"]))
             .rejects.toThrow(/IDENTITY_SESSION_DENIED/);
         expect((await pool.query(`SELECT 1 FROM ${S}.sessions WHERE session_id = 'orphan'`)).rows).toEqual([]);
+        // A deleted parent is refused too (the create function's own check, or the name trigger behind it).
+        await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["doomed"]);
+        await pool.query(`UPDATE ${S}.sessions SET deleted_at = now() WHERE session_id = 'doomed'`);
+        await expect(pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["late-child", "doomed"]))
+            .rejects.toThrow(/PARENT_DELETED|IDENTITY_SESSION_DENIED/);
+        // The trigger alone: an insert that bypasses the create function under a deleted parent is refused.
+        await expect(pool.query(`INSERT INTO ${S}.sessions (session_id, parent_session_id) VALUES ('raw-child', 'doomed')`))
+            .rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        expect((await pool.query(`SELECT 1 FROM ${S}.sessions WHERE session_id IN ('late-child', 'raw-child')`)).rows).toEqual([]);
+        // Racing: a delete that waits on the child's insert lock sees the child; a child never lands under a committed delete.
+        const racer = await pool.connect();
+        try {
+            await racer.query("BEGIN");
+            await racer.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["race-child", "new-root"]);
+            const deleting = pool.query(`UPDATE ${S}.sessions SET deleted_at = now() WHERE session_id = 'new-root' RETURNING 1`);
+            const early = await Promise.race([deleting.then(() => "done"), new Promise((r) => setTimeout(() => r("waiting"), 300))]);
+            expect(early).toBe("waiting");
+            await racer.query("COMMIT");
+            await deleting;
+        } finally { racer.release(); }
         // A sentinel cannot be claimed by an insert, and a name never changes.
         await expect(pool.query(`UPDATE ${S}.sessions SET identity = 'cluster' WHERE session_id = 'm-root'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
         await expect(pool.query(`UPDATE ${S}.sessions SET identity = 'user' WHERE session_id = 'new-root'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
