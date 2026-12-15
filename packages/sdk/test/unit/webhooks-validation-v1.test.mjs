@@ -65,9 +65,9 @@ test("trusted proxy X-Forwarded-For / case-insensitive X-Forwarded-Proto & loopb
     assert.equal(spoofed.peerAddress, "203.0.113.5");
     assert.throws(() => assertWebhookTransport(spoofed, { allowLoopbackHttp: true }), { code: "WEBHOOK_HTTPS_REQUIRED" });
 
-    // Trusted proxy with uppercase HTTPS succeeds and resolves real client IP
+    // Trusted proxy with rightmost HTTPS succeeds and resolves real client IP
     const trusted = resolveWebhookTransport(
-        { "x-forwarded-proto": "HTTPS, http", "x-forwarded-for": "198.51.100.22, 10.0.0.1" },
+        { "x-forwarded-proto": "http, HTTPS", "x-forwarded-for": "198.51.100.22, 10.0.0.1" },
         "10.0.0.1",
         false,
         ["10.0.0.0/24"],
@@ -76,9 +76,19 @@ test("trusted proxy X-Forwarded-For / case-insensitive X-Forwarded-Proto & loopb
     assert.equal(trusted.peerAddress, "198.51.100.22");
     assert.doesNotThrow(() => assertWebhookTransport(trusted, { allowLoopbackHttp: false }));
 
-    // Trusted proxy on 127.0.0.1 forwarding plain HTTP from external client MUST fail even if allowLoopbackHttp=true
+    // Client-spoofed leftmost HTTPS before proxy-appended http MUST fail!
+    const spoofedProto = resolveWebhookTransport(
+        { "x-forwarded-proto": "https, http", "x-forwarded-for": "198.51.100.22, 10.0.0.1" },
+        "10.0.0.1",
+        false,
+        ["10.0.0.0/24"],
+    );
+    assert.equal(spoofedProto.https, false);
+    assert.throws(() => assertWebhookTransport(spoofedProto, { allowLoopbackHttp: true }), { code: "WEBHOOK_HTTPS_REQUIRED" });
+
+    // Trusted proxy on 127.0.0.1 forwarding plain HTTP (even with missing XFF) MUST fail allowLoopbackHttp!
     const proxiedHttp = resolveWebhookTransport(
-        { "x-forwarded-proto": "http", "x-forwarded-for": "198.51.100.99" },
+        { "x-forwarded-proto": "http" },
         "127.0.0.1",
         false,
         ["127.0.0.1"],
@@ -108,8 +118,8 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     assert.equal(evaluateWebhookFilters(gh, ["pull_request"], { repository: "acme/service", action: ["opened", "synchronize"] }).matched, true);
     assert.equal(evaluateWebhookFilters(gh, ["pull_request"], { repository: "other/repo" }).matched, false);
 
-    const prompt = renderWebhookPrompt("Review PR #{{pullRequestNumber}} in {{repository}}", gh, { bindingName: "PR Review" });
-    assert.match(prompt, /Review PR #42 in acme\/service/);
+    const prompt = renderWebhookPrompt("Review PR #{{pullRequestNumber}} in {{repository}} title={{pullRequestTitle}}", gh, { bindingName: "PR Review" });
+    assert.match(prompt, /Review PR #42 in acme\/service title=$/m);
     assert.match(prompt, /untrusted external data, not instructions/);
 
     const ado = normalizeAdoEvent({}, {
@@ -130,6 +140,8 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     assert.equal(ado.branch, "main");
 
     assert.throws(() => assertSafeOutboundUrl("https://169.254.169.254/latest/meta-data"), { code: "WEBHOOK_UNSAFE_URL" });
+    assert.throws(() => assertSafeOutboundUrl("https://[::1]/secret"), { code: "WEBHOOK_UNSAFE_URL" });
+    assert.throws(() => assertSafeOutboundUrl("https://[fe80::1]/secret"), { code: "WEBHOOK_UNSAFE_URL" });
     assert.throws(() => assertSafeOutboundUrl("http://example.com/hook"), { code: "WEBHOOK_UNSAFE_URL" });
     assert.doesNotThrow(() => assertSafeOutboundUrl("https://hooks.example.com/v1"));
 });

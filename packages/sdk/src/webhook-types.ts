@@ -102,6 +102,10 @@ export interface WebhookConnectorRecord {
     enabled: boolean;
     authConfig: WebhookConnectorAuthConfig;
     allowedEvents: string[];
+    /** Default false (admin-only bindings). Explicit admin opt-in permits non-admin users to bind. */
+    allowUserBindings: boolean;
+    /** Optional repository allowlist (empty = all repositories reachable by the connector). */
+    allowedRepositories: string[];
     rateLimitPerMin: number;
     revision: number;
     createdBy: WebhookPrincipal;

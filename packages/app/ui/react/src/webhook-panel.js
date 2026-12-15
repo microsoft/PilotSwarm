@@ -96,8 +96,10 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         }
     }, [activeSessionId, endpointSessionId]);
 
+    const refreshSeqRef = React.useRef(0);
     const refresh = React.useCallback(async () => {
         if (!transport) return;
+        const seq = ++refreshSeqRef.current;
         setLoading(true);
         setError(null);
         try {
@@ -108,19 +110,33 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 transport.listWebhookReceipts?.(receiptStatusFilter ? { status: receiptStatusFilter } : {}),
                 transport.getWebhookMetrics?.(),
             ]);
+            if (seq !== refreshSeqRef.current) return;
+            const errors = [];
             if (cRes.status === "fulfilled" && Array.isArray(cRes.value)) setConnectors(cRes.value);
+            else if (cRes.status === "rejected") errors.push(cRes.reason?.message || String(cRes.reason));
             if (bRes.status === "fulfilled" && Array.isArray(bRes.value)) setBindings(bRes.value);
+            else if (bRes.status === "rejected") errors.push(bRes.reason?.message || String(bRes.reason));
             if (tRes.status === "fulfilled" && Array.isArray(tRes.value)) setTemplates(tRes.value);
+            else if (tRes.status === "rejected") errors.push(tRes.reason?.message || String(tRes.reason));
             if (rRes.status === "fulfilled" && Array.isArray(rRes.value)) setReceipts(rRes.value);
+            else if (rRes.status === "rejected") errors.push(rRes.reason?.message || String(rRes.reason));
             if (mRes.status === "fulfilled" && mRes.value) setMetrics(mRes.value);
+            else if (mRes.status === "rejected") errors.push(mRes.reason?.message || String(mRes.reason));
             if (endpointSessionId && typeof transport.listSignalEndpoints === "function") {
-                const eps = await transport.listSignalEndpoints(endpointSessionId).catch(() => []);
-                if (Array.isArray(eps)) setEndpoints(eps);
+                try {
+                    const eps = await transport.listSignalEndpoints(endpointSessionId);
+                    if (seq === refreshSeqRef.current && Array.isArray(eps)) setEndpoints(eps);
+                } catch (epErr) {
+                    if (seq === refreshSeqRef.current) errors.push(epErr?.message || String(epErr));
+                }
+            }
+            if (seq === refreshSeqRef.current && errors.length > 0) {
+                setError(errors[0]);
             }
         } catch (err) {
-            setError(err?.message || String(err));
+            if (seq === refreshSeqRef.current) setError(err?.message || String(err));
         } finally {
-            setLoading(false);
+            if (seq === refreshSeqRef.current) setLoading(false);
         }
     }, [transport, endpointSessionId, receiptStatusFilter]);
 
@@ -450,7 +466,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(CreateEndpointDialog, {
                 sessionId: endpointSessionId.trim(),
                 busy,
-                onClose: () => setDialog(null),
+                onClose: () => { if (!busy) setDialog(null); },
                 onSubmit: async (payload) => {
                     const minted = await runAction(
                         () => transport.createSignalEndpoint(endpointSessionId.trim(), payload.signalName, payload),

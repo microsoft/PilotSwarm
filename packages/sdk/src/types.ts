@@ -1000,6 +1000,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     workflowMilestoneTurn?: boolean;
     /** Runtime-only: this turn uses the 1.0.84 spawn grant and ceiling schema. */
     toolCompositionTurn?: boolean;
+    /** Runtime-only: this turn runs on orchestration 1.0.89+ (runTurnV7) and supports signal control tools. */
+    signalsTurn?: boolean;
     /**
      * Workflow: this
      * turn's session is an agent state's own child (its stored lineage), so it

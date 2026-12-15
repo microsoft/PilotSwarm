@@ -1679,16 +1679,18 @@ export class NodeSdkTransport {
         };
     }
 
-    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
+    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
         // exact names; only the worker resolver is fuzzy).
         const canonicalName = await this._authorizePackageAgentCreate(agentName, owner ?? null, isAdmin ?? false);
         const session = await this.client.createSessionForAgent(canonicalName, {
+            ...(sessionId ? { sessionId } : {}),
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
             ...(contextTier ? { contextTier } : {}),
+            ...(Array.isArray(toolNames) && toolNames.length > 0 ? { toolNames } : {}),
             ...(title ? { title } : {}),
             ...(splash ? { splash } : {}),
             ...(splashMobile ? { splashMobile } : {}),

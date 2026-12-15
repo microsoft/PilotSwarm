@@ -401,6 +401,7 @@ export class PilotSwarmClient {
      * @throws If the agent is not found, is a system agent, or policy rejects it.
      */
     async createSessionForAgent(agentName: string, opts?: {
+        sessionId?: string;
         model?: string;
         reasoningEffort?: ManagedSessionConfig["reasoningEffort"];
         contextTier?: ManagedSessionConfig["contextTier"];
@@ -425,6 +426,7 @@ export class PilotSwarmClient {
         }
 
         const session = await this.createSession({
+            ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
             model: opts?.model,
             reasoningEffort: opts?.reasoningEffort,
             contextTier: opts?.contextTier,

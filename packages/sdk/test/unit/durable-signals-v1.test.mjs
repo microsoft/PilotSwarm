@@ -28,6 +28,8 @@ import {
 } from "../../dist/orchestration/signals.js";
 import { continueInput } from "../../dist/orchestration/lifecycle.js";
 import { PilotSwarmSession } from "../../dist/client.js";
+import { ManagedSession } from "../../dist/managed-session.js";
+import { isSignalSupportedOrchestrationVersion } from "../../dist/session-signals.js";
 
 function makeRuntime(overrides = {}) {
     const kv = new Map();
@@ -290,4 +292,34 @@ test("sendEvent refuses forged signal envelopes while preserving legacy custom e
     );
     await session.sendEvent("legacy.Event", { prompt: "hello" });
     assert.deepEqual(enqueued, [{ prompt: "hello" }]);
+});
+
+test("review regressions: timed wait_for_any re-arms after non-interrupting turn; signals tools gated to 1.0.89+; semver check", () => {
+    // Opus P1-1: non-interrupting turn during timed wait_for_any clears activeTimer -> rearmSignalWaitAfterTurn MUST restore exact deadline!
+    const h = makeRuntime({ nowMs: 1_800_000_000_000 });
+    h.run(armSignalWait(h.runtime, { mode: "any", names: ["ci_ok"], timeoutSeconds: 90, reason: "race" }));
+    const deadlineMs = h.runtime.state.pendingSignalWait.deadlineMs;
+    h.runtime.state.activeTimer = null; // simulated digest or non-person turn releasing timer
+    h.advanceMs(15_000);
+    const rearmed = h.run(rearmSignalWaitAfterTurn(h.runtime));
+    assert.equal(rearmed, true);
+    assert.equal(h.runtime.state.activeTimer?.type, "signal-timeout");
+    assert.equal(h.runtime.state.activeTimer?.deadlineMs, deadlineMs);
+
+    // Opus P1-4: 1.0.88 turns (signals=false) must NOT expose wait_for_signal/wait_for_any/create_signal_webhook
+    const legacyNames = new Set(ManagedSession.systemToolDefs({}).map((t) => t.name));
+    assert.equal(legacyNames.has("wait_for_signal"), false);
+    assert.equal(legacyNames.has("wait_for_any"), false);
+    assert.equal(legacyNames.has("create_signal_webhook"), false);
+
+    const signalNames = new Set(ManagedSession.systemToolDefs({ signals: true }).map((t) => t.name));
+    assert.equal(signalNames.has("wait_for_signal"), true);
+    assert.equal(signalNames.has("wait_for_any"), true);
+    assert.equal(signalNames.has("create_signal_webhook"), true);
+
+    // Semver check includes 1.1.0 and 2.0.0
+    assert.equal(isSignalSupportedOrchestrationVersion("1.0.88"), false);
+    assert.equal(isSignalSupportedOrchestrationVersion("1.0.89"), true);
+    assert.equal(isSignalSupportedOrchestrationVersion("1.1.0"), true);
+    assert.equal(isSignalSupportedOrchestrationVersion("2.0.0"), true);
 });

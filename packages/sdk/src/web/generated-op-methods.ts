@@ -487,6 +487,8 @@ export interface ManagementOps {
         enabled?: any;
         authConfig?: any;
         allowedEvents?: any;
+        allowUserBindings?: any;
+        allowedRepositories?: any;
         rateLimitPerMin?: any;
     }): Promise<any>;
 
@@ -1410,7 +1412,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * List webhook connectors (admins see all; non-admins see active enabled connectors).
+     * List webhook connectors (admins see all; non-admins see active connectors opted into user bindings).
      * @remarks `GET /webhooks/connectors` — access: `authed`
      */
     listWebhookConnectors(params?: Record<string, never>): Promise<any>;
@@ -2206,6 +2208,8 @@ export interface ManagementOps {
         enabled?: any;
         authConfig?: any;
         allowedEvents?: any;
+        allowUserBindings?: any;
+        allowedRepositories?: any;
         rateLimitPerMin?: any;
         expectedRevision?: any;
     }): Promise<any>;

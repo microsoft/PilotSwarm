@@ -43,6 +43,7 @@ import {
     computeCoalesceKey,
     createEnvWebhookSecretResolver,
     createWebhookError,
+    deterministicSessionIdForReceipt,
     evaluateWebhookFilters,
     getHeaderFirst,
     hashCapabilityToken,
@@ -222,42 +223,21 @@ export class WebhookRuntime {
 
         const nowIso = new Date().toISOString();
 
+        // Per-endpoint rate limit BEFORE HMAC/body work so floods cannot burn HMAC or write receipts.
+        if (!(await this.store.checkRateLimit(`endpoint:${endpoint.endpointId}`, endpoint.rateLimitPerMin))) {
+            recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "rate_limited" }));
+            return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Rate limit exceeded." } } };
+        }
+
         // Optional HMAC-SHA256 verification over exact raw body bytes.
+        // Do not persist DB receipts on unauthenticated failures (metric-only) to bound storage growth.
         if (endpoint.hmacSecretRef) {
             const secret = await this.secretResolver.resolve(endpoint.hmacSecretRef);
             const sig = getHeaderFirst(req.headers, "x-signature-256");
             if (!secret || !verifyHmacSha256(req.rawBody, secret, sig)) {
-                await this.store.createReceipt({
-                    sourceKind: "signal_endpoint",
-                    endpointId: endpoint.endpointId,
-                    sessionId: endpoint.sessionId,
-                    status: "rejected",
-                    httpStatus: 401,
-                    errorCode: "WEBHOOK_AUTH_FAILED",
-                    errorMessage: "Invalid X-Signature-256 HMAC signature.",
-                    owner: endpoint.createdBy,
-                    timeline: [{ status: "rejected", at: nowIso, detail: "hmac mismatch" }],
-                });
                 recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "auth_failed" }));
                 return { status: 401, body: { ok: false, error: { code: "WEBHOOK_AUTH_FAILED", message: "Signature verification failed." } } };
             }
-        }
-
-        // Per-endpoint rate limit.
-        if (!(await this.store.checkRateLimit(`endpoint:${endpoint.endpointId}`, endpoint.rateLimitPerMin))) {
-            await this.store.createReceipt({
-                sourceKind: "signal_endpoint",
-                endpointId: endpoint.endpointId,
-                sessionId: endpoint.sessionId,
-                status: "rate_limited",
-                httpStatus: 429,
-                errorCode: "WEBHOOK_RATE_LIMITED",
-                errorMessage: "Endpoint rate limit exceeded.",
-                owner: endpoint.createdBy,
-                timeline: [{ status: "rate_limited", at: nowIso, detail: "endpoint rate limit" }],
-            });
-            recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "rate_limited" }));
-            return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Rate limit exceeded." } } };
         }
 
         // Content-Type, Content-Encoding, size, and JSON shape validation.
@@ -301,55 +281,37 @@ export class WebhookRuntime {
             return { status: 410, body: { ok: false, error: { code: "SESSION_TERMINAL", message: "Target session is no longer active." } } };
         }
 
-        // Optional Idempotency-Key deduplication.
+        // Optional Idempotency-Key validation (scoped per endpoint so two endpoints never collide).
         const rawIdemKey = getHeaderFirst(req.headers, "idempotency-key")?.trim();
+        let deliveryKey: string | undefined;
         let signalId: string;
         const receiptId = `whr_${crypto.randomBytes(16).toString("hex")}`;
         if (rawIdemKey) {
             try {
-                signalId = validateSignalId(rawIdemKey);
+                deliveryKey = validateSignalId(rawIdemKey);
             } catch (err: any) {
                 return { status: 400, body: { ok: false, error: { code: "INVALID_SIGNAL", message: err.message } } };
             }
-            const claim = await this.store.claimDelivery(`ep:${endpoint.endpointId}`, signalId, receiptId);
-            if (!claim.claimed) {
-                await this.store.createReceipt({
-                    receiptId,
-                    sourceKind: "signal_endpoint",
-                    endpointId: endpoint.endpointId,
-                    sessionId: endpoint.sessionId,
-                    deliveryId: signalId,
-                    signalId,
-                    status: "duplicate",
-                    httpStatus: 202,
-                    owner: endpoint.createdBy,
-                    timeline: [{ status: "duplicate", at: nowIso, detail: `duplicate of ${claim.firstReceiptId}` }],
-                });
-                recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "duplicate" }));
-                return { status: 202, body: { accepted: true, duplicate: true } };
-            }
+            const scoped = `${endpoint.endpointId}:${deliveryKey}`;
+            signalId = scoped.length <= 128
+                ? scoped
+                : `${endpoint.endpointId}:${crypto.createHash("sha256").update(deliveryKey).digest("hex").slice(0, 32)}`;
         } else {
             signalId = crypto.randomUUID();
         }
 
-        // Outbox soft depth guard (no global advisory lock).
+        // Outbox soft depth guard BEFORE atomic claim+use+receipt transaction so 503 never burns dedupe/use_count.
         if ((await this.store.countOutboxDepth(this.outboxMaxDepth)) >= this.outboxMaxDepth) {
             recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "backpressure" }));
             return { status: 503, body: { ok: false, error: { code: "WEBHOOK_OVERLOADED", message: "Webhook outbox is temporarily full." } } };
         }
 
-        // Atomically consume one endpoint use.
-        const incremented = await this.store.incrementEndpointUse(endpoint.endpointId);
-        if (!incremented) {
-            return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
-        }
-
-        await this.store.createReceipt({
+        const created = await this.store.createReceipt({
             receiptId,
             sourceKind: "signal_endpoint",
             endpointId: endpoint.endpointId,
             sessionId: endpoint.sessionId,
-            deliveryId: signalId,
+            deliveryId: deliveryKey ?? signalId,
             signalId,
             actionKind: "raise_signal",
             status: "matched",
@@ -376,7 +338,17 @@ export class WebhookRuntime {
                 data: payloadData,
             },
             enqueueOutbox: true,
+            ...(deliveryKey ? { deliveryClaims: [{ scopeKey: `ep:${endpoint.endpointId}`, deliveryKey }] } : {}),
+            incrementEndpointId: endpoint.endpointId,
         });
+
+        if (created.duplicate) {
+            recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "duplicate" }));
+            return { status: 202, body: { accepted: true, duplicate: true } };
+        }
+        if (created.endpointExhausted) {
+            return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
+        }
 
         recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "accepted" }));
         // Never echo payload or session details on generic capability endpoints.
@@ -431,37 +403,15 @@ export class WebhookRuntime {
             return { status: 403, body: { ok: false, error: { code: "WEBHOOK_CONNECTOR_DISABLED", message: "Connector is disabled." } } };
         }
 
-        // Authenticate exact raw body before JSON parsing.
+        // Authenticate exact raw body before JSON parsing (no DB receipt on unauthenticated 401 to bound growth).
         const authed = await this.authenticateConnector(connector.provider, connector.authConfig, req);
         if (!authed) {
-            await this.store.createReceipt({
-                sourceKind: "connector",
-                provider: connector.provider,
-                connectorId: connector.connectorId,
-                status: "rejected",
-                httpStatus: 401,
-                errorCode: "WEBHOOK_AUTH_FAILED",
-                errorMessage: `${connector.provider} webhook authentication failed.`,
-                owner: connector.createdBy,
-                timeline: [{ status: "rejected", at: nowIso, detail: "auth failed" }],
-            });
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "auth_failed" }));
             return { status: 401, body: { ok: false, error: { code: "WEBHOOK_AUTH_FAILED", message: "Authentication failed." } } };
         }
 
         // Per-connector rate limit.
         if (!(await this.store.checkRateLimit(`conn:${connector.connectorId}`, connector.rateLimitPerMin))) {
-            await this.store.createReceipt({
-                sourceKind: "connector",
-                provider: connector.provider,
-                connectorId: connector.connectorId,
-                status: "rate_limited",
-                httpStatus: 429,
-                errorCode: "WEBHOOK_RATE_LIMITED",
-                errorMessage: "Connector rate limit exceeded.",
-                owner: connector.createdBy,
-                timeline: [{ status: "rate_limited", at: nowIso, detail: "connector rate limit" }],
-            });
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "rate_limited" }));
             return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Rate limit exceeded." } } };
         }
@@ -516,7 +466,8 @@ export class WebhookRuntime {
             return { status: 202, body: { accepted: true, ping: true, receiptId: rec.receiptId } };
         }
 
-        if (!connector.allowedEvents.includes(event.eventType)) {
+        if (!connector.allowedEvents.includes(event.eventType)
+            || (connector.allowedRepositories.length > 0 && (!event.repository || !connector.allowedRepositories.includes(event.repository)))) {
             await this.store.createReceipt({
                 sourceKind: "connector",
                 provider: connector.provider,
@@ -531,41 +482,18 @@ export class WebhookRuntime {
                     { status: "received", at: nowIso },
                     { status: "authenticated", at: nowIso },
                     { status: "normalized", at: nowIso },
-                    { status: "unmatched", at: nowIso, detail: "event not in connector allowedEvents" },
+                    { status: "unmatched", at: nowIso, detail: "outside connector event/repository scope" },
                 ],
             });
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "unmatched" }));
             return { status: 202, body: { accepted: true, matched: 0 } };
         }
 
-        // Connector-level delivery deduplication.
-        const connReceiptId = `whr_${crypto.randomBytes(16).toString("hex")}`;
-        const deliveryClaim = await this.store.claimDelivery(`conn:${connector.connectorId}`, event.deliveryId, connReceiptId);
-        if (!deliveryClaim.claimed) {
-            await this.store.createReceipt({
-                receiptId: connReceiptId,
-                sourceKind: "connector",
-                provider: connector.provider,
-                connectorId: connector.connectorId,
-                deliveryId: event.deliveryId,
-                eventType: event.eventType,
-                status: "duplicate",
-                httpStatus: 202,
-                owner: connector.createdBy,
-                summary: { repository: event.repository, eventType: event.eventType },
-                timeline: [{ status: "duplicate", at: nowIso, detail: `duplicate of ${deliveryClaim.firstReceiptId}` }],
-            });
-            recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "duplicate" }));
-            return { status: 202, body: { accepted: true, duplicate: true } };
-        }
-
         const bindings = await this.store.listActiveBindingsForConnector(connector.connectorId);
         const matchedBindings = bindings.filter((b) => evaluateWebhookFilters(event, b.eventTypes, b.filters).matched);
 
         if (matchedBindings.length === 0) {
-            // Discard raw body; retain redacted unmatched receipt under automatic retention sweep.
             const rec = await this.store.createReceipt({
-                receiptId: connReceiptId,
                 sourceKind: "connector",
                 provider: connector.provider,
                 connectorId: connector.connectorId,
@@ -586,6 +514,7 @@ export class WebhookRuntime {
             return { status: 202, body: { accepted: true, matched: 0, receiptId: rec.receiptId } };
         }
 
+        // Check outbox capacity BEFORE claiming any delivery tombstone so 503 retries succeed!
         if ((await this.store.countOutboxDepth(this.outboxMaxDepth)) >= this.outboxMaxDepth) {
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "backpressure" }));
             return { status: 503, body: { ok: false, error: { code: "WEBHOOK_OVERLOADED", message: "Webhook outbox is temporarily full." } } };
@@ -593,65 +522,25 @@ export class WebhookRuntime {
 
         const receiptIds: string[] = [];
         let rateLimitedCount = 0;
+        let duplicateCount = 0;
 
-        for (let idx = 0; idx < matchedBindings.length; idx++) {
-            const binding = matchedBindings[idx];
-            const rid = idx === 0 ? connReceiptId : `whr_${crypto.randomBytes(16).toString("hex")}`;
-
-            // Per-binding rate limit is isolated so one noisy binding never blocks another binding!
+        for (const binding of matchedBindings) {
+            // Per-binding rate limit BEFORE atomic claim+receipt so 429 never writes a tombstone!
             const bindingAllowed = await this.store.checkRateLimit(`bind:${binding.bindingId}`, binding.rateLimitPerMin);
             if (!bindingAllowed) {
                 rateLimitedCount += 1;
-                await this.store.createReceipt({
-                    receiptId: rid,
-                    sourceKind: "connector",
-                    provider: connector.provider,
-                    connectorId: connector.connectorId,
-                    bindingId: binding.bindingId,
-                    deliveryId: event.deliveryId,
-                    eventType: event.eventType,
-                    actionKind: binding.actionKind,
-                    status: "rate_limited",
-                    httpStatus: 429,
-                    errorCode: "WEBHOOK_RATE_LIMITED",
-                    errorMessage: "Binding rate limit exceeded.",
-                    owner: binding.owner,
-                    summary: { repository: event.repository, bindingName: binding.name },
-                    timeline: [
-                        { status: "received", at: nowIso },
-                        { status: "authenticated", at: nowIso },
-                        { status: "normalized", at: nowIso },
-                        { status: "rate_limited", at: nowIso, detail: "binding rate limit" },
-                    ],
-                });
                 continue;
             }
 
-            // Per-binding idempotency key (binding_id + provider_delivery_id).
-            const bindClaim = await this.store.claimDelivery(`bind:${binding.bindingId}`, event.deliveryId, rid);
-            if (!bindClaim.claimed) {
-                await this.store.createReceipt({
-                    receiptId: rid,
-                    sourceKind: "connector",
-                    provider: connector.provider,
-                    connectorId: connector.connectorId,
-                    bindingId: binding.bindingId,
-                    deliveryId: event.deliveryId,
-                    eventType: event.eventType,
-                    actionKind: binding.actionKind,
-                    status: "duplicate",
-                    httpStatus: 202,
-                    owner: binding.owner,
-                    timeline: [{ status: "duplicate", at: nowIso, detail: `duplicate of ${bindClaim.firstReceiptId}` }],
-                });
-                continue;
-            }
-
+            const rid = `whr_${crypto.randomBytes(16).toString("hex")}`;
             const coalesceKey = binding.actionKind === "create_session"
                 ? computeCoalesceKey(binding.coalescing?.key, event)
                 : null;
 
-            await this.store.createReceipt({
+            // Atomic per-binding (binding_id + provider_delivery_id) dedupe claim + receipt + payload + outbox!
+            // Retrying after a partial failure or 503/429 cleanly processes any uncommitted bindings while
+            // already-committed bindings return duplicate without re-executing.
+            const created = await this.store.createReceipt({
                 receiptId: rid,
                 sourceKind: "connector",
                 provider: connector.provider,
@@ -685,10 +574,19 @@ export class WebhookRuntime {
                     coalesceKey,
                 },
                 enqueueOutbox: true,
+                deliveryClaims: [{ scopeKey: `bind:${binding.bindingId}`, deliveryKey: event.deliveryId }],
             });
-            receiptIds.push(rid);
+            if (created.duplicate) {
+                duplicateCount += 1;
+            } else {
+                receiptIds.push(rid);
+            }
         }
 
+        if (receiptIds.length === 0 && duplicateCount > 0 && rateLimitedCount === 0) {
+            recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "duplicate" }));
+            return { status: 202, body: { accepted: true, duplicate: true } };
+        }
         if (receiptIds.length === 0 && rateLimitedCount > 0) {
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "rate_limited" }));
             return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Binding rate limit exceeded." } } };
@@ -902,6 +800,26 @@ export class WebhookRuntime {
         const endpointId = String(payload.endpointId || "");
         const label = typeof payload.label === "string" && payload.label ? payload.label : undefined;
 
+        // Re-verify endpoint is still active and its minter still holds write access to the target session!
+        const ep = await this.store.getSignalEndpointById(endpointId);
+        guard();
+        if (!ep || ep.revokedAt || (ep.expiresAt && Date.parse(ep.expiresAt) <= Date.now())) {
+            await this.store.finishOutboxSuccess({
+                outboxId: item.outboxId,
+                receiptId: item.receiptId,
+                status: "disabled",
+                detail: "signal endpoint revoked or expired before routing",
+                errorCode: "WEBHOOK_DISABLED",
+            });
+            recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
+            return;
+        }
+        const stillAuthorized = await this.host.authorizeSessionWrite(sessionId, ep.createdBy);
+        guard();
+        if (!stillAuthorized) {
+            throw createWebhookError("FORBIDDEN", 403, `Endpoint minter is no longer authorized to write to session ${sessionId.slice(0, 8)}.`);
+        }
+
         await this.store.transitionReceipt({
             receiptId: item.receiptId,
             status: "routed",
@@ -1072,7 +990,9 @@ export class WebhookRuntime {
         }
         guard();
 
-        let targetSessionId: string = crypto.randomUUID();
+        // Deterministic sessionId derived from receiptId so non-coalesced AND coalesced
+        // creator retries ALWAYS reuse the exact same sessionId (idempotent across retries).
+        let targetSessionId: string = deterministicSessionIdForReceipt(item.receiptId);
         let isCoalescedFollower = false;
 
         if (coalesceKey && binding.coalescing) {
@@ -1087,6 +1007,18 @@ export class WebhookRuntime {
                 // Zero-burn deferral: wait for active creator to finish without burning a retry attempt!
                 await this.store.deferOutboxNoBurn(item.outboxId, 2, `waiting for coalesced creator ${claim.creatorReceiptId}`);
                 recordMetric(() => routingCounter.add(1, { outcome: "deferred_coalesce" }));
+                return;
+            }
+            if (claim.outcome === "creator_done") {
+                // Creator retry after markCoalescingReady succeeded: finish receipt cleanly, never self-follow!
+                await this.store.finishOutboxSuccess({
+                    outboxId: item.outboxId,
+                    receiptId: item.receiptId,
+                    status: "queued",
+                    detail: `creator session ${claim.sessionId.slice(0, 8)} already ready`,
+                    sessionId: claim.sessionId,
+                });
+                recordMetric(() => routingCounter.add(1, { outcome: "queued", action: "create_session" }));
                 return;
             }
             targetSessionId = claim.sessionId;

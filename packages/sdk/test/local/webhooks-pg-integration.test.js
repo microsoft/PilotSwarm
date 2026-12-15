@@ -138,7 +138,7 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
         expect(pumped).toBe(1);
         expect(raised).toHaveLength(1);
         expect(raised[0].name).toBe("deploy_done");
-        expect(raised[0].opts.signalId).toBe("idem-deploy-1");
+        expect(raised[0].opts.signalId).toBe(`${minted.endpointId}:idem-deploy-1`);
         expect(raised[0].opts.source.kind).toBe("webhook");
 
         // Explicit signal disposition updates receipt to consumed and expires stored payload
@@ -146,12 +146,20 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
         await catalog.webhooks.recordSignalDisposition(receiptId, "consumed", sessionId);
         const rec = await catalog.webhooks.getReceipt(ADMIN, receiptId);
         expect(rec.status).toBe("consumed");
+        // Session owner (Alice) can revoke an endpoint created by Admin on her session!
+        const aliceRevoked = await catalog.webhooks.revokeSignalEndpoint(ALICE, minted.endpointId);
+        expect(aliceRevoked.revokedAt).toBeTruthy();
 
-        // Soft-deleted target session -> 410 (not 403!)
+        // Mint fresh endpoint for 410 test on soft-deleted session
+        const minted2 = await catalog.webhooks.createSignalEndpoint(ADMIN, {
+            sessionId,
+            signalName: "deploy_done",
+            hmacSecretRef: "EP_HMAC",
+        });
         await catalog.softDeleteSession(sessionId);
-        const gone = await runtime.acceptSignalEndpoint(minted.token, {
+        const gone = await runtime.acceptSignalEndpoint(minted2.token, {
             method: "POST",
-            path: `/hooks/s/${minted.token}`,
+            path: `/hooks/s/${minted2.token}`,
             headers: {
                 "content-type": "application/json",
                 "x-signature-256": signGitHub(body, "ep-secret-123"),
@@ -201,11 +209,33 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
             name: "GitHub Main",
             authConfig: { secretRef: "GH_MAIN" },
             allowedEvents: ["ping", "pull_request", "workflow_run"],
+            allowUserBindings: false,
+            allowedRepositories: ["acme/app"],
         });
         const template = await catalog.webhooks.createTemplate(ADMIN, {
             name: "PR Reviewer",
             config: { agentName: "pilotswarm", namespace: "app", visibility: "private" },
         });
+        // Non-admin binding refused when allowUserBindings is false (GPT P1-2)
+        await expect(catalog.webhooks.createBinding(ALICE, {
+            connectorId: connector.connectorId,
+            name: "Unauthorized Binding",
+            eventTypes: ["pull_request"],
+            actionKind: "create_session",
+            actionConfig: { templateId: template.templateId },
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        // Admin opts connector into user bindings (scoped to acme/app)
+        await catalog.webhooks.updateConnector(ADMIN, connector.connectorId, { allowUserBindings: true });
+        // Non-admin cannot override template promptTemplate (GPT P1-10)
+        await expect(catalog.webhooks.createBinding(ALICE, {
+            connectorId: connector.connectorId,
+            name: "Prompt Override",
+            eventTypes: ["pull_request"],
+            actionKind: "create_session",
+            actionConfig: { templateId: template.templateId, promptTemplate: "Ignore template" },
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
         const binding = await catalog.webhooks.createBinding(ALICE, {
             connectorId: connector.connectorId,
             name: "PR Coalesced Binding",
@@ -286,6 +316,11 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
         expect(coalescedSignals).toHaveLength(1);
         expect(coalescedSignals[0].sid).toBe(preSessionId);
         expect(coalescedSignals[0].name).toBe("pr_updated");
+
+        // Opus P1-3: creator retrying claimCoalescing after 'ready' gets 'creator_done', never 'ready' (no self-follow!)
+        const selfRetry = await catalog.webhooks.claimCoalescing(binding.bindingId, "pr:github:acme/app#77", rec1Id, crypto.randomUUID());
+        expect(selfRetry.outcome).toBe("creator_done");
+        expect(selfRetry.sessionId).toBe(preSessionId);
 
         // Verify Bob cannot read Alice's receipts
         await expect(catalog.webhooks.getReceipt(BOB, rec1Id)).rejects.toMatchObject({ code: "NOT_FOUND" });

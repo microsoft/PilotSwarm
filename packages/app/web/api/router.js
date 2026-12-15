@@ -240,6 +240,9 @@ export function createApiRouter({ runtime, requireAuth }) {
                 const params = collectParams(op, req);
                 assertSafeIdParams(op, params);
                 const result = await runtime.call(op.name, params, req.auth);
+                if (op.name === "createSignalEndpoint") {
+                    res.setHeader("Cache-Control", "no-store, max-age=0");
+                }
                 res.json({ ok: true, result: result === undefined ? null : result });
             } catch (error) {
                 sendError(res, error);

@@ -293,6 +293,8 @@ export function registerWebhookTools(server: McpServer, ctx: ServerContext) {
                     enabled: z.boolean().optional(),
                     auth_config: z.record(z.string(), z.string()).optional(),
                     allowed_events: z.array(z.string()).optional(),
+                    allow_user_bindings: z.boolean().optional(),
+                    allowed_repositories: z.array(z.string()).optional(),
                     rate_limit_per_min: z.number().int().min(1).max(600).optional(),
                     expected_revision: z.number().int().min(1).optional(),
                 },
@@ -305,6 +307,8 @@ export function registerWebhookTools(server: McpServer, ctx: ServerContext) {
                         enabled: args.enabled,
                         authConfig: args.auth_config,
                         allowedEvents: args.allowed_events,
+                        allowUserBindings: args.allow_user_bindings,
+                        allowedRepositories: args.allowed_repositories,
                         rateLimitPerMin: args.rate_limit_per_min,
                     }, withViewer()));
                 }
@@ -314,6 +318,8 @@ export function registerWebhookTools(server: McpServer, ctx: ServerContext) {
                         ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
                         ...(args.auth_config !== undefined ? { authConfig: args.auth_config } : {}),
                         ...(args.allowed_events !== undefined ? { allowedEvents: args.allowed_events } : {}),
+                        ...(args.allow_user_bindings !== undefined ? { allowUserBindings: args.allow_user_bindings } : {}),
+                        ...(args.allowed_repositories !== undefined ? { allowedRepositories: args.allowed_repositories } : {}),
                         ...(args.rate_limit_per_min !== undefined ? { rateLimitPerMin: args.rate_limit_per_min } : {}),
                         ...(args.expected_revision !== undefined ? { expectedRevision: args.expected_revision } : {}),
                     }, withViewer()));

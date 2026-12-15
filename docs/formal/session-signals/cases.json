@@ -4,20 +4,22 @@
     "module": "SignalWait",
     "config": "signal-wait.safety.cfg",
     "expected": "PASS",
-    "note": "All durable signal buffer, dedupe, interrupt, and budget/workspace gate safety invariants hold.",
+    "note": "Buffer cap, no duplicate buffered IDs, interrupt mode guard, budget/workspace gate safety, and timed-wait timeout retention across digest turns all hold.",
     "tlc": {
-      "comment": "PASS: bounded safety check of SignalWait (BufCap=2, 3 signal IDs, FaultBypassGate=FALSE).",
+      "comment": "PASS: bounded safety check of SignalWait (BufCap=2, 3 signal IDs, all faults FALSE).",
       "spec": "Spec",
       "constants": {
         "SignalIds": "{\"s1\", \"s2\", \"s3\"}",
         "BufCap": "2",
-        "FaultBypassGate": "FALSE"
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "FALSE"
       },
       "invariants": [
         "Inv_BufferBounded",
         "Inv_NoDuplicateBufferedIds",
         "Inv_InterruptedOnlyForSignalWait",
-        "Inv_GateNotBypassedBySignal"
+        "Inv_GateNotBypassedBySignal",
+        "Inv_TimedWaitKeepsTimeout"
       ],
       "deadlock": true
     }
@@ -27,17 +29,39 @@
     "module": "SignalWait",
     "config": "signal-wait.fault-gate.cfg",
     "expected": "violation of Inv_GateNotBypassedBySignal",
-    "note": "Deliberate fault reproducing wake=TRUE budget-gate bypass; proves Inv_GateNotBypassedBySignal is non-vacuous.",
+    "note": "Deliberate fault reproducing wake=TRUE budget-gate bypass.",
     "tlc": {
       "comment": "EXPECTED VIOLATION (Inv_GateNotBypassedBySignal): FaultBypassGate=TRUE.",
       "spec": "Spec",
       "constants": {
         "SignalIds": "{\"s1\", \"s2\"}",
         "BufCap": "2",
-        "FaultBypassGate": "TRUE"
+        "FaultBypassGate": "TRUE",
+        "FaultDropTimeoutOnDigest": "FALSE"
       },
       "invariants": [
         "Inv_GateNotBypassedBySignal"
+      ],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "signal-wait.fault-digest-timeout",
+    "module": "SignalWait",
+    "config": "signal-wait.fault-digest-timeout.cfg",
+    "expected": "violation of Inv_TimedWaitKeepsTimeout",
+    "note": "Deliberate fault reproducing Opus P1-1: non-interrupting digest turn losing signal-timeout.",
+    "tlc": {
+      "comment": "EXPECTED VIOLATION (Inv_TimedWaitKeepsTimeout): FaultDropTimeoutOnDigest=TRUE.",
+      "spec": "Spec",
+      "constants": {
+        "SignalIds": "{\"s1\", \"s2\"}",
+        "BufCap": "2",
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "TRUE"
+      },
+      "invariants": [
+        "Inv_TimedWaitKeepsTimeout"
       ],
       "deadlock": false
     }
@@ -54,7 +78,8 @@
       "constants": {
         "SignalIds": "{\"s1\", \"s2\"}",
         "BufCap": "2",
-        "FaultBypassGate": "FALSE"
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "FALSE"
       },
       "invariants": [
         "W_SignalWinsRace"
@@ -67,17 +92,18 @@
     "module": "WebhookCoalescing",
     "config": "webhook-coalescing.safety.cfg",
     "expected": "PASS",
-    "note": "Pre-assigned session_id coalescing guarantees at most one live session, zero follower retry burn, and ready-session existence even across creator crashes.",
+    "note": "Pre-assigned session_id coalescing guarantees at most one live session, no creator self-follow on retry, and ready-session existence even across creator crashes.",
     "tlc": {
-      "comment": "PASS: bounded safety check of WebhookCoalescing (2 concurrent receipts, FaultNewSessionOnTakeover=FALSE).",
+      "comment": "PASS: bounded safety check of WebhookCoalescing (2 concurrent receipts, all faults FALSE).",
       "spec": "Spec",
       "constants": {
         "Receipts": "{\"r1\", \"r2\"}",
-        "FaultNewSessionOnTakeover": "FALSE"
+        "FaultNewSessionOnTakeover": "FALSE",
+        "FaultCreatorSelfFollow": "FALSE"
       },
       "invariants": [
         "Inv_AtMostOneLiveSession",
-        "Inv_ZeroFollowerRetryBurn",
+        "Inv_CreatorNeverSelfFollows",
         "Inv_ReadySessionExists"
       ],
       "deadlock": true
@@ -94,10 +120,31 @@
       "spec": "Spec",
       "constants": {
         "Receipts": "{\"r1\", \"r2\"}",
-        "FaultNewSessionOnTakeover": "TRUE"
+        "FaultNewSessionOnTakeover": "TRUE",
+        "FaultCreatorSelfFollow": "FALSE"
       },
       "invariants": [
         "Inv_AtMostOneLiveSession"
+      ],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "webhook-coalescing.fault-self-follow",
+    "module": "WebhookCoalescing",
+    "config": "webhook-coalescing.fault-self-follow.cfg",
+    "expected": "violation of Inv_CreatorNeverSelfFollows",
+    "note": "Deliberate fault reproducing Opus P1-3: creator retry after markCoalescingReady routing itself as follower.",
+    "tlc": {
+      "comment": "EXPECTED VIOLATION (Inv_CreatorNeverSelfFollows): FaultCreatorSelfFollow=TRUE.",
+      "spec": "Spec",
+      "constants": {
+        "Receipts": "{\"r1\", \"r2\"}",
+        "FaultNewSessionOnTakeover": "FALSE",
+        "FaultCreatorSelfFollow": "TRUE"
+      },
+      "invariants": [
+        "Inv_CreatorNeverSelfFollows"
       ],
       "deadlock": false
     }
@@ -113,7 +160,8 @@
       "spec": "Spec",
       "constants": {
         "Receipts": "{\"r1\", \"r2\"}",
-        "FaultNewSessionOnTakeover": "FALSE"
+        "FaultNewSessionOnTakeover": "FALSE",
+        "FaultCreatorSelfFollow": "FALSE"
       },
       "invariants": [
         "W_FollowerCoalesced"

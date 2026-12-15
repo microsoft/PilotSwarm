@@ -44,18 +44,20 @@ CREATE INDEX IF NOT EXISTS idx_signal_endpoints_session
 
 -- ── 2. Provider Connectors (Admin-Owned) ─────────────────────────────────
 CREATE TABLE IF NOT EXISTS ${s}.webhook_connectors (
-    connector_id       TEXT PRIMARY KEY,
-    provider           TEXT NOT NULL CHECK (provider IN ('github', 'ado')),
-    name               TEXT NOT NULL,
-    enabled            BOOLEAN NOT NULL DEFAULT TRUE,
-    auth_config        JSONB NOT NULL DEFAULT '{}'::jsonb,
-    allowed_events     TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
-    rate_limit_per_min INT NOT NULL DEFAULT 120,
-    revision           INT NOT NULL DEFAULT 1,
-    created_by         JSONB NOT NULL,
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    revoked_at         TIMESTAMPTZ
+    connector_id         TEXT PRIMARY KEY,
+    provider             TEXT NOT NULL CHECK (provider IN ('github', 'ado')),
+    name                 TEXT NOT NULL,
+    enabled              BOOLEAN NOT NULL DEFAULT TRUE,
+    auth_config          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    allowed_events       TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
+    allow_user_bindings  BOOLEAN NOT NULL DEFAULT FALSE,
+    allowed_repositories TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
+    rate_limit_per_min   INT NOT NULL DEFAULT 120,
+    revision             INT NOT NULL DEFAULT 1,
+    created_by           JSONB NOT NULL,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at           TIMESTAMPTZ
 );
 
 -- ── 3. Approved Session Templates (Admin-Owned) ──────────────────────────
@@ -416,7 +418,8 @@ BEGIN
     ),
     updated AS (
         UPDATE ${s}.webhook_outbox o
-        SET lease_owner = p_worker_id,
+        SET attempts = o.attempts + 1,
+            lease_owner = p_worker_id,
             lease_expires_at = p_now + make_interval(secs => GREATEST(5, COALESCE(p_lease_seconds, 60))),
             updated_at = p_now
         FROM picked
@@ -459,10 +462,12 @@ BEGIN
     WHERE binding_id = p_binding_id AND coalesce_key = p_coalesce_key
     FOR UPDATE;
 
-    -- Same receipt retrying its own creation path: idempotent reuse of pre-assigned session_id.
+    -- Same receipt retrying its own creation path:
+    -- if already marked 'ready', return 'creator_done' so the creator finishes
+    -- its receipt cleanly without routing itself as a coalesced follower!
     IF v_row.creator_receipt_id = p_receipt_id THEN
         IF v_row.status = 'ready' THEN
-            RETURN QUERY SELECT 'ready'::TEXT, v_row.session_id, v_row.creator_receipt_id;
+            RETURN QUERY SELECT 'creator_done'::TEXT, v_row.session_id, v_row.creator_receipt_id;
         ELSE
             RETURN QUERY SELECT 'creator'::TEXT, v_row.session_id, v_row.creator_receipt_id;
         END IF;
@@ -475,7 +480,7 @@ BEGIN
         FROM ${s}.sessions sess
         WHERE sess.session_id = v_row.session_id;
 
-        IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled', 'error') THEN
+        IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled') THEN
             RETURN QUERY SELECT 'ready'::TEXT, v_row.session_id, v_row.creator_receipt_id;
             RETURN;
         END IF;
@@ -511,7 +516,7 @@ BEGIN
     FROM ${s}.sessions sess
     WHERE sess.session_id = v_row.session_id;
 
-    IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled', 'error')
+    IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled')
        AND v_creator_status IN ('queued', 'consumed')
     THEN
         UPDATE ${s}.webhook_coalescing
@@ -524,7 +529,7 @@ BEGIN
     -- Creator failed/dead-lettered before completing kickoff: atomically take over.
     -- Reuse v_row.session_id if a pending session row already exists so zero sessions are orphaned;
     -- otherwise assign p_proposed_session_id.
-    IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled', 'error') THEN
+    IF FOUND AND v_sess_deleted IS NULL AND v_sess_state NOT IN ('completed', 'failed', 'cancelled') THEN
         UPDATE ${s}.webhook_coalescing
         SET creator_receipt_id = p_receipt_id,
             status = 'creating',
@@ -581,12 +586,27 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_transition_receipt(
 DECLARE
     v_retain_days INT := 30;
     v_replay_days INT := 30;
-    v_is_terminal BOOLEAN := p_status IN (
-        'consumed', 'dropped', 'rejected', 'duplicate', 'unmatched',
+    v_current     TEXT;
+    v_is_retainable BOOLEAN := p_status IN (
+        'queued', 'consumed', 'dropped', 'rejected', 'duplicate', 'unmatched',
         'rate_limited', 'disabled', 'expired', 'target_terminal', 'dead_lettered'
     );
     v_entry       JSONB;
 BEGIN
+    SELECT status INTO v_current
+    FROM ${s}.webhook_receipts
+    WHERE receipt_id = p_receipt_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    -- Monotonic disposition guard: never regress consumed/dropped back to queued/routed.
+    IF v_current IN ('consumed', 'dropped') AND p_status IN ('routed', 'queued') THEN
+        RETURN;
+    END IF;
+
     SELECT terminal_receipt_days, replay_window_days
     INTO v_retain_days, v_replay_days
     FROM ${s}.webhook_retention_policy WHERE policy_id = 1;
@@ -606,7 +626,7 @@ BEGIN
         signal_id = COALESCE(p_signal_id, signal_id),
         timeline = timeline || jsonb_build_array(v_entry),
         retain_until = CASE
-            WHEN v_is_terminal THEN COALESCE(retain_until, p_now + make_interval(days => GREATEST(1, v_retain_days)))
+            WHEN v_is_retainable THEN COALESCE(retain_until, p_now + make_interval(days => GREATEST(1, v_retain_days)))
             ELSE retain_until
         END,
         replay_expires_at = CASE
@@ -620,7 +640,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- Explicit disposition recording called from session-proxy after signal consumption/drop.
--- Never deletes active outbox rows; promptly expires payloads on consumed/dropped receipts.
+-- Verifies receipt.session_id matches p_session_id when supplied so callers cannot spoof.
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_record_disposition(
     p_receipt_id  TEXT,
     p_disposition TEXT,
@@ -628,18 +648,23 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_record_disposition(
     p_now         TIMESTAMPTZ DEFAULT now()
 ) RETURNS VOID AS $$
 DECLARE
-    v_current TEXT;
+    v_current    TEXT;
+    v_session_id TEXT;
 BEGIN
     IF p_disposition NOT IN ('consumed', 'dropped') THEN
         RETURN;
     END IF;
 
-    SELECT status INTO v_current
+    SELECT status, session_id INTO v_current, v_session_id
     FROM ${s}.webhook_receipts
     WHERE receipt_id = p_receipt_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF p_session_id IS NOT NULL AND v_session_id IS NOT NULL AND v_session_id <> p_session_id THEN
         RETURN;
     END IF;
 
@@ -747,7 +772,7 @@ BEGIN
               OR b.revoked_at IS NOT NULL
               OR sess.session_id IS NULL
               OR sess.deleted_at IS NOT NULL
-              OR sess.state IN ('completed', 'failed', 'cancelled', 'error')
+              OR sess.state IN ('completed', 'failed', 'cancelled')
           )
         LIMIT v_batch
     )

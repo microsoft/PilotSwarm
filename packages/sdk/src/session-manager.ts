@@ -3755,6 +3755,7 @@ export class SessionManager {
         const systemTools = ManagedSession.systemToolDefs({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             ...(workspaceTools ? { workspaceTools: true } : {}),
+            ...(config.signalsTurn === true ? { signals: true } : {}),
             sdkVersion,
         }).filter((tool: any) => (!isTunerSession || !mutatingSystemToolNames.has(tool.name))
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))

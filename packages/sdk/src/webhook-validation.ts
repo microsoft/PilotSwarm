@@ -283,8 +283,10 @@ export function resolveWebhookTransport(
         }
         const xfp = getHeaderJoined(headers, "x-forwarded-proto");
         if (xfp) {
-            const firstProto = xfp.split(",")[0]?.trim().toLowerCase();
-            https = firstProto === "https";
+            // Use the rightmost entry added by the trusted reverse-proxy boundary,
+            // never an untrusted client-supplied leftmost value.
+            const protos = xfp.split(",").map((p) => p.trim().toLowerCase()).filter(Boolean);
+            https = protos.length > 0 && protos[protos.length - 1] === "https";
         }
     }
 
@@ -296,7 +298,13 @@ export function assertWebhookTransport(
     opts: { allowLoopbackHttp?: boolean },
 ): void {
     if (transport.https) return;
-    if (opts.allowLoopbackHttp && isLoopbackAddress(transport.peerAddress) && isLoopbackAddress(transport.socketAddress)) {
+    // Loopback HTTP exemption applies strictly to direct local connections, never via a proxy.
+    if (
+        opts.allowLoopbackHttp
+        && !transport.trustedProxyUsed
+        && isLoopbackAddress(transport.peerAddress)
+        && isLoopbackAddress(transport.socketAddress)
+    ) {
         return;
     }
     throw createWebhookError(
@@ -478,7 +486,8 @@ export function assertSafeOutboundUrl(raw: string): URL {
     if (parsed.protocol !== "https:") {
         throw createWebhookError("WEBHOOK_UNSAFE_URL", 400, "Destination URL must use https://.");
     }
-    const host = parsed.hostname.toLowerCase();
+    const rawHost = parsed.hostname.toLowerCase();
+    const host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
     if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || (net.isIP(host) !== 0 && isPrivateOrLinkLocalIp(host))) {
         throw createWebhookError("WEBHOOK_UNSAFE_URL", 400, "Destination URL must not target private or loopback addresses.");
     }
@@ -763,14 +772,36 @@ export function computeCoalesceKey(
 }
 
 const TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+// Strictly safe structured identifiers ONLY — never interpolate free-text
+// contributor-controlled fields (pullRequestTitle, actor, workflowName, url)
+// outside the fenced untrusted-data JSON block.
 const ALLOWED_TEMPLATE_VARS = new Set<string>([
-    ...WEBHOOK_NORMALIZED_FILTER_FIELDS,
-    "deliveryId",
-    "pullRequestTitle",
+    "provider",
+    "eventType",
+    "action",
+    "repository",
+    "organization",
+    "project",
+    "branch",
+    "pullRequestNumber",
     "buildId",
-    "url",
-    "occurredAt",
+    "buildStatus",
+    "conclusion",
+    "deliveryId",
 ]);
+
+/**
+ * Derive a deterministic RFC 4122 UUID from a receipt ID so `create_session`
+ * retries always reuse the exact same session ID even without coalescing.
+ */
+export function deterministicSessionIdForReceipt(receiptId: string): string {
+    const hash = crypto.createHash("sha256").update(`pilotswarm:webhook:session:${receiptId}`, "utf8").digest();
+    const bytes = Buffer.from(hash.subarray(0, 16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = bytes.toString("hex");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 function substituteAllowlistedVars(template: string, event: WebhookNormalizedEvent): string {
     return template.replace(TEMPLATE_VAR_RE, (_m, key: string) => {

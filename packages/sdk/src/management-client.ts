@@ -680,6 +680,8 @@ export interface PilotSwarmSessionView {
     summaryUpdatedAt?: number;
     error?: string;
     waitReason?: string;
+    waitKind?: "timer" | "signal" | "race" | "cron" | "input" | "agents";
+    signalWait?: import("./session-signals.js").PendingSignalWait | null;
     cronActive?: boolean;
     cronInterval?: number;
     cronReason?: string;
@@ -1762,6 +1764,8 @@ export class PilotSwarmManagementClient {
             summaryUpdatedAt: row.summaryUpdatedAt?.getTime(),
             error: effectiveError,
             waitReason: normalizedCustomStatus.waitReason,
+            waitKind: liveStatus === "waiting" ? normalizedCustomStatus.waitKind : undefined,
+            signalWait: liveStatus === "waiting" ? (normalizedCustomStatus.signalWait ?? null) : null,
             cronActive,
             cronInterval,
             cronKind,
@@ -4074,7 +4078,7 @@ export class PilotSwarmManagementClient {
             } catch {}
             await new Promise((r) => setTimeout(r, 100));
         }
-        return { outcome: "stopped", detail: "signal wait cancel enqueued" };
+        return { outcome: "timeout", detail: "signal wait cancel enqueued; confirmation timed out" };
     }
 
     /**

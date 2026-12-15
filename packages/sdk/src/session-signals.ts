@@ -159,10 +159,11 @@ export function createSignalError(code: string, status: number, message: string,
 
 export function isSignalSupportedOrchestrationVersion(version: string | null | undefined): boolean {
     if (typeof version !== "string") return false;
-    const match = /^1\.0\.(0|[1-9]\d*)$/.exec(version.trim());
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
     if (!match) return false;
-    const patch = Number(match[1]);
-    return Number.isSafeInteger(patch) && patch >= 89;
+    const [major, minor, patch] = match.slice(1).map(Number);
+    if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return false;
+    return major > 1 || (major === 1 && (minor > 0 || patch >= 89));
 }
 
 export function validateSignalName(name: unknown): string {
@@ -337,8 +338,13 @@ export function buildSignalEnvelope(input: {
 /**
  * Defensive sanitizer used inside orchestration replay when reading a `{ signal }`
  * message from the `messages` queue. Returns null if malformed.
+ * Pass a deterministic `fallbackRaisedAt` (from `ctx.utcNow()`) during orchestration
+ * replay so `new Date()` is never consulted.
  */
-export function sanitizeSignalEnvelope(raw: unknown): { envelope: SessionSignalV1; dataBytes: number } | null {
+export function sanitizeSignalEnvelope(
+    raw: unknown,
+    fallbackRaisedAt?: string,
+): { envelope: SessionSignalV1; dataBytes: number } | null {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const obj = raw as Record<string, unknown>;
     if (obj.version !== undefined && obj.version !== 1) return null;
@@ -347,7 +353,9 @@ export function sanitizeSignalEnvelope(raw: unknown): { envelope: SessionSignalV
             name: obj.name,
             signalId: obj.signalId,
             source: sanitizeSignalSource(obj.source, "system"),
-            raisedAt: typeof obj.raisedAt === "string" ? obj.raisedAt : undefined,
+            raisedAt: typeof obj.raisedAt === "string" && !Number.isNaN(Date.parse(obj.raisedAt))
+                ? obj.raisedAt
+                : (fallbackRaisedAt ?? "1970-01-01T00:00:00.000Z"),
             data: obj.data,
             payloadRef: obj.payloadRef,
             wake: obj.wake === true,
@@ -478,5 +486,12 @@ export function formatSignalInterruptNote(wait: PendingSignalWait, nowMs: number
     return (
         `[SYSTEM: Your indefinite durable signal wait for [${namesText}] (${wait.reason}) was interrupted by new input. ` +
         `It will automatically re-arm after this turn unless you call wait_for_signal(action="cancel") or start a different wait.]`
+    );
+}
+
+export function formatSignalRaceUserWinNote(outcome: SignalRaceOutcome): string {
+    return (
+        `[SYSTEM: Signal race '${outcome.waitId}' resolved: winner=user, ` +
+        `losers={timer=${outcome.losers.timer}, unconsumedSignals=${outcome.losers.unconsumedSignals}, otherUserInput=${outcome.losers.otherUserInput}}.]`
     );
 }

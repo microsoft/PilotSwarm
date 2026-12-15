@@ -120,8 +120,9 @@ export function* receiveSignalMessage(
     runtime: DurableSessionRuntime,
     rawSignal: unknown,
 ): Generator<any, boolean, any> {
-    const { ctx, state } = runtime;
-    const sanitized = sanitizeSignalEnvelope(rawSignal);
+    const { ctx } = runtime;
+    const nowMs: number = yield ctx.utcNow();
+    const sanitized = sanitizeSignalEnvelope(rawSignal, new Date(nowMs).toISOString());
     if (!sanitized) {
         ctx.traceInfo(`[signal] ignoring malformed signal envelope`);
         return false;
@@ -533,21 +534,23 @@ export function* interruptSignalWait(
 
 /**
  * Called from `schedulePostTurnContinuation` after a normal turn completes.
- * Re-arms an interrupted `wait_for_signal` with its exact original deadline (or
- * triggers immediate timeout if the deadline already passed).
+ * Re-arms any active `pendingSignalWait` (interrupted `wait_for_signal`, OR a
+ * `wait_for_signal`/`wait_for_any` whose `signal-timeout` was released by a
+ * non-interrupting child digest / non-person / bootstrap turn) with its exact
+ * original deadline so a timed wait can NEVER silently become indefinite.
  * Returns true if it took ownership of post-turn continuation.
  */
-// TLA+: docs/formal/session-signals/SignalWait.tla RearmWait
+// TLA+: docs/formal/session-signals/SignalWait.tla RearmWait, Inv_TimedWaitKeepsTimeout
 export function* rearmSignalWaitAfterTurn(
     runtime: DurableSessionRuntime,
 ): Generator<any, boolean, any> {
     const { ctx, state } = runtime;
     const wait = state.pendingSignalWait;
-    if (!wait || wait.mode !== "signal" || !state.signalWaitInterrupted) return false;
+    if (!wait) return false;
 
     const nowMs: number = yield ctx.utcNow();
-    // If a matching signal already arrived during the interrupting turn, prefer
-    // delivering it immediately (signal > timeout precedence!).
+    // If a matching signal already arrived during the intervening turn, prefer
+    // delivering it immediately (signal > timeout precedence).
     if (hasMatchingBufferedSignal(runtime, wait.names)) {
         state.signalWaitInterrupted = false;
         publishSignalState(runtime);
@@ -555,7 +558,7 @@ export function* rearmSignalWaitAfterTurn(
     }
 
     if (typeof wait.deadlineMs === "number" && nowMs >= wait.deadlineMs) {
-        // Deadline elapsed while interrupted: arm a 0ms signal-timeout timer so drain()
+        // Deadline elapsed while interrupted/intervened: arm a 0ms signal-timeout timer so drain()
         // performs the non-blocking dequeue sweep first (ensuring queued Stop/user/signal still wins).
         state.signalWaitInterrupted = false;
         state.activeTimer = {
@@ -570,7 +573,7 @@ export function* rearmSignalWaitAfterTurn(
     }
 
     yield* armSignalWait(runtime, {
-        mode: "signal",
+        mode: wait.mode,
         names: wait.names,
         existingWait: wait,
     });

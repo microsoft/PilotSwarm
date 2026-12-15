@@ -1,6 +1,8 @@
 ---- MODULE SignalWait ----
 (* Bounded TLA+ model of PilotSwarm orchestration 1.0.89 durable signals:
  * - O(1) bounded FIFO signal buffer with drop_oldest overflow and signalId dedupe
+ * - Single activeTimer slot ("none" | "signal-timeout" | "idle" | "gate")
+ * - Non-interrupting child digest / non-person turns during timed waits (P1-1 fix vs fault)
  * - wait_for_signal (timed or indefinite, user interrupt + exact-deadline re-arm)
  * - wait_for_any (explicit first-winner race: Stop/cancel > user > signal > timer)
  * - Budget/workspace gate safety (wake=TRUE signals NEVER bypass active gates)
@@ -10,7 +12,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS
     SignalIds,
     BufCap,
-    FaultBypassGate
+    FaultBypassGate,
+    FaultDropTimeoutOnDigest
 
 VARIABLES
     buf,
@@ -18,14 +21,16 @@ VARIABLES
     waitMode,
     waitInterrupted,
     waitDeadline,
+    activeTimer,
     now,
-    gateActive,
     stopQueued,
     userQueued,
     lastWinner,
     gateViolated
 
-vars == <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, gateActive, stopQueued, userQueued, lastWinner, gateViolated>>
+vars == <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, activeTimer, now, stopQueued, userQueued, lastWinner, gateViolated>>
+
+GateActive == activeTimer = "gate"
 
 HasMatchingSignal ==
     \E i \in 1..Len(buf) : buf[i].name = "match"
@@ -45,8 +50,8 @@ Init ==
     /\ waitMode = "none"
     /\ waitInterrupted = FALSE
     /\ waitDeadline = 0
+    /\ activeTimer = "none"
     /\ now = 0
-    /\ gateActive = FALSE
     /\ stopQueued = FALSE
     /\ userQueued = FALSE
     /\ lastWinner = "none"
@@ -61,34 +66,53 @@ ReceiveSignal(sid, nm, wk) ==
           /\ buf' = IF Len(buf) >= BufCap
                     THEN Append(Tail(buf), [id |-> sid, name |-> nm, wake |-> wk])
                     ELSE Append(buf, [id |-> sid, name |-> nm, wake |-> wk])
-          /\ UNCHANGED <<waitMode, waitInterrupted, waitDeadline, now, gateActive, stopQueued, userQueued, lastWinner, gateViolated>>
+          /\ UNCHANGED <<waitMode, waitInterrupted, waitDeadline, activeTimer, now, stopQueued, userQueued, lastWinner, gateViolated>>
 
 QueueUser ==
     /\ ~userQueued
     /\ userQueued' = TRUE
-    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, gateActive, stopQueued, lastWinner, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, activeTimer, now, stopQueued, lastWinner, gateViolated>>
 
 QueueStop ==
     /\ waitMode # "none"
     /\ ~stopQueued
     /\ stopQueued' = TRUE
-    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, gateActive, userQueued, lastWinner, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, activeTimer, now, userQueued, lastWinner, gateViolated>>
 
-ToggleGate(on) ==
-    /\ gateActive # on
-    /\ gateActive' = on
+ArmGate ==
+    /\ waitMode = "none"
+    /\ activeTimer # "gate"
+    /\ activeTimer' = "gate"
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, stopQueued, userQueued, lastWinner, gateViolated>>
+
+ClearGate ==
+    /\ activeTimer = "gate"
+    /\ activeTimer' = "none"
     /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, stopQueued, userQueued, lastWinner, gateViolated>>
 
 ArmWait(mode, dl) ==
     /\ waitMode = "none"
-    /\ ~gateActive
+    /\ ~GateActive
     /\ mode \in {"signal", "any"}
     /\ dl \in {0, 1, 2}
     /\ (dl = 0 \/ dl > now)
     /\ waitMode' = mode
     /\ waitInterrupted' = FALSE
     /\ waitDeadline' = dl
-    /\ UNCHANGED <<buf, seenIds, now, gateActive, stopQueued, userQueued, lastWinner, gateViolated>>
+    /\ activeTimer' = IF dl > 0 THEN "signal-timeout" ELSE "none"
+    /\ UNCHANGED <<buf, seenIds, now, stopQueued, userQueued, lastWinner, gateViolated>>
+
+\* Non-interrupting child digest or system turn running during an active wait (Opus P1-1):
+\* With FaultDropTimeoutOnDigest=FALSE (fixed code), rearmSignalWaitAfterTurn restores signal-timeout.
+\* With FaultDropTimeoutOnDigest=TRUE (old bug), idle timer overwrote signal-timeout and fired to "none"!
+DigestTurnDuringWait ==
+    /\ waitMode # "none"
+    /\ ~waitInterrupted
+    /\ ~GateActive
+    /\ activeTimer' = IF FaultDropTimeoutOnDigest
+                      THEN "none"
+                      ELSE (IF waitDeadline > 0 THEN "signal-timeout" ELSE "none")
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, now, stopQueued, userQueued, lastWinner, gateViolated>>
 
 CancelWait ==
     /\ waitMode # "none"
@@ -97,8 +121,9 @@ CancelWait ==
     /\ waitMode' = "none"
     /\ waitInterrupted' = FALSE
     /\ waitDeadline' = 0
+    /\ activeTimer' = "none"
     /\ lastWinner' = "stop"
-    /\ UNCHANGED <<buf, seenIds, now, gateActive, userQueued, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, now, userQueued, gateViolated>>
 
 UserWinsRace ==
     /\ ~stopQueued
@@ -108,8 +133,9 @@ UserWinsRace ==
     /\ waitMode' = "none"
     /\ waitInterrupted' = FALSE
     /\ waitDeadline' = 0
+    /\ activeTimer' = "none"
     /\ lastWinner' = "user"
-    /\ UNCHANGED <<buf, seenIds, now, gateActive, stopQueued, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, now, stopQueued, gateViolated>>
 
 InterruptWait ==
     /\ ~stopQueued
@@ -118,39 +144,42 @@ InterruptWait ==
     /\ ~waitInterrupted
     /\ userQueued' = FALSE
     /\ waitInterrupted' = TRUE
-    /\ UNCHANGED <<buf, seenIds, waitMode, waitDeadline, now, gateActive, stopQueued, lastWinner, gateViolated>>
+    /\ activeTimer' = "none"
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitDeadline, now, stopQueued, lastWinner, gateViolated>>
 
 RearmWait ==
     /\ waitMode = "signal"
     /\ waitInterrupted
-    /\ ~gateActive
+    /\ ~GateActive
     /\ waitInterrupted' = FALSE
-    /\ UNCHANGED <<buf, seenIds, waitMode, waitDeadline, now, gateActive, stopQueued, userQueued, lastWinner, gateViolated>>
+    /\ activeTimer' = IF waitDeadline > 0 THEN "signal-timeout" ELSE "none"
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitDeadline, now, stopQueued, userQueued, lastWinner, gateViolated>>
 
 ConsumeSignal ==
     /\ ~stopQueued
     /\ ~userQueued
-    /\ (FaultBypassGate \/ ~gateActive)
+    /\ (FaultBypassGate \/ ~GateActive)
     /\ IF waitMode # "none" /\ ~waitInterrupted /\ HasMatchingSignal THEN
           LET idx == FirstIdx(LAMBDA x : x.name = "match") IN
           /\ buf' = RemoveAt(buf, idx)
           /\ waitMode' = "none"
           /\ waitInterrupted' = FALSE
           /\ waitDeadline' = 0
+          /\ activeTimer' = IF GateActive THEN "gate" ELSE "none"
           /\ lastWinner' = "signal"
-          /\ gateViolated' = (gateViolated \/ gateActive)
-          /\ UNCHANGED <<seenIds, now, gateActive, stopQueued, userQueued>>
+          /\ gateViolated' = (gateViolated \/ GateActive)
+          /\ UNCHANGED <<seenIds, now, stopQueued, userQueued>>
        ELSE IF waitMode = "none" /\ HasWakeSignal THEN
           LET idx == FirstIdx(LAMBDA x : x.wake = TRUE) IN
           /\ buf' = RemoveAt(buf, idx)
-          /\ gateViolated' = (gateViolated \/ gateActive)
-          /\ UNCHANGED <<seenIds, waitMode, waitInterrupted, waitDeadline, now, gateActive, stopQueued, userQueued, lastWinner>>
+          /\ gateViolated' = (gateViolated \/ GateActive)
+          /\ UNCHANGED <<seenIds, waitMode, waitInterrupted, waitDeadline, activeTimer, now, stopQueued, userQueued, lastWinner>>
        ELSE FALSE
 
 TimeoutWait ==
     /\ ~stopQueued
     /\ ~userQueued
-    /\ ~gateActive
+    /\ activeTimer = "signal-timeout"
     /\ waitMode # "none"
     /\ ~waitInterrupted
     /\ waitDeadline > 0
@@ -158,13 +187,14 @@ TimeoutWait ==
     /\ ~HasMatchingSignal
     /\ waitMode' = "none"
     /\ waitDeadline' = 0
+    /\ activeTimer' = "none"
     /\ lastWinner' = "timeout"
-    /\ UNCHANGED <<buf, seenIds, waitInterrupted, now, gateActive, stopQueued, userQueued, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, waitInterrupted, now, stopQueued, userQueued, gateViolated>>
 
 Tick ==
     /\ now < 3
     /\ now' = now + 1
-    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, gateActive, stopQueued, userQueued, lastWinner, gateViolated>>
+    /\ UNCHANGED <<buf, seenIds, waitMode, waitInterrupted, waitDeadline, activeTimer, stopQueued, userQueued, lastWinner, gateViolated>>
 
 IdleStutter == UNCHANGED vars
 
@@ -172,8 +202,10 @@ Next ==
     \/ \E sid \in SignalIds, nm \in {"match", "other"}, wk \in {FALSE, TRUE} : ReceiveSignal(sid, nm, wk)
     \/ QueueUser
     \/ QueueStop
-    \/ \E on \in {FALSE, TRUE} : ToggleGate(on)
+    \/ ArmGate
+    \/ ClearGate
     \/ \E m \in {"signal", "any"}, dl \in {0, 1, 2} : ArmWait(m, dl)
+    \/ DigestTurnDuringWait
     \/ CancelWait
     \/ UserWinsRace
     \/ InterruptWait
@@ -195,6 +227,10 @@ Inv_InterruptedOnlyForSignalWait ==
 
 Inv_GateNotBypassedBySignal ==
     ~gateViolated
+
+\* Opus P1-1 safety promise: a timed wait/race that is NOT interrupted ALWAYS keeps its signal-timeout timer armed!
+Inv_TimedWaitKeepsTimeout ==
+    (waitMode # "none" /\ ~waitInterrupted /\ waitDeadline > 0) => (activeTimer = "signal-timeout")
 
 W_SignalWinsRace == ~(lastWinner = "signal")
 

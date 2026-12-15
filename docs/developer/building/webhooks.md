@@ -8,8 +8,8 @@ Set in `.env` / deployment environment:
 
 - `PILOTSWARM_WEBHOOKS_ENABLED=true` — enables `/hooks/s/:token` and `/hooks/c/:connectorId` and starts the outbox router.
 - `PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN=https://portal.example.com` — public HTTPS origin used when minting capability URLs.
-- `PILOTSWARM_WEBHOOK_TRUSTED_PROXIES=10.0.0.0/8` — optional comma-separated reverse-proxy IPs/CIDRs trusted for `X-Forwarded-For` and `X-Forwarded-Proto`.
-- `PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true` — local development only (loopback HTTP).
+- `PILOTSWARM_WEBHOOK_TRUSTED_PROXIES=10.0.0.1` — optional comma-separated reverse-proxy IPs/CIDRs trusted for `X-Forwarded-For` and `X-Forwarded-Proto`. Trusted proxies MUST overwrite or append the verified outer scheme as the rightmost `X-Forwarded-Proto` entry; redact `/hooks/s/*` paths from reverse-proxy access logs so capability tokens are never logged.
+- `PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true` — local development only (direct loopback HTTP without a reverse proxy).
 - `PILOTSWARM_WEBHOOK_SECRET_<REF>=...` — default env-backed `WebhookSecretResolver` mapping secret reference names (`[A-Z0-9_]{1,64}`) to HMAC or Basic credentials. Plaintext secrets are never stored in the database.
 
 ## Ingress Paths

@@ -1,13 +1,13 @@
 {
   "SignalWait": {
     "indent": 2,
-    "constants": ["SignalIds", "BufCap", "FaultBypassGate"],
+    "constants": ["SignalIds", "BufCap", "FaultBypassGate", "FaultDropTimeoutOnDigest"],
     "lists": "block",
     "deadlockFirst": true
   },
   "WebhookCoalescing": {
     "indent": 2,
-    "constants": ["Receipts", "FaultNewSessionOnTakeover"],
+    "constants": ["Receipts", "FaultNewSessionOnTakeover", "FaultCreatorSelfFollow"],
     "lists": "block",
     "deadlockFirst": true
   }

@@ -16872,7 +16872,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     if (mobile) {
         const section = mobilePath[1]?.section;
         const sectionTitles = { appearance: "Appearance", providers: "Model Providers", features: "Feature flags",
-            packages: "Packages", workers: "Workers", motd: "Message of the day" };
+            webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
             : mobilePath.length > 1 ? sectionTitles[section] : view.isAdmin ? "Admin Console" : "Settings";

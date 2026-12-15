@@ -1624,7 +1624,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 }
                 const whViewer = {
                     principal: { provider: viewer.provider, subject: viewer.subject },
-                    isAdmin: viewer.isAdmin === true || viewer.isSystemPrincipal === true,
+                    isAdmin: viewer.isSystemPrincipal === true || adminCanAccessResource(viewer.isAdmin, viewer.adminScope),
                 };
                 try {
                     const receipts = await catalog.webhooks!.listReceipts(whViewer, {
@@ -1652,7 +1652,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 const viewer = await viewerFor();
                 const whViewer = {
                     principal: { provider: viewer.provider, subject: viewer.subject },
-                    isAdmin: viewer.isAdmin === true || viewer.isSystemPrincipal === true,
+                    isAdmin: viewer.isSystemPrincipal === true || adminCanAccessResource(viewer.isAdmin, viewer.adminScope),
                 };
                 try {
                     return await catalog.webhooks!.getReceipt(whViewer, args.receipt_id);

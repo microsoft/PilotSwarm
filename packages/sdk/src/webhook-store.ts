@@ -105,6 +105,8 @@ function mapConnector(row: any): WebhookConnectorRecord {
         enabled: row.enabled === true,
         authConfig: row.auth_config ?? {},
         allowedEvents: Array.isArray(row.allowed_events) ? row.allowed_events : [],
+        allowUserBindings: row.allow_user_bindings === true,
+        allowedRepositories: Array.isArray(row.allowed_repositories) ? row.allowed_repositories : [],
         rateLimitPerMin: Number(row.rate_limit_per_min) || 120,
         revision: Number(row.revision) || 1,
         createdBy: row.created_by,
@@ -345,7 +347,7 @@ export interface ClaimedOutboxItem {
 }
 
 export interface CoalescingClaimResult {
-    outcome: "creator" | "ready" | "wait_creator" | "takeover_creator";
+    outcome: "creator" | "creator_done" | "ready" | "wait_creator" | "takeover_creator";
     sessionId: string;
     creatorReceiptId: string;
 }
@@ -470,6 +472,14 @@ export class WebhookStore {
         return res.rows.map(mapEndpoint);
     }
 
+    async getSignalEndpointById(endpointId: string): Promise<SignalEndpointRecord | null> {
+        const res = await this.pool.query(
+            `SELECT * FROM ${this.s}.signal_endpoints WHERE endpoint_id = $1`,
+            [endpointId],
+        );
+        return res.rows[0] ? mapEndpoint(res.rows[0]) : null;
+    }
+
     async revokeSignalEndpoint(viewer: WebhookViewer, endpointId: string): Promise<SignalEndpointRecord> {
         const existing = await this.pool.query(
             `SELECT * FROM ${this.s}.signal_endpoints WHERE endpoint_id = $1`,
@@ -479,7 +489,24 @@ export class WebhookStore {
             throw createWebhookError("NOT_FOUND", 404, `Signal endpoint '${endpointId}' was not found.`);
         }
         const record = mapEndpoint(existing.rows[0]);
-        requireOwnerOrAdmin(viewer, record.createdBy, "revoke this signal endpoint");
+        // Allow endpoint creator, OR the target session's owner, OR an unrestricted admin.
+        let isSessionOwner = false;
+        if (!viewer.isAdmin && !samePrincipal(viewer.principal, record.createdBy)) {
+            const ownerRes = await this.pool.query(
+                `SELECT u.provider, u.subject
+                 FROM ${this.s}.session_owners so
+                 JOIN ${this.s}.users u ON u.user_id = so.user_id
+                 WHERE so.session_id = $1`,
+                [record.sessionId],
+            );
+            const row = ownerRes.rows[0];
+            if (row && row.provider === viewer.principal.provider && row.subject === viewer.principal.subject) {
+                isSessionOwner = true;
+            }
+        }
+        if (!isSessionOwner) {
+            requireOwnerOrAdmin(viewer, record.createdBy, "revoke this signal endpoint");
+        }
 
         const res = await this.pool.query(
             `UPDATE ${this.s}.signal_endpoints
@@ -564,6 +591,8 @@ export class WebhookStore {
             enabled?: boolean;
             authConfig: WebhookConnectorAuthConfig;
             allowedEvents?: string[];
+            allowUserBindings?: boolean;
+            allowedRepositories?: string[];
             rateLimitPerMin?: number;
         },
     ): Promise<WebhookConnectorRecord> {
@@ -575,24 +604,46 @@ export class WebhookStore {
         if (!name) throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "connector name is required.");
         const authConfig = validateConnectorAuthConfig(input.provider, input.authConfig);
         const allowedEvents = validateProviderEvents(input.provider, input.allowedEvents);
+        const allowUserBindings = input.allowUserBindings === true;
+        const allowedRepositories = Array.isArray(input.allowedRepositories)
+            ? [...new Set(input.allowedRepositories.filter((r): r is string => typeof r === "string" && Boolean(r.trim())).map((r) => r.trim().slice(0, 256)))]
+            : [];
         const rateLimit = validateRateLimit(input.rateLimitPerMin, 120);
         const connectorId = `whc_${crypto.randomUUID()}`;
 
         const res = await this.pool.query(
             `INSERT INTO ${this.s}.webhook_connectors (
-                connector_id, provider, name, enabled, auth_config, allowed_events, rate_limit_per_min, created_by
-             ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::text[], $7, $8::jsonb)
+                connector_id, provider, name, enabled, auth_config, allowed_events,
+                allow_user_bindings, allowed_repositories, rate_limit_per_min, created_by
+             ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::text[], $7, $8::text[], $9, $10::jsonb)
              RETURNING *`,
-            [connectorId, input.provider, name, input.enabled !== false, JSON.stringify(authConfig), allowedEvents, rateLimit, JSON.stringify(viewer.principal)],
+            [
+                connectorId,
+                input.provider,
+                name,
+                input.enabled !== false,
+                JSON.stringify(authConfig),
+                allowedEvents,
+                allowUserBindings,
+                allowedRepositories,
+                rateLimit,
+                JSON.stringify(viewer.principal),
+            ],
         );
-        await this.audit(this.pool, "create", "connector", connectorId, viewer.principal, { provider: input.provider, name });
+        await this.audit(this.pool, "create", "connector", connectorId, viewer.principal, {
+            provider: input.provider,
+            name,
+            allowUserBindings,
+            allowedRepositories,
+        });
         return mapConnector(res.rows[0]);
     }
 
     async listConnectors(viewer: WebhookViewer): Promise<WebhookConnectorRecord[]> {
+        // Non-admins only see connectors explicitly opted into user bindings.
         const sql = viewer.isAdmin
             ? `SELECT * FROM ${this.s}.webhook_connectors ORDER BY created_at DESC LIMIT 200`
-            : `SELECT * FROM ${this.s}.webhook_connectors WHERE revoked_at IS NULL AND enabled = TRUE ORDER BY created_at DESC LIMIT 200`;
+            : `SELECT * FROM ${this.s}.webhook_connectors WHERE revoked_at IS NULL AND enabled = TRUE AND allow_user_bindings = TRUE ORDER BY created_at DESC LIMIT 200`;
         const res = await this.pool.query(sql);
         return res.rows.map(mapConnector);
     }
@@ -613,6 +664,8 @@ export class WebhookStore {
             enabled?: boolean;
             authConfig?: WebhookConnectorAuthConfig;
             allowedEvents?: string[];
+            allowUserBindings?: boolean;
+            allowedRepositories?: string[];
             rateLimitPerMin?: number;
             expectedRevision?: number;
         },
@@ -634,6 +687,12 @@ export class WebhookStore {
         const allowedEvents = patch.allowedEvents !== undefined
             ? validateProviderEvents(existing.provider, patch.allowedEvents)
             : existing.allowedEvents;
+        const allowUserBindings = patch.allowUserBindings !== undefined
+            ? patch.allowUserBindings === true
+            : existing.allowUserBindings;
+        const allowedRepositories = patch.allowedRepositories !== undefined
+            ? [...new Set(patch.allowedRepositories.filter((r): r is string => typeof r === "string" && Boolean(r.trim())).map((r) => r.trim().slice(0, 256)))]
+            : existing.allowedRepositories;
         const rateLimit = patch.rateLimitPerMin !== undefined
             ? validateRateLimit(patch.rateLimitPerMin, existing.rateLimitPerMin)
             : existing.rateLimitPerMin;
@@ -641,10 +700,11 @@ export class WebhookStore {
         const res = await this.pool.query(
             `UPDATE ${this.s}.webhook_connectors
              SET name = $2, enabled = $3, auth_config = $4::jsonb, allowed_events = $5::text[],
-                 rate_limit_per_min = $6, revision = revision + 1, updated_at = now()
-             WHERE connector_id = $1 AND revision = $7
+                 allow_user_bindings = $6, allowed_repositories = $7::text[],
+                 rate_limit_per_min = $8, revision = revision + 1, updated_at = now()
+             WHERE connector_id = $1 AND revision = $9
              RETURNING *`,
-            [connectorId, name, enabled, JSON.stringify(authConfig), allowedEvents, rateLimit, existing.revision],
+            [connectorId, name, enabled, JSON.stringify(authConfig), allowedEvents, allowUserBindings, allowedRepositories, rateLimit, existing.revision],
         );
         if (!res.rows[0]) {
             throw createWebhookError("CONFLICT", 409, "Connector was modified concurrently.");
@@ -774,6 +834,14 @@ export class WebhookStore {
         if (!connector || connector.revokedAt) {
             throw createWebhookError("NOT_FOUND", 404, `Connector '${input.connectorId}' was not found.`);
         }
+        // Subscription boundary: connectors are admin-only unless explicitly opted into user bindings.
+        if (!viewer.isAdmin && !connector.allowUserBindings) {
+            throw createWebhookError(
+                "FORBIDDEN",
+                403,
+                `Connector '${connector.name}' does not allow non-admin event bindings.`,
+            );
+        }
         const countRes = await this.pool.query(
             `SELECT count(*)::int AS cnt FROM ${this.s}.webhook_bindings WHERE connector_id = $1 AND revoked_at IS NULL`,
             [input.connectorId],
@@ -790,10 +858,22 @@ export class WebhookStore {
             }
         }
         const filters = validateWebhookFilters(input.filters);
+        if (connector.allowedRepositories.length > 0 && filters.repository !== undefined) {
+            const repos = Array.isArray(filters.repository) ? filters.repository : [filters.repository];
+            for (const r of repos) {
+                if (!connector.allowedRepositories.includes(r)) {
+                    throw createWebhookError("FORBIDDEN", 403, `Repository '${r}' is outside connector '${connector.name}' allowedRepositories.`);
+                }
+            }
+        }
         if (input.actionKind !== "create_session" && input.actionKind !== "raise_signal" && input.actionKind !== "enqueue_prompt") {
             throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "actionKind must be 'create_session', 'raise_signal', or 'enqueue_prompt'.");
         }
         const actionConfig = validateActionConfig(input.actionKind, input.actionConfig);
+        // Preserve admin template policy boundary: non-admins cannot override create_session promptTemplate.
+        if (input.actionKind === "create_session" && !viewer.isAdmin && actionConfig.promptTemplate) {
+            throw createWebhookError("FORBIDDEN", 403, "Only administrators may override an approved session template's promptTemplate.");
+        }
         if (input.actionKind === "create_session" && actionConfig.templateId) {
             const tpl = await this.getTemplateById(actionConfig.templateId);
             if (!tpl || tpl.revokedAt || !tpl.enabled) {
@@ -913,6 +993,9 @@ export class WebhookStore {
         const actionConfig = patch.actionConfig !== undefined
             ? validateActionConfig(existing.actionKind, patch.actionConfig)
             : existing.actionConfig;
+        if (existing.actionKind === "create_session" && !viewer.isAdmin && patch.actionConfig?.promptTemplate !== undefined) {
+            throw createWebhookError("FORBIDDEN", 403, "Only administrators may override an approved session template's promptTemplate.");
+        }
         const coalescing = patch.coalescing !== undefined
             ? (existing.actionKind === "create_session" ? validateCoalescingConfig(patch.coalescing) : null)
             : existing.coalescing ?? null;
@@ -1019,22 +1102,79 @@ export class WebhookStore {
         payloadForOutbox?: Record<string, unknown> | null;
         enqueueOutbox?: boolean;
         maxAttempts?: number;
-    }): Promise<WebhookReceiptRecord> {
+        /** Optional atomic delivery dedupe claim(s) executed inside the SAME transaction. */
+        deliveryClaims?: Array<{ scopeKey: string; deliveryKey: string }>;
+        /** Optional atomic signal_endpoint use_count increment inside the SAME transaction. */
+        incrementEndpointId?: string;
+    }): Promise<WebhookReceiptRecord & { duplicate?: boolean; firstReceiptId?: string; endpointExhausted?: boolean }> {
         const receiptId = input.receiptId ?? `whr_${crypto.randomBytes(16).toString("hex")}`;
         const client = await this.pool.connect();
         try {
             await client.query("BEGIN");
+
+            if (input.deliveryClaims && input.deliveryClaims.length > 0) {
+                for (const claim of input.deliveryClaims) {
+                    const cRes = await client.query(
+                        `SELECT claimed, first_receipt_id FROM ${this.s}.cms_webhook_claim_delivery($1, $2, $3, now())`,
+                        [claim.scopeKey, claim.deliveryKey, receiptId],
+                    );
+                    if (cRes.rows[0]?.claimed !== true) {
+                        const firstId = cRes.rows[0]?.first_receipt_id ?? receiptId;
+                        await client.query("ROLLBACK");
+                        // Record duplicate receipt outside the rolled-back claim transaction.
+                        const dupRec = await this.createReceipt({
+                            receiptId,
+                            sourceKind: input.sourceKind,
+                            provider: input.provider,
+                            connectorId: input.connectorId,
+                            bindingId: input.bindingId,
+                            endpointId: input.endpointId,
+                            deliveryId: input.deliveryId,
+                            eventType: input.eventType,
+                            actionKind: input.actionKind,
+                            status: "duplicate",
+                            httpStatus: 202,
+                            sessionId: input.sessionId,
+                            signalId: input.signalId,
+                            owner: input.owner,
+                            summary: input.summary,
+                            timeline: [{ status: "duplicate", at: new Date().toISOString(), detail: `duplicate of ${firstId}` }],
+                        });
+                        return { ...dupRec, duplicate: true, firstReceiptId: firstId };
+                    }
+                }
+            }
+
+            if (input.incrementEndpointId) {
+                const incRes = await client.query(
+                    `SELECT ${this.s}.cms_webhook_increment_endpoint_use($1, now()) AS ok`,
+                    [input.incrementEndpointId],
+                );
+                if (incRes.rows[0]?.ok !== true) {
+                    await client.query("ROLLBACK");
+                    return {
+                        receiptId,
+                        sourceKind: input.sourceKind,
+                        status: "expired",
+                        timeline: [],
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                        endpointExhausted: true,
+                    };
+                }
+            }
+
             const policyRes = await client.query(
                 `SELECT terminal_receipt_days, replay_window_days FROM ${this.s}.webhook_retention_policy WHERE policy_id = 1`,
             );
             const retainDays = Number(policyRes.rows[0]?.terminal_receipt_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
             const replayDays = Number(policyRes.rows[0]?.replay_window_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
-            const isTerminal = [
-                "consumed", "dropped", "rejected", "duplicate", "unmatched",
+            const isRetainable = [
+                "queued", "consumed", "dropped", "rejected", "duplicate", "unmatched",
                 "rate_limited", "disabled", "expired", "target_terminal", "dead_lettered",
             ].includes(input.status);
             const now = new Date();
-            const retainUntil = isTerminal ? new Date(now.getTime() + retainDays * 86_400_000) : null;
+            const retainUntil = isRetainable ? new Date(now.getTime() + retainDays * 86_400_000) : null;
             const payloadExpiresAt = new Date(now.getTime() + replayDays * 86_400_000);
 
             const recRes = await client.query(
@@ -1223,8 +1363,9 @@ export class WebhookStore {
         retryable: boolean;
         terminalStatus?: WebhookReceiptStatus;
     }): Promise<WebhookReceiptStatus> {
-        const nextAttempts = input.attempts + 1;
-        const shouldDeadLetter = !input.retryable || nextAttempts >= input.maxAttempts;
+        // attempts was already incremented atomically by cms_webhook_claim_outbox on claim.
+        const currentAttempts = Math.max(1, input.attempts);
+        const shouldDeadLetter = !input.retryable || currentAttempts >= input.maxAttempts;
         const targetStatus: WebhookReceiptStatus = shouldDeadLetter
             ? (input.terminalStatus ?? "dead_lettered")
             : "routing_failed";
@@ -1238,8 +1379,8 @@ export class WebhookStore {
                     input.receiptId,
                     targetStatus,
                     shouldDeadLetter
-                        ? `routing ended after ${nextAttempts} attempt(s): ${input.errorCode}`
-                        : `attempt ${nextAttempts}/${input.maxAttempts} failed: ${input.errorCode}`,
+                        ? `routing ended after ${currentAttempts} attempt(s): ${input.errorCode}`
+                        : `attempt ${currentAttempts}/${input.maxAttempts} failed: ${input.errorCode}`,
                     input.errorCode,
                     input.errorMessage.slice(0, 512),
                 ],
@@ -1247,17 +1388,16 @@ export class WebhookStore {
             if (shouldDeadLetter) {
                 await client.query(`DELETE FROM ${this.s}.webhook_outbox WHERE outbox_id = $1`, [input.outboxId]);
             } else {
-                const backoffSec = Math.min(300, Math.max(2, Math.pow(2, nextAttempts)));
+                const backoffSec = Math.min(300, Math.max(2, Math.pow(2, currentAttempts)));
                 await client.query(
                     `UPDATE ${this.s}.webhook_outbox
-                     SET attempts = $2,
-                         lease_owner = NULL,
+                     SET lease_owner = NULL,
                          lease_expires_at = NULL,
-                         next_attempt_at = now() + make_interval(secs => $3),
-                         last_error = $4,
+                         next_attempt_at = now() + make_interval(secs => $2),
+                         last_error = $3,
                          updated_at = now()
                      WHERE outbox_id = $1`,
-                    [input.outboxId, nextAttempts, backoffSec, `${input.errorCode}: ${input.errorMessage.slice(0, 400)}`],
+                    [input.outboxId, backoffSec, `${input.errorCode}: ${input.errorMessage.slice(0, 400)}`],
                 );
             }
             await client.query("COMMIT");
@@ -1396,9 +1536,37 @@ export class WebhookStore {
             );
         }
         const original = await this.getReceipt(viewer, receiptId);
+        // Only failed / dead-lettered / target-terminal receipts are eligible for replay.
+        if (!["dead_lettered", "routing_failed", "target_terminal"].includes(original.status)) {
+            throw createWebhookError(
+                "CONFLICT",
+                409,
+                `Receipt '${receiptId}' has status '${original.status}'; only failed or dead-lettered receipts can be replayed.`,
+            );
+        }
         if (original.replayExpiresAt && Date.parse(original.replayExpiresAt) <= Date.now()) {
             throw createWebhookError("WEBHOOK_REPLAY_EXPIRED", 410, "Replay window for this webhook receipt has expired.");
         }
+        // Re-verify associated endpoint / connector / binding has not been revoked before replay.
+        if (original.endpointId) {
+            const ep = await this.getSignalEndpointById(original.endpointId);
+            if (!ep || ep.revokedAt || (ep.expiresAt && Date.parse(ep.expiresAt) <= Date.now())) {
+                throw createWebhookError("WEBHOOK_DISABLED", 409, "Signal endpoint has been revoked or expired; replay refused.");
+            }
+        }
+        if (original.connectorId) {
+            const conn = await this.getConnectorById(original.connectorId);
+            if (!conn || conn.revokedAt || !conn.enabled) {
+                throw createWebhookError("WEBHOOK_CONNECTOR_DISABLED", 409, "Connector has been revoked or disabled; replay refused.");
+            }
+        }
+        if (original.bindingId) {
+            const bind = await this.getBindingById(original.bindingId);
+            if (!bind || bind.revokedAt || !bind.enabled) {
+                throw createWebhookError("WEBHOOK_BINDING_DISABLED", 409, "Binding has been revoked or disabled; replay refused.");
+            }
+        }
+
         const payloadRes = await this.pool.query(
             `SELECT payload_json, expires_at FROM ${this.s}.webhook_payloads WHERE receipt_id = $1`,
             [receiptId],
@@ -1408,8 +1576,18 @@ export class WebhookStore {
             throw createWebhookError("WEBHOOK_REPLAY_EXPIRED", 410, "Stored payload for this receipt is no longer available for replay.");
         }
 
+        const newReceiptId = `whr_${crypto.randomBytes(16).toString("hex")}`;
+        const replayPayload = { ...(payloadRow.payload_json ?? {}) };
+        let newSignalId = original.signalId;
+        if (replayPayload.kind === "signal_endpoint") {
+            // Mint a fresh signalId for signal-endpoint replay so the session's dedupe window does not drop it.
+            newSignalId = `whr_replay_${newReceiptId}`;
+            replayPayload.signalId = newSignalId;
+        }
+
         const nowIso = new Date().toISOString();
         const replayed = await this.createReceipt({
+            receiptId: newReceiptId,
             sourceKind: original.sourceKind,
             provider: original.provider,
             connectorId: original.connectorId,
@@ -1419,12 +1597,13 @@ export class WebhookStore {
             eventType: original.eventType,
             actionKind: original.actionKind,
             status: "matched",
+            signalId: newSignalId,
             coalesceKey: original.coalesceKey,
             replayOfReceiptId: original.receiptId,
             owner: original.owner,
             summary: original.summary,
             timeline: [{ status: "matched", at: nowIso, detail: `replayed from ${original.receiptId}` }],
-            payloadForOutbox: payloadRow.payload_json,
+            payloadForOutbox: replayPayload,
             enqueueOutbox: true,
         });
         await this.audit(this.pool, "replay", "receipt", original.receiptId, viewer.principal, {

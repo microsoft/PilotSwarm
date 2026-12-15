@@ -170,7 +170,9 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
-    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]);
+    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage",
+    // Durable signals & capability webhook endpoints: always enforce session ownership/write access.
+    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints"]);
 
 // The artifact operations on one session's file. When the file is owner-only (a Workflow agent's base instructions,
 // isOwnerOnlyArtifact; review SF-3), each of them needs session:manage on that session, enforced whatever the ownership
@@ -1529,41 +1531,45 @@ export class PortalRuntime {
                     enabled: safeParams.enabled,
                     authConfig: safeParams.authConfig,
                     allowedEvents: safeParams.allowedEvents,
+                    allowUserBindings: safeParams.allowUserBindings,
+                    allowedRepositories: safeParams.allowedRepositories,
                     rateLimitPerMin: safeParams.rateLimitPerMin,
-                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
             case "listWebhookConnectors":
-                return this.transport.listWebhookConnectors({ viewer: this._webhookViewer(owner, resourceAdmin) });
+                return this.transport.listWebhookConnectors({ viewer: this._webhookViewer(owner, isAdmin) });
             case "updateWebhookConnector":
                 return this.transport.updateWebhookConnector(safeParams.connectorId, {
                     name: safeParams.name,
                     enabled: safeParams.enabled,
                     authConfig: safeParams.authConfig,
                     allowedEvents: safeParams.allowedEvents,
+                    allowUserBindings: safeParams.allowUserBindings,
+                    allowedRepositories: safeParams.allowedRepositories,
                     rateLimitPerMin: safeParams.rateLimitPerMin,
                     expectedRevision: safeParams.expectedRevision,
-                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
             case "revokeWebhookConnector":
                 return this.transport.revokeWebhookConnector(safeParams.connectorId, {
-                    viewer: this._webhookViewer(owner, resourceAdmin),
+                    viewer: this._webhookViewer(owner, isAdmin),
                 });
             case "createWebhookSessionTemplate":
                 return this.transport.createWebhookSessionTemplate({
                     name: safeParams.name,
                     enabled: safeParams.enabled,
                     config: safeParams.config,
-                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
             case "listWebhookSessionTemplates":
-                return this.transport.listWebhookSessionTemplates({ viewer: this._webhookViewer(owner, resourceAdmin) });
+                return this.transport.listWebhookSessionTemplates({ viewer: this._webhookViewer(owner, isAdmin) });
             case "updateWebhookSessionTemplate":
                 return this.transport.updateWebhookSessionTemplate(safeParams.templateId, {
                     name: safeParams.name,
                     enabled: safeParams.enabled,
                     config: safeParams.config,
                     expectedRevision: safeParams.expectedRevision,
-                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
             case "revokeWebhookSessionTemplate":
                 return this.transport.revokeWebhookSessionTemplate(safeParams.templateId, {
-                    viewer: this._webhookViewer(owner, resourceAdmin),
+                    viewer: this._webhookViewer(owner, isAdmin),
                 });
             case "createWebhookBinding":
                 return this.transport.createWebhookBinding({
@@ -1626,7 +1632,7 @@ export class PortalRuntime {
                     dedupeRetentionDays: safeParams.dedupeRetentionDays,
                     sweepBatchSize: safeParams.sweepBatchSize,
                     expectedRevision: safeParams.expectedRevision,
-                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
 
             // ── Session sharing (security model) ────────────────────────
             case "getSessionAccess": {

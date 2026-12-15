@@ -57,6 +57,7 @@ import {
     resolveSignalRaceForUser,
     takeReadySignal,
 } from "./signals.js";
+import { formatSignalRaceUserWinNote } from "../session-signals.js";
 
 // ─── KV FIFO bucket primitives ──────────────────────────────
 
@@ -1861,8 +1862,14 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                 if (state.pendingSignalWait && !state.signalWaitInterrupted) {
                     if (state.pendingSignalWait.mode === "any") {
                         if (!mergedBootstrap && promptAuthorClass(item) !== "non-person") {
-                            yield* resolveSignalRaceForUser(runtime);
+                            const raceOutcome = yield* resolveSignalRaceForUser(runtime);
                             removeQueuedTimerItemsOfKind(runtime, "signal-timeout|");
+                            if (raceOutcome) {
+                                const raceNote = formatSignalRaceUserWinNote(raceOutcome);
+                                state.pendingSystemPrompt = state.pendingSystemPrompt
+                                    ? `${state.pendingSystemPrompt}\n\n${raceNote}`
+                                    : raceNote;
+                            }
                         }
                     } else if (state.pendingSignalWait.mode === "signal") {
                         const interruptNote = yield* interruptSignalWait(runtime);
@@ -2063,7 +2070,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
         return;
     }
 
-    if (state.activeTimer?.type === "idle") {
+    if (state.activeTimer?.type === "idle" || state.activeTimer?.type === "signal-timeout") {
         state.activeTimer = null;
     } else if (state.activeTimer?.type === "agent-poll") {
         state.waitingForAgentIds = null;

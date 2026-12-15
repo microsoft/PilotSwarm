@@ -18,14 +18,15 @@ async function startTestApp(router) {
 
 test("/hooks router enforces disabled 404, HTTPS guard, raw-byte pass-through, 413 cap, 415 gzip, and generic 500", async () => {
     let enabled = false;
+    let useProxy = false;
     let receivedRaw = null;
     let shouldThrow = false;
 
-    const router = createWebhookRouter({
+        const router = createWebhookRouter({
         getWebhookConfig: () => ({
             enabled,
             allowLoopbackHttp: true,
-            trustedProxyIps: ["127.0.0.1"],
+            trustedProxyIps: useProxy ? ["127.0.0.1"] : [],
             maxGenericBytes: 64,
             maxProviderBytes: 128,
         }),
@@ -61,7 +62,8 @@ test("/hooks router enforces disabled 404, HTTPS guard, raw-byte pass-through, 4
         assert.equal(r2.status, 202);
         assert.equal(receivedRaw.raw, rawPayload);
 
-        // 3. Proxied plain-HTTP from external IP via trusted loopback proxy -> 400 WEBHOOK_HTTPS_REQUIRED
+        // 3. Proxied plain-HTTP via trusted loopback proxy -> 400 WEBHOOK_HTTPS_REQUIRED (even with allowLoopbackHttp=true)
+        useProxy = true;
         const r3 = await fetch(`${srv.url}/hooks/s/pswh_test`, {
             method: "POST",
             headers: {
@@ -73,6 +75,7 @@ test("/hooks router enforces disabled 404, HTTPS guard, raw-byte pass-through, 4
         });
         assert.equal(r3.status, 400);
         assert.equal((await r3.json()).error.code, "WEBHOOK_HTTPS_REQUIRED");
+        useProxy = false;
 
         // 4. Oversized body -> 413 WEBHOOK_PAYLOAD_TOO_LARGE
         const r4 = await fetch(`${srv.url}/hooks/s/pswh_test`, {

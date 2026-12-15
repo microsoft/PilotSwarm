@@ -83,9 +83,9 @@ export function createHostWebhookRuntime(transport, opts = {}) {
                 return true;
             }
             if (session.visibility === "shared_write") return true;
-            if (typeof transport.mgmt.getSessionAccessSnapshot === "function") {
-                const snap = await transport.mgmt.getSessionAccessSnapshot(sessionId).catch(() => null);
-                if (snap?.shares?.some((sh) => sh.provider === owner.provider && sh.subject === owner.subject && sh.permission === "write")) {
+            if (typeof transport.mgmt.getSessionAccess === "function") {
+                const snap = await transport.mgmt.getSessionAccess(sessionId, owner).catch(() => null);
+                if (snap?.viewerIsOwner || snap?.viewerShareAccess === "write" || snap?.visibility === "shared_write") {
                     return true;
                 }
             }
@@ -96,7 +96,10 @@ export function createHostWebhookRuntime(transport, opts = {}) {
             const cfg = template.config;
             const existing = await transport.mgmt.getSession(sessionId).catch(() => null);
             if (!existing) {
-                const session = await transport.client.createSessionForAgent(cfg.agentName, {
+                // Use transport.createSessionForAgent so package agents are authorized and
+                // added to the client's allowlist even on a cold host, while honoring the
+                // pre-assigned deterministic `sessionId`.
+                await transport.createSessionForAgent(cfg.agentName, {
                     sessionId,
                     ...(cfg.model ? { model: cfg.model } : {}),
                     ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
@@ -111,15 +114,10 @@ export function createHostWebhookRuntime(transport, opts = {}) {
                         ...(owner.displayName ? { displayName: owner.displayName } : {}),
                         ...(owner.email ? { email: owner.email } : {}),
                     },
+                    isAdmin: false,
                 });
-                await session.send(prompt, {
-                    clientMessageIds: [`webhook:${receiptId}`],
-                    sender: { kind: "system", display: "Webhook event" },
-                });
-                return;
             }
-            // Idempotent creator retry: reuse existing session row and ensure kickoff prompt is queued once
-            // (deduplicated by clientMessageIds = [`webhook:${receiptId}`] in orchestration drain).
+            // Idempotent kickoff send (deduplicated by clientMessageIds = [`webhook:${receiptId}`] in drain).
             const handle = await transport.client.resumeSession(sessionId);
             await handle.send(prompt, {
                 clientMessageIds: [`webhook:${receiptId}`],

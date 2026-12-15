@@ -2086,6 +2086,7 @@ export function registerActivities(
          */
         workflowRequestTurn = false,
         toolCompositionTurn = false,
+        signalsTurn = false,
     ): Promise<TurnResult> => {
         // Attachment count is traced unconditionally: a 2026-07-21 incident
         // showed turns whose ActivityScheduled input carried refs executing
@@ -2174,6 +2175,7 @@ export function registerActivities(
         // tools while it runs under a real-agent test.
         if (workflowRequestTurn) (runConfig as ManagedSessionConfig).workflowMilestoneTurn = true;
         if (toolCompositionTurn) (runConfig as ManagedSessionConfig).toolCompositionTurn = true;
+        if (signalsTurn) (runConfig as ManagedSessionConfig).signalsTurn = true;
         // Session workspaces: a cleared workspace still sends its revision;
         // the worker then passes an explicit folder and keeps hooks off.
         if (!runConfig.workspace && (input.workspaceRevision ?? 0) > 0) {
@@ -6669,12 +6671,13 @@ export function registerActivities(
         turnIntake: IntakeTurnField | null = null,
         workflowRequestTurn = false,
         toolCompositionTurn = false,
+        signalsTurn = false,
     ) => {
         const usage: RuntimeMetricUsage = { tokensInput: 0, tokensOutput: 0, tokensCacheRead: 0, tokensCacheWrite: 0 };
         const finish = runtimeMetrics().startTurn();
         let result: TurnResult | null = null;
         try {
-            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn);
+            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn);
             return result;
         } finally {
             let cancelled = false;
@@ -6702,7 +6705,7 @@ export function registerActivities(
     registerToolCompositionTurnActivity(runtime, "runTurn", runTurnV6Handler);
     registerToolCompositionTurnActivity(runtime, "runTurn2", runTurnV6Handler);
     const runTurnV7Handler = async (activityCtx: any, input: Parameters<typeof runTurnImpl>[2] & { intake?: unknown }) =>
-        observeRunTurn(true, activityCtx, input, parseIntakeTurnField(input.intake), true, true);
+        observeRunTurn(true, activityCtx, input, parseIntakeTurnField(input.intake), true, true, true);
     registerSignalsTurnActivity(runtime, "runTurn", runTurnV7Handler);
     registerSignalsTurnActivity(runtime, "runTurn2", runTurnV7Handler);
     runtime.registerActivity("captureSpawnToolsV1", async (activityCtx: any, input: {
