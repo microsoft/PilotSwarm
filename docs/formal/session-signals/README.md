@@ -5,8 +5,9 @@ The refreshed model checks the integrated orchestration 1.0.89 and the
 The previous 86-to-87 check was bound to code commit
 `c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
 [action correspondence](CORRESPONDENCE-c209b629.md).
-The current review-boundary code binding is
-[`27079f62b2c08eeccad3b634f2f32172e3419c38`](CORRESPONDENCE-27079f62.md).
+The current review/routing code binding is
+[`cd33c013948d8bd000f14902c33aaf0f746a1741`](CORRESPONDENCE-cd33c013.md).
+The [earlier review binding](CORRESPONDENCE-27079f62.md) is historical.
 The integration binding at [`b6ad0255`](CORRESPONDENCE-b6ad0255.md) is retained
 as historical correspondence.
 The [85-to-86 correspondence](CORRESPONDENCE-32662381.md) is historical.
@@ -18,10 +19,11 @@ This is a bounded model check, not a proof of the TypeScript implementation.
 | Module | Boundary and bounds | Cases |
 |---|---|---|
 | `SignalWait` | One parked wait; one arrival each of Stop, accepted input, matching signal and timeout; time 0..3, deadline 2; one continue-as-new. Ordinary waits interrupt/resume; explicit races choose one winner. | 2 PASS, 4 deliberate violations |
-| `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. | 1 PASS, 3 deliberate violations, 1 implementation-shaped comparison |
+| `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. The duplicate historical retarget case is retired. | 1 PASS, 3 deliberate violations |
 | `SignalHandoff` | One 88-to-89 hand-off; historical replay, 21 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
 | `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 88/89. | 2 PASS, 1 expected deployment hazard |
-| `ReviewBoundaries` | One error/signal, one turn-close/mint lookup, two wait IDs across a version-check await, one outbox acknowledgement/copy purge. | 1 PASS, 5 fault/comparison violations, 4 reachability witnesses |
+| `ReviewBoundaries` | TypeOK; one error plus ready signal, one turn-close/mint lookup, two wait IDs with/without replacement across a version-check await, one outbox acknowledgement/copy purge. | 1 PASS, 5 fault/comparison violations, 6 reachability witnesses |
+| `WebhookRouting` | TypeOK; one receipt, four atomic finish phases with status/delete/retention triggers, queued/failure outcome, one payload/replay, creator row/kickoff acknowledgement, one in-flight shutdown. | 1 PASS, 3 implementation-shaped violations, 4 reachability witnesses |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -32,6 +34,30 @@ and `LockLapse`, and check eventual turn execution. The one-phase hazard
 case checks safety with `Spec`, without fairness.
 
 ## Refreshed results
+
+2026-12-15, at code head `cd33c013948d8bd000f14902c33aaf0f746a1741`,
+Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
+**37/37 expected: 8 PASS, 29 expected named safety violations,
+0 unexpected, 0 PARTIAL, 0 VOID; six SANY checks passed.**
+`review.correct` explores 288 distinct states; `routing.correct` explores 88.
+The new routing model explicitly orders final status, outbox deletion and
+retention stamping; sweep cannot interleave inside the finish transaction.
+Its historical-stamp branch evaluates first replay-window capture after an
+earlier nonreplayable settlement. The faulty comparison reproduces the old
+ordering plus old unsettled-only capture, not an independently faulty current
+trigger. Additional comparisons require creator kickoff acknowledgement and
+distinguish shutdown from actual deadline expiry.
+
+The six review witnesses include successful mint, legitimate cancellation and
+an error with a ready signal. Four routing witnesses reach failed finish,
+replay, cleanup and a queued finish after Stop. These are reachability checks,
+not liveness proofs; existing fairness is unchanged.
+`scope.code-retarget` was byte-for-byte the same configuration as
+`scope.fault-stop` and is now retained in `cases-retired.json` with that reason.
+The distinct asynchronous replacement case remains active. See the current
+correspondence for exact code anchors, regression evidence and exclusions.
+
+### Prior review results
 
 Review validation, at code head `27079f62b2c08eeccad3b634f2f32172e3419c38`,
 Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
@@ -80,7 +106,8 @@ both historical contracts and both epoch variants. The new frozen 1.0.85
 tree was replaced by upstream's released freeze; the new frozen 1.0.86
 tree is byte-pinned by `orchestration-registry-modules.test.mjs`.
 
-The merge's Stop regression is recorded separately as `scope.code-retarget`:
+The merge's Stop regression was recorded as `scope.code-retarget`
+(now retired as a duplicate of `scope.fault-stop`):
 upstream added a version-check await before the fallback observed a signal wait.
 That await could replace the wait and make Stop target the replacement. Capture
 the original status before the await and carry it into the parked-only fallback.
@@ -99,9 +126,12 @@ Queue contenders are an unordered bounded set at a decision gate, not a
 complete FIFO/queue-drain implementation. Durable fields are presence tokens,
 not serialized values; title lock represents unchanged CMS state, not a new
 continue-as-new field. Tool bindings ride the existing session config.
-The models do not execute SQL, prove activity
-transaction/result crash recovery, model arbitrary queue sizes, validate
-webhook authentication or delivery, or exercise real LLM/model providers.
+The models do not execute SQL, prove SQL isolation or activity
+transaction/result crash recovery, model arbitrary queue sizes or retention
+timestamps, validate webhook authentication or delivery, or exercise real
+LLM/model providers. `WebhookRouting` abstracts one atomic finish and one
+replay, not arbitrary creator attempts/leases, expiry clocks or network
+cancellation; PostgreSQL regressions check the concrete procedures separately.
 Existing Workflow and hydration/snapshot models remain separate; this
 packet checks only the new wait carry and version boundary.
 
