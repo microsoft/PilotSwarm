@@ -312,6 +312,9 @@ its session row. Recorded kickoff consumption is also an acknowledgement,
 even when it precedes the router's finish call; a follower reuses that session
 instead of creating another template session. A dropped disposition is not
 such an acknowledgement. Failed/crashed or exhausted creators do not poison the key.
+Recovery conditionally replaces the mapping under its existing conflict-row
+lock: a concurrently committed acknowledgement wins over a follower's stale
+readiness/outbox snapshots. Terminal/deleted-target recovery remains separate.
 Explicit replay of a create-session receipt can reserve a new deterministic
 identity after its old target terminates; it never resurrects that target.
 

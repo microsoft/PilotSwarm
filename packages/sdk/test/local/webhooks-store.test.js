@@ -209,6 +209,72 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         console.log("  Consumed kickoff acknowledged before finish; follower reused the creator without another template session.");
     }));
 
+    for (const { acknowledgement, gate } of [
+        { acknowledgement: "queued", gate: "read" },
+        { acknowledgement: "consumed", gate: "read" },
+        { acknowledgement: "consumed", gate: "replace" },
+    ]) it(`preserves concurrent ${acknowledgement} acknowledgement across the follower ${gate} boundary`, ({ expect }) => fixture(async f => {
+        const connector = await f.connector(), template = await f.template();
+        await f.management.createWebhookBinding({ label: "Concurrent readiness", connectorId: connector.id, filters: {},
+            action: { type: "create_session", templateId: template.id,
+                coalescing: { key: "repository_pull_request", onMatch: { type: "noop" } } } }, alice);
+        await f.runtime.acceptConnector(connector.id, event("concurrent-creator"));
+        const [creator] = await f.store.claim(1);
+        const original = await f.store.routeContext(creator.receiptId, creator.leaseToken);
+        await f.catalog.createSession(original.sessionId, { owner: alice.principal });
+        await f.runtime.acceptConnector(connector.id, event("concurrent-follower"));
+        const [follower] = await f.store.claim(1);
+        const blocker = await pool.connect(), routing = await pool.connect();
+        let work;
+        try {
+            await routing.query("SET statement_timeout=15000");
+            await blocker.query("BEGIN");
+            if (gate === "read") {
+                // This is the first sessions-table read after the coalescing snapshot.
+                await blocker.query(`LOCK TABLE "${f.schema}".sessions IN ACCESS EXCLUSIVE MODE`);
+            } else {
+                const key = BigInt(`0x${randomUUID().replaceAll("-", "").slice(0, 12)}`).toString();
+                await pool.query(`UPDATE "${f.schema}".webhook_outbox SET attempts=8,leased_until=now()-interval '1 second'
+                    WHERE receipt_id=$1`, [creator.receiptId]);
+                await pool.query(`CREATE FUNCTION "${f.schema}".test_coalescing_insert_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_advisory_xact_lock(${key}::bigint); RETURN NEW; END $$;
+                    CREATE TRIGGER test_coalescing_insert_gate BEFORE INSERT ON "${f.schema}".webhook_coalescing
+                    FOR EACH ROW EXECUTE FUNCTION "${f.schema}".test_coalescing_insert_gate()`);
+                await blocker.query("SELECT pg_advisory_xact_lock($1::bigint)", [key]);
+            }
+            work = routing.query(`SELECT "${f.schema}".cms_webhook_route_context($1,$2) AS context`,
+                [follower.receiptId, follower.leaseToken])
+                .then(result => ({ result }), error => ({ error }));
+            await expect.poll(async () => {
+                const { rows } = await pool.query("SELECT pg_blocking_pids($1) AS blockers", [routing.processID]);
+                return rows[0].blockers;
+            }, { timeout: 10000 }).toContain(blocker.processID);
+            const acknowledged = acknowledgement === "queued"
+                ? await f.store.finish(creator.receiptId, creator.leaseToken, "queued", null, false)
+                : await f.store.recordSignalDisposition({ receiptId: creator.receiptId, sessionId: original.sessionId,
+                    signalId: original.signalId, disposition: "consumed" });
+            expect(acknowledged).toBe(true);
+            const { rows: ready } = await pool.query(`SELECT kickoff_queued,
+                EXISTS(SELECT 1 FROM "${f.schema}".webhook_outbox WHERE receipt_id=$1) AS pending
+                FROM "${f.schema}".webhook_coalescing WHERE creator_receipt_id=$1`, [creator.receiptId]);
+            expect(ready).toEqual([{ kickoff_queued: true, pending: false }]);
+            await blocker.query("COMMIT");
+            const completed = await work;
+            if (completed.error) throw completed.error;
+            expect(completed.result.rows[0].context).toMatchObject({ coalesced: true, sessionId: original.sessionId });
+            const { rows: mapping } = await pool.query(`SELECT session_id,creator_receipt_id,kickoff_queued
+                FROM "${f.schema}".webhook_coalescing`);
+            expect(mapping).toEqual([{ session_id: original.sessionId, creator_receipt_id: creator.receiptId, kickoff_queued: true }]);
+            console.log(`  Concurrent ${acknowledgement} committed while follower was gated at ${gate}; creator identity retained.`);
+        } finally {
+            await blocker.query("ROLLBACK");
+            if (work) await work;
+            await routing.query("RESET statement_timeout");
+            routing.release();
+            blocker.release();
+        }
+    }));
+
     it("replays create-session receipts onto a fresh deterministic identity after the prior target terminates", () => fixture(async f => {
         const connector = await f.connector(), template = await f.template();
         await f.management.createWebhookBinding({ label: "Recovery", connectorId: connector.id, filters: {},

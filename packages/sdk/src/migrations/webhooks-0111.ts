@@ -566,7 +566,7 @@ DECLARE
     v_receipt ${s}.webhook_receipts; v_endpoint ${s}.signal_endpoints; v_connector ${s}.webhook_resources;
     v_binding ${s}.webhook_resources; v_template ${s}.webhook_resources; v_payload JSONB; v_action JSONB;
     v_key TEXT; v_session TEXT; v_reserved TEXT; v_creator TEXT; v_ready BOOLEAN;
-    v_coalesced BOOLEAN:=FALSE; v_target BIGINT;
+    v_coalesced BOOLEAN:=FALSE; v_replace_unready BOOLEAN:=FALSE; v_target BIGINT;
 BEGIN
     PERFORM 1 FROM ${s}.webhook_outbox WHERE receipt_id=p_id AND lease_token=p_token AND leased_until>now() AND contract_version=1 FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'WEBHOOK_LEASE_LOST: Outbox lease is no longer valid'; END IF;
@@ -622,14 +622,22 @@ BEGIN
                         WHERE r.receipt_id=v_creator AND (o.attempts<8 OR o.leased_until>now())) THEN
                         RAISE EXCEPTION 'WEBHOOK_TARGET_PENDING: The coalesced session creator is still routing';
                     END IF;
+                    v_replace_unready:=TRUE;
                     v_session:=NULL;
                 END IF;
                 IF v_session IS NULL THEN
                     v_session:=v_reserved;
-                    INSERT INTO ${s}.webhook_coalescing(binding_id,coalesce_key,session_id,owner_id,creator_receipt_id)
+                    INSERT INTO ${s}.webhook_coalescing AS existing(binding_id,coalesce_key,session_id,owner_id,creator_receipt_id)
                         VALUES(v_binding.resource_id,v_key,v_session,v_receipt.owner_id,p_id)
                         ON CONFLICT(binding_id,coalesce_key) DO UPDATE SET session_id=EXCLUDED.session_id,
-                            owner_id=EXCLUDED.owner_id,creator_receipt_id=EXCLUDED.creator_receipt_id,kickoff_queued=FALSE;
+                            owner_id=EXCLUDED.owner_id,creator_receipt_id=EXCLUDED.creator_receipt_id,kickoff_queued=FALSE
+                        WHERE NOT v_replace_unready OR NOT existing.kickoff_queued;
+                    IF NOT FOUND THEN
+                        -- The conflict row is locked: preserve an acknowledgement committed after our earlier reads.
+                        SELECT session_id,creator_receipt_id INTO v_session,v_creator FROM ${s}.webhook_coalescing
+                            WHERE binding_id=v_binding.resource_id AND coalesce_key=v_key AND owner_id=v_receipt.owner_id;
+                        v_coalesced:=v_creator<>p_id;
+                    END IF;
                 ELSE
                     v_coalesced:=v_creator<>p_id;
                 END IF;

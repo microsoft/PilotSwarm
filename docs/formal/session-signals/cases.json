@@ -893,6 +893,51 @@
     }
   },
   {
+    "id": "routing.code-stale-ready",
+    "module": "WebhookRouting",
+    "config": "routing.code-stale-ready.cfg",
+    "expected": "violation of NoConsumedReplacement",
+    "note": "Implementation-shaped READ COMMITTED comparison: separate map and outbox snapshots permit acknowledgement before an unconditional replacement. routing.correct checks the guarded update with the same bounds.",
+    "tlc": {
+      "comment": "violation of NoConsumedReplacement: stale readiness can overwrite a committed acknowledgement.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"stale-ready\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-stale-recovered",
+    "module": "WebhookRouting",
+    "config": "routing.witness-stale-recovered.cfg",
+    "expected": "violation of W_StaleReadRecovered",
+    "note": "Positive witness: follower reads readiness false and checks the exhausted outbox before acknowledgement commits; the guarded update still preserves the original creator.",
+    "tlc": {
+      "comment": "violation of W_StaleReadRecovered: a stale follower recovers the committed creator.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "W_StaleReadRecovered"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-exhausted-recovery",
+    "module": "WebhookRouting",
+    "config": "routing.witness-exhausted-recovery.cfg",
+    "expected": "violation of W_ExhaustedRecovery",
+    "note": "Positive witness: an exhausted unacknowledged creator remains replaceable; the guard does not disable genuine recovery.",
+    "tlc": {
+      "comment": "violation of W_ExhaustedRecovery: abandoned creator recovery is reachable.",
+      "spec": "Spec",
+      "constants": { "Fault": "\"none\"" },
+      "invariants": ["TypeOK", "ReplayBytes", "PendingBytes", "FollowerReady", "ShutdownDrains", "NoConsumedReplacement", "W_ExhaustedRecovery"],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
     "id": "routing.witness-consumed-follower",
     "module": "WebhookRouting",
     "config": "routing.witness-consumed-follower.cfg",
