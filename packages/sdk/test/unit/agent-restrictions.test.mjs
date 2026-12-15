@@ -22,6 +22,14 @@ import { AgentPlacementError, agentCeilingToolAllowlist } from "../../dist/sessi
 import { registerActivities, resolveAgentDefinitionForCaller } from "../../dist/session-proxy.js";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+// The fixture's own model catalog. Without it the worker reads whatever catalog the working directory holds
+// (CI copies .model_providers.example.json, which names no default model), and getOrCreate refuses to start.
+const modelCatalog = () => {
+    const file = path.join(tmp("ps-restrict-models-"), "model_providers.json");
+    fs.writeFileSync(file, JSON.stringify({ defaultModel: "test-models:test-model", providers: [{
+        id: "test-models", type: "github", githubToken: "fixture-token", models: [{ name: "test-model" }] }] }));
+    return file;
+};
 const quiet = (t) => {
     const warn = console.warn; const log = console.log;
     console.warn = () => {}; console.log = () => {};
@@ -99,6 +107,7 @@ function fixture(t, { rows = {} } = {}) {
     const stateDir = path.join(tmp("ps-restrict-state-"), "session-state");
     const worker = new PilotSwarmWorker({
         sessionStateDir: stateDir, pluginDirs: [plugin()], workerNodeId: "test-restrict",
+        modelProvidersPath: modelCatalog(),
         // Direct worker-config servers apply to every session (the base map).
         mcpServers: { common: STDIO("common", { identityContexts: ["cluster", "me"] }) },
     });
