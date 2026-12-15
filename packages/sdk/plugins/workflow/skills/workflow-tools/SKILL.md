@@ -120,7 +120,7 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
   (1-100) select its n-th admitted call across all tools.
   Pre-interception refusals do not count. Each visit/branch restarts at 1;
   replay keeps its numbers. Omitted selectors (`call: null` too) match any.
-  Fixtures are reused, not consumed; real-agent calls cannot use these selectors.
+  Fixtures are reused, not consumed; these selectors exclude real agents.
 - Priority: exact arguments + visit, arguments, visit, neither. Within each
   tier: state, call, list order. Mismatched selectors never answer.
 - `receive`: put the message in `response.value` (no `arguments`; for a
@@ -152,9 +152,9 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 - { tool: post_status, arguments: { text: done }, response: { kind: success, value: "posted" } }
 ```
 
-A fixture can answer a missing script tool without calling it; the report
-lists it in `needsToolAtRunTime`. Without a fixture it fails. Control tools
-(e.g. `spawn_agent`) are always refused. Canvas draws nothing.
+A fixture answers a missing script tool without calling it;
+`needsToolAtRunTime` lists what a live run needs. Without a fixture it fails.
+Control tools such as `spawn_agent` are always refused. Canvas draws nothing.
 
 `expect` names a terminal state id or outcome (`succeeded`, `blocked`,
 `failed`, `cancelled`); default `succeeded`. An invalid `expect` is refused

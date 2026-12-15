@@ -209,11 +209,11 @@ test("script runtime uses per-execution call identities for state/visit selectio
             + 'const second = await callTool("read_job", { id: 7 });\nawait setResult("done", { first, second });' }]));
     const executions = Object.fromEntries([
         ["root-1", "prepare", 1, "root"], ["root-2", "prepare", 2, "root"], ["next-1", "next", 1, "root"],
-        ["branch-a", "prepare", 1, branchScopeId("fan", 0)], ["branch-b", "prepare", 1, branchScopeId("fan", 1)],
+        ["branch-a", "prepare", 1, branchScopeId("nx-fa", 0)], ["branch-b", "prepare", 1, branchScopeId("nx-fa", 1)],
     ].map(([nodeExecutionId, nodeId, ordinal, scopeId]) => [nodeExecutionId, {
         nodeExecutionId, nodeId, ordinal, scopeId, runId: "run", nodeType: "script", state: "pending", kvRevision: null, input: {},
     }]));
-    executions.fan = { nodeExecutionId: "fan", nodeId: "fan", nodeType: "parallel", runId: "run", scopeId: "root", input: [1, 2] };
+    executions["nx-fa"] = { nodeExecutionId: "nx-fa", nodeId: "fan", nodeType: "parallel", runId: "run", scopeId: "root", input: [1, 2] };
     const fixtures = parseTestFixtures([
         { tool: "audit", response: ok() },
         ...[["prepare", 1, null, "prepared"], ["prepare", 2, "prepared", "updated"], ["next", 1, "updated", "done"]]
