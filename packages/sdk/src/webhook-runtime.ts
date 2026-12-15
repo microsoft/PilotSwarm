@@ -142,7 +142,7 @@ export class WebhookRuntime {
         this.outboxMaxDepth = config.outboxMaxDepth ?? WEBHOOK_DEFAULT_OUTBOX_MAX_DEPTH;
         this.routeTimeoutMs = config.routeTimeoutMs ?? WEBHOOK_DEFAULT_ROUTE_TIMEOUT_MS;
         this.pollIntervalMs = config.pollIntervalMs ?? 500;
-        this.retentionSweepIntervalMs = config.retentionSweepIntervalMs ?? 15 * 60_000;
+        this.retentionSweepIntervalMs = config.retentionSweepIntervalMs ?? 60_000;
     }
 
     start(): void {
@@ -388,17 +388,7 @@ export class WebhookRuntime {
 
         const nowIso = new Date().toISOString();
         if (!connector.enabled) {
-            await this.store.createReceipt({
-                sourceKind: "connector",
-                provider: connector.provider,
-                connectorId: connector.connectorId,
-                status: "disabled",
-                httpStatus: 403,
-                errorCode: "WEBHOOK_CONNECTOR_DISABLED",
-                errorMessage: "Connector is disabled.",
-                owner: connector.createdBy,
-                timeline: [{ status: "disabled", at: nowIso }],
-            });
+            // Metric-only before authentication so unauthenticated requests to a disabled connector cannot grow DB storage.
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "disabled" }));
             return { status: 403, body: { ok: false, error: { code: "WEBHOOK_CONNECTOR_DISABLED", message: "Connector is disabled." } } };
         }
@@ -583,13 +573,15 @@ export class WebhookRuntime {
             }
         }
 
-        if (receiptIds.length === 0 && duplicateCount > 0 && rateLimitedCount === 0) {
+        if (rateLimitedCount > 0) {
+            // Return 429 whenever any matched binding was rate-limited so the provider retries:
+            // already-accepted bindings carry per-binding dedupe tombstones and cleanly dedupe on retry.
+            recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "rate_limited" }));
+            return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Binding rate limit exceeded." }, acceptedReceiptIds: receiptIds } };
+        }
+        if (receiptIds.length === 0 && duplicateCount > 0) {
             recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "duplicate" }));
             return { status: 202, body: { accepted: true, duplicate: true } };
-        }
-        if (receiptIds.length === 0 && rateLimitedCount > 0) {
-            recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "rate_limited" }));
-            return { status: 429, body: { ok: false, error: { code: "WEBHOOK_RATE_LIMITED", message: "Binding rate limit exceeded." } } };
         }
 
         recordMetric(() => ingressCounter.add(1, { kind: "connector", provider: connector.provider, outcome: "accepted" }));
@@ -892,6 +884,30 @@ export class WebhookRuntime {
             recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
             return;
         }
+        // Re-enforce current connector subscription & source scope at dispatch (and replay) time!
+        if (!connector.allowUserBindings && !binding.createdByAdmin) {
+            await this.store.finishOutboxSuccess({
+                outboxId: item.outboxId,
+                receiptId: item.receiptId,
+                status: "disabled",
+                detail: "connector no longer allows non-admin bindings",
+                errorCode: "WEBHOOK_CONNECTOR_DISABLED",
+            });
+            recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
+            return;
+        }
+        if (!connector.allowedEvents.includes(event.eventType)
+            || (connector.allowedRepositories.length > 0 && (!event.repository || !connector.allowedRepositories.includes(event.repository)))) {
+            await this.store.finishOutboxSuccess({
+                outboxId: item.outboxId,
+                receiptId: item.receiptId,
+                status: "disabled",
+                detail: "event/repository outside current connector scope",
+                errorCode: "WEBHOOK_CONNECTOR_DISABLED",
+            });
+            recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
+            return;
+        }
 
         if (binding.actionKind === "raise_signal") {
             const targetSessionId = String(binding.actionConfig.targetSessionId || "");
@@ -1030,9 +1046,10 @@ export class WebhookRuntime {
             return;
         }
 
-        // Enforce optional maxConcurrentSessions policy on fresh session creation.
+        // Enforce optional maxConcurrentSessions policy on fresh session creation,
+        // exempting our own reserved deterministic targetSessionId so creator retries never self-block!
         if (template.config.maxConcurrentSessions) {
-            const liveCount = await this.store.countLiveSessionsForBinding(binding.bindingId);
+            const liveCount = await this.store.countLiveSessionsForBinding(binding.bindingId, targetSessionId);
             if (liveCount >= template.config.maxConcurrentSessions) {
                 throw createWebhookError(
                     "WEBHOOK_CONCURRENCY_LIMIT",

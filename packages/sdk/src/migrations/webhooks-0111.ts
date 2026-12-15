@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_bindings (
     owner_subject      TEXT NOT NULL,
     owner_display      TEXT,
     owner_email        TEXT,
+    created_by_admin   BOOLEAN NOT NULL DEFAULT FALSE,
     revision           INT NOT NULL DEFAULT 1,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -220,7 +221,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_retention_policy (
     terminal_receipt_days INT NOT NULL DEFAULT 30,
     replay_window_days    INT NOT NULL DEFAULT 30,
     dedupe_retention_days INT NOT NULL DEFAULT 90,
-    sweep_batch_size      INT NOT NULL DEFAULT 500,
+    sweep_batch_size      INT NOT NULL DEFAULT 1000,
     revision              INT NOT NULL DEFAULT 1,
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_by            JSONB
@@ -602,8 +603,8 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Monotonic disposition guard: never regress consumed/dropped back to queued/routed.
-    IF v_current IN ('consumed', 'dropped') AND p_status IN ('routed', 'queued') THEN
+    -- Monotonic disposition guard: never regress consumed/dropped back to any non-terminal or retry state.
+    IF v_current IN ('consumed', 'dropped') AND p_status IN ('routed', 'queued', 'routing_failed', 'dead_lettered') THEN
         RETURN;
     END IF;
 

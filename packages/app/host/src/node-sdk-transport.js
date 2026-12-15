@@ -615,7 +615,7 @@ export class NodeSdkTransport {
             ...(this.aadDbUser ? { aadDbUser: this.aadDbUser } : {}),
             ...this.enhancedFacts,
             ...(this.sessionPolicy ? { sessionPolicy: this.sessionPolicy } : {}),
-            ...(this.allowedAgentNames.length > 0 ? { allowedAgentNames: this.allowedAgentNames } : {}),
+            allowedAgentNames: this.allowedAgentNames,
         });
         if (typeof this.mgmt._sharedClientStorage === "function" && typeof this.client._startOnShared === "function") {
             await this.client._startOnShared(this.mgmt._sharedClientStorage());
@@ -890,8 +890,8 @@ export class NodeSdkTransport {
             throw err;
         }
         // Client holds this.allowedAgentNames BY REFERENCE (live getter) —
-        // pushing here makes the delegated create pass client validation.
-        if (this.allowedAgentNames.length > 0 && !this.allowedAgentNames.includes(match.name)) {
+        // pushing here makes the delegated create pass client validation even on a package-only cold host.
+        if (!this.allowedAgentNames.includes(match.name)) {
             this.allowedAgentNames.push(match.name);
         }
         return match.name;

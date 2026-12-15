@@ -644,7 +644,8 @@ export function normalizeAdoEvent(
     const org = strField(containers.account?.baseUrl ?? containers.collection?.baseUrl, 256);
 
     if (eventType === "build.complete") {
-        const repo = strField(res.repository?.name ?? res.definition?.name, 256);
+        const rawRepo = strField(res.repository?.name, 256);
+        const repo = rawRepo ? (project ? `${project}/${rawRepo}` : rawRepo) : undefined;
         const branch = stripRefsHeads(strField(res.sourceBranch));
         const commitSha = strField(res.sourceVersion, 64);
         const actor = strField(res.requestedFor?.uniqueName ?? res.requestedFor?.displayName ?? res.requestedBy?.displayName, 128);
@@ -669,7 +670,8 @@ export function normalizeAdoEvent(
     }
 
     // git.pullrequest.{created,updated,merged}
-    const repo = strField(res.repository?.name, 256);
+    const rawRepo = strField(res.repository?.name, 256);
+    const repo = rawRepo ? (project ? `${project}/${rawRepo}` : rawRepo) : undefined;
     const branch = stripRefsHeads(strField(res.sourceRefName));
     const commitSha = strField(res.lastMergeSourceCommit?.commitId, 64);
     const prNumber = strField(res.pullRequestId, 32);

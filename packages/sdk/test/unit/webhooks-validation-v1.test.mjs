@@ -136,6 +136,7 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
         },
     });
     assert.equal(ado.provider, "ado");
+    assert.equal(ado.repository, "Database Systems/db-engine");
     assert.equal(ado.conclusion, "failed");
     assert.equal(ado.branch, "main");
 

@@ -148,6 +148,7 @@ function mapBinding(row: any): WebhookBindingRecord {
             ...(row.owner_display ? { displayName: row.owner_display } : {}),
             ...(row.owner_email ? { email: row.owner_email } : {}),
         },
+        createdByAdmin: row.created_by_admin === true,
         revision: Number(row.revision) || 1,
         createdAt: toIso(row.created_at),
         updatedAt: toIso(row.updated_at),
@@ -886,6 +887,9 @@ export class WebhookStore {
         if (input.actionKind !== "create_session" && input.coalescing) {
             throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "coalescing is only valid on create_session bindings.");
         }
+        if (!viewer.isAdmin && coalescing?.promptTemplate) {
+            throw createWebhookError("FORBIDDEN", 403, "Only administrators may customize coalescing promptTemplate on create_session bindings.");
+        }
         const rateLimit = validateRateLimit(input.rateLimitPerMin);
         const bindingId = `whb_${crypto.randomUUID()}`;
 
@@ -893,8 +897,8 @@ export class WebhookStore {
             `INSERT INTO ${this.s}.webhook_bindings (
                 binding_id, connector_id, name, enabled, event_types, filters,
                 action_kind, action_config, coalescing_config, rate_limit_per_min,
-                owner_provider, owner_subject, owner_display, owner_email
-             ) VALUES ($1, $2, $3, $4, $5::text[], $6::jsonb, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14)
+                owner_provider, owner_subject, owner_display, owner_email, created_by_admin
+             ) VALUES ($1, $2, $3, $4, $5::text[], $6::jsonb, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15)
              RETURNING *`,
             [
                 bindingId,
@@ -911,6 +915,7 @@ export class WebhookStore {
                 viewer.principal.subject,
                 viewer.principal.displayName ?? null,
                 viewer.principal.email ?? null,
+                viewer.isAdmin === true,
             ],
         );
         await this.audit(this.pool, "create", "binding", bindingId, viewer.principal, {
@@ -999,6 +1004,9 @@ export class WebhookStore {
         const coalescing = patch.coalescing !== undefined
             ? (existing.actionKind === "create_session" ? validateCoalescingConfig(patch.coalescing) : null)
             : existing.coalescing ?? null;
+        if (existing.actionKind === "create_session" && !viewer.isAdmin && patch.coalescing?.promptTemplate !== undefined) {
+            throw createWebhookError("FORBIDDEN", 403, "Only administrators may customize coalescing promptTemplate on create_session bindings.");
+        }
         const rateLimit = patch.rateLimitPerMin !== undefined
             ? validateRateLimit(patch.rateLimitPerMin, existing.rateLimitPerMin)
             : existing.rateLimitPerMin;
@@ -1121,26 +1129,44 @@ export class WebhookStore {
                     if (cRes.rows[0]?.claimed !== true) {
                         const firstId = cRes.rows[0]?.first_receipt_id ?? receiptId;
                         await client.query("ROLLBACK");
-                        // Record duplicate receipt outside the rolled-back claim transaction.
-                        const dupRec = await this.createReceipt({
-                            receiptId,
-                            sourceKind: input.sourceKind,
-                            provider: input.provider,
-                            connectorId: input.connectorId,
-                            bindingId: input.bindingId,
-                            endpointId: input.endpointId,
-                            deliveryId: input.deliveryId,
-                            eventType: input.eventType,
-                            actionKind: input.actionKind,
-                            status: "duplicate",
-                            httpStatus: 202,
-                            sessionId: input.sessionId,
-                            signalId: input.signalId,
-                            owner: input.owner,
-                            summary: input.summary,
-                            timeline: [{ status: "duplicate", at: new Date().toISOString(), detail: `duplicate of ${firstId}` }],
-                        });
-                        return { ...dupRec, duplicate: true, firstReceiptId: firstId };
+                        // Reuse the ALREADY-checked-out `client` (zero nested pool acquisition -> zero pool exhaustion!).
+                        await client.query("BEGIN");
+                        const polRes = await client.query(
+                            `SELECT terminal_receipt_days FROM ${this.s}.webhook_retention_policy WHERE policy_id = 1`,
+                        );
+                        const dupRetainDays = Number(polRes.rows[0]?.terminal_receipt_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
+                        const dupNow = new Date();
+                        const dupRetainUntil = new Date(dupNow.getTime() + dupRetainDays * 86_400_000);
+                        const dupRes = await client.query(
+                            `INSERT INTO ${this.s}.webhook_receipts (
+                                receipt_id, source_kind, provider, connector_id, binding_id, endpoint_id,
+                                delivery_id, event_type, action_kind, status, http_status, session_id,
+                                signal_id, retain_until, owner, summary, timeline
+                             ) VALUES (
+                                $1, $2, $3, $4, $5, $6,
+                                $7, $8, $9, 'duplicate', 202, $10,
+                                $11, $12, $13::jsonb, $14::jsonb, $15::jsonb
+                             ) RETURNING *`,
+                            [
+                                receiptId,
+                                input.sourceKind,
+                                input.provider ?? null,
+                                input.connectorId ?? null,
+                                input.bindingId ?? null,
+                                input.endpointId ?? null,
+                                input.deliveryId ?? null,
+                                input.eventType ?? null,
+                                input.actionKind ?? null,
+                                input.sessionId ?? null,
+                                input.signalId ?? null,
+                                dupRetainUntil,
+                                input.owner ? JSON.stringify(input.owner) : null,
+                                input.summary ? JSON.stringify(input.summary) : null,
+                                JSON.stringify([{ status: "duplicate", at: dupNow.toISOString(), detail: `duplicate of ${firstId}` }]),
+                            ],
+                        );
+                        await client.query("COMMIT");
+                        return { ...mapReceipt(dupRes.rows[0]), duplicate: true, firstReceiptId: firstId };
                     }
                 }
             }
@@ -1338,12 +1364,14 @@ export class WebhookStore {
 
     /**
      * Defer a coalescing follower waiting on an active creator WITHOUT burning a retry attempt.
+     * Undoes the `attempts + 1` applied by `cms_webhook_claim_outbox`.
      */
     async deferOutboxNoBurn(outboxId: number, delaySeconds = 2, note?: string): Promise<void> {
         const delay = Math.max(1, Math.min(delaySeconds, 30));
         await this.pool.query(
             `UPDATE ${this.s}.webhook_outbox
-             SET lease_owner = NULL,
+             SET attempts = GREATEST(0, attempts - 1),
+                 lease_owner = NULL,
                  lease_expires_at = NULL,
                  next_attempt_at = now() + make_interval(secs => $2),
                  last_error = COALESCE($3, last_error),
@@ -1442,7 +1470,9 @@ export class WebhookStore {
         return res.rows[0]?.ok === true;
     }
 
-    async countLiveSessionsForBinding(bindingId: string): Promise<number> {
+    async countLiveSessionsForBinding(bindingId: string, excludeSessionId?: string): Promise<number> {
+        const params: unknown[] = [bindingId];
+        const excludeClause = excludeSessionId ? (params.push(excludeSessionId), ` AND r.session_id <> $2`) : "";
         const res = await this.pool.query(
             `SELECT count(DISTINCT r.session_id)::int AS cnt
              FROM ${this.s}.webhook_receipts r
@@ -1451,8 +1481,8 @@ export class WebhookStore {
                AND r.action_kind = 'create_session'
                AND r.session_id IS NOT NULL
                AND sess.deleted_at IS NULL
-               AND sess.state NOT IN ('completed', 'failed', 'cancelled', 'error')`,
-            [bindingId],
+               AND sess.state NOT IN ('completed', 'failed', 'cancelled')${excludeClause}`,
+            params,
         );
         return Number(res.rows[0]?.cnt) || 0;
     }
@@ -1536,12 +1566,24 @@ export class WebhookStore {
             );
         }
         const original = await this.getReceipt(viewer, receiptId);
-        // Only failed / dead-lettered / target-terminal receipts are eligible for replay.
-        if (!["dead_lettered", "routing_failed", "target_terminal"].includes(original.status)) {
+        // Only terminal failed receipts (dead_lettered / target_terminal) with no active
+        // automatic outbox retry are eligible for manual replay — never fork an active retry!
+        if (!["dead_lettered", "target_terminal"].includes(original.status)) {
             throw createWebhookError(
                 "CONFLICT",
                 409,
-                `Receipt '${receiptId}' has status '${original.status}'; only failed or dead-lettered receipts can be replayed.`,
+                `Receipt '${receiptId}' has status '${original.status}'; only dead-lettered or target-terminal receipts can be manually replayed.`,
+            );
+        }
+        const activeOutboxRes = await this.pool.query(
+            `SELECT 1 FROM ${this.s}.webhook_outbox WHERE receipt_id = $1 LIMIT 1`,
+            [receiptId],
+        );
+        if (activeOutboxRes.rows[0]) {
+            throw createWebhookError(
+                "CONFLICT",
+                409,
+                `Receipt '${receiptId}' still has an active automatic retry in the outbox.`,
             );
         }
         if (original.replayExpiresAt && Date.parse(original.replayExpiresAt) <= Date.now()) {

@@ -388,7 +388,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                         h(
                             "td",
                             null,
-                            ["dead_lettered", "routing_failed", "target_terminal"].includes(r.status)
+                            ["dead_lettered", "target_terminal"].includes(r.status)
                                 ? h("button", {
                                     type: "button",
                                     className: "ps-btn",

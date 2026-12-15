@@ -183,6 +183,7 @@ export interface WebhookBindingRecord {
     coalescing?: WebhookCoalescingConfig | null;
     rateLimitPerMin: number;
     owner: WebhookPrincipal;
+    createdByAdmin: boolean;
     revision: number;
     createdAt: string;
     updatedAt: string;

@@ -306,9 +306,18 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
         expect(c2.outcome).toBe("wait_creator");
         expect(c2.sessionId).toBe(preSessionId);
 
-        // Pump outbox: creator creates preSessionId and marks ready; follower (if concurrently deferred) burns 0 attempts!
+        // Verify zero-burn deferral restores `attempts` back to 0 after claim+defer (Opus P1)
+        const claimed = await catalog.webhooks.claimOutbox("test-worker", 10, 60);
+        const followerJob = claimed.find((j) => j.receiptId === rec2Id);
+        expect(followerJob.attempts).toBe(1);
+        await catalog.webhooks.deferOutboxNoBurn(followerJob.outboxId, 1, "waiting for creator");
+        const afterDefer = await pool.query(`SELECT attempts FROM "${schema}".webhook_outbox WHERE outbox_id = $1`, [followerJob.outboxId]);
+        expect(Number(afterDefer.rows[0].attempts)).toBe(0);
+        // Release leases so runtime.pumpOnce picks them up cleanly
+        await pool.query(`UPDATE "${schema}".webhook_outbox SET next_attempt_at = now() - interval '1 second', lease_expires_at = NULL, attempts = 0`);
+
+        // Pump outbox: creator creates preSessionId and marks ready; follower coalesces!
         await runtime.pumpOnce(10);
-        // Make sure follower runs now that creator is ready
         await pool.query(`UPDATE "${schema}".webhook_outbox SET next_attempt_at = now() - interval '1 second', lease_expires_at = NULL`);
         await runtime.pumpOnce(10);
 
@@ -372,7 +381,21 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
             expect(receipts[0].status).toBe("routing_failed");
             expect(receipts[0].errorCode).toBe("WEBHOOK_ROUTE_TIMEOUT");
 
-            // Replay requires confirm: true
+            // Manual replay MUST refuse an active routing_failed job still in the outbox (409 CONFLICT)
+            await expect(catalog.webhooks.replayReceipt(ADMIN, receipts[0].receiptId, { confirm: true }))
+                .rejects.toMatchObject({ code: "CONFLICT" });
+
+            // Move the receipt to dead_lettered (exhausting outbox), then verify confirm gate + replay
+            const obRow = (await pool.query(`SELECT outbox_id FROM "${schema}".webhook_outbox WHERE receipt_id = $1`, [receipts[0].receiptId])).rows[0];
+            await catalog.webhooks.failOutbox({
+                outboxId: Number(obRow.outbox_id),
+                receiptId: receipts[0].receiptId,
+                attempts: 8,
+                maxAttempts: 8,
+                errorCode: "WEBHOOK_ROUTE_TIMEOUT",
+                errorMessage: "exhausted",
+                retryable: false,
+            });
             await expect(catalog.webhooks.replayReceipt(ADMIN, receipts[0].receiptId, { confirm: false }))
                 .rejects.toMatchObject({ code: "WEBHOOK_REPLAY_CONFIRM_REQUIRED" });
 
