@@ -102,7 +102,7 @@ async function refused(promise, code) {
     return answer.error;
 }
 
-// â”€â”€â”€ Registration â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Registration ────────────────────────────────────────────
 
 test("only a test or the full-engine worker module registers the intake activities; no other production source imports their module or registers them, their names live in the shared definition, and only that worker module declares the capability that routes them", async () => {
     assert.deepEqual({ ...WORKFLOW_INTAKE_ACTIVITIES }, { claim: "claimWorkflowIntake", settle: "settleWorkflowIntake" });
@@ -158,7 +158,7 @@ test("only a test or the full-engine worker module registers the intake activiti
     assert.match(worker, /const milestone = await import\("\.\/workflow\/milestone-worker\.js"\);/);
 });
 
-// â”€â”€â”€ The claim â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── The claim ───────────────────────────────────────────────â”€
 
 test("the claim renders with the sender's own renderer and answers the store's result", async () => {
     const result = { result: "accepted", inserted: true, item: { exchangeId: X1 } };
@@ -210,7 +210,7 @@ test("a malformed claim or settlement input is refused as an answer, and reaches
     assert.deepEqual(h.calls, []);
 });
 
-// â”€â”€â”€ Failures, retries and refusals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Failures, retries and refusals ──────────────────────────
 
 test("a transient store error is retried after 1 s, 5 s and 15 s, then thrown; a failure no retry can fix is thrown marked; any other throws at once; a refusal is an answer", async () => {
     assert.deepEqual([...WORKFLOW_INTAKE_RETRY_DELAYS_MS], [1_000, 5_000, 15_000]);
@@ -274,7 +274,7 @@ test("a transient store error is retried after 1 s, 5 s and 15 s, then thrown; a
     }
 });
 
-// â”€â”€â”€ The settlements â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── The settlements ─────────────────────────────────────────â”€
 
 test("each settlement goes to its one store write with exactly the fields given", async () => {
     const h = harness({

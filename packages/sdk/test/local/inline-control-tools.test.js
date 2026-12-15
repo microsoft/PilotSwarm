@@ -425,6 +425,39 @@ describe("inline control tool execution", () => {
             .map(event => event.data.deltaContent).join("")).toBe(`The value is ${ending}`);
     });
 
+    it.each(["onEvent", "onDelta"])("settles idle even when the %s observer throws during redaction tail flush", async observer => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedSends = [{ assistantDeltas: ["p"], assistantContent: null }];
+        const throwing = vi.fn(() => { throw new Error("observer failure"); });
+        const result = await new ManagedSession(`throwing-${observer}`, fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { [observer]: throwing });
+        expect(result.type).toBe("completed");
+        expect(throwing).toHaveBeenCalled();
+    });
+
+    it("preserves colon-containing stream IDs when flushing withheld event tails", async () => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedEvents = [{ type: "assistant.message_delta", data: { messageId: "ns:message:1", deltaContent: "p" } }];
+        const events = [];
+        const result = await new ManagedSession("colon-stream", fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { onEvent: event => events.push(event) });
+        expect(result.type).toBe("completed");
+        expect(events).toContainEqual({ eventType: "assistant.message_delta", data: { messageId: "ns:message:1", deltaContent: "p" } });
+    });
+
+    it("accepts SDK notifications without event data", async () => {
+        const fake = new FakeCopilotSession();
+        const events = [];
+        fake.send = async () => queueMicrotask(() => {
+            for (const handler of fake.catchAllHandlers) handler({ type: "session.compaction_start", data: undefined });
+            fake.emit("session.idle");
+        });
+        const result = await new ManagedSession("undefined-data", fake, { turnTimeoutMs: 1_000 })
+            .runTurn("Report", { onEvent: event => events.push(event) });
+        expect(result.type).toBe("completed");
+        expect(events).toContainEqual({ eventType: "session.compaction_start", data: { type: "session.compaction_start" } });
+    });
+
     it.each([
         ["wait_for_signal", undefined], ["wait_for_signal", 120],
         ["wait_for_any", undefined], ["wait_for_any", 120],

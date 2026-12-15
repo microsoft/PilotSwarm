@@ -30,6 +30,7 @@ export function createLazyWebhookController(load = async () => {
     function disposeWebhookController(controller) {
         const entry = entryFor(controller);
         entry.epoch++;
+        entry.activation = null;
         if (entry.module) entry.module.disposeWebhookController(controller);
         else controller.dispatch({ type: "admin/webhooks/dispose" });
     }
@@ -43,13 +44,13 @@ export function createLazyWebhookController(load = async () => {
         }
         const state = this.getState();
         if (!webhookIsOpen(state)) return;
-        if (name === "refreshAdminWebhooks" && (state.admin.webhooks.pending || state.admin.webhooks.activating)) return;
+        if (entry.activation) return name === "refreshAdminWebhooks" ? entry.activation.promise : undefined;
+        if (state.admin.webhooks.pending) return;
         const generation = state.admin.webhooks.generation;
         const epoch = entry.epoch;
-        if (name === "refreshAdminWebhooks") {
-            this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true, error: null }, generation });
-        }
-        return (async () => {
+        const activation = entry.activation = { epoch, generation };
+        this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true, error: null }, generation });
+        activation.promise = (async () => {
             let module;
             try { module = await (modulePromise ??= load()); }
             catch {
@@ -70,7 +71,14 @@ export function createLazyWebhookController(load = async () => {
             }
             this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false, error: null } });
             return module.webhookControllerMethods[name].apply(this, args);
-        })();
+        })().finally(() => {
+            if (entry.activation !== activation) return;
+            entry.activation = null;
+            if (entry.epoch === epoch) {
+                this.dispatch({ type: "admin/webhooks/patch", patch: { activating: false } });
+            }
+        });
+        return activation.promise;
     }]));
     return { initializeWebhookController, disposeWebhookController, webhookControllerMethods };
 }

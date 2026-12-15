@@ -153,8 +153,10 @@ describe.concurrent("webhook management web-mode contract", () => {
         const releases = [];
         const store = new WebhookStore({ connect: async () => ({
             query: async query => {
-                if (typeof query === "object") throw new Error("WEBHOOK_FORBIDDEN: denied");
-                if (query === "ROLLBACK" && brokenRollback) throw new Error("Connection lost");
+                if (query?.text === "ROLLBACK") {
+                    expect(query.query_timeout).toBe(2000);
+                    if (brokenRollback) throw new Error("Connection lost");
+                } else if (typeof query === "object") throw new Error("WEBHOOK_FORBIDDEN: denied");
                 return { rows: [] };
             },
             release: error => { releases.push(error); },
@@ -272,6 +274,7 @@ describe.concurrent("webhook management web-mode contract", () => {
         const enteredRoute = new Promise(resolve => { entered = resolve; });
         const inFlight = new Promise(resolve => { release = resolve; });
         let claims = 0;
+        const finishes = [];
         const store = {
             claim: async () => { claims++; return [{ receiptId: "receipt", leaseToken: "lease" }]; },
             routeContext: async () => ({
@@ -279,7 +282,7 @@ describe.concurrent("webhook management web-mode contract", () => {
                 action: { type: "raise_signal", sessionId: "target", signalName: "ready" },
                 sessionId: "target", signalId: "signal", data: {}, coalesced: false,
             }),
-            finish: async () => true,
+            finish: async (...args) => { finishes.push(args); return true; },
         };
         const runtime = new WebhookRuntime(store, {
             client: { _raiseSignal: async () => { entered(); await inFlight; } },
@@ -291,6 +294,7 @@ describe.concurrent("webhook management web-mode contract", () => {
         release();
         await stopping;
         expect(claims).toBe(1);
+        expect(finishes).toEqual([["receipt", "lease", "queued", null, false]]);
     });
     it("owns one unreferenced cleanup loop and waits for an in-flight batch before shutdown", async () => {
         const store = new WebhookStore({}, "fixture");

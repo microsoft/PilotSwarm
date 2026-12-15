@@ -166,7 +166,8 @@ export class WebhookRuntime {
                     if (_namespace !== "app") throw new WebhookError("WEBHOOK_CONFIG_INVALID",
                         "Webhook creation currently supports app agents only; package namespaces require host composition.", 409);
                     guard();
-                    const options = { ...config, owner: claim.owner, sessionId: claim.sessionId, idempotencyKey: `webhook:${receiptId}` };
+                    const options = { ...config, owner: claim.owner, sessionId: claim.sessionId,
+                        idempotencyKey: `webhook:${receiptId}:${claim.sessionId}` };
                     if (agentName) await this.options.client.createSessionForAgent(agentName, options);
                     else await this.options.client.createSession(options);
                     guard();
@@ -204,7 +205,7 @@ export class WebhookRuntime {
             let expired = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
             const guard = () => {
-                if (expired || this.controller?.signal.aborted) throw new WebhookError("WEBHOOK_ROUTE_TIMEOUT",
+                if (expired) throw new WebhookError("WEBHOOK_ROUTE_TIMEOUT",
                     "Routing stopped with an unknown outcome; inspect before explicit replay.", 503);
             };
             try {

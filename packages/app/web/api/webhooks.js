@@ -6,7 +6,20 @@ const HEADERS = new Set([
     "content-type", "content-encoding", "authorization", "x-hub-signature-256",
     "x-github-delivery", "x-github-event", "x-signature-256", "idempotency-key",
 ]);
-const normalizePeer = value => String(value || "").replace(/^::ffff:/i, "");
+const normalizePeer = value => {
+    const address = String(value || "").replace(/^::ffff:(?=\d+\.)/i, "");
+    if (address.includes("%")) return "";
+    if (isIP(address) === 6) {
+        const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+        const mapped = /^::ffff:([a-f0-9]+):([a-f0-9]+)$/.exec(canonical);
+        if (mapped) {
+            const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+            return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+        }
+        return canonical;
+    }
+    return address;
+};
 
 export function webhookRequestContext(req, trustedProxyIps = []) {
     const socketPeer = normalizePeer(req.socket.remoteAddress);
@@ -26,14 +39,15 @@ export function webhookRequestContext(req, trustedProxyIps = []) {
         }
         headers[name] = value;
     }
-    const trusted = new Set(trustedProxyIps.map(normalizePeer));
-    if (trusted.has(socketPeer) && addresses.length === 1 && typeof addresses[0] === "string") {
-        const chain = addresses[0].split(",").map(value => normalizePeer(value.trim()));
-        if (chain.length <= 16 && chain.every(value => isIP(value))) {
-            for (let index = chain.length - 1; index >= 0; index--) {
-                peerAddress = chain[index];
-                if (!trusted.has(peerAddress)) break;
-            }
+    const trusted = new Set(trustedProxyIps.map(normalizePeer).filter(value => isIP(value)));
+    if (trusted.has(socketPeer) && addresses.length) {
+        const chain = addresses.join(",").split(",").map(value => normalizePeer(value.trim()));
+        if (chain.length > 16 || chain.some(value => !isIP(value))) {
+            throw Object.assign(new Error("Invalid forwarding chain."), { status: 400, code: "WEBHOOK_INVALID" });
+        }
+        for (let index = chain.length - 1; index >= 0; index--) {
+            peerAddress = chain[index];
+            if (!trusted.has(peerAddress)) break;
         }
     }
     return {
@@ -49,9 +63,11 @@ export function createWebhookRouter({ runtime, config, onError = code => console
     const fail = (res, error) => {
         const status = error?.type === "entity.too.large" ? 413 : error?.type === "encoding.unsupported" ? 415
             : Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 503;
-        const code = status === 413 ? "WEBHOOK_TOO_LARGE" : status === 415 ? "WEBHOOK_CONTENT_TYPE"
+        const diagnosticCode = status === 413 ? "WEBHOOK_TOO_LARGE" : status === 415 ? "WEBHOOK_CONTENT_TYPE"
             : typeof error?.code === "string" && /^WEBHOOK[A-Z_]*$/.test(error.code) ? error.code : "WEBHOOK_UNAVAILABLE";
-        if (status >= 500) onError(code);
+        if (status >= 500) onError(diagnosticCode);
+        if (res.headersSent) { res.destroy(); return; }
+        const code = status >= 500 ? "WEBHOOK_UNAVAILABLE" : diagnosticCode;
         if (status === 429) res.set("Retry-After", "60");
         res.set("Cache-Control", "no-store");
         const message = status >= 500 ? "Webhook service is unavailable." : status === 404 ? "Webhook endpoint not found."

@@ -38,7 +38,8 @@ export function selectWebhookConsole(state) {
     const sessionRows = Object.values(state.sessions?.byId || {})
         .filter(row => !row.isGroup && !row.isSystem && !row.isService
             && !["completed", "failed", "cancelled", "terminated"].includes(row.status))
-        .map(row => ({ id: row.sessionId, label: webhookText(`${row.title || row.sessionId} · ${row.sessionId}`) }));
+        .map(row => ({ id: row.sessionId, label: webhookText(!row.title || row.title === row.sessionId
+            ? row.sessionId : `${row.title} · ${row.sessionId}`) }));
     const session = state.sessions?.byId?.[value.sessionId];
     const signalData = value.signalState.data;
     const wait = signalData?.pendingWait;
@@ -61,8 +62,8 @@ export function selectWebhookConsole(state) {
         : selected.payloadRetained === false ? "Routing data is no longer retained. This receipt cannot be replayed."
             : selected.replayAvailable !== true ? "Replay is not currently available. Refresh to check status, retained data and replay limits." : null;
     if (value.tab === "receipts" && selected) {
-        if (selected.replayExpiresAt) detailLines.unshift(`Replay deadline: ${formatLocalTime(selected.replayExpiresAt)}`);
-        if (selected.receiptExpiresAt) detailLines.unshift(`History expires: ${formatLocalTime(selected.receiptExpiresAt)}`);
+        if (selected.replayExpiresAt) detailLines.unshift(`Replay deadline: ${formatLocalTime(selected.replayExpiresAt) || webhookText(selected.replayExpiresAt)}`);
+        if (selected.receiptExpiresAt) detailLines.unshift(`History expires: ${formatLocalTime(selected.receiptExpiresAt) || webhookText(selected.receiptExpiresAt)}`);
         if (replayUnavailable) detailLines.unshift(replayUnavailable);
     }
     const busy = Boolean(value.pending || value.activating);
@@ -139,7 +140,7 @@ export function buildWebhookConsoleLines(view) {
             if (retention) {
                 lines.push(line(`Retention: history ${retention.policy.receiptRetentionDays} days · replay ${retention.policy.replayRetentionDays} days`),
                     line(`Cleaned: ${retention.receiptsDeleted} receipts · ${retention.payloadsDeleted} payloads`),
-                    line(`Last cleanup: ${retention.lastSweepAt ? formatLocalTime(retention.lastSweepAt) : "Not yet run"}`),
+                    line(`Last cleanup: ${retention.lastSweepAt ? formatLocalTime(retention.lastSweepAt) || webhookText(retention.lastSweepAt) : "Not yet run"}`),
                     line("Active work and delivery/creation identities are never aged out.", "gray"));
             } else lines.push(line("Retention policy is unavailable on this server.", "yellow"));
         } else if (!view.loading && !view.loadError) lines.push(line("No health snapshot loaded.", "gray"));

@@ -7,7 +7,8 @@ import { WebhookRuntime, WEBHOOK_MAX_BODY_BYTES, PilotSwarmManagementClient } fr
 import { createWebhookRouter, webhookRequestContext } from "../api/webhooks.js";
 import { PortalRuntime } from "../runtime.js";
 import { createApiRouter } from "../api/router.js";
-import { installJsonBodyLimits } from "../server.js";
+import { assertWebhookBindPolicy, installJsonBodyLimits } from "../server.js";
+import { resolveAuthProviderId } from "../auth/config.js";
 import { webhookHostConfig, authorizeWebhookTemplate } from "../../host/src/webhook-host.js";
 import { NodeSdkTransport } from "../../host/src/node-sdk-transport.js";
 
@@ -18,13 +19,33 @@ const config = { enabled: true, allowLoopbackHttp: true, trustedProxyIps: [] };
 const fixtureBody = '{\n"repository":{"id":123},"action":"completed","workflow_run":{"id":456,"status":"completed","conclusion":"success"}\n}';
 const sign = raw => `sha256=${createHmac("sha256", secret).update(raw).digest("hex")}`;
 
-test("trusted proxy chains charge the rightmost nontrusted address and ignore spoofed or invalid chains", () => {
+test("trusted proxy chains use the rightmost untrusted address and reject malformed trusted chains", () => {
     const request = values => ({ socket: { remoteAddress: "::ffff:10.0.0.2" }, rawHeaders: [
         "X-Forwarded-Proto", "https", "X-Forwarded-For", values,
     ] });
     assert.equal(webhookRequestContext(request("203.0.113.9, 198.51.100.3, 10.0.0.1"), ["10.0.0.2", "10.0.0.1"]).peerAddress, "198.51.100.3");
-    assert.equal(webhookRequestContext(request("not-an-ip"), ["10.0.0.2"]).peerAddress, "10.0.0.2");
+    assert.throws(() => webhookRequestContext(request("not-an-ip"), ["10.0.0.2"]), error => error.status === 400);
     assert.equal(webhookRequestContext(request("198.51.100.3"), []).peerAddress, "10.0.0.2");
+    const multi = request("203.0.113.9");
+    multi.rawHeaders.push("X-Forwarded-For", "198.51.100.3, 10.0.0.1");
+    assert.equal(webhookRequestContext(multi, ["10.0.0.2", "10.0.0.1"]).peerAddress, "198.51.100.3");
+    for (const address of ["192.0.2.128", "::ffff:192.0.2.128", "::ffff:c000:280"]) {
+        assert.equal(webhookRequestContext(request(address), ["10.0.0.2"]).peerAddress, "192.0.2.128");
+    }
+    assert.throws(() => webhookRequestContext(request("fe80::1%scope"), ["10.0.0.2"]),
+        error => error.status === 400 && error.code === "WEBHOOK_INVALID");
+    assert.equal(webhookRequestContext({
+        socket: { remoteAddress: "2001:0db8:0:0:0:0:0:2" },
+        rawHeaders: ["X-Forwarded-For", "2001:db8::9, 2001:0db8::1"],
+    }, ["2001:db8::2", "2001:db8::1"]).peerAddress, "2001:db8::9");
+});
+
+test("public binds reject the resolved development provider regardless of spelling, plugin source or public origin", () => {
+    for (const env of [{ PORTAL_AUTH_PROVIDER: " DEV " }, {}]) {
+        const provider = resolveAuthProviderId({ env, pluginAuthConfig: { provider: " Dev " } });
+        assert.throws(() => assertWebhookBindPolicy({ config: { enabled: true }, host: "0.0.0.0", provider }), /portal authentication/);
+        assert.doesNotThrow(() => assertWebhookBindPolicy({ config: { enabled: true }, host: "::1", provider }));
+    }
 });
 
 test("public development-auth webhook hosts are rejected while explicit local development remains available", () => {
@@ -123,6 +144,52 @@ async function serverFor(app) {
     return { base: `http://127.0.0.1:${server.address().port}`,
         close: () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
+
+test("public ingress keeps internal five-hundred codes in diagnostics only", async () => {
+    const observed = [];
+    const app = express();
+    app.use("/hooks", createWebhookRouter({ config, onError: code => observed.push(code),
+        runtime: { getWebhookRuntime: async () => { throw Object.assign(new Error("private diagnostic"),
+            { code: "WEBHOOK_SECRET_UNAVAILABLE", status: 503 }); } } }));
+    const server = await serverFor(app);
+    try {
+        const response = await fetch(`${server.base}/hooks/c/${connectorId}`, {
+            method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+        });
+        assert.equal(response.status, 503);
+        assert.deepEqual((await response.json()).error, {
+            code: "WEBHOOK_UNAVAILABLE", message: "Webhook service is unavailable.",
+        });
+        assert.deepEqual(observed, ["WEBHOOK_SECRET_UNAVAILABLE"]);
+    } finally { await server.close(); }
+});
+
+test("a late ingress failure destroys an already-started response instead of sending JSON again", async () => {
+    let responses = 0;
+    let activeResponse;
+    const app = express();
+    app.use((_req, res, next) => {
+        const json = res.json.bind(res);
+        res.json = (...args) => { responses++; return json(...args); };
+        activeResponse = res;
+        next();
+    });
+    app.use("/hooks", createWebhookRouter({ config, onError: () => {},
+        runtime: { getWebhookRuntime: async () => {
+            activeResponse.write("partial");
+            throw new Error("late failure");
+        } } }));
+    const server = await serverFor(app);
+    try {
+        await assert.rejects(async () => {
+            const response = await fetch(`${server.base}/hooks/c/${connectorId}`, {
+                method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+            });
+            await response.text();
+        });
+        assert.equal(responses, 0);
+    } finally { await server.close(); }
+});
 
 async function ingressFixture(options = {}) {
     const accepted = [], counters = [];
@@ -275,6 +342,9 @@ test("template placement rechecks current agent, namespace and generic-creation 
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "internal", namespace: "app" }), actor), false);
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "devops" }), actor), false,
         "Package templates must fail closed until webhook routing composes the host package agent.");
+    assert.equal(calls, 0);
+    transport.listCreatableAgents = async () => [{ name: "reviewer", source: "package", packageName: "app" }];
+    assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "app" }), actor), false);
     assert.equal(calls, 0);
     transport.listCreatableAgents = async () => [{ name: "reviewer", source: "app", namespace: "app" }];
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "app" }), actor), true);

@@ -198,26 +198,6 @@
     }
   },
   {
-    "id": "scope.code-retarget",
-    "module": "WaitScopes",
-    "config": "scope.code-retarget.cfg",
-    "expected": "violation of ScopedCancellation",
-    "note": "Implementation-shaped comparison: before the merge fix, a version-check await precedes observing the wait, so Stop targets its replacement. scope.correct models capturing the original wait before that await; session-signals.test.mjs reproduces the failing-then-passing code path.",
-    "tlc": {
-      "comment": "violation of ScopedCancellation: pre-fix Stop retargets a replacement across the version-check await.",
-      "spec": "Spec",
-      "constants": {
-        "Fault": "\"stop\""
-      },
-      "invariants": [
-        "TypeOK",
-        "ScopedCancellation"
-      ],
-      "properties": [],
-      "deadlock": false
-    }
-  },
-  {
     "id": "scope.fault-turn",
     "module": "WaitScopes",
     "config": "scope.fault-turn.cfg",
@@ -405,14 +385,486 @@
       "deadlock": false
     }
   },
-  {"id":"review.correct","module":"ReviewBoundaries","config":"review.correct.cfg","expected":"PASS","note":"One gate failure and signal, one mint/close race, two wait IDs with a version await, one outbox acknowledgement and receipt purge.","tlc":{"comment":"PASS: bounded review boundaries","spec":"Spec","constants":{"Fault":"\"none\""},"invariants":["ErrorPreserved","NoBlockedDispatch","MintFence","StopIdentity","PayloadPreserved"],"properties":[],"deadlock":true}},
-  {"id":"review.code-error-status","module":"ReviewBoundaries","config":"review.code-error-status.cfg","expected":"violation of ErrorPreserved","note":"Implementation-shaped pre-fix wait rearm overwrites blocked status.","tlc":{"comment":"violation of ErrorPreserved: pre-fix wait rearm","spec":"Spec","constants":{"Fault":"\"error-status\""},"invariants":["ErrorPreserved"],"properties":[],"deadlock":false}},
-  {"id":"review.code-error-dispatch","module":"ReviewBoundaries","config":"review.code-error-dispatch.cfg","expected":"violation of NoBlockedDispatch","note":"Implementation-shaped pre-fix signal dispatch crosses the error gate.","tlc":{"comment":"violation of NoBlockedDispatch: pre-fix signal dispatch","spec":"Spec","constants":{"Fault":"\"error-dispatch\""},"invariants":["NoBlockedDispatch"],"properties":[],"deadlock":false}},
-  {"id":"review.code-mint-fence","module":"ReviewBoundaries","config":"review.code-mint-fence.cfg","expected":"violation of MintFence","note":"Implementation-shaped pre-fix ownership awaits cross the turn-close boundary.","tlc":{"comment":"violation of MintFence: missing post-await endpoint fence","spec":"Spec","constants":{"Fault":"\"mint-fence\""},"invariants":["MintFence"],"properties":[],"deadlock":false}},
-  {"id":"review.code-async-retarget","module":"ReviewBoundaries","config":"review.code-async-retarget.cfg","expected":"violation of StopIdentity","note":"Explicit observe, replacement during version await, reread and Stop apply; distinct from a command cancelling the wrong ID.","tlc":{"comment":"violation of StopIdentity: post-version-await observation","spec":"Spec","constants":{"Fault":"\"async-retarget\""},"invariants":["StopIdentity"],"properties":[],"deadlock":false}},
-  {"id":"review.fault-pending-purge","module":"ReviewBoundaries","config":"review.fault-pending-purge.cfg","expected":"violation of PayloadPreserved","note":"Deliberately deletes actionable outbox data; the correct path ages only receipt copies after acknowledgement.","tlc":{"comment":"violation of PayloadPreserved: purge actionable payload","spec":"Spec","constants":{"Fault":"\"pending-purge\""},"invariants":["PayloadPreserved"],"properties":[],"deadlock":false}},
-  {"id":"review.witness-error","module":"ReviewBoundaries","config":"review.witness-error.cfg","expected":"violation of W_ErrorReachable","note":"Witness proves the passing error invariants reach a blocked gate.","tlc":{"comment":"violation of W_ErrorReachable: blocked gate reachable","spec":"Spec","constants":{"Fault":"\"none\""},"invariants":["W_ErrorReachable"],"properties":[],"deadlock":false}},
-  {"id":"review.witness-closed-await","module":"ReviewBoundaries","config":"review.witness-closed-await.cfg","expected":"violation of W_ClosedAwaitReachable","note":"Witness proves turn closure can happen during the endpoint ownership await.","tlc":{"comment":"violation of W_ClosedAwaitReachable: asynchronous closure reachable","spec":"Spec","constants":{"Fault":"\"none\""},"invariants":["W_ClosedAwaitReachable"],"properties":[],"deadlock":false}},
-  {"id":"review.witness-async-replacement","module":"ReviewBoundaries","config":"review.witness-async-replacement.cfg","expected":"violation of W_AsyncReplacementReachable","note":"Witness proves the full async Stop sequence reaches command application after replacement.","tlc":{"comment":"violation of W_AsyncReplacementReachable: async Stop applied","spec":"Spec","constants":{"Fault":"\"none\""},"invariants":["W_AsyncReplacementReachable"],"properties":[],"deadlock":false}},
-  {"id":"review.witness-queued-copy-purge","module":"ReviewBoundaries","config":"review.witness-queued-copy-purge.cfg","expected":"violation of W_QueuedCopyPurged","note":"Witness proves bounded receipt-copy cleanup actually runs after queue acknowledgement.","tlc":{"comment":"violation of W_QueuedCopyPurged: acknowledged receipt copy purged","spec":"Spec","constants":{"Fault":"\"none\""},"invariants":["W_QueuedCopyPurged"],"properties":[],"deadlock":false}}
+  {
+    "id": "review.correct",
+    "module": "ReviewBoundaries",
+    "config": "review.correct.cfg",
+    "expected": "PASS",
+    "note": "One gate failure and signal, one mint/close race, two wait IDs with a version await, one outbox acknowledgement and receipt purge.",
+    "tlc": {
+      "comment": "PASS: bounded review boundaries",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "review.code-error-status",
+    "module": "ReviewBoundaries",
+    "config": "review.code-error-status.cfg",
+    "expected": "violation of ErrorPreserved",
+    "note": "Implementation-shaped pre-fix wait rearm overwrites blocked status.",
+    "tlc": {
+      "comment": "violation of ErrorPreserved: pre-fix wait rearm",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"error-status\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-error-dispatch",
+    "module": "ReviewBoundaries",
+    "config": "review.code-error-dispatch.cfg",
+    "expected": "violation of NoBlockedDispatch",
+    "note": "Implementation-shaped pre-fix signal dispatch crosses the error gate.",
+    "tlc": {
+      "comment": "violation of NoBlockedDispatch: pre-fix signal dispatch",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"error-dispatch\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-mint-fence",
+    "module": "ReviewBoundaries",
+    "config": "review.code-mint-fence.cfg",
+    "expected": "violation of MintFence",
+    "note": "Implementation-shaped pre-fix ownership awaits cross the turn-close boundary.",
+    "tlc": {
+      "comment": "violation of MintFence: missing post-await endpoint fence",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"mint-fence\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.code-async-retarget",
+    "module": "ReviewBoundaries",
+    "config": "review.code-async-retarget.cfg",
+    "expected": "violation of StopIdentity",
+    "note": "Explicit observe, replacement during version await, reread and Stop apply; distinct from a command cancelling the wrong ID.",
+    "tlc": {
+      "comment": "violation of StopIdentity: post-version-await observation",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"async-retarget\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.fault-pending-purge",
+    "module": "ReviewBoundaries",
+    "config": "review.fault-pending-purge.cfg",
+    "expected": "violation of PayloadPreserved",
+    "note": "Deliberately permits deletion while the outbox is actionable; PendingBytes fails without directly changing session queue data.",
+    "tlc": {
+      "comment": "violation of PayloadPreserved: purge actionable payload",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"pending-purge\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-error",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-error.cfg",
+    "expected": "violation of W_ErrorReachable",
+    "note": "Witness proves the passing error invariants reach a blocked gate.",
+    "tlc": {
+      "comment": "violation of W_ErrorReachable: blocked gate reachable",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_ErrorReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-closed-await",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-closed-await.cfg",
+    "expected": "violation of W_ClosedAwaitReachable",
+    "note": "Witness proves turn closure can happen during the endpoint ownership await.",
+    "tlc": {
+      "comment": "violation of W_ClosedAwaitReachable: asynchronous closure reachable",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_ClosedAwaitReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-async-replacement",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-async-replacement.cfg",
+    "expected": "violation of W_AsyncReplacementReachable",
+    "note": "Witness proves the full async Stop sequence reaches command application after replacement.",
+    "tlc": {
+      "comment": "violation of W_AsyncReplacementReachable: async Stop applied",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_AsyncReplacementReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-queued-copy-purge",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-queued-copy-purge.cfg",
+    "expected": "violation of W_QueuedCopyPurged",
+    "note": "Witness proves bounded receipt-copy cleanup actually runs after queue acknowledgement.",
+    "tlc": {
+      "comment": "violation of W_QueuedCopyPurged: acknowledged receipt copy purged",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_QueuedCopyPurged"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-mint",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-mint.cfg",
+    "expected": "violation of W_MintReachable",
+    "note": "A valid mint completes before turn closure.",
+    "tlc": {
+      "comment": "violation of W_MintReachable: A valid mint completes before turn closure.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_MintReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "review.witness-stop",
+    "module": "ReviewBoundaries",
+    "config": "review.witness-stop.cfg",
+    "expected": "violation of W_StopReachable",
+    "note": "A version await without replacement cancels the observed wait.",
+    "tlc": {
+      "comment": "violation of W_StopReachable: A version await without replacement cancels the observed wait.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ErrorPreserved",
+        "NoBlockedDispatch",
+        "MintFence",
+        "StopIdentity",
+        "PayloadPreserved",
+        "W_StopReachable"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.correct",
+    "module": "WebhookRouting",
+    "config": "routing.correct.cfg",
+    "expected": "PASS",
+    "note": "One receipt, one replay, finish statement/trigger ordering within a transaction, concurrent row creation/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+    "tlc": {
+      "comment": "PASS: One receipt, one replay, finish statement/trigger ordering within a transaction, concurrent row creation/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "routing.code-finish-order",
+    "module": "WebhookRouting",
+    "config": "routing.code-finish-order.cfg",
+    "expected": "violation of ReplayBytes",
+    "note": "Implementation-shaped pre-fix comparison for finish-order.",
+    "tlc": {
+      "comment": "violation of ReplayBytes: Implementation-shaped pre-fix comparison for finish-order.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"finish-order\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-row-ready",
+    "module": "WebhookRouting",
+    "config": "routing.code-row-ready.cfg",
+    "expected": "violation of FollowerReady",
+    "note": "Implementation-shaped pre-fix comparison for row-ready.",
+    "tlc": {
+      "comment": "violation of FollowerReady: Implementation-shaped pre-fix comparison for row-ready.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"row-ready\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-shutdown-timeout",
+    "module": "WebhookRouting",
+    "config": "routing.code-shutdown-timeout.cfg",
+    "expected": "violation of ShutdownDrains",
+    "note": "Implementation-shaped pre-fix comparison for shutdown-timeout.",
+    "tlc": {
+      "comment": "violation of ShutdownDrains: Implementation-shaped pre-fix comparison for shutdown-timeout.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"shutdown-timeout\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-failure",
+    "module": "WebhookRouting",
+    "config": "routing.witness-failure.cfg",
+    "expected": "violation of W_FailedFinish",
+    "note": "Positive reachability witness: failure.",
+    "tlc": {
+      "comment": "violation of W_FailedFinish: Positive reachability witness: failure.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_FailedFinish"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-replay",
+    "module": "WebhookRouting",
+    "config": "routing.witness-replay.cfg",
+    "expected": "violation of W_Replayed",
+    "note": "Positive reachability witness: replay.",
+    "tlc": {
+      "comment": "violation of W_Replayed: Positive reachability witness: replay.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_Replayed"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-cleanup",
+    "module": "WebhookRouting",
+    "config": "routing.witness-cleanup.cfg",
+    "expected": "violation of W_SuccessCleanup",
+    "note": "Positive reachability witness: cleanup.",
+    "tlc": {
+      "comment": "violation of W_SuccessCleanup: Positive reachability witness: cleanup.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_SuccessCleanup"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-drain",
+    "module": "WebhookRouting",
+    "config": "routing.witness-drain.cfg",
+    "expected": "violation of W_DrainedAfterStop",
+    "note": "Positive reachability witness: drain.",
+    "tlc": {
+      "comment": "violation of W_DrainedAfterStop: Positive reachability witness: drain.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "W_DrainedAfterStop"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  }
 ]

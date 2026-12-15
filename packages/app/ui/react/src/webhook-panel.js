@@ -126,7 +126,7 @@ function ReceiptDetail({ controller, view }) {
         h("h4", null, `${webhookText(receipt.status)} — ${webhookReceiptMeaning(receipt.status)}`),
         h("p", null, `Attempts: ${receipt.attempts} · Duplicates: ${receipt.duplicateCount} · Replays: ${receipt.replayCount}`),
         receipt.lastErrorCode ? alert(`Last error: ${receipt.lastErrorCode}`) : null,
-        receipt.nextAttemptAt ? note(`Next attempt: ${receipt.nextAttemptAt}`) : null,
+        receipt.nextAttemptAt ? note(`Next attempt: ${formatLocalTime(receipt.nextAttemptAt) || webhookText(receipt.nextAttemptAt)}`) : null,
         view.replayUnavailable ? note(view.replayUnavailable) : null,
         view.receipts.detailLoading ? note("Loading receipt timeline…") : null,
         alert(view.receipts.detailError),
@@ -138,7 +138,7 @@ function ReceiptDetail({ controller, view }) {
         h("table", { "aria-label": "Receipt timeline" },
             h("thead", null, h("tr", null, ["Time", "Status", "Error code"].map(text => h("th", { key: text }, text)))),
             h("tbody", null, (receipt.timeline || []).map((entry, index) => h("tr", { key: `${index}:${entry.at}` },
-                h("td", null, webhookText(entry.at)), h("td", null, webhookText(entry.status)), h("td", null, webhookText(entry.code || "—")))))));
+                h("td", null, formatLocalTime(entry.at) || webhookText(entry.at)), h("td", null, webhookText(entry.status)), h("td", null, webhookText(entry.code || "—")))))));
 }
 
 function Health({ controller, view }) {
@@ -151,7 +151,7 @@ function Health({ controller, view }) {
             data.retention ? h("section", { "aria-label": "Webhook retention" },
                 h("h4", null, "Retention"),
                 note(`Terminal receipt history: ${data.retention.policy.receiptRetentionDays} days. Replay window: ${data.retention.policy.replayRetentionDays} days.`),
-                note(`Cleaned: ${data.retention.receiptsDeleted} receipts and ${data.retention.payloadsDeleted} payloads. Last cleanup: ${data.retention.lastSweepAt ? formatLocalTime(data.retention.lastSweepAt) : "Not yet run"}.`),
+                note(`Cleaned: ${data.retention.receiptsDeleted} receipts and ${data.retention.payloadsDeleted} payloads. Last cleanup: ${data.retention.lastSweepAt ? formatLocalTime(data.retention.lastSweepAt) || webhookText(data.retention.lastSweepAt) : "Not yet run"}.`),
                 note("Status counts cover retained receipts. Cleanup counts are cumulative and viewer-scoped. Active work and deduplication/creation identities are never aged out."),
                 button("Edit retention policy…", () => controller.openWebhookEditor("health", "edit"), !view.canEditRetention))
                 : note("Retention policy is unavailable on this server."),
@@ -242,6 +242,5 @@ export function WebhookPanel({ controller, view, copyCapability }) {
 
 export function AdminWebhooksSection({ controller }) {
     const view = useControllerSelector(controller, selectWebhookConsole);
-    React.useEffect(() => () => controller.closeWebhookDialog(), [controller]);
     return h(WebhookPanel, { controller, view });
 }

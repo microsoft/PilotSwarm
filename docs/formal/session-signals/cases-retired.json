@@ -1,0 +1,23 @@
+[
+ {
+  "id": "scope.code-retarget",
+  "module": "WaitScopes",
+  "config": "scope.code-retarget.cfg",
+  "expected": "violation of ScopedCancellation",
+  "note": "Implementation-shaped comparison: before the merge fix, a version-check await precedes observing the wait, so Stop targets its replacement. scope.correct models capturing the original wait before that await; session-signals.test.mjs reproduces the failing-then-passing code path.",
+  "tlc": {
+   "comment": "violation of ScopedCancellation: pre-fix Stop retargets a replacement across the version-check await.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"stop\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ScopedCancellation"
+   ],
+   "properties": [],
+   "deadlock": false
+  },
+  "retired": "Duplicate of scope.fault-stop: direct identity retargeting is distinct from the version-await case in ReviewBoundaries."
+ }
+]

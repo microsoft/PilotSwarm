@@ -102,6 +102,17 @@ async function mounted(t, options = {}, viewport = { width: 1440, height: 1000 }
 const selectTab = (page, label) => page.getByRole("navigation", { name: "Webhook pages" }).getByRole("button", { name: label, exact: true }).click();
 const fill = (page, field, value) => page.locator(`#webhook-field-${field}`).fill(typeof value === "string" ? value : JSON.stringify(value));
 const calls = (page, name) => page.evaluate(name => window.fixture.calls.filter(call => call[0] === name), name);
+const resizeWebhooks = async (page, width) => {
+    await page.setViewportSize({ width, height: 844 });
+    if (width < 768) {
+        await expect(page.getByRole("button", { name: "Back to Sessions", exact: true })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => window.history.state?.psMobileAdmin?.path[0]?.kind)).toBe("settings");
+        await openMobileWebhooks(page);
+    } else {
+        await expect(page.getByRole("button", { name: "Close admin console", exact: true })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => window.history.state?.psMobileAdmin || null)).toBeNull();
+    }
+};
 const completeForm = async (page, label) => {
     await page.getByRole("button", { name: label, exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -117,7 +128,17 @@ for (const [width, theme, reading] of [[1280, "cobalt2", false], [1440, "cobalt2
         }, { theme, reading });
         await selectTab(page, "Session signals");
         await page.getByRole("button", { name: "Mint endpoint…", exact: true }).click();
+        await fill(page, "label", "Unsaved responsive draft");
+        await resizeWebhooks(page, width < 768 ? 1440 : 390);
+        await expect(page.locator("#webhook-field-label")).toHaveValue("Unsaved responsive draft");
+        await resizeWebhooks(page, width);
+        await expect(page.locator("#webhook-field-label")).toHaveValue("Unsaved responsive draft");
         await page.getByRole("button", { name: "Mint one-time capability", exact: true }).click();
+        await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
+        await resizeWebhooks(page, width < 768 ? 1440 : 390);
+        await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
+        assert.ok(await page.evaluate(() => window.fixture.controller.getWebhookCapability()));
+        await resizeWebhooks(page, width);
         await expect(page.getByRole("dialog", { name: "One-time endpoint capability" })).toBeVisible();
         if (width < 768) {
             await expect.poll(() => page.evaluate(() => window.history.state?.psMobileAdmin?.path.at(-1)))

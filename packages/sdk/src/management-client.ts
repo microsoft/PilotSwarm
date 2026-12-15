@@ -225,7 +225,7 @@ import { createPackageWorkflowSource, type PackageViewer, type PackageWorkflowSo
 import { coordinatingInstructions, workflowEffectFactsWords, workflowModelHintWords } from "./workflow/package-card.js";
 import { resolveWorkflowTestMode } from "./workflow/test-mode-switch.js";
 import { createRegistryWorkflowAgentResolver } from "./workflow/agent-resolver.js";
-import { assertWorkflowHumanInputAllowed, workflowInputCapabilities, type WorkflowInputCapabilities } from "./workflow/input-policy.js";
+import { assertWorkflowHumanInputAllowed, sessionInsideWorkflow, workflowInputCapabilities, type WorkflowInputCapabilities } from "./workflow/input-policy.js";
 import { WorkflowStoreError, type WorkflowActor } from "./workflow/store.js";
 import { isJsonObject, type JsonValue } from "./workflow/json.js";
 import { workflowAdapterFailure } from "./workflow/failure.js";
@@ -5653,7 +5653,15 @@ export class PilotSwarmManagementClient {
         this._webhookRuntimes.add(runtime);
         return runtime;
     }
-    createSignalEndpoint(sessionId: string, signalName: string, options: Webhooks.CreateSignalEndpointOptions = {}, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.CreatedSignalEndpoint> {
+    private async _assertWebhookTarget(sessionId: string): Promise<void> {
+        this._ensureStarted();
+        const store = this._workflowStoreOrNull();
+        if (store && await sessionInsideWorkflow(store, sessionId)) {
+            throw new WebhookError("WEBHOOK_FORBIDDEN", "Workflow agent subtrees cannot receive webhook inputs.", 403);
+        }
+    }
+    async createSignalEndpoint(sessionId: string, signalName: string, options: Webhooks.CreateSignalEndpointOptions = {}, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.CreatedSignalEndpoint> {
+        await this._assertWebhookTarget(sessionId);
         return this._requireWebhooks().createSignalEndpoint(sessionId, signalName, options, viewer, this.config.webhookPublicOrigin);
     }
     listSignalEndpoints(sessionId: string, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.SignalEndpoint[]> {
@@ -5674,13 +5682,15 @@ export class PilotSwarmManagementClient {
     revokeWebhookConnector(connectorId: string, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookConnector> {
         return this._requireWebhooks().revokeWebhookConnector(connectorId, viewer);
     }
-    createWebhookBinding(input: Webhooks.CreateWebhookBindingInput, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding> {
+    async createWebhookBinding(input: Webhooks.CreateWebhookBindingInput, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding> {
+        if (input?.action?.type === "raise_signal" || input?.action?.type === "enqueue_prompt") await this._assertWebhookTarget(input.action.sessionId);
         return this._requireWebhooks().createWebhookBinding(input, viewer);
     }
     listWebhookBindings(viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding[]> {
         return this._requireWebhooks().listWebhookBindings(viewer);
     }
-    updateWebhookBinding(bindingId: string, patch: Webhooks.UpdateWebhookBindingInput, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding> {
+    async updateWebhookBinding(bindingId: string, patch: Webhooks.UpdateWebhookBindingInput, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding> {
+        if (patch?.action?.type === "raise_signal" || patch?.action?.type === "enqueue_prompt") await this._assertWebhookTarget(patch.action.sessionId);
         return this._requireWebhooks().updateWebhookBinding(bindingId, patch, viewer);
     }
     revokeWebhookBinding(bindingId: string, viewer?: Webhooks.WebhookViewer): Promise<Webhooks.WebhookBinding> {

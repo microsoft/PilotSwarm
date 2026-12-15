@@ -167,7 +167,7 @@ function requireUserPrincipal(authContext, methodName) {
 // message previews, and the definition's revisions), so every one of its
 // selectors is gated whatever the switch says (adversarial review SF-1).
 const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "readWorkflow", "listSessionWorkflowDefinitions", "readSessionWorkflowDefinition",
-    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints",
+    "raiseSignal", "sendSessionEvent", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints",
     "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.

@@ -129,6 +129,13 @@ function sendSpaIndex(res) {
     res.sendFile(path.join(DIST_DIR, "index.html"));
 }
 
+export function assertWebhookBindPolicy({ config, host, provider, allowUnauthenticated }) {
+    if (config.enabled && !["127.0.0.1", "::1", "localhost"].includes(String(host).toLowerCase())
+        && (["none", "dev"].includes(String(provider).trim().toLowerCase()) || allowUnauthenticated)) {
+        throw new Error("Public webhook hosts require portal authentication. Bind the development lab to loopback instead.");
+    }
+}
+
 export async function startServer(opts = {}) {
     const { port = Number(process.env.PORT) || 3001, host = process.env.PORTAL_HOST, workers } = opts;
     if (Number.isFinite(workers) && !process.env.WORKERS) {
@@ -171,10 +178,8 @@ export async function startServer(opts = {}) {
     const app = express();
     app.set("trust proxy", true);
     const webhookConfig = runtime.transport.webhookConfig;
-    if (webhookConfig.enabled && !["127.0.0.1", "::1", "localhost"].includes(host)
-        && (resolveAuthProviderId({ env: process.env }) === "none" || loadAuthorizationPolicy().allowUnauthenticated)) {
-        throw new Error("Public webhook hosts require portal authentication. Bind the development lab to loopback instead.");
-    }
+    assertWebhookBindPolicy({ config: webhookConfig, host,
+        provider: resolveAuthProviderId({ env: process.env }), allowUnauthenticated: loadAuthorizationPolicy().allowUnauthenticated });
     app.use("/hooks", createWebhookRouter({ runtime, config: webhookConfig }));
     app.use(createCompressionMiddleware({
         staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,

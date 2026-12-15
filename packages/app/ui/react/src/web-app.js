@@ -16734,8 +16734,11 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showAppearance = view.section === "appearance";
     const showWebhooks = view.section === "webhooks";
     const closeWebhookDialog = React.useCallback(() => controller.closeWebhookDialog(), [controller]);
-    useMobileAdminOverlay(navigation || { path: [] }, mobile && showWebhooks,
-        Boolean(webhookDialogs.editor || webhookDialogs.capabilityId), "webhook-dialog", closeWebhookDialog);
+    // The controller owns capability lifetime; switching layouts is not a close.
+    useMobileAdminOverlay(navigation || { path: [] },
+        mobile && showWebhooks && mobilePath.some(step => step.kind === "section" && step.section === "webhooks"),
+        Boolean(webhookDialogs.editor || webhookDialogs.capabilityId), "webhook-dialog", closeWebhookDialog,
+        { closeOnDisable: false });
     const showMotd = view.section === "motd";
     const motdSection = showMotd
         ? React.createElement(MotdAdminPanel, { controller, state: motds, images: motdImages, canRead: motdReadable, mobile,

@@ -142,6 +142,7 @@
         "plugins/**/*",
         "api/index.js",
         "api/index.d.ts",
+        "api/webhook-types.d.ts",
         "api/src/**/*",
         "api/README.md",
         "README.md"

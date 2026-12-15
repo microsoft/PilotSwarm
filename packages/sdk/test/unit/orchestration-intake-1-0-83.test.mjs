@@ -62,7 +62,7 @@ function importsOf(text) {
 const sha256 = text => createHash("sha256").update(text, "utf8").digest("hex");
 const bytes = value => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-// â”€â”€â”€ Fixtures â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Fixtures ────────────────────────────────────────────────
 
 const WF = "11111111-1111-4111-8111-111111111111";
 const RUN = "22222222-2222-4222-8222-222222222222";
@@ -113,7 +113,7 @@ function unboundInvocation(texts, first = 100) {
 }
 
 const TEXT_A = "[SYSTEM: A workflow sent you a typed message.]\n{\"note\":\"ship it\"}";
-const TEXT_B = "[SYSTEM: A workflow sent you a typed message.]\n{\"note\":\"hÃ©llo æ—¥æœ¬ ðŸ˜€ \\\"quoted\\\"\"}";
+const TEXT_B = "[SYSTEM: A workflow sent you a typed message.]\n{\"note\":\"héllo 日本 😀 \\\"quoted\\\"\"}";
 
 function carried({ queue = [], invocation = null, heldCancelRetry = null } = {}) {
     return { v: 1, queue, invocation, heldCancelRetry };
@@ -124,7 +124,7 @@ const stateOf = carriedForm => ({ queue: carriedForm.queue, invocation: carriedF
 
 const VALID = carried({ queue: [unclaimed(1), held(2, TEXT_A)], invocation: boundInvocation([TEXT_B], { sent: true }) });
 
-// â”€â”€â”€ Inactive â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Inactive ────────────────────────────────────────────────â”€
 
 test("1.0.83 has its frozen replay tree; only the registry and the orchestration.ts shim import the live tree", () => {
     assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.89");
@@ -444,7 +444,7 @@ test("1.0.83 is the frozen 1.0.82 plus the intake: the files it does not change 
     ]);
 });
 
-// â”€â”€â”€ Every continue-as-new goes through versionedContinueAsNew â”€â”€
+// ─── Every continue-as-new goes through versionedContinueAsNew ──
 
 /** Each call of versionedContinueAsNew in 1.0.83, by file, in source order: the input it is given. */
 const CAN_CALL_SITES = {
@@ -649,7 +649,7 @@ test("1.0.83 never continues as new to an older or unreadable version, and stops
     assert.throws(() => assertIntakeContinueAsNewTarget("1.0.83", "1.0.82"));
 });
 
-// â”€â”€â”€ Restore: absent is empty, invalid fails with its path â”€â”€
+// ─── Restore: absent is empty, invalid fails with its path ──
 
 test("createInitialState restores the intake state: absent is empty, a valid one is kept, an invalid one fails with its path", () => {
     assert.deepEqual(createInitialState(INPUT, deriveOptions(INPUT)).intake, { queue: [], invocation: null, heldCancelRetry: null });
@@ -904,10 +904,10 @@ test("a carry is checked and copied, and an empty state carries nothing", () => 
     assert.throws(() => carryIntakeState(state), error => error instanceof IntakeShapeError && error.path === "$.intake.invocation.items[0].text");
 });
 
-// â”€â”€â”€ One item's exact size, and the batch chosen before the bind â”€â”€
+// ─── One item's exact size, and the batch chosen before the bind ──
 
 test("an item's size is the exact UTF-8 length of the JSON it is carried as, escapes and multi-byte characters included", () => {
-    for (const text of ["", "a", TEXT_A, TEXT_B, "\"\\\n\t\u0001\u001f", "æ—¥æœ¬èªž".repeat(100), "ðŸ˜€".repeat(50), "</script>\u2028\u2029"]) {
+    for (const text of ["", "a", TEXT_A, TEXT_B, "\"\\\n\t\u0001\u001f", "日本語".repeat(100), "😀".repeat(50), "</script>\u2028\u2029"]) {
         const item = intakeBoundItem(ref(7, text), text);
         assert.equal(intakeItemBytes(item), bytes(item), JSON.stringify(text));
         // The order the item was built in does not matter: it is measured in the carried order.
@@ -926,7 +926,7 @@ test("an item's size is the exact UTF-8 length of the JSON it is carried as, esc
     // A text is within its cap by its UTF-8 bytes, and must be storable.
     assert.equal(intakeTextWithinCap("a".repeat(INTAKE_MAX_TEXT_BYTES)), true);
     assert.equal(intakeTextWithinCap("a".repeat(INTAKE_MAX_TEXT_BYTES + 1)), false);
-    assert.equal(intakeTextWithinCap("Ã©".repeat(INTAKE_MAX_TEXT_BYTES / 2 + 1)), false);
+    assert.equal(intakeTextWithinCap("é".repeat(INTAKE_MAX_TEXT_BYTES / 2 + 1)), false);
     assert.equal(intakeTextWithinCap("a\u0000b"), false);
     assert.equal(intakeTextWithinCap("a\ud800b"), false);
 });

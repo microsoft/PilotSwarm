@@ -6,7 +6,7 @@ This proposal is tracked by [affandar/PilotSwarm#79](https://github.com/affandar
 The [durable signals guide](../developer/building/durable-signals.md) and
 [webhook guide](../developer/building/webhooks.md) document the implemented
 contract. All phases ship in one new orchestration, 1.0.89, preserving upstream's
-Workflow-intake-capable 1.0.86 handler in its frozen directory. Signals and explicit races use
+Workflow-intake-capable 1.0.88 handler in its frozen directory. Signals and explicit races use
 the same capability-routed turns; Phases 3/4 add opt-in generic capabilities,
 authenticated GitHub/ADO ingress and approved bindings/templates. No
 intermediate draft orchestration is retained.
@@ -192,7 +192,7 @@ Minting/revoking, three ways to the same op (`createSignalEndpoint` / `revokeSig
 | Layer | Change |
 |---|---|
 | `session-signals.ts` / `types.ts` | Versioned envelopes, validated options, wait/state types, limits, safe framing |
-| `orchestration/` (**1.0.89**, with main's Workflow-intake-capable, non-signal 1.0.86 frozen) | Typed decoding, bounded FIFO/deduplication, wait/timeout/interrupt/re-arm, CAN carry and absolute deadline restoration |
+| `orchestration/` (**1.0.89**, with main's Workflow-intake-capable, non-signal 1.0.88 frozen) | Typed decoding, bounded FIFO/deduplication, wait/timeout/interrupt/re-arm, CAN carry and absolute deadline restoration |
 | `managed-session.ts` / `session-proxy.ts` / `worker.ts` | Signal-aware declarations and handlers, CMS events, capability-tagged turn/epoch activities |
 | Management/session/web clients, Web API, MCP | `raiseSignal`, redacted state reads, compatibility event wrappers, target authorization and version checks |
 | Tuner / shared UI | `read_session_signals`, pending names/deadlines, Activity and sequence lifecycle entries |

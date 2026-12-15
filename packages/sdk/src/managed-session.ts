@@ -4587,6 +4587,7 @@ export class ManagedSession {
             return redactWebhookCapabilities(text);
         };
         const capabilityStreamTails = new Map<string, string>();
+        const capabilityEventStreams = new Map<string, { eventType: string; streamId: string; field: string }>();
         const suppressedCapabilityStreams = new Set<string>();
         const redactCapabilityDelta = (key: string, delta: string): string => {
             if (suppressedCapabilityStreams.has(key)) return "";
@@ -5004,12 +5005,15 @@ export class ManagedSession {
                             const streamId = eventData.messageId ?? eventData.reasoningId ?? eventData.toolCallId ?? "";
                             for (const field of ["deltaContent", "content", "text", "message", "delta", "reasoning", "partialOutput"]) {
                                 if (typeof eventData[field] === "string") {
-                                    eventData[field] = redactCapabilityDelta(`event:${eventType}:${streamId}:${field}`, eventData[field]);
+                                    const key = JSON.stringify(["event", eventType, streamId, field]);
+                                    eventData[field] = redactCapabilityDelta(key, eventData[field]);
+                                    if (capabilityStreamTails.has(key)) capabilityEventStreams.set(key, { eventType, streamId, field });
+                                    else capabilityEventStreams.delete(key);
                                 }
                             }
                         }
                     }
-                    eventData = JSON.parse(redactCapabilities(JSON.stringify(eventData)));
+                    if (eventData !== undefined) eventData = JSON.parse(redactCapabilities(JSON.stringify(eventData)));
                     nativeTasks?.observe({ ...event, data: eventData });
                     // This empty ephemeral event only invalidates the CLI task
                     // registry. It is neither activity nor durable history.
@@ -5276,13 +5280,17 @@ export class ManagedSession {
                     if (steer) steer.gate = "closed";
                     for (const key of capabilityStreamTails.keys()) {
                         const tail = finishCapabilityStream(key);
-                        if (key.startsWith("callback:") && tail) opts?.onDelta?.(tail);
+                        if (key.startsWith("callback:") && tail) {
+                            try { opts?.onDelta?.(tail); } catch {}
+                        }
                         if (key.startsWith("reasoning:")) currentReasoning += tail;
-                        if (key.startsWith("event:assistant.message_delta:") && tail && opts?.onEvent) {
-                            const [, , messageId, field] = key.split(":");
-                            opts.onEvent({ eventType: "assistant.message_delta", data: { messageId, [field]: tail } });
+                        const metadata = capabilityEventStreams.get(key);
+                        if (metadata?.eventType === "assistant.message_delta" && tail && opts?.onEvent) {
+                            const { eventType, streamId: messageId, field } = metadata;
+                            try { opts.onEvent({ eventType, data: { messageId, [field]: tail } }); } catch {}
                         }
                     }
+                    capabilityEventStreams.clear();
                     flushStreamingProgress(true);
                     publishReasoningSnapshot("session.idle", true);
                     liveTurn?.finishTurn();

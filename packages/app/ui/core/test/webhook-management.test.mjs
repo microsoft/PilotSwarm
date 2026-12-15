@@ -124,6 +124,51 @@ test("concurrent deferred activation initializes once and sends a single refresh
     assert.equal(calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
 });
 
+test("generation changes during activation unlock the current page without running stale or duplicate gestures", async () => {
+    const pending = deferred();
+    const adapter = createLazyWebhookController(() => pending.promise);
+    const { controller, calls, value, store } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const loading = controller.refreshAdminWebhooks();
+    controller.requestWebhookRevoke();
+    controller.requestWebhookRevoke();
+    store.dispatch({ type: "admin/webhooks/patch", patch: { generation: value().generation + 1 } });
+    pending.resolve(sharedWebhookController);
+    await loading;
+    assert.equal(value().activating, false);
+    assert.equal(calls.length, 0);
+    assert.equal(store.getState().ui.modal, null);
+    await controller.refreshAdminWebhooks();
+    assert.equal(calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+});
+
+test("tab and endpoint-session navigation erase stale webhook confirmations", async () => {
+    const { controller, store } = setupWebhooks();
+    await controller.refreshAdminWebhooks();
+    controller.requestWebhookRevoke();
+    assert.equal(store.getState().ui.modal.action, "webhookRevoke");
+    await controller.setWebhookTab("bindings");
+    assert.equal(store.getState().ui.modal, null);
+    controller.requestWebhookRevoke();
+    assert.ok(store.getState().ui.modal);
+    await controller.setWebhookSession("s2");
+    assert.equal(store.getState().ui.modal, null);
+});
+
+test("browser form validation matches server filter, prompt, source and quarantine limits", () => {
+    assert.throws(() => validateWebhookFilters({ title: Array(17).fill("value") }));
+    assert.throws(() => validateWebhookFilters({ title: -1 }));
+    assert.throws(() => validateWebhookFilters({ title: 1.5 }));
+    assert.throws(() => validateWebhookAction({ type: "enqueue_prompt", sessionId: "s1",
+        prompt: { instruction: "Review", fields: ["title", "title"] } }));
+    assert.throws(() => webhookFormInput({ kind: "connectors", mode: "create", values: {
+        label: "fixture", provider: "github", source: JSON.stringify({ repositoryId: "1", projectId: "extra" }),
+    } }, { isAdmin: true }), /repositoryId only/);
+    assert.throws(() => webhookFormInput({ kind: "bindings", mode: "edit", expectedRevision: 1,
+        values: { label: "fixture", state: "quarantined" } }), /administrator/);
+});
+
 test("Webhooks is a shared Admin Console section for ordinary, admin and auth-disabled viewers without inferring admin", async () => {
     for (const [isAdmin, authDisabled] of [[true, false], [false, false], [false, true], [true, true]]) {
         const { controller, store } = setupWebhooks({ isAdmin, authDisabled });

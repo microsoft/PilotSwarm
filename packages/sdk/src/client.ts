@@ -1365,19 +1365,24 @@ export class PilotSwarmClient {
         const orchestrationId = `session-${sessionId}`;
         const status = await this.duroxideClient.getStatus(orchestrationId);
         if (!["Running", "NotFound"].includes(status?.status)
-            || (status.status === "NotFound" && (!["pending", "running"].includes(row.state)
-                || (row.orchestrationId && row.orchestrationId !== orchestrationId)))) {
+            || (status.status === "NotFound" && (row.state !== "pending" || row.orchestrationId))) {
             throw Object.assign(new Error("The webhook destination has no live or startable execution."),
                 { code: "SESSION_NOT_ACTIVE", status: 409 });
         }
         if (status.status === "Running") {
             const info = await this.duroxideClient.getInstanceInfo(orchestrationId);
-            if (!supportsSignalOrchestration(info?.orchestrationVersion)) {
+            if (info?.orchestrationName !== DURABLE_SESSION_ORCHESTRATION_NAME || !supportsSignalOrchestration(info?.orchestrationVersion)) {
                 throw Object.assign(new Error(`Webhook prompt routing requires orchestration ${SIGNAL_MIN_ORCHESTRATION_VERSION} or later.`),
                     { code: "WEBHOOK_SESSION_VERSION_UNSUPPORTED", status: 409 });
             }
             this.activeOrchestrations.set(sessionId, orchestrationId);
-        } else this.activeOrchestrations.delete(sessionId);
+        } else {
+            if (!supportsSignalOrchestration(DURABLE_SESSION_LATEST_VERSION)) {
+                throw Object.assign(new Error("Webhook prompt routing is not supported by this worker."),
+                    { code: "WEBHOOK_SESSION_VERSION_UNSUPPORTED", status: 409 });
+            }
+            this.activeOrchestrations.delete(sessionId);
+        }
         await this._ensureOrchestrationAndSend(sessionId, prompt, {
             ...(bootstrap ? { bootstrap: true } : {}),
             clientMessageIds: [messageId],

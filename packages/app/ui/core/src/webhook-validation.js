@@ -89,9 +89,12 @@ export function validateWebhookAuth(value, provider) {
 }
 export function validateWebhookFilters(value) {
     record(value, "Filters", WEBHOOK_EVENT_FIELDS);
+    if (Object.keys(value).length > 12) throw new Error("At most 12 filter fields are allowed.");
     for (const match of Object.values(value)) {
         const choices = Array.isArray(match) ? match : [match];
-        if (!choices.length || choices.some(choice => typeof choice !== "string" && !(typeof choice === "number" && Number.isFinite(choice)))) {
+        if (!choices.length || choices.length > 16 || choices.some(choice =>
+            typeof choice === "string" ? !choice.trim() || new TextEncoder().encode(choice).length > 256
+                : !Number.isSafeInteger(choice) || choice < 0)) {
             throw new Error("Filters support equality or nonempty inclusion arrays of strings/numbers only; no operators or JSONPath.");
         }
     }
@@ -100,7 +103,8 @@ export function validateWebhookFilters(value) {
 export function validateWebhookPrompt(value) {
     record(value, "Prompt", ["instruction", "fields"]);
     text(value.instruction, "Prompt instruction");
-    if (!Array.isArray(value.fields) || value.fields.some(field => !WEBHOOK_EVENT_FIELDS.includes(field))) {
+    if (!Array.isArray(value.fields) || value.fields.length > WEBHOOK_EVENT_FIELDS.length
+        || new Set(value.fields).size !== value.fields.length || value.fields.some(field => !WEBHOOK_EVENT_FIELDS.includes(field))) {
         throw new Error(`Prompt fields must be an array from: ${WEBHOOK_EVENT_FIELDS.join(", ")}.`);
     }
     return value;
@@ -175,6 +179,7 @@ export function webhookFormInput(editor, { isAdmin = false, now = Date.now() } =
         if (editor.mode === "edit") {
             input.expectedRevision = integer(editor.expectedRevision, "Selected revision", 1, 2147483647);
             input.state = oneOf(fields.state, WEBHOOK_RESOURCE_STATES, "State");
+            if (!isAdmin && input.state === "quarantined") throw new Error("Only an administrator can quarantine resources.");
         }
         if (editor.kind !== "templates") optionalNumber("rateLimitPerMinute", "Rate limit per minute", 600);
         if (editor.mode === "create" && isAdmin && editor.kind !== "bindings") {
@@ -190,6 +195,9 @@ export function webhookFormInput(editor, { isAdmin = false, now = Date.now() } =
                 input.provider = provider;
                 input.source = validateWebhookSource(json("source", "Source"));
                 if (provider === "azure-devops" && !input.source.projectId) throw new Error("Azure DevOps source requires a projectId.");
+                if (provider === "github" && (input.source.projectId !== undefined || input.source.buildDefinitionId !== undefined)) {
+                    throw new Error("GitHub source accepts repositoryId only.");
+                }
             }
             if (isAdmin) {
                 const auth = json("auth", "Authentication references", editor.mode === "edit");

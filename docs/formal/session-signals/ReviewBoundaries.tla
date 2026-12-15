@@ -59,6 +59,10 @@ AfterVersionAwait ==
     /\ observed' = IF Fault = "async-retarget" THEN waitId ELSE observed
     /\ UNCHANGED <<blocked, errorState, ready, turns, closed, mintPending, minted,
                    waitId, cancelled, outbox, acknowledged, durableData, receiptCopy>>
+NoReplacementDuringVersionAwait ==
+    /\ stopPhase = 1 /\ stopPhase' = 2
+    /\ UNCHANGED <<blocked, errorState, ready, turns, closed, mintPending, minted,
+                   waitId, observed, cancelled, outbox, acknowledged, durableData, receiptCopy>>
 ApplyStop ==
     /\ stopPhase = 3 /\ stopPhase' = 4
     /\ cancelled' = IF observed = waitId THEN waitId ELSE 0
@@ -71,20 +75,28 @@ Acknowledge ==
 PurgeCopy ==
     /\ receiptCopy /\ (~outbox \/ Fault = "pending-purge")
     /\ receiptCopy' = FALSE
-    /\ durableData' = IF Fault = "pending-purge" THEN FALSE ELSE durableData
+    /\ UNCHANGED durableData
     /\ UNCHANGED <<blocked, errorState, ready, turns, closed, mintPending, minted,
                    waitId, observed, stopPhase, cancelled, outbox, acknowledged>>
 Next == GateFailure \/ ReceiveSignal \/ ResumeWait \/ DispatchSignal \/ BeginMint
         \/ CloseTurn \/ Mint \/ ObserveStop \/ ReplaceDuringVersionAwait
+        \/ NoReplacementDuringVersionAwait
         \/ AfterVersionAwait \/ ApplyStop \/ Acknowledge \/ PurgeCopy \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
+TypeOK ==
+    /\ <<blocked, errorState, ready, closed, mintPending, minted, outbox,
+          acknowledged, durableData, receiptCopy>> \in BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN
+    /\ turns \in 0..1 /\ waitId \in 1..2 /\ observed \in 0..2
+    /\ stopPhase \in 0..4 /\ cancelled \in 0..2
 ErrorPreserved == blocked => errorState
 NoBlockedDispatch == blocked => turns = 0
 MintFence == ~(closed /\ minted)
 StopIdentity == cancelled # 2
 PayloadPreserved == durableData /\ (outbox => receiptCopy)
-W_ErrorReachable == ~blocked
+W_ErrorReachable == ~(blocked /\ ready)
+W_MintReachable == ~minted
+W_StopReachable == cancelled # 1
 W_ClosedAwaitReachable == ~(closed /\ mintPending)
-W_AsyncReplacementReachable == stopPhase # 4
+W_AsyncReplacementReachable == ~(stopPhase = 4 /\ waitId = 2)
 W_QueuedCopyPurged == receiptCopy
 =============================================================================

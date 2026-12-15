@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_coalescing (
     coalesce_key TEXT NOT NULL,
     session_id TEXT NOT NULL,
     owner_id BIGINT NOT NULL REFERENCES ${s}.users(user_id),
+    creator_receipt_id TEXT NOT NULL,
+    kickoff_queued BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY(binding_id, coalesce_key)
 );
 CREATE TABLE IF NOT EXISTS ${s}.webhook_rate_windows (
@@ -143,6 +145,18 @@ RETURNS BIGINT LANGUAGE plpgsql AS $$
 DECLARE v_owner BIGINT; v_root TEXT; v_visibility TEXT;
 BEGIN
     IF NOT ${s}.cms_webhook_user_active(p_actor) THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Routing owner is no longer authorized'; END IF;
+    IF EXISTS(
+        WITH RECURSIVE lineage AS (
+            SELECT session_id,parent_session_id,session_kind,ARRAY[session_id] AS visited
+                FROM ${s}.sessions WHERE session_id=p_session
+            UNION ALL
+            SELECT parent.session_id,parent.parent_session_id,parent.session_kind,lineage.visited||parent.session_id
+                FROM ${s}.sessions parent JOIN lineage ON parent.session_id=lineage.parent_session_id
+                WHERE NOT parent.session_id=ANY(lineage.visited) AND cardinality(lineage.visited)<256
+        )
+        SELECT 1 FROM lineage WHERE session_kind='workflow' OR EXISTS(
+            SELECT 1 FROM ${s}.workflow_agent_invocations i WHERE i.child_session_id=lineage.session_id)
+    ) THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Workflow subtrees cannot receive webhook inputs'; END IF;
     SELECT COALESCE(ss.root_session_id,ss.session_id) INTO v_root FROM ${s}.sessions ss
         WHERE ss.session_id=p_session AND ss.deleted_at IS NULL AND NOT ss.is_system AND ss.service_kind IS NULL
             AND ss.session_kind<>'workflow';
@@ -206,6 +220,11 @@ BEGIN
     p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(p_approve,FALSE) AND role IN ('admin','anonymous') INTO v_can_approve FROM ${s}.users WHERE user_id=v_actor;
     IF p_kind NOT IN ('connector','binding','template') OR octet_length(p_input::text)>16384 THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Invalid resource'; END IF;
+    IF p_input ? 'rateLimitPerMinute' AND (
+        jsonb_typeof(p_input->'rateLimitPerMinute') IS DISTINCT FROM 'number'
+        OR p_input->>'rateLimitPerMinute' !~ '^[0-9]{1,3}$'
+        OR (p_input->>'rateLimitPerMinute')::int NOT BETWEEN 1 AND 600)
+    THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Rate limit must be 1-600'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-control-plane',0));
     IF p_operation='create' THEN
         v_owner := v_actor;
@@ -240,6 +259,10 @@ BEGIN
             v_expected := (p_input->>'expectedRevision')::int;
             IF v_expected IS NULL OR v_row.revision<>v_expected THEN RAISE EXCEPTION 'WEBHOOK_CONFLICT: Resource changed'; END IF;
             IF p_input ? 'auth' AND NOT v_can_approve THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Credential rotation requires an administrator'; END IF;
+            IF p_kind='connector' AND p_input ? 'rateLimitPerMinute'
+                AND (p_input->>'rateLimitPerMinute')::int>COALESCE((v_row.spec->>'rateLimitPerMinute')::int,60)
+                AND NOT v_can_approve
+            THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Increasing connector rate limits requires an administrator'; END IF;
             IF p_kind='template' AND (p_input ? 'config' OR p_input ? 'prompt') AND NOT v_can_approve THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Template changes require approval'; END IF;
             v_spec := v_row.spec || (p_input-'label'-'state'-'expectedRevision'-'owner'-'source'-'provider'-'connectorId');
             IF p_kind='connector' AND ((v_spec->>'provider'='github' AND v_spec->'auth'->>'mode'<>'github-hmac-sha256')
@@ -335,10 +358,10 @@ $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_preflight(p_source_hash TEXT) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
 BEGIN
     IF p_source_hash !~ '^[a-f0-9]{64}$' THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Invalid peer digest'; END IF;
-    IF NOT ${s}.cms_webhook_rate('global',600) THEN RETURN FALSE; END IF;
+    IF NOT ${s}.cms_webhook_rate('source:'||p_source_hash,120) THEN RETURN FALSE; END IF;
     DELETE FROM ${s}.webhook_rate_windows WHERE bucket IN
         (SELECT bucket FROM ${s}.webhook_rate_windows WHERE minute<now()-interval '1 hour' LIMIT 100);
-    RETURN ${s}.cms_webhook_rate('source:'||p_source_hash,120);
+    RETURN ${s}.cms_webhook_rate('global',600);
 END;
 $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_ingress_config(p_kind TEXT,p_key TEXT) RETURNS JSONB LANGUAGE plpgsql AS $$
@@ -542,7 +565,8 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_route_context(p_id TEXT,p_token TEXT
 DECLARE
     v_receipt ${s}.webhook_receipts; v_endpoint ${s}.signal_endpoints; v_connector ${s}.webhook_resources;
     v_binding ${s}.webhook_resources; v_template ${s}.webhook_resources; v_payload JSONB; v_action JSONB;
-    v_key TEXT; v_session TEXT; v_coalesced BOOLEAN:=FALSE; v_target BIGINT;
+    v_key TEXT; v_session TEXT; v_reserved TEXT; v_creator TEXT; v_ready BOOLEAN;
+    v_coalesced BOOLEAN:=FALSE; v_target BIGINT;
 BEGIN
     PERFORM 1 FROM ${s}.webhook_outbox WHERE receipt_id=p_id AND lease_token=p_token AND leased_until>now() AND contract_version=1 FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'WEBHOOK_LEASE_LOST: Outbox lease is no longer valid'; END IF;
@@ -577,32 +601,37 @@ BEGIN
         IF v_target IS DISTINCT FROM v_binding.target_owner_id THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Target ownership changed'; END IF;
         v_action:=v_binding.spec->'action';
         IF v_action->>'type'='create_session' THEN
+            v_reserved:=md5('webhook-session:'||v_binding.resource_id||':'||
+                (SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk)||
+                CASE WHEN v_receipt.replay_count>0 THEN ':replay:'||v_receipt.replay_count ELSE '' END)::uuid::text;
+            v_session:=v_reserved;
             SELECT * INTO v_template FROM ${s}.webhook_resources WHERE resource_id=v_action->>'templateId' AND kind='template';
             IF v_template.revision IS DISTINCT FROM v_receipt.template_revision THEN RAISE EXCEPTION 'WEBHOOK_DISABLED: Approved template changed'; END IF;
             IF v_action ? 'coalescing' THEN
                 IF v_payload->>'pullRequestNumber' IS NULL THEN RAISE EXCEPTION 'WEBHOOK_COALESCING_KEY: Event has no PR coalescing key'; END IF;
                 v_key:=v_receipt.provider||':'||COALESCE(v_payload->>'projectId','')||':'||(v_payload->>'repositoryId')||':'||(v_payload->>'pullRequestNumber');
                 PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-coalesce:'||v_binding.resource_id||':'||v_key,0));
-                SELECT session_id INTO v_session FROM ${s}.webhook_coalescing WHERE binding_id=v_binding.resource_id AND coalesce_key=v_key AND owner_id=v_receipt.owner_id;
+                SELECT session_id,creator_receipt_id,kickoff_queued INTO v_session,v_creator,v_ready
+                    FROM ${s}.webhook_coalescing WHERE binding_id=v_binding.resource_id AND coalesce_key=v_key AND owner_id=v_receipt.owner_id;
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session AND
                     (deleted_at IS NOT NULL OR state IN ('completed','cancelled','failed','error'))) THEN v_session:=NULL; END IF;
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.session_creation_keys WHERE session_id=v_session)
                     AND NOT EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session) THEN v_session:=NULL; END IF;
-                IF v_session IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session)
-                    AND v_session<>md5('webhook-session:'||v_binding.resource_id||':'||(SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk))::uuid::text THEN
+                IF v_session IS NOT NULL AND v_creator<>p_id AND NOT v_ready THEN
                     IF EXISTS(SELECT 1 FROM ${s}.webhook_receipts r JOIN ${s}.webhook_outbox o USING(receipt_id)
-                        WHERE r.session_id=v_session AND r.receipt_id<>p_id) THEN
+                        WHERE r.receipt_id=v_creator AND (o.attempts<8 OR o.leased_until>now())) THEN
                         RAISE EXCEPTION 'WEBHOOK_TARGET_PENDING: The coalesced session creator is still routing';
                     END IF;
                     v_session:=NULL;
                 END IF;
                 IF v_session IS NULL THEN
-                    v_session:=md5('webhook-session:'||v_binding.resource_id||':'||(SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk))::uuid::text;
-                    INSERT INTO ${s}.webhook_coalescing(binding_id,coalesce_key,session_id,owner_id)
-                        VALUES(v_binding.resource_id,v_key,v_session,v_receipt.owner_id)
-                        ON CONFLICT(binding_id,coalesce_key) DO UPDATE SET session_id=EXCLUDED.session_id,owner_id=EXCLUDED.owner_id;
+                    v_session:=v_reserved;
+                    INSERT INTO ${s}.webhook_coalescing(binding_id,coalesce_key,session_id,owner_id,creator_receipt_id)
+                        VALUES(v_binding.resource_id,v_key,v_session,v_receipt.owner_id,p_id)
+                        ON CONFLICT(binding_id,coalesce_key) DO UPDATE SET session_id=EXCLUDED.session_id,
+                            owner_id=EXCLUDED.owner_id,creator_receipt_id=EXCLUDED.creator_receipt_id,kickoff_queued=FALSE;
                 ELSE
-                    v_coalesced:=v_session<>md5('webhook-session:'||v_binding.resource_id||':'||(SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk))::uuid::text;
+                    v_coalesced:=v_creator<>p_id;
                 END IF;
             END IF;
             IF EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session) THEN
@@ -644,8 +673,11 @@ BEGIN
             WHERE receipt_id=p_id;
         PERFORM ${s}.cms_webhook_transition(p_id,'routing_failed',p_code);
     ELSE
-        DELETE FROM ${s}.webhook_outbox WHERE receipt_id=p_id;
         PERFORM ${s}.cms_webhook_transition(p_id,CASE WHEN p_retry THEN 'dead_lettered' ELSE p_status END,p_code);
+        IF NOT p_retry AND p_status='queued' THEN
+            UPDATE ${s}.webhook_coalescing SET kickoff_queued=TRUE WHERE creator_receipt_id=p_id;
+        END IF;
+        DELETE FROM ${s}.webhook_outbox WHERE receipt_id=p_id;
     END IF;
     RETURN TRUE;
 END;

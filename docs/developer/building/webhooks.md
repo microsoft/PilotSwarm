@@ -226,8 +226,15 @@ or modify/revoke an already quarantined resource. Owners can enable/disable
 non-quarantined resources without revalidating an obsolete target.
 The shipped host supports template namespace `app` only; package namespaces
 are refused rather than silently invoking an unrelated app agent.
-Workflow controller sessions are never webhook targets. Signals and prompts
-to Workflow children also enforce the current Workflow human-input gate.
+Workflow controller sessions and their agent subtrees are never webhook
+targets, including at endpoint mint/binding time. Delivery rechecks the
+current Workflow human-input gate.
+
+Per-resource rate limits are whole numbers from 1 to 600 per minute. Only administrators
+may increase a connector's rate; owners may lower it. Rejected per-source
+requests do not consume the shared global quota. Trusted forwarding chains
+are validated and canonicalized right-to-left; malformed trusted chains are
+rejected rather than charged to a shared proxy bucket.
 
 Template creation and configuration changes require administrator approval.
 An administrator may assign a connector/template to an already-admitted owner.
@@ -292,6 +299,11 @@ owners' webhook resources. Revoked owner membership or template approval is
 checked again at routing time.
 
 ### Optional coalescing
+
+Followers wait for the creator's durable kickoff acknowledgement, not merely
+its session row. Failed/crashed or exhausted creators do not poison the key.
+Explicit replay of a create-session receipt can reserve a new deterministic
+identity after its old target terminates; it never resurrects that target.
 
 There is **no default coalescing**. Different delivery identities ordinarily
 create different sessions. Opt in explicitly:
@@ -596,7 +608,9 @@ unbounded buffer, and must not install a JSON body parser ahead of signature
 verification. Public `/hooks/*` routes use their own authentication, outside
 portal sign-in. There is no automatically-running pump: `start()` owns one
 cancellable loop, `runOnce()` is available for an external scheduler, and
-`stop()` awaits its work. `management.stop()` also stops runtimes it created.
+`stop()` stops new claims and awaits the in-flight route's bounded deadline;
+shutdown alone is not a routing timeout or dead-letter reason.
+`management.stop()` also stops runtimes it created.
 An external scheduler must also await any `runOnce()` call it started before
 closing providers.
 

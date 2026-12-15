@@ -1,5 +1,12 @@
 {
-  "ReviewBoundaries": {"indent": 2, "constants": ["Fault"], "lists": "block", "deadlockFirst": true},
+  "ReviewBoundaries": {
+    "indent": 2,
+    "constants": [
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": true
+  },
   "SignalWait": {
     "indent": 2,
     "constants": [
@@ -33,6 +40,14 @@
       "Strategy",
       "TagEverywhere",
       "MaxAttempts",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": true
+  },
+  "WebhookRouting": {
+    "indent": 2,
+    "constants": [
       "Fault"
     ],
     "lists": "block",

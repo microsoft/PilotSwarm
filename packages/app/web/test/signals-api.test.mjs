@@ -81,6 +81,7 @@ async function harness() {
     return {
         row, grants, enqueues, updates, reads, snapshots, audits,
         setVersion: value => { version = value; },
+        setEnforcement: value => { runtime.authz.enforce = value; },
         request: (path, { principal = "owner", body } = {}) => fetch(`${origin}${path}`, {
             method: body === undefined ? "GET" : "POST",
             headers: { "content-type": "application/json", "x-test-principal": principal },
@@ -158,6 +159,19 @@ test("each signal write reauthorizes the target, including the compatibility eve
     } finally {
         await h.close();
     }
+});
+
+test("ownership dark launch cannot bypass signal authorization through the legacy events alias", async () => {
+    const h = await harness();
+    h.setEnforcement(false);
+    try {
+        for (const [principal, expected] of [["reader", 403], ["stranger", 404]]) {
+            assert.equal((await h.request("/sessions/s1/events", {
+                principal, body: { eventName: "build_ready", data: {} },
+            })).status, expected);
+        }
+        assert.equal(h.enqueues.length, 0);
+    } finally { await h.close(); }
 });
 
 test("legacy HTTP events wrap payloads as attributed signal data, never prompts, answers or commands", async () => {

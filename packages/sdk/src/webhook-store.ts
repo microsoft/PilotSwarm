@@ -90,8 +90,9 @@ export class WebhookStore {
             return rows[0]?.result as T;
         } catch (error: any) {
             try {
-                await client.query("ROLLBACK");
-                client.release();
+                await client.query({ text: "ROLLBACK", query_timeout: 2000 } as any);
+                client.release(/^(?:08|ECONN|EPIPE|ETIMEDOUT)/.test(String(error?.code ?? ""))
+                    ? error : undefined);
             } catch (rollbackError) {
                 client.release(rollbackError instanceof Error ? rollbackError : new Error("Webhook rollback failed"));
             }

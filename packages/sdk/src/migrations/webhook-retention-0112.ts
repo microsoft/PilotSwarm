@@ -2,6 +2,7 @@
 export function webhookRetentionMigration(schema: string): string[] {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return [`
+BEGIN;
 SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS ${s}.webhook_retention_policy (
     singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
@@ -65,18 +66,19 @@ BEGIN
         IF NEW.settled_at IS NULL THEN
             SELECT * INTO STRICT v_policy FROM ${s}.webhook_retention_policy WHERE singleton;
             NEW.settled_at:=now();
-            NEW.receipt_expires_at:=now()+make_interval(days=>v_policy.receipt_days);
-            IF NEW.status IN ('routing_failed','dead_lettered','disabled','expired','target_terminal') THEN
-                NEW.replay_expires_at:=COALESCE(NEW.replay_expires_at,now()+make_interval(days=>v_policy.replay_days));
-                NEW.payload_expires_at:=NEW.replay_expires_at;
-                NEW.receipt_expires_at:=GREATEST(NEW.receipt_expires_at,NEW.replay_expires_at);
-            ELSE
-                NEW.payload_expires_at:=now();
+            NEW.receipt_expires_at:=COALESCE(NEW.receipt_expires_at,now()+make_interval(days=>v_policy.receipt_days));
+            NEW.payload_expires_at:=now();
+        END IF;
+        IF NEW.status IN ('routing_failed','dead_lettered','disabled','expired','target_terminal') THEN
+            IF NEW.replay_expires_at IS NULL THEN
+                SELECT * INTO STRICT v_policy FROM ${s}.webhook_retention_policy WHERE singleton;
+                NEW.replay_expires_at:=now()+make_interval(days=>v_policy.replay_days);
             END IF;
+            NEW.payload_expires_at:=NEW.replay_expires_at;
+            NEW.receipt_expires_at:=GREATEST(NEW.receipt_expires_at,NEW.replay_expires_at);
         END IF;
     ELSE
         NEW.settled_at:=NULL;
-        NEW.receipt_expires_at:=NULL;
         NEW.payload_expires_at:=NULL;
     END IF;
     RETURN NEW;
@@ -170,6 +172,7 @@ $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_replay(p_id TEXT,p_confirmed BOOLEAN,p_provider TEXT,p_subject TEXT,p_admin BOOLEAN)
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_row ${s}.webhook_receipts; v_resource ${s}.webhook_resources; v_endpoint ${s}.signal_endpoints;
+    v_creates BOOLEAN:=FALSE;
 BEGIN
     p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     IF NOT COALESCE(p_confirmed,FALSE) THEN RAISE EXCEPTION 'WEBHOOK_CONFIRMATION_REQUIRED: Receipt replay must be explicitly confirmed'; END IF;
@@ -198,13 +201,15 @@ BEGIN
         IF ${s}.cms_webhook_binding_check(v_row.owner_id,v_resource.spec) IS DISTINCT FROM v_resource.target_owner_id
         THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Target ownership changed'; END IF;
         IF v_resource.spec->'action'->>'type'='create_session' THEN
+            v_creates:=TRUE;
             SELECT * INTO v_resource FROM ${s}.webhook_resources
                 WHERE resource_id=v_resource.spec->'action'->>'templateId' AND kind='template';
             IF NOT FOUND OR v_resource.state<>'active' OR v_resource.revision IS DISTINCT FROM v_row.template_revision
             THEN RAISE EXCEPTION 'WEBHOOK_DISABLED: Approved template changed'; END IF;
         END IF;
     END IF;
-    IF EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_row.session_id
+    IF NOT v_creates
+        AND EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_row.session_id
         AND (deleted_at IS NOT NULL OR session_kind='workflow' OR state IN ('completed','cancelled','failed','error')))
     THEN RAISE EXCEPTION 'WEBHOOK_TARGET_TERMINAL: Target session is terminal'; END IF;
     UPDATE ${s}.webhook_receipts SET replay_count=replay_count+1 WHERE receipt_id=p_id;
@@ -241,6 +246,7 @@ BEGIN
         'oldestPendingAgeSeconds',v_pending_age,'oldestDeadLetterAgeSeconds',v_dead_age,'retention',v_retention);
 END;
 $$;
+COMMIT;
 `,
     // A failed concurrent build can leave an invalid index; recreate it on an unrecorded migration retry.
     `DROP INDEX CONCURRENTLY IF EXISTS ${s}.webhook_retention_due`,

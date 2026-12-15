@@ -25,7 +25,7 @@ export function webhookHostConfig(env = process.env) {
         throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Webhook trusted proxy IPs must be at most 16 explicit IP addresses.");
     }
     const enabled = boolean("PILOTSWARM_WEBHOOKS_ENABLED");
-    if (enabled && env.PORTAL_AUTH_PROVIDER === "dev" && publicOrigin) {
+    if (enabled && String(env.PORTAL_AUTH_PROVIDER || "").trim().toLowerCase() === "dev" && publicOrigin) {
         throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Public webhook ingress cannot use development authentication.");
     }
     return {
@@ -47,7 +47,7 @@ export async function authorizeWebhookTemplate(transport, template, owner) {
     }
     const agents = await transport.listCreatableAgents(owner, false);
     const match = agents.find(agent => agent.name === agentName);
-    if (!match || match.supportsDirectStart === false) return false;
+    if (!match || match.source === "package" || match.supportsDirectStart === false) return false;
     const expectedNamespace = match.source === "package" ? match.packageName : (match.namespace || "app");
     if (namespace !== expectedNamespace) return false;
     await transport._authorizePackageAgentCreate(agentName, owner, false);

@@ -154,7 +154,7 @@ test("only the registry imports the frozen 1.0.85 copy", () => {
     }
 });
 
-// â”€â”€â”€ Replay: what a spawn passes to its activities â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Replay: what a spawn passes to its activities ───────────────────────────
 //
 // A spawn handled by the orchestration schedules captureSpawnTools and then
 // spawnChildSession. Their arguments are the activity inputs that Duroxide compares on

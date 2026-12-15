@@ -58,7 +58,8 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
             // An absolute destination cannot overshoot when a native Back is
             // already pending. Relative go(-depth) adds to that traversal.
             const id = ++current.rewindId;
-            void api.traverseTo(key).finished.then(() => {
+            const traversal = api.traverseTo(key);
+            void Promise.all([traversal.committed, traversal.finished]).then(() => {
                 if (mounted.current && current.rewinding && current.rewindId === id
                     && api.currentEntry.key === key) finishRewind();
             }, error => {
@@ -157,7 +158,7 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
     return { path, drill, back };
 }
 
-export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
+export function useMobileAdminOverlay(navigation, enabled, open, id, onClose, { closeOnDisable = true } = {}) {
     const tracked = React.useRef(false);
     const close = React.useRef(onClose);
     close.current = onClose;
@@ -165,7 +166,7 @@ export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
         const entry = navigation.path.at(-1);
         const ownEntry = entry?.kind === "overlay" && entry.id === id;
         if (!enabled) {
-            if (tracked.current && open) close.current();
+            if (closeOnDisable && tracked.current && open) close.current();
             tracked.current = false;
         } else if (open && !tracked.current && navigation.path.length) {
             tracked.current = true;
@@ -179,5 +180,5 @@ export function useMobileAdminOverlay(navigation, enabled, open, id, onClose) {
         } else if (!tracked.current && !open && ownEntry) {
             navigation.back(navigation.path);
         }
-    }, [navigation.path, navigation.drill, navigation.back, enabled, open, id]);
+    }, [navigation.path, navigation.drill, navigation.back, enabled, open, id, closeOnDisable]);
 }
