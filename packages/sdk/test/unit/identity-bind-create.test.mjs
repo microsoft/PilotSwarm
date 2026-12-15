@@ -247,3 +247,31 @@ test("IDR-RC-1 the writer withholds owner-bound identities from a restricted cli
     await c.createSession({ sessionId: "rc-user", owner: ANDREW, identityId: "user", identityBindContext: { surface: "portal", route: "generic" } });
     assert.deepEqual(catalog.writes.map((w) => w.opts.identityId), ["cluster", "user"]);
 });
+
+test("IDR-MA-1 a managed named-agent create binds the ambient default with no Run-as-me bind check and no token or broker read", async (t) => {
+    withFlag(t);
+    const binds = { user: 0, cluster: 0 };
+    deployment(t, { userCanBind: () => { binds.user += 1; return true; }, clusterCanBind: () => { binds.cluster += 1; return true; } });
+    const catalog = recordingCatalog();
+    const reads = { tokenStore: 0, grants: 0 };
+    catalog.identityTokenStore = () => { reads.tokenStore += 1; throw new Error("a managed create must not read the token store"); };
+    catalog.getIdentityGrant = async () => { reads.grants += 1; throw new Error("a managed create must not read a grant"); };
+    const c = new PilotSwarmClient({ allowedAgentNames: ["analyst"] });
+    c._catalog = catalog;
+    for (const [label, selector] of [["omitted selector", {}], ["legacy managed selector", { identityMode: "managed" }], ["explicit ambient id", { identityId: "cluster" }]]) {
+        binds.user = 0;
+        binds.cluster = 0;
+        const before = catalog.writes.length;
+        const session = await c.createSessionForAgent("analyst", { owner: ANDREW, ...selector,
+            identityBindContext: { surface: "portal", route: "agent", agentName: "analyst" } });
+        assert.ok(session?.sessionId, label);
+        assert.equal(catalog.writes.length, before + 1, `${label}: one row`);
+        const { opts } = catalog.writes[before];
+        assert.equal(opts.identityId, "cluster", label);
+        assert.equal(opts.identityMode, undefined, `${label}: no Run-as-me projection`);
+        assert.notEqual(opts.visibility, "private", `${label}: not forced private`);
+        assert.equal(binds.user, 0, `${label}: the owner-bound identity's bind rule never runs`);
+        assert.ok(binds.cluster >= 1, `${label}: the ambient identity's bind rule decides`);
+    }
+    assert.deepEqual(reads, { tokenStore: 0, grants: 0 }, "no owner-token store (the broker's only source) or grant read");
+});
