@@ -1,8 +1,8 @@
 /**
- * Durable session orchestration v1.0.88: preserve error state, record one
- * durable session.error event, and notify the parent on retry exhaustion;
- * report session delete failures instead of returning "Session deleted".
- * The prior activity order and status projection replay in orchestration_1_0_87/.
+ * Durable session orchestration v1.0.89: durable typed signals (`SessionSignalV1`),
+ * O(1) KV signal buffering and deduplication, `wait_for_signal` (timed/indefinite
+ * with interrupt-and-rearm), and `wait_for_any` (explicit first-winner races).
+ * The prior behavior replays in orchestration_1_0_88/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
@@ -14,6 +14,7 @@
  *   - utils.ts        pure helpers (prompt parsing, context usage, error checks)
  *   - lifecycle.ts    status, releaseAffinity, commands, child digest, CAN
  *   - queue.ts        KV FIFO, drain, decide
+ *   - signals.ts      O(1) KV signal buffer, wait_for_signal, wait_for_any
  *   - turn.ts         processPrompt, handleTurnResult, processTimer
  *   - agents.ts       sub-agent tracking, tool actions, shutdown cascade
  *   - runtime.ts      createRuntime, runLoop
@@ -29,7 +30,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_88(
+export function* durableSessionOrchestration_1_0_89(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

@@ -216,6 +216,10 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("_sharedClientStorage", "internal datastore pool sharing is only available in direct mode");
     }
 
+    _getWebhookStore(): never {
+        throw webModeUnsupported("_getWebhookStore", "webhook store access is only available in direct mode");
+    }
+
     // ── Child contracts ─────────────────────────────────────────────────
 
     async getChildOutcome(childSessionId: string): Promise<any> {
@@ -454,6 +458,127 @@ export class WebPilotSwarmManagementClient {
             ...request,
             ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
         });
+    }
+
+    // ─── Durable Signals & Webhooks ──────────────────────────────────────
+
+    async raiseSignal(
+        sessionId: string,
+        name: string,
+        opts?: { data?: unknown; payloadRef?: string; signalId?: string; wake?: boolean },
+    ): Promise<import("../session-signals.js").RaiseSignalReceipt> {
+        return this._api.call("raiseSignal", {
+            sessionId,
+            name,
+            ...(opts?.data !== undefined ? { data: opts.data } : {}),
+            ...(opts?.payloadRef !== undefined ? { payloadRef: opts.payloadRef } : {}),
+            ...(opts?.signalId !== undefined ? { signalId: opts.signalId } : {}),
+            ...(opts?.wake !== undefined ? { wake: opts.wake } : {}),
+        });
+    }
+
+    async getSessionSignalState(sessionId: string): Promise<import("../session-signals.js").SessionSignalStateView> {
+        return this._api.call("getSessionSignalState", { sessionId });
+    }
+
+    async createSignalEndpoint(
+        sessionId: string,
+        signalName: string,
+        opts?: Record<string, unknown>,
+    ): Promise<import("../webhook-types.js").MintedSignalEndpoint> {
+        return this._api.call("createSignalEndpoint", { sessionId, signalName, ...(opts ?? {}) });
+    }
+
+    async listSignalEndpoints(sessionId: string): Promise<import("../webhook-types.js").SignalEndpointRecord[]> {
+        return this._api.call("listSignalEndpoints", { sessionId });
+    }
+
+    async revokeSignalEndpoint(endpointId: string): Promise<import("../webhook-types.js").SignalEndpointRecord> {
+        return this._api.call("revokeSignalEndpoint", { endpointId });
+    }
+
+    async createWebhookConnector(input: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookConnectorRecord> {
+        return this._api.call("createWebhookConnector", input);
+    }
+
+    async listWebhookConnectors(): Promise<import("../webhook-types.js").WebhookConnectorRecord[]> {
+        return this._api.call("listWebhookConnectors", {});
+    }
+
+    async updateWebhookConnector(connectorId: string, patch: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookConnectorRecord> {
+        return this._api.call("updateWebhookConnector", { connectorId, ...patch });
+    }
+
+    async revokeWebhookConnector(connectorId: string): Promise<import("../webhook-types.js").WebhookConnectorRecord> {
+        return this._api.call("revokeWebhookConnector", { connectorId });
+    }
+
+    async createWebhookSessionTemplate(input: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookSessionTemplateRecord> {
+        return this._api.call("createWebhookSessionTemplate", input);
+    }
+
+    async listWebhookSessionTemplates(): Promise<import("../webhook-types.js").WebhookSessionTemplateRecord[]> {
+        return this._api.call("listWebhookSessionTemplates", {});
+    }
+
+    async updateWebhookSessionTemplate(templateId: string, patch: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookSessionTemplateRecord> {
+        return this._api.call("updateWebhookSessionTemplate", { templateId, ...patch });
+    }
+
+    async revokeWebhookSessionTemplate(templateId: string): Promise<import("../webhook-types.js").WebhookSessionTemplateRecord> {
+        return this._api.call("revokeWebhookSessionTemplate", { templateId });
+    }
+
+    async createWebhookBinding(input: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookBindingRecord> {
+        return this._api.call("createWebhookBinding", input);
+    }
+
+    async listWebhookBindings(opts?: { connectorId?: string }): Promise<import("../webhook-types.js").WebhookBindingRecord[]> {
+        return this._api.call("listWebhookBindings", opts?.connectorId ? { connectorId: opts.connectorId } : {});
+    }
+
+    async updateWebhookBinding(bindingId: string, patch: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookBindingRecord> {
+        return this._api.call("updateWebhookBinding", { bindingId, ...patch });
+    }
+
+    async revokeWebhookBinding(bindingId: string): Promise<import("../webhook-types.js").WebhookBindingRecord> {
+        return this._api.call("revokeWebhookBinding", { bindingId });
+    }
+
+    async testWebhookBinding(
+        bindingId: string,
+        samplePayload: unknown,
+        opts?: { sampleHeaders?: Record<string, string | string[] | undefined> },
+    ): Promise<import("../webhook-types.js").WebhookBindingTestResult> {
+        return this._api.call("testWebhookBinding", {
+            bindingId,
+            samplePayload,
+            ...(opts?.sampleHeaders ? { sampleHeaders: opts.sampleHeaders } : {}),
+        });
+    }
+
+    async listWebhookReceipts(query?: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookReceiptRecord[]> {
+        return this._api.call("listWebhookReceipts", { ...(query ? { query } : {}) });
+    }
+
+    async getWebhookReceipt(receiptId: string): Promise<import("../webhook-types.js").WebhookReceiptRecord> {
+        return this._api.call("getWebhookReceipt", { receiptId });
+    }
+
+    async replayWebhookReceipt(receiptId: string, opts: { confirm: boolean }): Promise<import("../webhook-types.js").WebhookReceiptRecord> {
+        return this._api.call("replayWebhookReceipt", { receiptId, confirm: opts.confirm === true });
+    }
+
+    async getWebhookMetrics(): Promise<import("../webhook-types.js").WebhookMetricsSummary> {
+        return this._api.call("getWebhookMetrics", {});
+    }
+
+    async getWebhookRetentionPolicy(): Promise<import("../webhook-types.js").WebhookRetentionPolicy> {
+        return this._api.call("getWebhookRetentionPolicy", {});
+    }
+
+    async updateWebhookRetentionPolicy(patch: Record<string, unknown>): Promise<import("../webhook-types.js").WebhookRetentionPolicy> {
+        return this._api.call("updateWebhookRetentionPolicy", patch);
     }
 
     /** Stage 2.3: a person's Make a copy of a package's definition (copySessionWorkflowDefinition, session:manage). */

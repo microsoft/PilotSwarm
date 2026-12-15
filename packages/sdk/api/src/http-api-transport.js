@@ -394,6 +394,108 @@ export class HttpApiTransport {
         return this.api.call("cancelPendingMessage", { sessionId, clientMessageIds });
     }
 
+    // ── Durable Signals & Webhooks ──────────────────────────────────────
+
+    async raiseSignal(sessionId, name, opts = {}) {
+        return this.api.call("raiseSignal", { sessionId, name, ...opts });
+    }
+
+    async getSessionSignalState(sessionId) {
+        return this.api.call("getSessionSignalState", { sessionId });
+    }
+
+    async createSignalEndpoint(sessionId, signalName, opts = {}) {
+        return this.api.call("createSignalEndpoint", { sessionId, signalName, ...opts });
+    }
+
+    async listSignalEndpoints(sessionId) {
+        return this.api.call("listSignalEndpoints", { sessionId });
+    }
+
+    async revokeSignalEndpoint(endpointId) {
+        return this.api.call("revokeSignalEndpoint", { endpointId });
+    }
+
+    async createWebhookConnector(input) {
+        return this.api.call("createWebhookConnector", input);
+    }
+
+    async listWebhookConnectors() {
+        return this.api.call("listWebhookConnectors");
+    }
+
+    async updateWebhookConnector(connectorId, patch) {
+        return this.api.call("updateWebhookConnector", { connectorId, ...patch });
+    }
+
+    async revokeWebhookConnector(connectorId) {
+        return this.api.call("revokeWebhookConnector", { connectorId });
+    }
+
+    async createWebhookSessionTemplate(input) {
+        return this.api.call("createWebhookSessionTemplate", input);
+    }
+
+    async listWebhookSessionTemplates() {
+        return this.api.call("listWebhookSessionTemplates");
+    }
+
+    async updateWebhookSessionTemplate(templateId, patch) {
+        return this.api.call("updateWebhookSessionTemplate", { templateId, ...patch });
+    }
+
+    async revokeWebhookSessionTemplate(templateId) {
+        return this.api.call("revokeWebhookSessionTemplate", { templateId });
+    }
+
+    async createWebhookBinding(input) {
+        return this.api.call("createWebhookBinding", input);
+    }
+
+    async listWebhookBindings(opts = {}) {
+        return this.api.call("listWebhookBindings", opts.connectorId ? { connectorId: opts.connectorId } : {});
+    }
+
+    async updateWebhookBinding(bindingId, patch) {
+        return this.api.call("updateWebhookBinding", { bindingId, ...patch });
+    }
+
+    async revokeWebhookBinding(bindingId) {
+        return this.api.call("revokeWebhookBinding", { bindingId });
+    }
+
+    async testWebhookBinding(bindingId, samplePayload, opts = {}) {
+        return this.api.call("testWebhookBinding", {
+            bindingId,
+            samplePayload,
+            ...(opts.sampleHeaders ? { sampleHeaders: opts.sampleHeaders } : {}),
+        });
+    }
+
+    async listWebhookReceipts(query = {}) {
+        return this.api.call("listWebhookReceipts", { query });
+    }
+
+    async getWebhookReceipt(receiptId) {
+        return this.api.call("getWebhookReceipt", { receiptId });
+    }
+
+    async replayWebhookReceipt(receiptId, opts = {}) {
+        return this.api.call("replayWebhookReceipt", { receiptId, confirm: opts.confirm === true });
+    }
+
+    async getWebhookMetrics() {
+        return this.api.call("getWebhookMetrics");
+    }
+
+    async getWebhookRetentionPolicy() {
+        return this.api.call("getWebhookRetentionPolicy");
+    }
+
+    async updateWebhookRetentionPolicy(patch) {
+        return this.api.call("updateWebhookRetentionPolicy", patch);
+    }
+
     // ── Session groups ──────────────────────────────────────────────────
 
     async listSessionGroups() {

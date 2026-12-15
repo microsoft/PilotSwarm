@@ -1,0 +1,14 @@
+{
+  "SignalWait": {
+    "indent": 2,
+    "constants": ["SignalIds", "BufCap", "FaultBypassGate"],
+    "lists": "block",
+    "deadlockFirst": true
+  },
+  "WebhookCoalescing": {
+    "indent": 2,
+    "constants": ["Receipts", "FaultNewSessionOnTakeover"],
+    "lists": "block",
+    "deadlockFirst": true
+  }
+}

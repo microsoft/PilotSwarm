@@ -4146,7 +4146,7 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
             return { ...state, admin: { ...state.admin, section } };
         }

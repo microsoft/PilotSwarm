@@ -1571,7 +1571,110 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             },
         });
 
-        tools.push(readOrchestrationStatsTool, readExecutionHistoryTool, listOrchestrationsByStatusTool);
+        const readSessionSignalsTool = defineTool("read_session_signals", {
+            description:
+                "Read metadata-only durable signal state (signals.state.v1) for a session: active wait_for_signal/wait_for_any park, " +
+                "buffered signal metadata (no raw inline payloads), and last race outcome.",
+            parameters: {
+                type: "object" as const,
+                properties: { session_id: { type: "string" } },
+                required: ["session_id"],
+            },
+            handler: async (args: { session_id: string }) => {
+                const id = normalizeSessionId(args.session_id);
+                const denied = await ensureVisible("read_session_signals", id);   // RULE 2
+                if (denied) return denied;
+                try {
+                    const raw = await duroxideClient.getValue(`session-${id}`, "signals.state.v1");
+                    if (!raw) {
+                        return { sessionId: id, pendingWait: null, interrupted: false, bufferedCount: 0, buffered: [], lastRaceOutcome: null };
+                    }
+                    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+                    return { sessionId: id, ...parsed };
+                } catch (err: any) {
+                    return { error: `read_session_signals: ${err?.message || String(err)}` };
+                }
+            },
+        });
+
+        tools.push(readOrchestrationStatsTool, readExecutionHistoryTool, listOrchestrationsByStatusTool, readSessionSignalsTool);
+    }
+
+    if (catalog.webhooks) {
+        const readWebhookReceiptsTool = defineTool("read_webhook_receipts", {
+            description:
+                "List redacted webhook delivery receipts (status, provider, binding, session, timeline). " +
+                "Scoped to the viewer (admins see fleet-wide receipts).",
+            parameters: {
+                type: "object" as const,
+                properties: {
+                    status: { type: "string" },
+                    connector_id: { type: "string" },
+                    binding_id: { type: "string" },
+                    session_id: { type: "string" },
+                    limit: { type: "number" },
+                },
+            },
+            handler: async (args: { status?: string; connector_id?: string; binding_id?: string; session_id?: string; limit?: number }) => {
+                const viewer = await viewerFor();
+                if (args.session_id) {
+                    const sid = normalizeSessionId(args.session_id);
+                    const denied = await ensureVisible("read_webhook_receipts", sid);
+                    if (denied) return denied;
+                }
+                const whViewer = {
+                    principal: { provider: viewer.provider, subject: viewer.subject },
+                    isAdmin: viewer.isAdmin === true || viewer.isSystemPrincipal === true,
+                };
+                try {
+                    const receipts = await catalog.webhooks!.listReceipts(whViewer, {
+                        ...(args.status ? { status: args.status } : {}),
+                        ...(args.connector_id ? { connectorId: args.connector_id } : {}),
+                        ...(args.binding_id ? { bindingId: args.binding_id } : {}),
+                        ...(args.session_id ? { sessionId: normalizeSessionId(args.session_id) } : {}),
+                        limit: Math.min(Math.max(1, Number(args.limit) || 50), 100),
+                    });
+                    return { count: receipts.length, receipts };
+                } catch (err: any) {
+                    return { error: `read_webhook_receipts: ${err?.message || String(err)}` };
+                }
+            },
+        });
+
+        const readWebhookReceiptTool = defineTool("read_webhook_receipt", {
+            description: "Read one redacted webhook delivery receipt and its full timeline by receipt_id.",
+            parameters: {
+                type: "object" as const,
+                properties: { receipt_id: { type: "string" } },
+                required: ["receipt_id"],
+            },
+            handler: async (args: { receipt_id: string }) => {
+                const viewer = await viewerFor();
+                const whViewer = {
+                    principal: { provider: viewer.provider, subject: viewer.subject },
+                    isAdmin: viewer.isAdmin === true || viewer.isSystemPrincipal === true,
+                };
+                try {
+                    return await catalog.webhooks!.getReceipt(whViewer, args.receipt_id);
+                } catch (err: any) {
+                    return { error: `read_webhook_receipt: ${err?.message || String(err)}` };
+                }
+            },
+        });
+
+        const readWebhookMetricsTool = defineTool("read_webhook_metrics", {
+            description: "Read fleet webhook ingress/outbox/dead-letter/retention metrics.",
+            parameters: { type: "object" as const, properties: {} },
+            handler: async () => {
+                try {
+                    return await catalog.webhooks!.getMetrics();
+                } catch (err: any) {
+                    return { error: `read_webhook_metrics: ${err?.message || String(err)}` };
+                }
+            },
+        });
+
+        tools.push(readWebhookReceiptsTool, readWebhookReceiptTool, readWebhookMetricsTool);
     }
 
     // ── The WRITE bundle ─────────────────────────────────────────────────

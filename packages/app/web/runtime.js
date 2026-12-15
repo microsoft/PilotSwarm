@@ -807,7 +807,42 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
+            signals: {
+                wait: true,
+                races: true,
+                webhooks: Boolean(typeof this.transport.getWebhookCapabilities === "function"
+                    ? this.transport.getWebhookCapabilities()?.enabled
+                    : false),
+            },
+            webhooks: typeof this.transport.getWebhookCapabilities === "function"
+                ? this.transport.getWebhookCapabilities()
+                : { enabled: false, publicOrigin: null },
         };
+    }
+
+    getWebhookConfig() {
+        return typeof this.transport?.getWebhookConfig === "function"
+            ? this.transport.getWebhookConfig()
+            : { enabled: false, publicOrigin: null };
+    }
+
+    async getWebhookRuntime() {
+        await this.start();
+        return typeof this.transport?.getWebhookRuntime === "function"
+            ? this.transport.getWebhookRuntime()
+            : null;
+    }
+
+    _webhookViewer(owner, isAdmin) {
+        const principal = owner
+            ? {
+                provider: owner.provider,
+                subject: owner.subject,
+                ...(owner.displayName ? { displayName: owner.displayName } : {}),
+                ...(owner.email ? { email: owner.email } : {}),
+            }
+            : { provider: "local", subject: "default" };
+        return { principal, isAdmin: Boolean(isAdmin) };
     }
 
     async call(method, params = {}, authContext = null) {
@@ -1453,6 +1488,145 @@ export class PortalRuntime {
                 return this.transport.sendSessionEvent(safeParams.sessionId, safeParams.eventName, safeParams.data, {
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
                 });
+
+            // ── Durable Signals & Webhooks ──────────────────────────────
+            case "raiseSignal": {
+                const viewer = this._webhookViewer(owner, resourceAdmin);
+                return this.transport.raiseSignal(safeParams.sessionId, safeParams.name, {
+                    ...(safeParams.data !== undefined ? { data: safeParams.data } : {}),
+                    ...(safeParams.payloadRef !== undefined ? { payloadRef: safeParams.payloadRef } : {}),
+                    ...(safeParams.signalId !== undefined ? { signalId: safeParams.signalId } : {}),
+                    wake: safeParams.wake === true,
+                    source: {
+                        kind: "api",
+                        actorId: `${viewer.principal.provider}:${viewer.principal.subject}`,
+                        ...(viewer.principal.displayName ? { detail: viewer.principal.displayName } : {}),
+                    },
+                });
+            }
+            case "getSessionSignalState":
+                return this.transport.getSessionSignalState(safeParams.sessionId);
+            case "createSignalEndpoint":
+                return this.transport.createSignalEndpoint(safeParams.sessionId, safeParams.signalName, {
+                    label: safeParams.label,
+                    hmacSecretRef: safeParams.hmacSecretRef,
+                    wake: safeParams.wake,
+                    expiresInSeconds: safeParams.expiresInSeconds,
+                    maxUses: safeParams.maxUses,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "listSignalEndpoints":
+                return this.transport.listSignalEndpoints(safeParams.sessionId);
+            case "revokeSignalEndpoint":
+                return this.transport.revokeSignalEndpoint(safeParams.endpointId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "createWebhookConnector":
+                return this.transport.createWebhookConnector({
+                    provider: safeParams.provider,
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    authConfig: safeParams.authConfig,
+                    allowedEvents: safeParams.allowedEvents,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "listWebhookConnectors":
+                return this.transport.listWebhookConnectors({ viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "updateWebhookConnector":
+                return this.transport.updateWebhookConnector(safeParams.connectorId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    authConfig: safeParams.authConfig,
+                    allowedEvents: safeParams.allowedEvents,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "revokeWebhookConnector":
+                return this.transport.revokeWebhookConnector(safeParams.connectorId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "createWebhookSessionTemplate":
+                return this.transport.createWebhookSessionTemplate({
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    config: safeParams.config,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "listWebhookSessionTemplates":
+                return this.transport.listWebhookSessionTemplates({ viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "updateWebhookSessionTemplate":
+                return this.transport.updateWebhookSessionTemplate(safeParams.templateId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    config: safeParams.config,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "revokeWebhookSessionTemplate":
+                return this.transport.revokeWebhookSessionTemplate(safeParams.templateId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "createWebhookBinding":
+                return this.transport.createWebhookBinding({
+                    connectorId: safeParams.connectorId,
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    eventTypes: safeParams.eventTypes,
+                    filters: safeParams.filters,
+                    actionKind: safeParams.actionKind,
+                    actionConfig: safeParams.actionConfig,
+                    coalescing: safeParams.coalescing,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "listWebhookBindings":
+                return this.transport.listWebhookBindings({
+                    connectorId: safeParams.connectorId,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "updateWebhookBinding":
+                return this.transport.updateWebhookBinding(safeParams.bindingId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    eventTypes: safeParams.eventTypes,
+                    filters: safeParams.filters,
+                    actionConfig: safeParams.actionConfig,
+                    coalescing: safeParams.coalescing,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "revokeWebhookBinding":
+                return this.transport.revokeWebhookBinding(safeParams.bindingId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "testWebhookBinding":
+                return this.transport.testWebhookBinding(safeParams.bindingId, safeParams.samplePayload, {
+                    sampleHeaders: safeParams.sampleHeaders,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "listWebhookReceipts":
+                return this.transport.listWebhookReceipts(safeParams.query || {}, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "getWebhookReceipt":
+                return this.transport.getWebhookReceipt(safeParams.receiptId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "replayWebhookReceipt":
+                return this.transport.replayWebhookReceipt(safeParams.receiptId, {
+                    confirm: safeParams.confirm === true,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "getWebhookMetrics":
+                return this.transport.getWebhookMetrics();
+            case "getWebhookRetentionPolicy":
+                return this.transport.getWebhookRetentionPolicy();
+            case "updateWebhookRetentionPolicy":
+                return this.transport.updateWebhookRetentionPolicy({
+                    terminalReceiptDays: safeParams.terminalReceiptDays,
+                    replayWindowDays: safeParams.replayWindowDays,
+                    dedupeRetentionDays: safeParams.dedupeRetentionDays,
+                    sweepBatchSize: safeParams.sweepBatchSize,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
 
             // ── Session sharing (security model) ────────────────────────
             case "getSessionAccess": {

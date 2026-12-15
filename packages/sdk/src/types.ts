@@ -42,6 +42,7 @@ export interface CycleReport {
 export type TurnAction =
     | { type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[] }
     | { type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; content?: string; events?: CapturedEvent[] }
+    | { type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] }
     | { type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] }
     | { type: "cron"; action: "cancel"; events?: CapturedEvent[] }
     | { type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] }
@@ -188,6 +189,7 @@ type TurnResultVariant =
     // failed, and the provider's `retryAfterMs`; the orchestration picks the
     // wait length, and `seconds` is only a fallback for older handlers.
     | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
+    | ({ type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "cancel"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
@@ -435,6 +437,14 @@ export interface TurnOptions {
         workflowAgentSubtree?: boolean;
         /** Direct agent child only: the deadline of this turn's captured Workflow visit, read before scheduling. */
         workflowScheduleDeadline?(): Promise<{ deadlineAt: string }>;
+        /** Mint a per-session signal webhook capability endpoint (opt-in; raw token returned once). */
+        createSignalWebhook?(args: {
+            signal_name: string;
+            label?: string;
+            expires_in_seconds?: number;
+            max_uses?: number;
+            wake?: boolean;
+        }): Promise<string>;
         /**
          * Workflow real-agent test runs (design 05 agent mode real): this
          * session is in the subtree of a test run's agent state, so each of
@@ -1572,6 +1582,16 @@ export interface OrchestrationInput {
         requestedBy?: string;
     };
 
+    // ─── Durable signals (1.0.89+) ───────────────────────────
+    /** Active `wait_for_signal` or `wait_for_any` park carried across continue-as-new. */
+    pendingSignalWait?: import("./session-signals.js").PendingSignalWait;
+    /** True while a `wait_for_signal` park is suspended for an interrupting turn. */
+    signalWaitInterrupted?: boolean;
+    /** Recently accepted signal IDs for idempotency deduplication (max 128). */
+    recentSignalIds?: string[];
+    /** Most recent `wait_for_any` race outcome for observability. */
+    lastSignalRaceOutcome?: import("./session-signals.js").SignalRaceOutcome;
+
     // ─── Sub-agent state ─────────────────────────────────────
     /** Tracked sub-agents spawned by this orchestration. Carried across continueAsNew. */
     subAgents?: SubAgentEntry[];
@@ -2461,8 +2481,10 @@ export interface SessionStatusSignal {
     commandId?: string;
     cmdProcessing?: string;
     waitReason?: string;
+    waitKind?: "timer" | "signal" | "race" | "cron" | "input" | "agents";
     waitSeconds?: number;
     waitStartedAt?: number;
+    signalWait?: import("./session-signals.js").PendingSignalWait | null;
     cronActive?: boolean;
     cronInterval?: number;
     cronReason?: string;

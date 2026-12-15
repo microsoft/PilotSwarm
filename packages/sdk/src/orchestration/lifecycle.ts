@@ -48,6 +48,7 @@ import {
 import { assertIntakeContinueAsNewTarget, carryIntakeState, type IntakeCarryingInput } from "./intake-state.js";
 import { IntakeInvariantError } from "./intake-machine.js";
 import { LIVE_SESSION_PROXY_CONTRACT } from "./proxy-contract.js";
+import { cancelSignalWait } from "./signals.js";
 
 // ─── Custom status / KV helpers ─────────────────────────────
 
@@ -692,6 +693,11 @@ export function buildContinueInput(
         ...(state.multiWriter ? { multiWriter: true } : {}),
         ...(state.sharedPreambleSent ? { sharedPreambleSent: true } : {}),
         ...(state.ownerDisplay ? { ownerDisplay: state.ownerDisplay } : {}),
+        // Durable signals (1.0.89): omitted when unused so non-signal CAN inputs stay byte-identical.
+        ...(state.pendingSignalWait ? { pendingSignalWait: { ...state.pendingSignalWait, names: [...state.pendingSignalWait.names] } } : {}),
+        ...(state.signalWaitInterrupted ? { signalWaitInterrupted: true } : {}),
+        ...(state.recentSignalIds.length > 0 ? { recentSignalIds: [...state.recentSignalIds] } : {}),
+        ...(state.lastSignalRaceOutcome ? { lastSignalRaceOutcome: { ...state.lastSignalRaceOutcome, losers: { ...state.lastSignalRaceOutcome.losers } } } : {}),
         ...restOverrides,
     };
 }
@@ -762,7 +768,7 @@ export function* versionedContinueAsNew(
     } else {
         delete (canInput as { workflowTurnFailure?: unknown }).workflowTurnFailure;
     }
-    if (state.activeTimer) {
+    if (state.activeTimer && state.activeTimer.type !== "signal-timeout") {
         const now: number = yield runtime.ctx.utcNow();
         const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
         (canInput as any).activeTimerState = {
@@ -1057,10 +1063,35 @@ export function* handleCommand(
             publishStatus(runtime, "idle");
             return;
         }
+        case "cancel_signal_wait": {
+            const args = (cmdMsg.args ?? {}) as { waitId?: unknown; reason?: unknown; winner?: unknown };
+            const expectedWaitId = typeof args.waitId === "string" && args.waitId.trim() ? args.waitId.trim() : undefined;
+            const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : undefined;
+            const winner = args.winner === "cancel" ? "cancel" : "stop";
+            const outcome = yield* cancelSignalWait(runtime, {
+                winner,
+                reason,
+                expectedWaitId,
+                publishIdle: true,
+            });
+            yield* writeCommandResponse(runtime, {
+                id: cmdMsg.id,
+                cmd: cmdMsg.cmd,
+                result: outcome,
+            });
+            return;
+        }
         case "done":
         case "cancel":
         case "delete": {
             runtime.ctx.traceInfo(`[orch] ${cmdMsg.cmd} command received — beginning graceful ${cmdMsg.cmd}`);
+            if (runtime.state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: `Session ${cmdMsg.cmd}`,
+                    publishIdle: false,
+                });
+            }
             yield* beginGracefulShutdown(runtime, cmdMsg.cmd as ShutdownMode, cmdMsg);
             return;
         }

@@ -1,5 +1,6 @@
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
 import { canReadMotd } from "./motd.js";
+import { selectSessionSignalWait } from "./session-signals.js";
 import { chatCallLine, firstCallLine } from "./chat-activity.js";
 import { CANVAS_SLOT_MAX, canvasKey as canvasSlotKey, parseCanvasKey } from "./state.js";
 import { buildSessionTree, isManuallyOrderableSession, isUnstartedWorkflowChild } from "./session-tree.js";
@@ -2073,7 +2074,8 @@ export function canStopSessionTurn(session) {
     if (!session || session.isGroup) return false;
     // Stage 2.4 (PR 235 a7562559): a Workflow session has no turn to stop; its run has its own Stop and Cancel.
     if (isWorkflowSession(session)) return false;
-    return (session.status || "") === "running";
+    if ((session.status || "") === "running") return true;
+    return Boolean(selectSessionSignalWait(session));
 }
 
 // The moment an event of one of these types was recorded, in ms, or null.
@@ -5500,13 +5502,14 @@ export function selectAdminConsole(state) {
     // hosts; `kind` drives affordances (section rows switch panes, package
     // rows select a package).
     const motdReadable = canReadMotd(state);
-    const section = ["providers", "packages", "workers", "features", "appearance", ...(motdReadable ? ["motd"] : [])].includes(admin.section) ? admin.section : "providers";
+    const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", ...(motdReadable ? ["motd"] : [])].includes(admin.section) ? admin.section : "providers";
     const settingsTree = [
         { id: "appearance", kind: "section", depth: 0, label: "Appearance", selected: section === "appearance" },
         { id: "providers", kind: "section", depth: 0, label: "Model Providers", selected: false },
         { id: "myProviders", kind: "subsection", depth: 1, label: "My Providers", selected: section === "providers" && providerPage === "mine" },
         ...(isAdmin ? [{ id: "sharedProviders", kind: "subsection", depth: 1, label: "Shared Providers", selected: section === "providers" && providerPage === "shared" }] : []),
         { id: "features", kind: "section", depth: 0, label: "Feature flags", selected: section === "features" },
+        { id: "webhooks", kind: "section", depth: 0, label: "Webhooks", selected: section === "webhooks" },
         { id: "agents", kind: "section", depth: 0, label: "Packages", selected: section === "packages" && !pkgState.selectedName },
         ...packageGroup("group:shared", "Shared", sharedRows, sharedAll.length),
         ...packageGroup("group:user", "User", userRows, userAll.length),

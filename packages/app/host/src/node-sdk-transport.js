@@ -27,6 +27,7 @@ import {
     retiredSessionOrchestrationError,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
+import { createHostWebhookRuntime, readWebhookIngressConfig } from "./webhook-host.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 import { guessArtifactContentType as guessSharedArtifactContentType } from "pilotswarm/ui-core";
 import { artifactUri } from "pilotswarm-sdk/api";
@@ -622,11 +623,28 @@ export class NodeSdkTransport {
             await this.client.start();
         }
         this.client._setLiveEventWakeConnected?.(this._liveEventWakeConnected);
+
+        this._webhookConfig = readWebhookIngressConfig();
+        try {
+            const { config, runtime } = createHostWebhookRuntime(this, { config: this._webhookConfig });
+            this._webhookConfig = config;
+            this._webhookRuntime = runtime;
+            if (config.enabled) {
+                this._webhookRuntime.start();
+            }
+        } catch (err) {
+            if (this._webhookConfig.enabled) throw err;
+            this._webhookRuntime = null;
+        }
     }
 
     async stop() {
         this.sessionHandles.clear();
         await this.stopLogTail();
+        if (this._webhookRuntime) {
+            await this._webhookRuntime.stop().catch(() => {});
+            this._webhookRuntime = null;
+        }
         // Stop client BEFORE mgmt so borrowed PG pools remain open while client drains active waits.
         if (this.client) {
             await this.client.stop().catch(() => {});
@@ -636,6 +654,123 @@ export class NodeSdkTransport {
             this.mgmt.stop(),
             stopEmbeddedWorkers(this.workers),
         ]);
+    }
+
+    getWebhookConfig() {
+        return this._webhookConfig ?? readWebhookIngressConfig();
+    }
+
+    getWebhookRuntime() {
+        return this._webhookRuntime ?? null;
+    }
+
+    getWebhookCapabilities() {
+        const cfg = this.getWebhookConfig();
+        return {
+            enabled: Boolean(cfg.enabled),
+            publicOrigin: cfg.publicOrigin ?? null,
+        };
+    }
+
+    // ── Durable Signals & Webhooks ──────────────────────────────────────
+
+    async raiseSignal(sessionId, name, opts = {}) {
+        return this.mgmt.raiseSignal(sessionId, name, opts);
+    }
+
+    async getSessionSignalState(sessionId) {
+        return this.mgmt.getSessionSignalState(sessionId);
+    }
+
+    async createSignalEndpoint(sessionId, signalName, opts = {}) {
+        return this.mgmt.createSignalEndpoint(sessionId, signalName, {
+            ...opts,
+            publicOrigin: opts.publicOrigin ?? this.getWebhookConfig().publicOrigin ?? null,
+        });
+    }
+
+    async listSignalEndpoints(sessionId) {
+        return this.mgmt.listSignalEndpoints(sessionId);
+    }
+
+    async revokeSignalEndpoint(endpointId, opts = {}) {
+        return this.mgmt.revokeSignalEndpoint(endpointId, opts);
+    }
+
+    async createWebhookConnector(input, opts = {}) {
+        return this.mgmt.createWebhookConnector(input, opts);
+    }
+
+    async listWebhookConnectors(opts = {}) {
+        return this.mgmt.listWebhookConnectors(opts);
+    }
+
+    async updateWebhookConnector(connectorId, patch, opts = {}) {
+        return this.mgmt.updateWebhookConnector(connectorId, patch, opts);
+    }
+
+    async revokeWebhookConnector(connectorId, opts = {}) {
+        return this.mgmt.revokeWebhookConnector(connectorId, opts);
+    }
+
+    async createWebhookSessionTemplate(input, opts = {}) {
+        return this.mgmt.createWebhookSessionTemplate(input, opts);
+    }
+
+    async listWebhookSessionTemplates(opts = {}) {
+        return this.mgmt.listWebhookSessionTemplates(opts);
+    }
+
+    async updateWebhookSessionTemplate(templateId, patch, opts = {}) {
+        return this.mgmt.updateWebhookSessionTemplate(templateId, patch, opts);
+    }
+
+    async revokeWebhookSessionTemplate(templateId, opts = {}) {
+        return this.mgmt.revokeWebhookSessionTemplate(templateId, opts);
+    }
+
+    async createWebhookBinding(input, opts = {}) {
+        return this.mgmt.createWebhookBinding(input, opts);
+    }
+
+    async listWebhookBindings(opts = {}) {
+        return this.mgmt.listWebhookBindings(opts);
+    }
+
+    async updateWebhookBinding(bindingId, patch, opts = {}) {
+        return this.mgmt.updateWebhookBinding(bindingId, patch, opts);
+    }
+
+    async revokeWebhookBinding(bindingId, opts = {}) {
+        return this.mgmt.revokeWebhookBinding(bindingId, opts);
+    }
+
+    async testWebhookBinding(bindingId, samplePayload, opts = {}) {
+        return this.mgmt.testWebhookBinding(bindingId, samplePayload, opts);
+    }
+
+    async listWebhookReceipts(query = {}, opts = {}) {
+        return this.mgmt.listWebhookReceipts(query, opts);
+    }
+
+    async getWebhookReceipt(receiptId, opts = {}) {
+        return this.mgmt.getWebhookReceipt(receiptId, opts);
+    }
+
+    async replayWebhookReceipt(receiptId, opts = {}) {
+        return this.mgmt.replayWebhookReceipt(receiptId, opts);
+    }
+
+    async getWebhookMetrics() {
+        return this.mgmt.getWebhookMetrics();
+    }
+
+    async getWebhookRetentionPolicy() {
+        return this.mgmt.getWebhookRetentionPolicy();
+    }
+
+    async updateWebhookRetentionPolicy(patch, opts = {}) {
+        return this.mgmt.updateWebhookRetentionPolicy(patch, opts);
     }
 
     resolveSessionCreationMetadata() {
