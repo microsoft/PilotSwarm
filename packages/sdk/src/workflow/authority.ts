@@ -71,16 +71,29 @@ export function userOwnerKey(row: Pick<AuthoritySession, "isSystem" | "owner"> |
 }
 
 /** The rule, on the workflow's session, its definition (null when it has none) and the sender's session (null when missing). */
+/**
+ * Which way the operation goes, for the identity interaction rule: "input" and "response" go from the other session to
+ * the workflow; "send" and "request" go from the workflow to the other session. The relationship rule below is the
+ * same both ways.
+ */
+export type WorkflowMessageDirection = "input" | "response" | "send" | "request";
+
 export function decideTypedInputAuthority(input: {
     workflow: AuthoritySession | null;
     definition: { parentSessionId: string | null } | null;
     sender: AuthoritySession | null;
     senderSessionId: string;
+    /** Default "input". */
+    direction?: WorkflowMessageDirection;
 }): TypedInputAuthority {
     const { workflow, definition, sender, senderSessionId } = input;
+    const direction = input.direction ?? "input";
     if (!workflow || workflow.deleted || workflow.sessionKind !== "workflow" || !definition) return "unavailable";
     if (!sender || sender.deleted) return "unavailable";
-    if (!interactionAllowed(sender, workflow, "input")) return "forbidden";
+    const allowed = direction === "send" || direction === "request"
+        ? interactionAllowed(workflow, sender, direction)
+        : interactionAllowed(sender, workflow, direction);
+    if (!allowed) return "forbidden";
     if (workflow.parentSessionId === senderSessionId && definition.parentSessionId === senderSessionId) return "allowed";
     const senderOwner = userOwnerKey(sender);
     const workflowOwner = userOwnerKey(workflow);
@@ -109,6 +122,7 @@ export function decideRequestAuthority(input: {
     if (input.actorSessionId !== input.responderSessionId || input.requester === null) return "refused";
     return decideTypedInputAuthority({
         workflow: { ...input.requester, deleted: false }, definition: input.definition, sender: input.actor, senderSessionId: input.actorSessionId,
+        direction: "response",
     }) === "allowed" ? "allowed" : "refused";
 }
 

@@ -11,6 +11,8 @@ import {
     LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
     declareToolIdentityScopes, toolIdentityScope, AMBIENT_DIRECT_TOOLS,
 } from "../../dist/identity-registry.js";
+import { filterIdentityVisibleSessions, SESSION_IDENTITY_ROW } from "../../dist/identity-sessions.js";
+import { decideTypedInputAuthority } from "../../dist/workflow/authority.js";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const OTHER = Object.freeze({ provider: "entra:tenant-a", subject: "someone-else" });
@@ -26,7 +28,7 @@ function registerTwo({ userCanBind, clusterCanBind, rule, codes, prerequisite } 
         policy: { sharing: "allowed", ...(clusterCanBind ? { canBind: clusterCanBind } : {}) } });
     registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(),
         policy: { ownerBound: true, sharing: "private", ...(userCanBind ? { canBind: userCanBind } : {}), ...(prerequisite ? { bindPrerequisite: prerequisite } : {}) } });
-    if (rule) registerInteractionPolicy(rule, { refusalCodes: codes ?? ["EXAMPLE_REFUSED"] });
+    if (rule) registerInteractionPolicy(rule, { refusalCodes: codes ?? ["EXAMPLE_REFUSED"], version: "test-1" });
     else declareNoInteractionPolicy();
 }
 
@@ -70,7 +72,7 @@ test("registry sealed before plugins and requests: a late registration or rule t
     const reg = sealIdentityRegistry({ env: {} });
     const before = reg.fingerprint;
     assert.equal(code(() => registerIdentity({ id: "late", label: "Late", provider: ambientProvider() })).code, "IDENTITY_REGISTRY_SEALED");
-    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["X_REFUSED"] })).code, "IDENTITY_REGISTRY_SEALED");
+    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["X_REFUSED"], version: "v" })).code, "IDENTITY_REGISTRY_SEALED");
     assert.equal(code(() => declareNoInteractionPolicy()).code, "IDENTITY_REGISTRY_SEALED");
     assert.equal(sealIdentityRegistry({ env: {} }), reg, "sealing again returns the same sealed registry");
     assert.equal(identityRegistry().fingerprint, before);
@@ -86,7 +88,8 @@ test("invalid registrations are startup errors, never defaults", () => {
         () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "public" } }),
         () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { canBind: true } }),
         () => { registerIdentity({ id: "x", label: "X", provider: ambientProvider() }); registerIdentity({ id: "x", label: "X", provider: ambientProvider() }); },
-        () => registerInteractionPolicy(() => "allow", { refusalCodes: [] }),
+        () => registerInteractionPolicy(() => "allow", { refusalCodes: [], version: "v" }),
+        () => registerInteractionPolicy(() => "allow", { refusalCodes: ["X_REFUSED"] }),
         () => { declareNoInteractionPolicy(); declareNoInteractionPolicy(); },
     ];
     for (const fn of cases) { fresh(); assert.equal(code(fn)?.code, "IDENTITY_REGISTRY_INVALID", String(fn)); }
@@ -320,7 +323,7 @@ test("pair rule failed at decision time (throw, unknown result, unlisted code, u
 
 test("pair rule late registration throws and cannot change the sealed decision", () => {
     fresh(); registerTwo({ rule: () => ({ refuse: "EXAMPLE_REFUSED" }) }); const reg = sealIdentityRegistry({ env: {} });
-    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["Y_REFUSED"] })).code, "IDENTITY_REGISTRY_SEALED");
+    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["Y_REFUSED"], version: "v" })).code, "IDENTITY_REGISTRY_SEALED");
     const out = reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), "see");
     assert.deepEqual(out, { allow: false, code: "EXAMPLE_REFUSED", fixed: "IDENTITY_INTERACTION_REFUSED" });
 });
@@ -392,4 +395,68 @@ test("tool scopes: declared by code only, one scope per name, list ids must be r
     assert.equal(code(() => declareToolIdentityScopes([{ name: "scope_test_e" }], ["nope"])).code, "IDENTITY_REGISTRY_INVALID");
     declareToolIdentityScopes([{ name: "scope_test_f" }], ["cluster"]);
     assert.deepEqual(toolIdentityScope("scope_test_f"), ["cluster"]);
+});
+
+test("the fingerprint covers what code text cannot show: the rule's named version and the identities' policy data", () => {
+    const rule = () => "allow";
+    const fp = (version, data) => {
+        fresh();
+        registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed", ...data } });
+        registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version });
+        return sealIdentityRegistry({ env: {} }).fingerprint;
+    };
+    const base = fp("cfg-1", { tier: "a" });
+    assert.equal(fp("cfg-1", { tier: "a" }), base, "same code and configuration: same fingerprint");
+    assert.notEqual(fp("cfg-2", { tier: "a" }), base, "same code, another rule configuration");
+    assert.notEqual(fp("cfg-1", { tier: "b" }), base, "same code, other policy data");
+});
+
+test("a failed registration is latched: startup cannot seal even if the caller caught the error", () => {
+    fresh();
+    try { registerIdentity({ id: "Bad", label: "x", provider: ambientProvider() }); } catch { /* a host swallowing the error */ }
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    assert.equal(code(() => sealIdentityRegistry({ env: {} })).code, "IDENTITY_REGISTRY_INVALID");
+    assert.equal(code(() => identityRegistry()).code, "IDENTITY_REGISTRY_INVALID", "never falls back to the implicit identity");
+});
+
+// ── Security review of ed0dd63ed: direction, listing ──────────────
+
+/** Two identities of the same provider kind with opposite rules. */
+function twoAmbient(rule) {
+    fresh();
+    registerIdentity({ id: "alpha", label: "Alpha", provider: ambientProvider(), default: true });
+    registerIdentity({ id: "beta", label: "Beta", provider: ambientProvider() });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version: "two-ambient-1" });
+    return sealIdentityRegistry({ env: {} });
+}
+
+test("Workflow messaging is judged in its real direction and kind: an asymmetric rule allows a send and refuses the input the other way", () => {
+    // alpha may send to beta; beta may give alpha nothing.
+    twoAmbient((caller, target, kind) => caller.identity === "alpha" && target.identity === "beta" && (kind === "send" || kind === "request")
+        ? "allow" : { refuse: "EXAMPLE_REFUSED" });
+    const session = (identityId, parent = null) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
+        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "managed", identityId, identity: null, rootSessionId: `${identityId}-root` });
+    const workflow = session("alpha", "beta-1");
+    const other = session("beta");
+    const decide = (direction) => decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1", direction });
+    assert.equal(decide("send"), "allowed");
+    assert.equal(decide("request"), "allowed");
+    assert.equal(decide("input"), "forbidden");
+    assert.equal(decide("response"), "forbidden");
+    assert.equal(decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1" }), "forbidden",
+        "the default direction is input");
+});
+
+test("listing decides from each row's stored identity: opposite see rules for two identities of one provider kind; unknown names are excluded", () => {
+    twoAmbient((caller, target, kind) => kind === "see" && caller.identity !== target.identity ? { refuse: "EXAMPLE_REFUSED" } : "allow");
+    const row = (sessionId, identityId) => Object.defineProperty({ sessionId, rootSessionId: sessionId, identityMode: "managed" },
+        SESSION_IDENTITY_ROW, { value: { identityId, identity: null }, enumerable: false });
+    const rows = [row("a1", "alpha"), row("b1", "beta"), row("x1", "gone"), row("o1", "@legacy-unbound-orphan")];
+    const as = (identity) => filterIdentityVisibleSessions(rows, { mode: "managed", provider: null, subject: null, rootSessionId: `${identity}-r`, identity })
+        .map((r) => r.sessionId);
+    assert.deepEqual(as("alpha"), ["a1"]);
+    assert.deepEqual(as("beta"), ["b1"]);
+    // The hidden stored identity is never serialized.
+    assert.equal(JSON.stringify(rows[0]).includes("alpha"), false);
 });

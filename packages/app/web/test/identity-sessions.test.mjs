@@ -600,7 +600,9 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "managed" }, alice);
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, alice);
     assert.equal(agentCalls.length, 2);
-    assert.equal(agentCalls[1][1].identityMode, undefined, "a managed agent create carries no identity mode");
+    // The selectors reach the writer exactly as sent (it resolves them again); a managed create runs no Run-as-me path.
+    assert.equal(agentCalls[1][1].identityMode, "managed", "a managed agent create forwards its selector unchanged");
+    assert.equal(agentCalls[1][1].identityId, undefined, "no identityId is added to what the caller sent");
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
 

@@ -342,6 +342,16 @@ export async function checkSessionInteraction(
  * sees no identity rows; a caller inside an identity tree sees only its own tree.
  * With PILOTSWARM_USER_SESSION_INTERACTION=open, every row is visible.
  */
+/**
+ * The stored identity of a listed row (its name and owner binding), attached by the client under a symbol so it never
+ * reaches a serialized view. filterIdentityVisibleSessions decides from it, never from the projected mode alone.
+ */
+export const SESSION_IDENTITY_ROW: unique symbol = Symbol("pilotswarm.sessionIdentityRow");
+export interface SessionIdentityRow {
+    identityId: string | null;
+    identity: { provider: string; subject: string } | null;
+}
+
 export function filterIdentityVisibleSessions<T extends {
     sessionId: string; rootSessionId?: string | null; identityMode?: string | null; identityId?: string | null;
     identity?: { provider?: string | null; subject?: string | null } | null;
@@ -358,11 +368,12 @@ export function filterIdentityVisibleSessions<T extends {
         const root = row.rootSessionId || row.sessionId;
         // A tree has one binding (migration 0111 triggers): a row of the caller's own tree carries the caller's.
         const ownTree = callerIdentity && callerRoot && root === callerRoot;
+        const stored = (row as { [SESSION_IDENTITY_ROW]?: SessionIdentityRow })[SESSION_IDENTITY_ROW];
         return interactionAllowed(caller, {
             identityMode: row.identityMode ?? null,
-            identityId: row.identityId ?? (ownTree ? callerIdentity!.identity ?? null : null),
-            // A listed row of another tree may carry no owner binding; it is still another principal's tree.
-            identity: row.identity ?? (ownTree
+            identityId: stored ? stored.identityId : row.identityId ?? (ownTree ? callerIdentity!.identity ?? null : null),
+            // Without the stored binding, a row of another tree is still another principal's tree.
+            identity: stored ? stored.identity : row.identity ?? (ownTree
                 ? { provider: callerIdentity!.provider, subject: callerIdentity!.subject }
                 : { provider: "@unlisted", subject: `@root:${root}` }),
             rootSessionId: root,

@@ -29,9 +29,10 @@ const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));
 /** Each guarded overload (name/arity) and the markers of its identity filter. */
 const GUARDED = {
     // 0115 states cms_is_identity_session() set-based: the root row's identity_mode = 'user', read in the query.
-    "cms_list_session_groups/0": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(|ir\.identity_mode\s*=\s*'user'/],
+    // 0115 adds: a listed row needs a canonical root that exists under the same identity name.
+    "cms_list_session_groups/0": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(|rr\.identity\s*=\s*sess\.identity/],
     "cms_list_session_groups/3": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(|ir\.identity_mode\s*=\s*'user'/, /identity_mode\s*=\s*'user'/],
-    "cms_list_group_sessions/3": [/identity_mode\s+IS\s+DISTINCT\s+FROM\s+'managed'/i, /identity_mode\s*=\s*'user'/],
+    "cms_list_group_sessions/3": [/identity_mode\s+IS\s+(NOT\s+)?DISTINCT\s+FROM\s+'managed'/i, /identity_mode\s*=\s*'user'/],
     "cms_place_sessions_in_group/5": [/identity_mode\s*=\s*'managed'/, /identity_mode\s*=\s*'user'/],
     "cms_session_incarnation_bu/0": [/IDENTITY_SESSION_IMMUTABLE/, /NEW\.incarnation\s+IS\s+DISTINCT\s+FROM\s+OLD\.incarnation/i],
 };

@@ -106,6 +106,10 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
         expect(rows["stray"].identity).toBe("@legacy-managed");
         expect(rows["new-root"].identity).toBe("cluster");
         expect(rows["new-child"].identity).toBe("cluster");
+        // A child whose parent does not exist is refused: it never becomes an unchecked root.
+        await expect(pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["orphan", "no-such-parent"]))
+            .rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        expect((await pool.query(`SELECT 1 FROM ${S}.sessions WHERE session_id = 'orphan'`)).rows).toEqual([]);
         // A sentinel cannot be claimed by an insert, and a name never changes.
         await expect(pool.query(`UPDATE ${S}.sessions SET identity = 'cluster' WHERE session_id = 'm-root'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
         await expect(pool.query(`UPDATE ${S}.sessions SET identity = 'user' WHERE session_id = 'new-root'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);

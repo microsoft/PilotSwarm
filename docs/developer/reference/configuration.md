@@ -322,7 +322,7 @@ registerIdentity({
     default: true,                  // exactly one identity is the default
     policy: { sharing: "allowed" }, // "private": created private, never shared or widened
 });
-declareNoInteractionPolicy();       // or registerInteractionPolicy(rule, { refusalCodes: [...] })
+declareNoInteractionPolicy();       // or registerInteractionPolicy(rule, { refusalCodes: [...], version: "..." })
 
 const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 ```
@@ -330,7 +330,8 @@ const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 | Rule | Behaviour |
 |------|-----------|
 | Nothing registered | Today's behaviour: the implicit `default` identity on `ambientProvider()`, and the transitional owner-bound `user` identity that `PILOTSWARM_IDENTITY_SESSIONS` lets a signed-in person bind (`identityMode: "user"`), with today's `PILOTSWARM_USER_SESSION_INTERACTION` rule. |
-| Any identity registered | Exactly one default; the interaction rule must be named (`registerInteractionPolicy` or `declareNoInteractionPolicy`), otherwise the process does not start. A failed or inconsistent registration is a startup error, never a fallback to the implicit identity. |
+| Any identity registered | Exactly one default; the interaction rule must be named (`registerInteractionPolicy` or `declareNoInteractionPolicy`), otherwise the process does not start. A failed or inconsistent registration is a startup error, also when the caller caught it, never a fallback to the implicit identity. |
+| Configuration fingerprint | Each process seals a fingerprint of its identities, their policy data and callables, and the pair rule with its `version` (name the configuration the rule's code captures there). A Workflow message is delivered only by a process with the fingerprint that admitted it. |
 | `provider` | `ambientProvider()` (worker credentials, recognised only as that exact object) or `ownerTokenBrokerProvider()` (today's Run-as-me owner tokens; the identity must be `ownerBound` and `sharing: "private"`). An identity on any other provider is listed but not bindable in this version (`BIND_SETUP_REQUIRED`): credentials are never taken from another provider. |
 | `policy.canBind(principal, ctx)` | Optional. Who may bind a new root to the identity; `principal` is the verified caller. Must return a boolean; a throw or any other result refuses every create and discovery with `503 IDENTITY_BIND_CHECK_UNAVAILABLE`. |
 | `policy.bindPrerequisite(principal, ctx)` | Optional. A local check of something without which the binding cannot be stored: `{ ok: true }` or `{ ok: false, code: "BIND_SETUP_REQUIRED" }`. It never reads tokens or grant state. |

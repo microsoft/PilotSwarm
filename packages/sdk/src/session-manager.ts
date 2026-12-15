@@ -1,4 +1,6 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { identityRegistry } from "./identity-registry.js";
+import { resolveSessionIdentityId } from "./identity-sessions.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -3433,6 +3435,15 @@ export class SessionManager {
         if (mode === "managed" || (!this.sessionCatalog && mode === null)) return false;
         if (mode !== "user") {
             throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        // The logical identity, revalidated before any turn: it must resolve now to a registered owner-bound identity on
+        // the owner-token broker. A removed or re-providered identity refuses; it never runs as another.
+        const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId).catch(() => null);
+        const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode) : null;
+        const registered = logical ? identityRegistry().get(logical) : null;
+        if (!registered || !registered.ownerBound || registered.providerKind !== "owner-token-broker") {
+            throw new IdentitySessionError(`Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503);
         }
         const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
         if (disabled) {

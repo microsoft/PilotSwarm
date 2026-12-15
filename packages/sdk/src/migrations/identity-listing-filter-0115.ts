@@ -36,6 +36,9 @@
 export function identityListingFilterMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return `
+-- The identity name column (filled below) exists before the listing functions that read it.
+ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS identity TEXT;
+
 -- ── cms_list_session_groups() (unscoped) ─────────────────────────
 CREATE OR REPLACE FUNCTION ${s}.cms_list_session_groups()
 RETURNS TABLE (
@@ -85,12 +88,13 @@ BEGIN
         ON sess.group_id = g.group_id
        AND sess.deleted_at IS NULL
        -- no viewer here, so no identity session (nor any row of an identity tree) is counted:
-       -- a managed row whose root is not an identity session (an anti-join on the root row).
+       -- a managed row whose canonical root exists and is managed under the same identity name.
        AND sess.identity_mode = 'managed'
-       AND NOT EXISTS (
-            SELECT 1 FROM ${s}.sessions ir
-             WHERE ir.session_id = sess.root_session_id
-               AND ir.identity_mode = 'user'
+       AND EXISTS (
+            SELECT 1 FROM ${s}.sessions rr
+             WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
+               AND rr.identity_mode = 'managed'
+               AND rr.identity = sess.identity
        )
     GROUP BY g.group_id, g.title, g.description, u.user_id, u.provider, u.subject, u.email, u.display_name, g.metadata, g.created_at, g.updated_at
     ORDER BY MAX(sess.summary_updated_at) DESC NULLS LAST, g.updated_at DESC, g.group_id DESC;
@@ -179,11 +183,24 @@ BEGIN
        )
        -- another identity's session (an admin's or legacy placement) is never counted.
        AND (
-            (sess.identity_mode = 'managed' AND ir.session_id IS NULL)
+            (sess.identity_mode = 'managed' AND ir.session_id IS NULL AND EXISTS (
+            SELECT 1 FROM ${s}.sessions rr
+             WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
+               AND rr.identity_mode = 'managed'
+               AND rr.identity = sess.identity
+       ))
             OR COALESCE(
                 sess.identity_mode = 'user'
                 AND sess.identity_provider = BTRIM(p_provider)
-                AND sess.identity_subject = BTRIM(p_subject),
+                AND sess.identity_subject = BTRIM(p_subject)
+                AND EXISTS (
+                    SELECT 1 FROM ${s}.sessions ru
+                     WHERE ru.session_id = COALESCE(sess.root_session_id, sess.session_id)
+                       AND ru.identity_mode = 'user'
+                       AND ru.identity_provider = sess.identity_provider
+                       AND ru.identity_subject = sess.identity_subject
+                       AND ru.identity = sess.identity
+                ),
                 FALSE)
        )
     GROUP BY g.group_id, g.title, g.description, u.provider, u.subject, u.email, u.display_name, g.metadata, g.created_at, g.updated_at
@@ -239,24 +256,31 @@ BEGIN
           AND pu.provider = BTRIM(p_placement_provider)
           AND pu.subject = BTRIM(p_placement_subject)
     )
-    -- rows of another identity's tree are never listed (no placement viewer: none at all).
-    AND NOT EXISTS (
-        SELECT 1
-        FROM ${s}.sessions ix
-        WHERE ix.session_id = sess.session_id
-          AND (
-              ix.identity_mode IS DISTINCT FROM 'managed'
-              OR EXISTS (
-                  SELECT 1 FROM ${s}.sessions ir
-                   WHERE ir.session_id = ix.root_session_id
-                     AND ir.identity_mode = 'user'
-              )
-          )
-          AND NOT COALESCE(
-              ix.identity_mode = 'user'
-              AND ix.identity_provider = BTRIM(p_placement_provider)
-              AND ix.identity_subject = BTRIM(p_placement_subject),
-              FALSE)
+    -- rows of another identity's tree are never listed (no placement viewer: none at all). A row is listed only with
+    -- a canonical root that exists under the same identity name: a managed tree, or the placement viewer's own
+    -- owner-bound tree with a complete, matching binding. A row of an orphaned or malformed tree is never listed.
+    AND EXISTS (
+        SELECT 1 FROM ${s}.sessions ix
+         WHERE ix.session_id = sess.session_id
+           AND (
+               (ix.identity_mode IS NOT DISTINCT FROM 'managed' AND EXISTS (
+                    SELECT 1 FROM ${s}.sessions rr
+                     WHERE rr.session_id = COALESCE(ix.root_session_id, ix.session_id)
+                       AND rr.identity_mode = 'managed'
+                       AND rr.identity = ix.identity
+               ))
+               OR COALESCE(ix.identity_mode = 'user'
+                   AND ix.identity_provider = BTRIM(p_placement_provider)
+                   AND ix.identity_subject = BTRIM(p_placement_subject)
+                   AND EXISTS (
+                       SELECT 1 FROM ${s}.sessions ru
+                        WHERE ru.session_id = COALESCE(ix.root_session_id, ix.session_id)
+                          AND ru.identity_mode = 'user'
+                          AND ru.identity_provider = ix.identity_provider
+                          AND ru.identity_subject = ix.identity_subject
+                          AND ru.identity = ix.identity
+                   ), FALSE)
+           )
     )
     ORDER BY sess.updated_at DESC, sess.session_id DESC;
 END;
@@ -300,7 +324,12 @@ DECLARE
 BEGIN
     IF NEW.parent_session_id IS NOT NULL THEN
         SELECT p.identity INTO v_parent FROM ${s}.sessions p WHERE p.session_id = NEW.parent_session_id;
-        NEW.identity := COALESCE(v_parent, CASE WHEN NEW.identity_mode = 'user' THEN '@legacy-user' ELSE '@legacy-managed' END);
+        -- A child needs a parent that exists: a missing parent never yields an unchecked root (no bind check ran).
+        IF v_parent IS NULL THEN
+            RAISE EXCEPTION 'IDENTITY_SESSION_DENIED: the parent session of % does not exist', NEW.session_id
+                USING ERRCODE = 'P0001';
+        END IF;
+        NEW.identity := v_parent;
         IF v_req <> '' AND split_part(v_req, chr(31), 2) = NEW.session_id AND v_id IS DISTINCT FROM NEW.identity THEN
             RAISE EXCEPTION 'IDENTITY_SESSION_IMMUTABLE: session % inherits identity % from its parent', NEW.session_id, NEW.identity
                 USING ERRCODE = 'P0001';

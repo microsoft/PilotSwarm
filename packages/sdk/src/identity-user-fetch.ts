@@ -35,7 +35,8 @@ import {
     IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, getIdentityTokenResource, identityTokenResourceForAudience,
     resolveIdentityTokenResources, type IdentityTokenResource,
 } from "./identity-token-resources.js";
-import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
+import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, resolveSessionIdentityId, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
+import { identityRegistry } from "./identity-registry.js";
 import { registerStampTool } from "./identity-tool-policy.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 import { identityBaseUrl } from "./identity-base-url.js";
@@ -188,6 +189,18 @@ export interface IdentityTreeInfo {
     rootSessionId: string | null;
     provider: string | null;
     subject: string | null;
+    /** The stored identity name (CMS 0115); absent on older catalogs (then the mode's legacy name). */
+    identity?: string | null;
+}
+
+/**
+ * The session's logical identity, revalidated at every owner-token use: it must resolve now to a registered,
+ * owner-bound identity on the owner-token broker. A removed, renamed or re-providered identity refuses.
+ */
+function ownerTokenIdentityValid(identity: IdentityTreeInfo): boolean {
+    const id = resolveSessionIdentityId(identity.identity ?? null, identity.mode);
+    const registered = id ? identityRegistry().get(id) : null;
+    return Boolean(registered && registered.ownerBound && registered.providerKind === "owner-token-broker");
 }
 
 export interface IdentityUserFetchOptions {
@@ -438,7 +451,8 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
             }
         }
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
-        if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject) {
+        if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject
+            || !ownerTokenIdentityValid(identity)) {
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
         }
         await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));

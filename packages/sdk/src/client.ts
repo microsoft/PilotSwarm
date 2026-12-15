@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
@@ -771,7 +771,7 @@ export class PilotSwarmClient {
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts).
         const rows = (await this._catalog.listSessions()).filter(row => !isWorkflowTestBench(row));
-        return rows.map(row => ({
+        return rows.map(row => Object.defineProperty({
             sessionId: row.sessionId,
             sessionKind: row.sessionKind ?? "agent",
             status: (row.state as PilotSwarmSessionStatus) ?? "pending",
@@ -792,6 +792,10 @@ export class PilotSwarmClient {
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
             rootSessionId: row.rootSessionId ?? row.sessionId,
             identityMode: row.identityMode === "user" ? "user" as const : "managed" as const,
+        } as PilotSwarmSessionInfo, SESSION_IDENTITY_ROW, {
+            // The stored name and binding, for the identity filter only (a hidden symbol: never serialized or copied).
+            value: Object.freeze({ identityId: row.identityId ?? null, identity: row.identity ?? null }),
+            enumerable: false,
         }));
     }
 

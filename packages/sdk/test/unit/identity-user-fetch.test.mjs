@@ -897,3 +897,26 @@ test("UF-RATE a per-session rate limit refuses before the token is asked, with t
     // The limit is per session even for a new userFetch of the same worker path.
     await rejectsWith(makeFor(inv("child-2"))(REQ, ITEM_URL, { rateLimit: { ...rateLimit, calls: 1 } }), "IDENTITY_RATE_LIMITED");
 });
+
+
+test("UF-STEPA the owner's token is used only while the session's stored identity resolves to a registered owner-bound broker identity", async (t) => {
+    const reg = await import("../../dist/identity-registry.js");
+    t.after(() => reg.resetIdentityRegistryForTests());
+    const tree = (identity) => async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity });
+    // A deployment whose owner-bound identity is "me": a removed name, an unregistered name, or a re-providered one
+    // refuses with no broker or transport call; the current name proceeds.
+    reg.resetIdentityRegistryForTests();
+    reg.registerIdentity({ id: "cluster", label: "As Cluster", provider: reg.ambientProvider(), default: true });
+    reg.registerIdentity({ id: "me", label: "As Me", provider: reg.ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
+    reg.registerIdentity({ id: "partner", label: "Partner", provider: { id: "partner", getToken: async () => "x" }, policy: { ownerBound: true, sharing: "private" } });
+    reg.declareNoInteractionPolicy();
+    reg.sealIdentityRegistry({ env: {} });
+    for (const stale of ["removed-identity", "cluster", "partner", "@legacy-unbound-orphan"]) {
+        const s = setup();
+        await rejectsWith((await userFetchFor(s, { resolveIdentity: tree(stale) }))(REQ, ITEM_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        nothing(s, stale);
+    }
+    const s = setup();
+    await (await userFetchFor(s, { resolveIdentity: tree("me") }))(REQ, ITEM_URL);
+    assert.equal(s.calls.broker.length, 1, "the current registered owner-bound identity proceeds");
+});

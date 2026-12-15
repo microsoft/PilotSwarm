@@ -12,8 +12,8 @@ import {
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
 import { interactionAllowed } from "../identity-sessions.js";
-import { identityRegistry } from "../identity-registry.js";
-import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
+import { assertIdentityFingerprint, identityRegistry } from "../identity-registry.js";
+import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority, type WorkflowMessageDirection } from "./authority.js";
 import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
     type WorkflowErrorRedaction,
@@ -2079,6 +2079,17 @@ export class WorkflowStore {
     }
 
     /**
+     * A message is delivered only by a process with the identity configuration that admitted it (registry
+     * fingerprint). Another configuration throws IDENTITY_REGISTRY_MISMATCH before any side effect: the delivery may be
+     * retried after the rollout and is never revived as allowed. A message admitted before 0115 carries none.
+     */
+    private async assertAdmittedUnderThisConfiguration(client: PoolClient, exchangeId: string): Promise<void> {
+        const { rows } = await client.query(`SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [exchangeId]);
+        const admitted = rows[0]?.admission_fingerprint ?? null;
+        if (admitted !== null) assertIdentityFingerprint(admitted);
+    }
+
+    /**
      * Lock the workflow's session row and a typed-input sender's, then decide
      * the sender's authority (authority.ts) on what this transaction reads
      * after both locks are held: an input's acceptance and a receive's
@@ -2101,12 +2112,13 @@ export class WorkflowStore {
      * transaction: an admission is then retried by its activity, and a send
      * may be repeated with its operation id.
      */
-    private async lockInputSessions(client: PoolClient, workflowSessionId: string, senderSessionId: string)
+    private async lockInputSessions(client: PoolClient, workflowSessionId: string, senderSessionId: string,
+        direction: WorkflowMessageDirection = "input")
         : Promise<{ live: boolean; authority: TypedInputAuthority; senderParentSessionId: string | null }> {
         const locked = await this.lockSessionPair(client, workflowSessionId, senderSessionId);
         return {
             live: locked.workflow !== null && !locked.workflow.deleted,
-            authority: decideTypedInputAuthority({ workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId }),
+            authority: decideTypedInputAuthority({ workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId, direction }),
             senderParentSessionId: locked.other?.parentSessionId ?? null,
         };
     }
@@ -4933,7 +4945,8 @@ export class WorkflowStore {
             const workflowSessionId = await this.workflowOfRun(client, input.runId);
             const sender = input.receive?.from ?? null;
             const other = sender ?? input.send?.recipient ?? input.request?.recipient ?? null;
-            const decided = other === null ? null : await this.lockInputSessions(client, workflowSessionId, other);
+            const direction = sender !== null ? "input" as const : input.send?.recipient ? "send" as const : "request" as const;
+            const decided = other === null ? null : await this.lockInputSessions(client, workflowSessionId, other, direction);
             const live = decided === null ? await this.lockLiveSession(client, workflowSessionId) : decided.live;
             const senderAuthority = decided === null || sender === null ? null : decided.authority;
             const run = await this.lockRun(client, input.runId);
@@ -6314,6 +6327,7 @@ export class WorkflowStore {
             if (locked.workflow === null || locked.workflow.deleted || node.state !== "pending") return { result: "decided" as const, node };
             const authority = decideTypedInputAuthority({
                 workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId: request.responderSessionId,
+                direction: "response",
             });
             const decision = authority !== "allowed" ? results.refused[authority] : results.ended;
             if (decision === null) return { result: "live" as const, node };
@@ -6361,7 +6375,8 @@ export class WorkflowStore {
             const { rows: found } = await client.query(
                 `SELECT workflow_session_id, recipient_session_id FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
             if (!found[0]) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${nodeExecutionId} has no outbox message.`);
-            const decided = await this.lockInputSessions(client, str(found[0], "workflow_session_id"), str(found[0], "recipient_session_id"));
+            const decided = await this.lockInputSessions(client, str(found[0], "workflow_session_id"), str(found[0], "recipient_session_id"), "request");
+            await this.assertAdmittedUnderThisConfiguration(client, nodeExecutionId);
             const { rows: nodes } = await client.query(`SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
             const { rows: messages } = await client.query(
                 `SELECT ${OUTBOX_COLUMNS} FROM ${this.t.outbox} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
@@ -6653,10 +6668,12 @@ export class WorkflowStore {
         const attemptToken = intake === undefined ? null : intakeId(intake.attemptToken, "attemptToken");
         return this.transaction(async client => {
             const { rows: found } = await client.query(
-                `SELECT workflow_session_id, recipient_session_id FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
+                `SELECT workflow_session_id, recipient_session_id, mode FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
             if (!found[0]) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${nodeExecutionId} has no outbox message.`);
             const workflowSessionId = str(found[0], "workflow_session_id");
-            const decided = await this.lockInputSessions(client, workflowSessionId, str(found[0], "recipient_session_id"));
+            const decided = await this.lockInputSessions(client, workflowSessionId, str(found[0], "recipient_session_id"),
+                str(found[0], "mode") === "request" ? "request" : "send");
+            await this.assertAdmittedUnderThisConfiguration(client, nodeExecutionId);
             const { rows: nodes } = await client.query(`SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
             const { rows: messages } = await client.query(
                 `SELECT ${OUTBOX_COLUMNS} FROM ${this.t.outbox} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);

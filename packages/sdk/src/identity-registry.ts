@@ -225,8 +225,12 @@ export interface SealedIdentityRegistry {
     /** The compatibility projection: owner-token broker identities are "user", everything else "managed". */
     projectedMode(id: string): "managed" | "user";
     listBindable(principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): ListBindableIdentitiesResult;
+    /**
+     * The identity a create binds to, bind-checked. `bindCheck: false` resolves the target only (syntax, unknown,
+     * conflict), for an early route decision; the authoritative create boundary always checks.
+     */
     resolveCreate(selection: IdentitySelection, principal: IdentityBindPrincipal | null, ctx: IdentityBindContext,
-        opts?: { legacyPins?: LegacyIdentityPins | null }): RegisteredIdentity;
+        opts?: { legacyPins?: LegacyIdentityPins | null; bindCheck?: boolean }): RegisteredIdentity;
     /** F2, then F3, then the sealed rule. `settings` is read only by the transitional rule (today's interaction setting). */
     interaction(caller: InteractionPartyRef, target: InteractionPartyRef, kind: InteractionKind,
         opts?: { settings?: Pick<UserSessionSettings, "interaction"> }): InteractionDecision;
@@ -243,7 +247,7 @@ function sealedError(): IdentitySessionError {
     return new IdentitySessionError(`${IDENTITY_REGISTRY_SEALED}: identities and the interaction rule are sealed at startup; register them before the worker, portal or MCP server starts.`, IDENTITY_REGISTRY_SEALED, 500);
 }
 
-type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: ReadonlySet<string> } | { kind: "none" };
+type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: ReadonlySet<string>; version: string } | { kind: "none" };
 
 interface PendingState {
     identities: IdentityRegistration[];
@@ -252,6 +256,17 @@ interface PendingState {
 
 let pending: PendingState = { identities: [], interaction: null };
 let sealed: SealedIdentityRegistry | null = null;
+/** A registration that failed: the startup cannot seal, even if the caller caught the error (latched). */
+let registrationFailure: string | null = null;
+
+function latched<T>(fn: () => T): T {
+    try {
+        return fn();
+    } catch (error) {
+        if ((error as { code?: unknown })?.code === IDENTITY_REGISTRY_INVALID) registrationFailure ??= (error as Error).message;
+        throw error;
+    }
+}
 
 function checkRegistrationShape(reg: IdentityRegistration): void {
     if (!reg || typeof reg !== "object") throw invalid("an identity registration must be an object.");
@@ -280,31 +295,42 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
 /** Register one identity. Trusted startup code only; throws once the registry is sealed. */
 export function registerIdentity(reg: IdentityRegistration): void {
     if (sealed) throw sealedError();
-    checkRegistrationShape(reg);
-    if (pending.identities.some((existing) => existing.id === reg.id)) throw invalid(`identity ${reg.id} is registered twice.`);
-    pending.identities.push({ ...reg, policy: reg.policy ? { ...reg.policy } : undefined });
+    latched(() => {
+        checkRegistrationShape(reg);
+        if (pending.identities.some((existing) => existing.id === reg.id)) throw invalid(`identity ${reg.id} is registered twice.`);
+        pending.identities.push({ ...reg, policy: reg.policy ? { ...reg.policy } : undefined });
+    });
 }
 
 /**
  * Register the deployment's session-interaction rule, with the closed table of refusal codes it may return. Called once,
  * or declareNoInteractionPolicy() instead; never both.
  */
-export function registerInteractionPolicy(rule: InteractionRule, opts: { refusalCodes: readonly string[] }): void {
+export function registerInteractionPolicy(rule: InteractionRule, opts: { refusalCodes: readonly string[]; version: string }): void {
     if (sealed) throw sealedError();
-    if (pending.interaction) throw invalid("the interaction rule is declared twice.");
-    if (typeof rule !== "function") throw invalid("the interaction rule must be a function.");
-    const codes = opts?.refusalCodes;
-    if (!Array.isArray(codes) || codes.length === 0 || codes.some((code) => typeof code !== "string" || !REFUSAL_CODE_PATTERN.test(code))) {
-        throw invalid("the interaction rule needs refusalCodes: a non-empty list of codes like EXAMPLE_REFUSED.");
-    }
-    pending.interaction = { kind: "rule", rule, codes: new Set(codes) };
+    latched(() => {
+        if (pending.interaction) throw invalid("the interaction rule is declared twice.");
+        if (typeof rule !== "function") throw invalid("the interaction rule must be a function.");
+        const codes = opts?.refusalCodes;
+        if (!Array.isArray(codes) || codes.length === 0 || codes.some((code) => typeof code !== "string" || !REFUSAL_CODE_PATTERN.test(code))) {
+            throw invalid("the interaction rule needs refusalCodes: a non-empty list of codes like EXAMPLE_REFUSED.");
+        }
+        // The rule's code cannot show the configuration it captured: the deployment names that version, and a change
+        // of either is a different identity configuration (fingerprint).
+        if (typeof opts?.version !== "string" || !opts.version.trim() || opts.version.length > 200) {
+            throw invalid("the interaction rule needs a version: a non-empty string naming its effective configuration.");
+        }
+        pending.interaction = { kind: "rule", rule, codes: new Set(codes), version: opts.version };
+    });
 }
 
 /** Declare, on purpose, that this deployment has no extra pair rule. Ordinary authorization and F2-F3 still apply. */
 export function declareNoInteractionPolicy(): void {
     if (sealed) throw sealedError();
-    if (pending.interaction) throw invalid("the interaction rule is declared twice.");
-    pending.interaction = { kind: "none" };
+    latched(() => {
+        if (pending.interaction) throw invalid("the interaction rule is declared twice.");
+        pending.interaction = { kind: "none" };
+    });
 }
 
 function signedIn(principal: IdentityBindPrincipal | null | undefined): boolean {
@@ -330,6 +356,20 @@ function fnSource(fn: unknown): string | null {
     return typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
 }
 
+/** The policy's non-function data, in a stable order; a value JSON cannot express refuses (startup error). */
+function policyData(policy: Readonly<IdentityPolicy>): unknown {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(policy).sort()) {
+        const value = policy[key];
+        if (typeof value === "function") continue;
+        let text: string | undefined;
+        try { text = JSON.stringify(value); } catch { text = undefined; }
+        if (text === undefined) throw invalid(`identity policy field ${key} cannot be part of the sealed configuration.`);
+        out[key] = JSON.parse(text);
+    }
+    return out;
+}
+
 function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: InteractionDeclaration | "transitional", interactionSetting: string | null): string {
     const config = {
         identities: identities.map((identity) => ({
@@ -341,11 +381,13 @@ function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: I
             sharing: identity.sharing,
             canBind: fnSource(identity.policy.canBind),
             bindPrerequisite: fnSource(identity.policy.bindPrerequisite),
+            // The deployment's own policy data (and its version, when it names one) is part of the configuration.
+            data: policyData(identity.policy),
         })),
         interaction: interaction === "transitional"
             ? ["transitional", interactionSetting]
             : interaction.kind === "rule"
-                ? ["rule", fnSource(interaction.rule), [...interaction.codes].sort()]
+                ? ["rule", fnSource(interaction.rule), [...interaction.codes].sort(), interaction.version]
                 : ["none"],
     };
     return createHash("sha256").update(JSON.stringify(config)).digest("hex");
@@ -492,10 +534,11 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
                 candidates.push(pinned !== undefined ? (pinned ? byId.get(pinned) ?? null : null) : legacyCandidate(sentinel));
             }
             if (candidates.length === 0) candidates.push(defaultIdentity);
+            const check = resolveOpts?.bindCheck !== false;
             try {
                 // Every candidate must be disclosable before anything else is said about it.
                 for (const candidate of candidates) {
-                    if (!candidate || !bindable(candidate, principal, ctx)) throw identityBindError(IDENTITY_NOT_BINDABLE);
+                    if (!candidate || (check && !bindable(candidate, principal, ctx))) throw identityBindError(IDENTITY_NOT_BINDABLE);
                 }
             } catch (error) {
                 if (isIdentityBindError(error)) throw error;
@@ -503,7 +546,7 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
             }
             const chosen = candidates[0] as RegisteredIdentity;
             if (candidates.some((candidate) => candidate !== chosen)) throw identityBindError(IDENTITY_SELECTOR_CONFLICT);
-            if (!prerequisite(chosen, principal, ctx)) throw identityBindError(IDENTITY_UNAVAILABLE);
+            if (check && !prerequisite(chosen, principal, ctx)) throw identityBindError(IDENTITY_UNAVAILABLE);
             return chosen;
         },
 
@@ -565,8 +608,9 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
  */
 export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): SealedIdentityRegistry {
     if (sealed) return sealed;
+    if (registrationFailure) throw invalid(`a registration failed before startup sealed the registry: ${registrationFailure}`);
     const state = pending;
-    const built = buildSealed(state, opts);
+    const built = latched(() => buildSealed(state, opts));
     for (const [name, scope] of toolScopes) {
         if (Array.isArray(scope)) {
             const unknown = scope.filter((id) => !built.get(id));
@@ -669,5 +713,6 @@ export function declaredToolIdentityScopes(): ReadonlyMap<string, IdentityScope>
 export function resetIdentityRegistryForTests(): void {
     pending = { identities: [], interaction: null };
     sealed = null;
+    registrationFailure = null;
     toolScopes.clear();
 }

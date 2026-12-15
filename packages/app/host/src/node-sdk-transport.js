@@ -1644,7 +1644,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(identityMode === "user" || identityMode === "managed" ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });
@@ -1677,7 +1677,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(identityMode === "user" || identityMode === "managed" ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });
