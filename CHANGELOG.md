@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Sub-agents can call their MCP servers again
+
+PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP
+calls from spawned agents and Workflow agent steps. It compared the runtime's
+`<server>-<method>` with the bare method in a grant or a declared server's
+tool list. Both Copilot runtimes 1.0.83 and 1.0.112 use this prefix.
+Top-level sessions that attach a server with `use_package` were not affected.
+
+PilotSwarm now reads the method from a matching prompt request or removes
+one `<server>-` prefix. It uses that method to check grants, declared tools,
+tool ceilings and restrictions on changing Workflow definitions. No settings,
+events, public signatures or orchestration versions change.
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

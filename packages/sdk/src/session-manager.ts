@@ -95,7 +95,7 @@ import type { GraphStore } from "./graph-store.js";
 import { buildKnowledgePromptBlocks, loadKnowledgeIndexFromFactStore, buildEnhancedRetrievalPromptBlock, buildGraphReaderPromptBlock } from "./knowledge-index.js";
 import { composeStructuredSystemMessage, extractPromptContent, mergePromptSections } from "./prompt-layering.js";
 import { buildPromptLayersEventPayload, type PromptLayerDescriptor } from "./prompt-layers.js";
-import { approvePermissionForSession } from "./permissions.js";
+import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
@@ -4283,11 +4283,12 @@ export class SessionManager {
                 const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                 const declaredSource = permissionBinding.mcpSources?.[request.serverName];
                 if (!tools.length && !declaredSource) return base(request, invocation);
-                if (typeof request.toolName !== "string") return { kind: "reject", feedback: "The MCP method has no name." };
-                const tool = tools.find(candidate => candidate.mcpToolName === request.toolName);
+                const method = mcpPermissionMethod(request, invocation);
+                if (!method) return { kind: "reject", feedback: "The MCP method has no name." };
+                const tool = tools.find(candidate => candidate.mcpToolName === method);
                 if (!tool && !declaredSource) return { kind: "reject", feedback: "The MCP method is outside this session's pinned grant." };
-                const aliases = workflowToolAliases({ name: `${request.serverName}-${request.toolName}`,
-                    mcpServerName: request.serverName, mcpToolName: request.toolName });
+                const aliases = workflowToolAliases({ name: `${request.serverName}-${method}`,
+                    mcpServerName: request.serverName, mcpToolName: method });
                 if (config.workflowToolLimit && !aliases.some(name => config.workflowToolLimit!.includes(name)
                     || config.workflowToolLimit!.includes(`custom:${name}`))) {
                     return { kind: "reject", feedback: "The MCP method is outside this session's tool ceiling." };
@@ -4317,7 +4318,7 @@ export class SessionManager {
                         if (!server || (server.allowedAgents && !mcpAllowlistAdmits(server.allowedAgents, capabilityAgent))) {
                             return { kind: "reject", feedback: "The declared MCP server is unavailable or access was revoked." };
                         }
-                        if (server.tools && !server.tools.includes("*") && !server.tools.includes(request.toolName)) {
+                        if (server.tools && !server.tools.includes("*") && !server.tools.includes(method)) {
                             return { kind: "reject", feedback: "The MCP method is outside the declared server's tools." };
                         }
                     }
