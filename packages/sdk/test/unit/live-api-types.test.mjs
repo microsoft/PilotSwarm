@@ -42,7 +42,7 @@ test("the actual packed SDK supports a TypeScript webhook API consumer", t => {
         });
     assert.equal(packed.status, 0, packed.stderr);
     const [{ filename }] = JSON.parse(packed.stdout);
-    execFileSync("tar", ["-xzf", path.join(dir, filename), "-C", path.join(dir, "node_modules", "pilotswarm-sdk"), "--strip-components=1"]);
+    execFileSync("tar", ["-xzf", filename, "-C", path.join("node_modules", "pilotswarm-sdk"), "--strip-components=1"], { cwd: dir });
     const file = path.join(dir, "consumer.mts");
     writeFileSync(file, `import type { HttpApiTransport, WebhookReceipt } from "pilotswarm-sdk/api";
         declare const api: HttpApiTransport;
