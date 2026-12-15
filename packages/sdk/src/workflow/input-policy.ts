@@ -1,4 +1,5 @@
 import { normalizeMessageSender, type MessageSender } from "../message-sender.js";
+import { mcpPermissionMethod } from "../permissions.js";
 import type { WorkflowLineage, WorkflowStore } from "./store.js";
 
 /**
@@ -174,11 +175,14 @@ export function workflowDefinitionMcpToolFilters(serverNames: Iterable<string>):
 
 /**
  * The same, where a call is permitted: a session inside a Workflow is refused any MCP tool named as a definition tool,
- * whatever its server and however it was offered, with the A1 words; every other request goes to `base` unchanged.
+ * whatever its server and however it was offered (a bare method or the runtime's `<server>-<method>` name), with the A1
+ * words; every other request goes to `base` unchanged.
  */
-export function workflowDefinitionMcpPermission<A extends unknown[], R>(base: (request: { kind?: string; toolName?: string } | undefined, ...rest: A) => R)
-    : (request: { kind?: string; toolName?: string } | undefined, ...rest: A) => R | { kind: "reject"; feedback: string } {
-    return (request, ...rest) => (request?.kind === "mcp" && typeof request.toolName === "string" && WORKFLOW_DEFINITION_MCP_TOOLS.includes(request.toolName)
+export function workflowDefinitionMcpPermission<A extends unknown[], R>(
+    base: (request: { kind?: string; serverName?: string; toolName?: string } | undefined, ...rest: A) => R)
+    : (request: { kind?: string; serverName?: string; toolName?: string } | undefined, ...rest: A) => R | { kind: "reject"; feedback: string } {
+    return (request, ...rest) => (request?.kind === "mcp"
+        && [request.toolName, mcpPermissionMethod(request, rest[0])].some(name => typeof name === "string" && WORKFLOW_DEFINITION_MCP_TOOLS.includes(name))
         ? { kind: "reject", feedback: WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT }
         : base(request, ...rest));
 }

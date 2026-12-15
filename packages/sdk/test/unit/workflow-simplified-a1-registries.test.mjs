@@ -45,6 +45,15 @@ test("the MCP filters and the permission gate: any server's spawn_workflow, upda
     assert.deepEqual(seen.map(([request, extra]) => [request.toolName ?? request.kind, extra]), [["read_workflow", "x"], ["shell", "y"]]);
 });
 
+test("the permission gate refuses a definition tool named the way Copilot runtime 1.0.112 names it, with its server in front", () => {
+    const gate = workflowDefinitionMcpPermission(() => ({ kind: "approve-once" }));
+    for (const toolName of ["update_workflow", "spawn_workflow", "workflow_definition", "create_session_for_workflow", "send_workflow_input"]) {
+        assert.deepEqual(gate({ kind: "mcp", serverName: "github", toolName: `github-${toolName}`, toolTitle: toolName, readOnly: false }, {}),
+            { kind: "reject", feedback: WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT });
+    }
+    assert.deepEqual(gate({ kind: "mcp", serverName: "github", toolName: "github-read_workflow", readOnly: true }, {}), { kind: "approve-once" });
+});
+
 /** A SessionManager with one base MCP server whose Copilot transport is stubbed; each handle's config. */
 function managerFixture(t) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-wf-a1-registries-"));
