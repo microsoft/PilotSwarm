@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { createGzip } from "node:zlib";
 import { resolveCli, log, run, REPO_ROOT } from "./common.mjs";
 import { SERVICE_IMAGE_INFO } from "./service-info.mjs";
-import { identityRollbackFloorEnabled, IMAGE_REVISION_LABEL } from "./rollback-floor.mjs";
 
 // Build a service image and write a gzipped OCI/docker tarball to the staging dir.
 // Returns the absolute path to the .tar.gz on disk.
@@ -20,7 +19,6 @@ export async function buildImage({
   imageTag,
   stagingDir: stage,
   npmRegistry,
-  env = process.env,
 }) {
   const info = SERVICE_IMAGE_INFO[service];
   if (!info) {
@@ -60,15 +58,10 @@ export async function buildImage({
 
   // 1) docker buildx build (platform pinned per repo Docker convention).
   log("info", `docker buildx build → ${localTag}`);
-  // The source commit goes into the image config so the deploy script can
-  // check the Run-as-me rollback floor against the registry image itself.
-  const revision = run("git", ["rev-parse", "HEAD"], { capture: true }).stdout.trim();
   const invocation = dockerBuildInvocation({
     localTag,
     dockerfileAbs,
     npmRegistry,
-    revision,
-    identityRollbackFloor: identityRollbackFloorEnabled(service, env),
   });
   await runForeground("docker", invocation.args, {
     env: { ...process.env, ...invocation.envOverrides },
@@ -81,7 +74,7 @@ export async function buildImage({
   return outPath;
 }
 
-export function dockerBuildInvocation({ localTag, dockerfileAbs, npmRegistry, revision, identityRollbackFloor = false }) {
+export function dockerBuildInvocation({ localTag, dockerfileAbs, npmRegistry }) {
   const args = [
     "buildx",
     "build",
@@ -93,10 +86,6 @@ export function dockerBuildInvocation({ localTag, dockerfileAbs, npmRegistry, re
     "-f",
     dockerfileAbs,
   ];
-  if (identityRollbackFloor) {
-    args.splice(args.indexOf("-t"), 0, "--provenance=false", "--sbom=false");
-    if (revision) args.push("--label", `${IMAGE_REVISION_LABEL}=${revision}`);
-  }
   const registry = npmRegistry?.trim();
   if (registry) {
     args.push("--build-arg", "NPM_REGISTRY");

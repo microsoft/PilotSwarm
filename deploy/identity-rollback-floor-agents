@@ -1,5 +1,0 @@
-This file marks the Run-as-me rollback floor for named agents. A worker or
-portal built from a commit without it does not run the Run-as-me agent check
-at bind and spawn, so the deploy script refuses to publish it while identity
-sessions are on. Do not move or delete it, or the older marker
-deploy/identity-rollback-floor. See docs/developer/reference/configuration.md.
