@@ -1309,6 +1309,9 @@ export interface SessionCatalog {
     /** List all non-deleted sessions, newest first. */
     listSessions(placement?: { provider: string; subject: string } | null): Promise<SessionRow[]>;
 
+    /** List non-deleted direct child sessions of one parent, newest first (indexed by parent_session_id). */
+    listSessionsByParent?(parentSessionId: string): Promise<SessionRow[]>;
+
     /** List one bounded page of sessions, newest first. */
     listSessionsPage(opts?: {
         limit?: number;
@@ -2404,6 +2407,25 @@ export class PgSessionCatalog implements SessionCatalog {
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
+        );
+        return rows.map(rowToSessionRow);
+    }
+
+    async listSessionsByParent(parentSessionId: string): Promise<SessionRow[]> {
+        const { rows } = await this.pool.query(
+            `SELECT s.session_id, s.orchestration_id, s.title, s.title_locked, s.state, s.model, s.reasoning_effort,
+                    s.short_summary, s.summary_state, s.summary_updated_at, s.created_at, s.updated_at, s.last_active_at,
+                    s.current_iteration, s.last_error, s.parent_session_id, s.wait_reason, s.is_system, s.agent_id,
+                    s.splash, s.splash_mobile, s.visibility, s.root_session_id, s.session_kind, s.service_kind,
+                    s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
+                    u.provider AS owner_provider, u.subject AS owner_subject, u.email AS owner_email,
+                    u.display_name AS owner_display_name
+             FROM "${this.sql.schema}".sessions s
+             LEFT JOIN "${this.sql.schema}".session_owners so ON so.session_id = s.session_id
+             LEFT JOIN "${this.sql.schema}".users u ON u.user_id = so.user_id
+             WHERE s.parent_session_id = $1 AND s.deleted_at IS NULL
+             ORDER BY s.updated_at DESC, s.session_id DESC`,
+            [parentSessionId],
         );
         return rows.map(rowToSessionRow);
     }

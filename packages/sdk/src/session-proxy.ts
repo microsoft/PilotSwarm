@@ -1,6 +1,7 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
+import { childReadLimit, mapChildren, sharePending } from "./child-lookup.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
@@ -652,6 +653,52 @@ function normalizeJsonObject(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
 }
 
+function childLookups(
+    parentSessionId: string,
+    client: () => Promise<PilotSwarmClient>,
+    catalog: SessionCatalog | null | undefined,
+    includeResultSource = false,
+) {
+    const limit = childReadLimit();
+    const rows = sharePending((sessionId?: string) => limit(async () => {
+        const sdkClient = await client();
+        const sessions = await sdkClient.listSessions({ parentSessionId, sessionId });
+        return sessions.filter(s => s.parentSessionId === parentSessionId && (sessionId === undefined || s.sessionId === sessionId));
+    }));
+    const status = sharePending((id: string) => limit(async () =>
+        (await client())._getSessionInfo(id, includeResultSource ? { includeResultSource: true } : undefined)));
+    const outcome = sharePending((id: string) => limit(async () => catalog ? catalog.getChildOutcome(id) : null));
+    const version = sharePending((orchId: string) => limit(async () =>
+        readTargetOrchestrationVersion((await client())._getDuroxideClient(), orchId)));
+    const assertSupported = async (child: { orchId: string; sessionId: string }, operation: string) =>
+        assertSupportedVersion(await version(child.orchId), child.sessionId, operation);
+    const list = sharePending(async () => mapChildren(await rows(undefined), async child => {
+        const info = await status(child.sessionId);
+        const saved = await outcome(child.sessionId).catch(() => null);
+        const result = normalizeJsonObject(saved?.resultJson?.current);
+        const summary = saved?.summary ?? (typeof result?.summary === "string" ? result.summary : undefined);
+        return {
+            orchId: `session-${child.sessionId}`,
+            sessionId: child.sessionId,
+            title: info.title ?? child.title,
+            status: info.status,
+            iterations: info.iterations ?? child.iterations ?? 0,
+            parentSessionId: child.parentSessionId,
+            isSystem: child.isSystem ?? info.isSystem ?? false,
+            agentId: child.agentId ?? info.agentId,
+            sessionKind: child.sessionKind ?? info.sessionKind ?? "agent",
+            result: summary ?? info.result,
+            ...(includeResultSource ? { resultSource: summary != null ? "child_outcome" : info.resultSource } : {}),
+            contract: normalizeJsonObject(saved?.contractJson?.current) ?? undefined,
+            contractStatus: saved?.contractJson ? "contracted" : undefined,
+            verdict: saved?.verdict ?? undefined,
+            contractViolations: Array.isArray(result?.contractViolations) ? result.contractViolations : undefined,
+            error: info.error,
+        };
+    }));
+    return { rows, status, outcome, version, assertSupported, list: () => list(undefined) };
+}
+
 function buildContractJson(contract: unknown, parentSessionId: string, childSessionId: string): Record<string, unknown> | null {
     const normalized = normalizeJsonObject(contract);
     if (!normalized) return null;
@@ -1218,6 +1265,10 @@ async function assertTargetOrchestrationSupported(
     operation: string,
 ): Promise<void> {
     const version = await readTargetOrchestrationVersion(duroxideClient, targetOrchId);
+    assertSupportedVersion(version, targetSessionId, operation);
+}
+
+function assertSupportedVersion(version: string | null, targetSessionId: string, operation: string): void {
     if (isRetiredSessionOrchestrationVersion(version)) {
         throw retiredSessionOrchestrationError(version!, {
             sessionId: targetSessionId,
@@ -3516,48 +3567,23 @@ export function registerActivities(
                 getCallerOwnerKey: getCallerOwnerKeyInline,
             });
 
-        const loadDirectChildSessions = async () => {
-            const sdkClient = await getInlineClient();
-            const sessions = await sdkClient.listSessions();
-            const directChildren = sessions.filter(s => s.parentSessionId === input.sessionId);
-            return await Promise.all(directChildren.map(async (child) => {
-                const info = await sdkClient._getSessionInfo(child.sessionId);
-                const outcome = catalog ? await catalog.getChildOutcome(child.sessionId).catch(() => null) : null;
-                const outcomeResult = normalizeJsonObject(outcome?.resultJson?.current);
-                const contractCurrent = normalizeJsonObject(outcome?.contractJson?.current);
-                return {
-                    orchId: `session-${child.sessionId}`,
-                    sessionId: child.sessionId,
-                    title: info.title ?? child.title,
-                    status: info.status,
-                    iterations: info.iterations ?? child.iterations ?? 0,
-                    parentSessionId: child.parentSessionId,
-                    isSystem: child.isSystem ?? info.isSystem ?? false,
-                    agentId: child.agentId ?? info.agentId,
-                    sessionKind: (child as any).sessionKind ?? info.sessionKind ?? "agent",
-                    result: outcome?.summary ?? (typeof outcomeResult?.summary === "string" ? outcomeResult.summary : info.result),
-                    contract: contractCurrent ?? undefined,
-                    contractStatus: outcome?.contractJson ? "contracted" : undefined,
-                    verdict: outcome?.verdict ?? undefined,
-                    contractViolations: Array.isArray(outcomeResult?.contractViolations) ? outcomeResult.contractViolations : undefined,
-                    error: info.error,
-                };
-            }));
-        };
-
-        const resolveManagedChild = async (agentId: string) => {
-            const targetOrchId = agentId.startsWith("session-") ? agentId : `session-${agentId}`;
-            const children = await loadDirectChildSessions();
-            const child = children.find(entry => entry.orchId === targetOrchId);
+        const childReads = childLookups(input.sessionId, getInlineClient, catalog);
+        const resolveManagedChild = async (agentId: string, forMessage = false) => {
+            const sessionId = agentId.replace(/^session-/, "");
+            const orchId = `session-${sessionId}`;
+            const [child] = await childReads.rows(sessionId);
             if (!child) {
-                throw new Error(
-                    `agent "${targetOrchId}" not found. Known agents: ${children.filter(entry => !entry.isSystem).map(entry => entry.orchId).join(", ") || "none"}`,
-                );
+                if (forMessage) {
+                    const descendant = await resolveWorkflowDescendant(agentId);
+                    if (descendant) return descendant;
+                }
+                const known = (await childReads.rows(undefined)).filter(s => !s.isSystem).map(s => `session-${s.sessionId}`);
+                throw new Error(`agent "${orchId}" not found. Known agents: ${known.join(", ") || "none"}`);
             }
             if (child.isSystem) {
-                throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
+                throw new Error(`agent "${orchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
             }
-            return child;
+            return { orchId, sessionId, parentSessionId: input.sessionId, sessionKind: child.sessionKind, workflowDescendant: false };
         };
 
         /**
@@ -4137,7 +4163,7 @@ export function registerActivities(
                     // and active Workflows), as Start counts it; the creation below counts it again under the session's lock.
                     const admission = await spawnAgentAdmission({ parentSessionId: input.sessionId, max: MAX_SUB_AGENTS,
                         countBudgetChildren: catalog?.countBudgetChildren ? id => catalog.countBudgetChildren!(id) : null,
-                        directChildren: loadDirectChildSessions });
+                        directChildren: childReads.list });
                     if (admission.refusal) return admission.refusal;
 
                     let agentTask = args.task || "";
@@ -4593,12 +4619,7 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
-                    await assertTargetOrchestrationSupported(
-                        sdkClient._getDuroxideClient(),
-                        child.orchId,
-                        child.sessionId,
-                        "regenerate_agent",
-                    );
+                    await childReads.assertSupported(child, "regenerate_agent");
                     bridgeStep("regenerate_agent", "queueing the regeneration");
                     await sdkClient._getDuroxideClient().enqueueEvent(
                         child.orchId,
@@ -4629,15 +4650,8 @@ export function registerActivities(
             ) => {
                 try {
                     // Your own sub-agent, or a session your workflow's agent state runs (R12): you may message it, stamped as you.
-                    let descendant: Awaited<ReturnType<typeof resolveWorkflowDescendant>> = null;
-                    let child: { orchId: string; sessionId: string; sessionKind: string; isSystem: boolean };
-                    try {
-                        child = await resolveManagedChild(args.agent_id);
-                    } catch (error) {
-                        descendant = await resolveWorkflowDescendant(args.agent_id);
-                        if (!descendant) throw error;
-                        child = descendant;
-                    }
+                    const child = await resolveManagedChild(args.agent_id, true);
+                    const descendant = child.workflowDescendant;
                     if (child.sessionKind === "workflow") {
                         return `[SYSTEM: message_agent refused — ${child.orchId} is a workflow session; it runs a workflow graph and takes no messages. `
                             + `Use cancel_agent or delete_agent to stop it.]`;
@@ -4647,7 +4661,7 @@ export function registerActivities(
                             + `contract_patch applies to your own sub-agents only. Send the message without it.]`;
                     }
                     if (catalog && args.contract_patch) {
-                        const existing = await catalog.getChildOutcome(child.sessionId);
+                        const existing = await childReads.outcome(child.sessionId);
                         const contractJson = appendContractPatchJson(existing?.contractJson ?? null, args.contract_patch, input.sessionId, child.sessionId);
                         if (contractJson) {
                             bridgeStep("message_agent", "recording the contract patch");
@@ -4664,12 +4678,7 @@ export function registerActivities(
                     }
                     const queue = async () => {
                         const sdkClient = await getInlineClient();
-                        await assertTargetOrchestrationSupported(
-                            sdkClient._getDuroxideClient(),
-                            child.orchId,
-                            child.sessionId,
-                            "message_agent",
-                        );
+                        await childReads.assertSupported(child, "message_agent");
                         bridgeStep("message_agent", "queueing the message");
                         await sdkClient._getDuroxideClient().enqueueEvent(
                             child.orchId,
@@ -4705,7 +4714,7 @@ export function registerActivities(
                 // survives a worker move and never touches orchestrator state.
                 // Any failure to read it falls back to the full report.
                 try {
-                    const children = (await loadDirectChildSessions()).filter(child => !child.isSystem);
+                    const children = (await childReads.list()).filter(child => !child.isSystem);
                     if (children.length === 0) {
                         return `[SYSTEM: No sub-agents have been spawned yet.]`;
                     }
@@ -4739,10 +4748,10 @@ export function registerActivities(
                 }
             },
             resolveWaitForAgents: async (agentIds?: string[]) => {
-                const children = (await loadDirectChildSessions()).filter(child => !child.isSystem);
                 if (agentIds && agentIds.length > 0) {
-                    return await Promise.all(agentIds.map(async (agentId) => (await resolveManagedChild(agentId)).orchId));
+                    return Promise.all(agentIds.map(async id => (await resolveManagedChild(id)).orchId));
                 }
+                const children = (await childReads.list()).filter(child => !child.isSystem);
                 const running = children.filter(child => child.status === "running").map(child => child.orchId);
                 return running.length > 0 ? running : children.map(child => child.orchId);
             },
@@ -4866,7 +4875,7 @@ export function registerActivities(
                     const child = await resolveManagedChild(args.agent_id);
                     let builtOutcome: ReturnType<typeof buildResultJson> | null = null;
                     if (catalog) {
-                        const existing = await catalog.getChildOutcome(child.sessionId).catch(() => null);
+                        const existing = await childReads.outcome(child.sessionId).catch(() => null);
                         const hasExistingResult = Boolean(normalizeJsonObject(existing?.resultJson?.current));
                         if (args.result || (existing?.contractJson && !hasExistingResult)) {
                             builtOutcome = buildResultJson(args.result, child, existing?.contractJson ?? null, existing?.resultJson ?? null, "success", "completed_without_result");
@@ -4891,12 +4900,7 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
-                    await assertTargetOrchestrationSupported(
-                        sdkClient._getDuroxideClient(),
-                        child.orchId,
-                        child.sessionId,
-                        "complete_agent",
-                    );
+                    await childReads.assertSupported(child, "complete_agent");
                     const cmdId = `done-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "done", id: cmdId, args: { reason: "Completed by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4919,7 +4923,7 @@ export function registerActivities(
                     const child = await resolveManagedChild(args.agent_id);
                     let builtOutcome: ReturnType<typeof buildResultJson> | null = null;
                     if (catalog) {
-                        const existing = await catalog.getChildOutcome(child.sessionId).catch(() => null);
+                        const existing = await childReads.outcome(child.sessionId).catch(() => null);
                         const hasExistingResult = Boolean(normalizeJsonObject(existing?.resultJson?.current));
                         if (args.partial_result || (existing?.contractJson && !hasExistingResult)) {
                             builtOutcome = buildResultJson(args.partial_result, child, existing?.contractJson ?? null, existing?.resultJson ?? null, "cancelled", "completed_without_result");
@@ -4941,12 +4945,7 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
-                    await assertTargetOrchestrationSupported(
-                        sdkClient._getDuroxideClient(),
-                        child.orchId,
-                        child.sessionId,
-                        "cancel_agent",
-                    );
+                    await childReads.assertSupported(child, "cancel_agent");
                     const cmdId = `cancel-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "cancel", id: cmdId, args: { reason: args.reason ?? "Cancelled by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4983,9 +4982,10 @@ export function registerActivities(
             deleteAgent: async (args: { agent_id: string; reason?: string }) => {
                 try {
                     const child = await resolveManagedChild(args.agent_id);
+                    const { status } = await childReads.status(child.sessionId);
                     const sdkClient = await getInlineClient();
-                    const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
-                    if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                    const childVersion = await childReads.version(child.orchId);
+                    if (isRetiredSessionOrchestrationVersion(childVersion) || status === "completed" || status === "failed" || status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -7730,36 +7730,8 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
-            const sessions = await sdkClient.listSessions();
-            const directChildren = sessions.filter(s => s.parentSessionId === input.parentSessionId);
-            const enriched = await Promise.all(directChildren.map(async (child) => {
-                const info = await sdkClient._getSessionInfo(child.sessionId, includeResultSource ? { includeResultSource: true } : undefined);
-                const outcome = catalog ? await catalog.getChildOutcome(child.sessionId).catch(() => null) : null;
-                const outcomeResult = normalizeJsonObject(outcome?.resultJson?.current);
-                const contractCurrent = normalizeJsonObject(outcome?.contractJson?.current);
-                return {
-                    orchId: `session-${child.sessionId}`,
-                    sessionId: child.sessionId,
-                    title: info.title ?? child.title,
-                    status: info.status,
-                    iterations: info.iterations ?? child.iterations ?? 0,
-                    parentSessionId: child.parentSessionId,
-                    isSystem: child.isSystem ?? info.isSystem ?? false,
-                    agentId: child.agentId ?? info.agentId,
-                    sessionKind: (child as any).sessionKind ?? info.sessionKind ?? "agent",
-                    result: outcome?.summary ?? (typeof outcomeResult?.summary === "string" ? outcomeResult.summary : info.result),
-                    ...(includeResultSource ? {
-                        resultSource: outcome?.summary != null || typeof outcomeResult?.summary === "string"
-                            ? "child_outcome" : info.resultSource,
-                    } : {}),
-                    contract: contractCurrent ?? undefined,
-                    contractStatus: outcome?.contractJson ? "contracted" : undefined,
-                    verdict: outcome?.verdict ?? undefined,
-                    contractViolations: Array.isArray(outcomeResult?.contractViolations) ? outcomeResult.contractViolations : undefined,
-                    error: info.error,
-                };
-            }));
-            return JSON.stringify(enriched);
+            const reads = childLookups(input.parentSessionId, async () => sdkClient, catalog, includeResultSource);
+            return JSON.stringify(await reads.list());
         } finally {
             await sdkClient.stop();
         }

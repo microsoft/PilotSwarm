@@ -664,10 +664,22 @@ export class PilotSwarmClient {
         );
     }
 
-    async listSessions(): Promise<PilotSwarmSessionInfo[]> {
+    async listSessions(): Promise<PilotSwarmSessionInfo[]>;
+    /** @internal Look up a parent's children by their raw catalog IDs. */
+    async listSessions(scope: { parentSessionId: string; sessionId?: string }): Promise<PilotSwarmSessionInfo[]>;
+    async listSessions(scope?: { parentSessionId: string; sessionId?: string }): Promise<PilotSwarmSessionInfo[]> {
+        let rows: SessionRow[];
+        if (!scope) {
+            rows = await this._catalog.listSessions();
+        } else if (scope.sessionId !== undefined) {
+            const row = await this._catalog.getSession(scope.sessionId);
+            rows = row?.parentSessionId === scope.parentSessionId ? [row] : [];
+        } else {
+            if (!this._catalog.listSessionsByParent) throw new Error("Session catalog does not support parent-scoped listing");
+            rows = await this._catalog.listSessionsByParent(scope.parentSessionId);
+        }
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts).
-        const rows = (await this._catalog.listSessions()).filter(row => !isWorkflowTestBench(row));
-        return rows.map(row => ({
+        return rows.filter(row => !isWorkflowTestBench(row)).map(row => ({
             sessionId: row.sessionId,
             sessionKind: row.sessionKind ?? "agent",
             status: (row.state as PilotSwarmSessionStatus) ?? "pending",

@@ -1,0 +1,27 @@
+[
+  {
+    "id": "bounded", "module": "ChildLookup", "expected": "PASS",
+    "tlc": { "spec": "Spec", "constants": { "Mode": "\"fixed\"" },
+      "invariants": ["TypeOK", "Bounded", "SingleFlight", "Attached"], "properties": [], "deadlock": true }
+  },
+  {
+    "id": "old", "module": "ChildLookup", "expected": "Bounded",
+    "tlc": { "spec": "Spec", "constants": { "Mode": "\"old\"" },
+      "invariants": ["TypeOK", "Bounded"], "properties": [], "deadlock": true }
+  },
+  {
+    "id": "unshared", "module": "ChildLookup", "expected": "SingleFlight",
+    "tlc": { "spec": "Spec", "constants": { "Mode": "\"unshared\"" },
+      "invariants": ["TypeOK", "Bounded", "SingleFlight"], "properties": [], "deadlock": true }
+  },
+  {
+    "id": "detach", "module": "ChildLookup", "expected": "Attached",
+    "tlc": { "spec": "Spec", "constants": { "Mode": "\"detach\"" },
+      "invariants": ["TypeOK", "Bounded", "SingleFlight", "Attached"], "properties": [], "deadlock": true }
+  },
+  {
+    "id": "witness", "module": "ChildLookup", "expected": "Witness",
+    "tlc": { "spec": "Spec", "constants": { "Mode": "\"fixed\"" },
+      "invariants": ["TypeOK", "Witness"], "properties": [], "deadlock": true }
+  }
+]
