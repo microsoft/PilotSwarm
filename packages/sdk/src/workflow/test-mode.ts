@@ -42,6 +42,7 @@ export const WORKFLOW_TEST_REAL_AGENT_NOTICE = "Agent steps run real agent sessi
 export const WORKFLOW_TEST_MAX_FIXTURES = 200;
 /** The most bytes of a test run's fixtures, as canonical JSON. */
 export const WORKFLOW_TEST_FIXTURES_MAX_BYTES = 256 * 1024;
+export const WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS = 100;
 /** How often a script waiting for a test response looks for it (milliseconds). */
 export const WORKFLOW_TEST_POLL_MS = 200;
 
@@ -147,8 +148,8 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
         const isTool = operation === "tool.call";
         const call = item.call === undefined || item.call === null ? null : item.call;
         if (item.call !== undefined && !isTool) throw refuse(`${at}.call is only valid for a script's tool.call fixture.`);
-        if (call !== null && (typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > 100)) {
-            throw refuse(`${at}.call must be the script visit's tool-call number, 1 to 100 (across all tools).`);
+        if (call !== null && (typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS)) {
+            throw refuse(`${at}.call must be the script visit's tool-call number, 1 to ${WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS} (across all tools).`);
         }
         const name = isTool ? item.tool : item.state;
         if (typeof name !== "string" || !name.trim() || name.length > 256) throw refuse(`${at} needs ${isTool ? "tool" : "state"}: the ${isTool ? "tool" : "state"} it answers.`);
@@ -198,7 +199,7 @@ export function storedTestFixtures(value: JsonValue): WorkflowTestFixture[] {
             || (item.argumentsSha256 !== null && typeof item.argumentsSha256 !== "string") || !isJsonObject(item.response)
             || (visit !== null && (typeof visit !== "number" || !Number.isSafeInteger(visit) || visit < 1))
             || (item.operation === "tool.call" && typeof item.state === "string" && (!item.state.trim() || item.state.length > 256))
-            || (call !== null && (item.operation !== "tool.call" || typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > 100))) {
+            || (call !== null && (item.operation !== "tool.call" || typeof call !== "number" || !Number.isSafeInteger(call) || call < 1 || call > WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS))) {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A stored test fixture has an invalid shape.");
         }
         return {

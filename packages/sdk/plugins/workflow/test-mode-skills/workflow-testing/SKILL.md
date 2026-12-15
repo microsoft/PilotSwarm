@@ -232,9 +232,10 @@ that output in a Decision fixture.
 - `call: n` means the script visit's n-th admitted tool call across all
   tools, not its n-th matching call. Calls refused before interception do
   not count. A new visit or parallel branch starts at 1; replay uses the
-  same numbers. For example, `{ tool: read_job, state: prepare, call: 1,
-  response: { kind: success, value: null } }` and the same fixture with
-  `call: 2` and a populated value answer two identical reads differently.
+  same numbers. For `read_job`, `audit`, then an identical `read_job`,
+  use `{ tool: read_job, state: prepare, call: 1,
+  response: { kind: success, value: null } }` and `call: 3` with the later value.
+  Omit `call` from a generated fixture to reuse its answer.
   Omit `state` or `call` to match any; `call: null` also means any.
   Fixtures are reusable, never consumed. These two selectors apply to
   script calls, not real-agent tool calls.

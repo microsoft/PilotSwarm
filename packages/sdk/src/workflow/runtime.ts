@@ -126,7 +126,7 @@ import {
     workflowAgentPreCutRecapLostSentence,
 } from "./agent-node-service.js";
 import {
-    matchTestFixture, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, workflowTestAnsweredProjection,
+    matchTestFixture, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS, workflowTestAnsweredProjection,
     workflowTestNoticePrompt, type WorkflowTestFixture,
 } from "./test-mode.js";
 import { randomUUID } from "node:crypto";
@@ -3425,7 +3425,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         let scriptDone = false;
         const interceptedToolCall = async (granted: WorkflowToolBinding | null, call: ScriptToolCall, fixtures: readonly WorkflowTestFixture[]): Promise<unknown> => {
             if (test.active) throw new Error(WORKFLOW_TOOL_CONCURRENCY_MESSAGE);
-            if (test.calls >= 100) throw new Error("Workflow tool call limit exceeded.");
+            if (test.calls >= WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS) throw new Error("Workflow tool call limit exceeded.");
             // G3 (test runs only): a call of a tool the workflow's grant lacks (or of any tool, with no grant) is answered by
             // its fixture when one matches; no real call is made either way (the test's report lists it as needing that tool
             // at run time). A control tool is never answered, and a call no fixture answers fails with the error a live one has.
@@ -3451,10 +3451,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 if (!answered) throw notGranted;
             }
             validateWorkflowToolArguments(call.name, call.arguments);
+            const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`);
             test.calls += 1;
             test.active = true;
             try {
-                const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls}`);
                 const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
                     visit: executed.ordinal, call: test.calls });
                 const recorded = await store.interceptToolCall({

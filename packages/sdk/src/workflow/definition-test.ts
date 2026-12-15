@@ -38,7 +38,7 @@ import {
 import { requireWorkflowScripts } from "./scripts-gate.js";
 import { compileWorkflow, TERMINAL_OUTCOMES } from "./compiler.js";
 import { definitionOf, requireSessionDefinitionsWritable } from "./session-definitions.js";
-import { matchTestFixture, storedTestFixtures, testResultFor, WORKFLOW_TEST_NOTICE, type WorkflowTestFixture } from "./test-mode.js";
+import { matchTestFixture, storedTestFixtures, testResultFor, WORKFLOW_TEST_NOTICE, WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS, type WorkflowTestFixture } from "./test-mode.js";
 import type { WorkflowIR, WorkflowIRNode } from "./compiler.js";
 import { branchScopeNames, parseBranchScope } from "./parallel.js";
 import { workflowErrorWords } from "./error-words.js";
@@ -212,8 +212,9 @@ function decisionFixtureValue(state: WorkflowIRNode | null): JsonValue {
 function scriptFixtureSelectors(call: { interceptionId?: string }, node: Pick<WorkflowNodeExecutionRow, "nodeId"> & { nodeType?: string } | null)
     : { state?: string; call?: number } {
     if (node?.nodeType !== "script") return {};
+    // The suffix is the script-call identity produced by workflowTestInterceptionId.
     const number = Number(call.interceptionId?.match(/\/call-([1-9]\d*)$/)?.[1]);
-    return { state: node.nodeId, ...(Number.isSafeInteger(number) && number <= 100 ? { call: number } : {}) };
+    return { state: node.nodeId, ...(Number.isSafeInteger(number) && number <= WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS ? { call: number } : {}) };
 }
 
 /**

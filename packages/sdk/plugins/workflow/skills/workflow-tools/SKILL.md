@@ -103,9 +103,9 @@ starts the package's newer version when `list` shows `newerVersion`.
 
 ### Test a revision
 
-Test on request or before publication; `start` needs no test.
+Test only on request or before package publication. `start` needs no test.
 `test` runs a hidden test, not a Workflow. Scripts run for real (files,
-network); waits pass at once. Fixtures answer calls; unanswered calls fail.
+network); waits pass at once; an unanswered call fails the test and is named.
 
 A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 { kind, value } }`:
@@ -113,14 +113,13 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 - `operation`: `tool.call` (default; names `tool`), `decision`, `agent`,
   `send`, `request`, `approval`, `spawn` or `receive` (the others name `state`).
 - `arguments`: exact call arguments/state input; omitted: any. `receive` forbids it.
-- `visit: n` selects only the n-th visit of the state (or tool call's script)
-  in its branch/item, starting at 1. With equally specific `arguments`, it
-  wins over any-visit fixtures.
-- Script `tool.call` only: optional `state` (1-256 characters) and `call`
-  (1-100) select its n-th admitted call across all tools.
-  Pre-interception refusals do not count. Each visit/branch restarts at 1;
-  replay keeps its numbers. Omitted selectors (`call: null` too) match any.
-  Fixtures are reused, not consumed; these selectors exclude real agents.
+- `visit: n`: n-th visit of the state/script in its branch/item, starting at 1.
+  With equally specific `arguments`, it wins over any-visit fixtures.
+- Script `tool.call` only: `state` names the script (1-256 characters);
+  `call` (1-100) selects its n-th admitted call across all tools.
+  Pre-interception refusals do not count. Visits/branches start at 1;
+  replay keeps numbers. Omitted selectors (`call: null` too) match any.
+  Fixtures are reused, not consumed; not for real agents.
 - Priority: exact arguments + visit, arguments, visit, neither. Within each
   tier: state, call, list order. Mismatched selectors never answer.
 - `receive`: put the message in `response.value` (no `arguments`; for a
@@ -137,8 +136,7 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
   Requires an eligible Cluster Decision Default; eligible `decision_models`
   or legacy Decision `agent_models` override their node. Agent model entries
   are refused. No live provider call, budget charge or inference.
-  Unavailable/stale defaults refuse the test; missing/mismatched fixtures
-  leave calls unanswered.
+  Unavailable/stale defaults refuse tests; unmatched fixtures stay unanswered.
 - Test sends return `{ mocked: true, interceptionId, recipientSessionId,
   contract, value }`; default receipt fields (`${input.exchangeId ?? null}`).
 - `kind: error` takes `{ code, message }` (a runtime code such as
