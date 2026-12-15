@@ -21,15 +21,16 @@ import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "order_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
-const IDENTITY = ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility"];
+const IDENTITY = ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility", "0115:identity_names"];
 const LAST_CORE_BEFORE_IDENTITY = "0110:session_events_after_seq_zero";
 const label = (m) => `${m.version}:${m.name}`;
 const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));
 
 /** Each guarded overload (name/arity) and the markers of its identity filter. */
 const GUARDED = {
-    "cms_list_session_groups/0": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(/],
-    "cms_list_session_groups/3": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(/, /identity_mode\s*=\s*'user'/],
+    // 0115 states cms_is_identity_session() set-based: the root row's identity_mode = 'user', read in the query.
+    "cms_list_session_groups/0": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(|ir\.identity_mode\s*=\s*'user'/],
+    "cms_list_session_groups/3": [/identity_mode\s*=\s*'managed'/, /cms_is_identity_session\s*\(|ir\.identity_mode\s*=\s*'user'/, /identity_mode\s*=\s*'user'/],
     "cms_list_group_sessions/3": [/identity_mode\s+IS\s+DISTINCT\s+FROM\s+'managed'/i, /identity_mode\s*=\s*'user'/],
     "cms_place_sessions_in_group/5": [/identity_mode\s*=\s*'managed'/, /identity_mode\s*=\s*'user'/],
     "cms_session_incarnation_bu/0": [/IDENTITY_SESSION_IMMUTABLE/, /NEW\.incarnation\s+IS\s+DISTINCT\s+FROM\s+OLD\.incarnation/i],
@@ -93,7 +94,7 @@ test("the identity migrations are one block of consecutive versions directly aft
     versions.forEach((v, i) => { if (i > 0) assert.equal(v, versions[i - 1] + 1, `version ${v} follows ${versions[i - 1]} with no gap`); });
     for (const m of migrations) {
         if (IDENTITY.includes(label(m))) continue;
-        if (m.version > "0110" && m.version < "0115") assert.fail(`core migration ${label(m)} sits inside the identity block`);
+        if (m.version > "0110" && m.version < "0116") assert.fail(`core migration ${label(m)} sits inside the identity block`);
     }
 });
 

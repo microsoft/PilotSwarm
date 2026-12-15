@@ -1,4 +1,5 @@
 import { defineTool, type Tool } from "@github/copilot-sdk";
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import { CapabilityCatalog, capabilityHash, resolveCapabilitySource, visibleCapabilitySource,
     type CapabilitySource, type CapabilityState, type CapabilitySelection } from "./capability-catalog.js";
 import type { FeatureOwner } from "./feature-flags.js";
@@ -42,7 +43,7 @@ export const CAPABILITY_TOOL_SPECS = {
             required: ["source_ref", "expected_revision", "request_id"] },
     },
 } as const;
-export function capabilityToolDeclarations(): Tool<any>[] {
+function capabilityToolDeclarationsUnscoped(): Tool<any>[] {
     return Object.entries(CAPABILITY_TOOL_SPECS).map(([name, spec]) => defineTool(name, { ...spec, handler: async () => "Capability service unavailable" }));
 }
 export function validatePackageRequest(args: PackageRequest): void {
@@ -136,4 +137,9 @@ export function bindCapabilities(sources: CapabilitySource[], owner: FeatureOwne
             tools: [...selection.tools].sort(), mcpServers: [...selection.mcpServers].sort() });
     }
     return { tools, mcpServers, unavailable, fingerprint: capabilityHash(bound) };
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function capabilityToolDeclarations(...args: Parameters<typeof capabilityToolDeclarationsUnscoped>): ReturnType<typeof capabilityToolDeclarationsUnscoped> {
+    return declareToolIdentityScopes(capabilityToolDeclarationsUnscoped(...args), "none");
 }

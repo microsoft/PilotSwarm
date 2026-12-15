@@ -11,7 +11,8 @@ import {
     assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, jsonbSafeValue, jsonSha256, kindValueSha256, parseStoredJson, sha256Hex,
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
-import { sessionInteractionPermits } from "../user-session-settings.js";
+import { interactionAllowed } from "../identity-sessions.js";
+import { identityRegistry } from "../identity-registry.js";
 import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
 import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
@@ -565,12 +566,13 @@ function authoritySessionFrom(row: Row): AuthoritySession {
     };
 }
 /** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
-function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId"> {
+function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "identity" | "rootSessionId"> {
     const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "managed" ? "managed" as const : null;
     const provider = strOrNull(row, "identity_provider");
     const subject = strOrNull(row, "identity_subject");
     return {
         identityMode: mode,
+        identityId: strOrNull(row, "identity"),
         identity: mode === "user" && provider && subject ? { provider, subject } : null,
         rootSessionId: strOrNull(row, "root_session_id"),
     };
@@ -2142,6 +2144,7 @@ export class WorkflowStore {
                     END AS identity_mode,
                     to_jsonb(s) ->> 'identity_provider' AS identity_provider,
                     to_jsonb(s) ->> 'identity_subject' AS identity_subject,
+                    to_jsonb(s) ->> 'identity' AS identity,
                     COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
@@ -5285,10 +5288,10 @@ export class WorkflowStore {
                 await client.query(
                     `INSERT INTO ${this.t.outbox}
                         (exchange_id, node_execution_id, workflow_session_id, run_id, mode, recipient_session_id, recipient_kind, contract, payload,
-                         payload_sha256, correlation, created_at)
-                     SELECT $1, $1, $2, $3, 'send', $4, $5, $6, $7, $8, $9, entered_at FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                         payload_sha256, correlation, created_at, admission_fingerprint)
+                     SELECT $1, $1, $2, $3, 'send', $4, $5, $6, $7, $8, $9, entered_at, $10 FROM ${this.t.nodes} WHERE node_execution_id = $1`,
                     [node.nodeExecutionId, workflowSessionId, input.runId, send.recipient, recipientKind, send.contract, send.payloadText,
-                        sha256Hex(send.payloadText), send.correlationText]);
+                        sha256Hex(send.payloadText), send.correlationText, identityRegistry().fingerprint]);
             }
             // A request admitted pending: its message's intent (outbox, mode request) and its immutable request record,
             // with the node's deadline and entry time, before any delivery.
@@ -5296,10 +5299,10 @@ export class WorkflowStore {
                 await client.query(
                     `INSERT INTO ${this.t.outbox}
                         (exchange_id, node_execution_id, workflow_session_id, run_id, mode, recipient_session_id, recipient_kind, contract, payload,
-                         payload_sha256, correlation, created_at)
-                     SELECT $1, $1, $2, $3, 'request', $4, 'agent', $5, $6, $7, $8, entered_at FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                         payload_sha256, correlation, created_at, admission_fingerprint)
+                     SELECT $1, $1, $2, $3, 'request', $4, 'agent', $5, $6, $7, $8, entered_at, $9 FROM ${this.t.nodes} WHERE node_execution_id = $1`,
                     [node.nodeExecutionId, workflowSessionId, input.runId, request.recipient, request.contract, request.payloadText,
-                        sha256Hex(request.payloadText), request.correlationText]);
+                        sha256Hex(request.payloadText), request.correlationText, identityRegistry().fingerprint]);
                 const { rows: recorded } = await client.query(
                     `INSERT INTO ${this.t.requests}
                         (exchange_id, workflow_session_id, run_id, responder_session_id, contract, request_sha256, response_schema, deadline_at, created_at)
@@ -7043,8 +7046,16 @@ export class WorkflowStore {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
             // A message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
-            if (!locked.sender || !locked.recipient || !sessionInteractionPermits(locked.sender, locked.recipient)) {
+            if (!locked.sender || !locked.recipient || !interactionAllowed(locked.sender, locked.recipient, "send")) {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
+            }
+            // Admitted under another identity configuration (registry fingerprint): not delivered here; a retry after the
+            // rollout may deliver it, it is never revived as allowed. A message admitted before 0115 carries none.
+            const { rows: admitted } = await client.query(
+                `SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [envelope.exchangeId]);
+            const fingerprint = admitted[0]?.admission_fingerprint ?? null;
+            if (fingerprint !== null && fingerprint !== identityRegistry().fingerprint) {
+                return { result: "unverified", reason: "the exchange was admitted under another identity configuration" };
             }
             const { outbox } = locked;
             const { rows: existing } = await client.query(

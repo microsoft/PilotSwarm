@@ -11,6 +11,8 @@
  * @module
  */
 
+import { identityRegistry, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
+import { resolveSessionIdentityId } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
@@ -243,6 +245,14 @@ import { userSessionSettings } from "./user-session-settings.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
+/** The bound identity of a session row as non-secret display fields: id, label and immutability. */
+function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true } {
+    if (row.identityMode == null && row.identityId == null) return {};
+    const id = resolveSessionIdentityId(row.identityId ?? null, row.identityMode ?? null);
+    const identity = id ? identityRegistry().get(id) : null;
+    return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true } : {};
+}
+
 export interface CreateSessionForWorkflowOptions {
     model?: string;
     reasoningEffort?: ReasoningEffort | string;
@@ -255,6 +265,10 @@ export interface CreateSessionForWorkflowOptions {
     visibility?: SessionVisibility | string | null;
     /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
     originatingSessionId?: string | null;
+    /** The registered identity of the new root (never an owner-bound one: a Workflow does not run as you). */
+    identityId?: string;
+    /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
+    identityBindContext?: IdentityBindContext;
     /** Direct mode only: reuse caller's started PilotSwarmClient instead of opening a temporary client. */
     client?: Pick<PilotSwarmClient, "createSession">;
     /** Direct mode only: invoked with the live PilotSwarmSession handle ONLY when options.client was supplied and attach succeeded. */
@@ -618,6 +632,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         rootSessionId: row.rootSessionId ?? row.sessionId,
         identityMode: row.identityMode === "user" ? "user" : "managed",
         identityOwner: row.identityMode === "user" ? (row.identity ?? null) : null,
+        ...boundIdentityFields(row),
     };
 }
 
@@ -689,6 +704,12 @@ export interface PilotSwarmSessionView {
     identityMode?: "managed" | "user";
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identityOwner?: { provider: string; subject: string } | null;
+    /** The registered identity the session runs under (absent when its stored name cannot be resolved). */
+    identityId?: string;
+    /** That identity's registered display label. */
+    identityLabel?: string;
+    /** Always true: a session's identity never changes. */
+    identityImmutable?: true;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.
@@ -1629,6 +1650,16 @@ export class PilotSwarmManagementClient {
         }
     }
 
+    /**
+     * The identities `principal` may bind a new session to, filtered by the sealed bind rule before anything else is
+     * evaluated: { identities: [{ id, label, default }] }, default first. Display only; every create checks again. A
+     * registry or rule failure throws the fixed IDENTITY_BIND_CHECK_UNAVAILABLE (503), never a partial list.
+     * `principal` must come from authenticated ingress, never from a request.
+     */
+    async listBindableIdentities(principal?: IdentityBindPrincipal | null, ctx?: { surface?: IdentityBindContext["surface"] }): Promise<ListBindableIdentitiesResult> {
+        return identityRegistry().listBindable(principal ?? null, { surface: ctx?.surface ?? "sdk", route: "discovery" });
+    }
+
     /** Identity sessions: identity bindings of many sessions (missing ids are absent from the map). */
     async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
         this._ensureStarted();
@@ -1916,6 +1947,7 @@ export class PilotSwarmManagementClient {
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,
             identityMode: row.identityMode === "user" ? "user" : "managed",
+            ...boundIdentityFields(row),
             status: liveStatus,
             orchestrationStatus: orchStatus,
             orchestrationVersion,
@@ -3167,6 +3199,8 @@ export class PilotSwarmManagementClient {
                     ...(options.owner ? { owner: options.owner } : {}),
                     ...(options.groupId ? { groupId: options.groupId } : {}),
                     ...(options.visibility ? { visibility: options.visibility } : {}),
+                    ...(options.identityId !== undefined ? { identityId: options.identityId } : {}),
+                    identityBindContext: options.identityBindContext ?? { surface: "sdk", route: "workflow" },
                 } as any);
                 try {
                     await this.attachSessionWorkflowPackage(

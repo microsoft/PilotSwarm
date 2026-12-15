@@ -1,4 +1,5 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
+import { sealIdentityRegistry } from "./identity-registry.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
@@ -499,6 +500,9 @@ export class PilotSwarmWorker {
             identityFlagOn(process.env) ? process.env : {},
             options.userSessionSettings,
         ));
+        // The identity registry is sealed here, before plugins, MCP servers or tools load and before any request is
+        // served; a registration after this throws. An invalid registration stops the worker here.
+        sealIdentityRegistry();
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,

@@ -47,6 +47,7 @@
         "web/identity-providers/**/*",
         "web/dist/**/*",
         "web/identity-token-route-errors.js",
+        "web/identity-bind-errors.js",
         "web/pre-route-boundary.js",
         "web/runtime.js",
         "web/server.js",

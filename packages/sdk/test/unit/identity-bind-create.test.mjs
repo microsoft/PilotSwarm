@@ -1,0 +1,183 @@
+/**
+ * WO-457-IDENTITY-MODEL step A: the bind check at the authoritative create boundary (PilotSwarmClient.createSession,
+ * which every root writer reaches: portal REST and RPC through the host transport, MCP, SDK and the worker).
+ *
+ * Run: node --test test/unit/identity-bind-create.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PilotSwarmClient } from "../../dist/client.js";
+import {
+    registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
+    ambientProvider, ownerTokenBrokerProvider, identityRegistry,
+} from "../../dist/identity-registry.js";
+
+const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
+const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
+
+function withFlag(t) {
+    const saved = process.env[FLAG];
+    process.env[FLAG] = "1";
+    t.after(() => { if (saved === undefined) delete process.env[FLAG]; else process.env[FLAG] = saved; });
+}
+
+/** A two-identity deployment whose bind rules the test can flip between list and create. */
+function deployment(t, { userCanBind = () => true, clusterCanBind = () => true } = {}) {
+    resetIdentityRegistryForTests();
+    t.after(resetIdentityRegistryForTests);
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true,
+        policy: { sharing: "allowed", canBind: (p, ctx) => clusterCanBind(p, ctx) } });
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(),
+        policy: { ownerBound: true, sharing: "private", canBind: (p, ctx) => userCanBind(p, ctx) } });
+    declareNoInteractionPolicy();
+    return sealIdentityRegistry({ env: process.env });
+}
+
+/** A catalog that records every side effect; any token-store or grant read fails the test. */
+function recordingCatalog(rows = {}) {
+    const writes = [];
+    const records = new Map(Object.entries(rows));
+    return {
+        writes,
+        records,
+        identitySchemaAvailable: () => true,
+        identityTokenStore() { throw new Error("binding must not read the token store"); },
+        async createSession(id, opts) {
+            writes.push({ id, opts });
+            records.set(id, { sessionId: id, ...opts, identity: opts.identityId ?? null, mode: opts.identityMode ?? "managed" });
+        },
+        async getSession(id) {
+            const r = records.get(id);
+            return r ? { sessionId: id, sessionKind: "agent", parentSessionId: r.parentSessionId ?? null, state: "pending", isSystem: false, owner: r.owner ?? null, identityMode: r.mode } : null;
+        },
+        async getSessionCreationConfig() { return null; },
+        async getSessionIdentity(id) {
+            const r = records.get(id);
+            return r ? { mode: r.mode, provider: r.owner?.provider ?? null, subject: r.owner?.subject ?? null, rootSessionId: id, identity: r.identity } : null;
+        },
+        async updateSession() {},
+        async recordEvents() {},
+    };
+}
+
+function client(catalog) {
+    const c = new PilotSwarmClient({});
+    c._catalog = catalog;
+    return c;
+}
+
+async function refusal(fn) {
+    try { await fn(); } catch (error) { return { code: error.code, status: error.status, message: error.message }; }
+    return null;
+}
+
+const WRITERS = [
+    ["portal REST/RPC generic", { surface: "portal", route: "generic" }],
+    ["portal agent", { surface: "portal", route: "agent", agentName: "analyst" }],
+    ["worker create_agent_session", { surface: "worker", route: "agent", agentName: "analyst" }],
+    ["SDK direct", { surface: "sdk", route: "generic" }],
+];
+
+test("GET bindable then permission revoked: every create writer gives the same 403 as a guessed id, with no row, queue or credential", async (t) => {
+    withFlag(t);
+    let allowed = true;
+    deployment(t, { userCanBind: () => allowed });
+    assert.ok(identityRegistry().listBindable(ANDREW, { surface: "portal", route: "discovery" }).identities.some((row) => row.id === "user"));
+    allowed = false;
+    for (const [label, ctx] of WRITERS) {
+        const catalog = recordingCatalog();
+        const c = client(catalog);
+        const revoked = await refusal(() => c.createSession({ owner: ANDREW, identityId: "user", identityBindContext: ctx }));
+        const guessed = await refusal(() => c.createSession({ owner: ANDREW, identityId: "not-registered", identityBindContext: ctx }));
+        assert.deepEqual(revoked, guessed, label);
+        assert.deepEqual(revoked, { code: "IDENTITY_NOT_BINDABLE", status: 403, message: "This identity is not available for binding." }, label);
+        // A retry asks again and is refused again; nothing was ever written.
+        assert.deepEqual(await refusal(() => c.createSession({ owner: ANDREW, identityId: "user", identityBindContext: ctx })), revoked, `${label} retry`);
+        assert.equal(catalog.writes.length, 0, `${label}: no row`);
+    }
+});
+
+test("an omitted selector binds the default and still meets its bind rule; a denied default has no substitute", async (t) => {
+    withFlag(t);
+    let clusterAllowed = true;
+    deployment(t, { clusterCanBind: () => clusterAllowed });
+    const catalog = recordingCatalog();
+    await client(catalog).createSession({ sessionId: "r1", owner: ANDREW });
+    assert.equal(catalog.writes[0].opts.identityId, "cluster");
+    assert.equal(catalog.writes[0].opts.identityMode, undefined);
+    clusterAllowed = false;
+    const denied = await refusal(() => client(catalog).createSession({ sessionId: "r2", owner: ANDREW }));
+    assert.equal(denied.code, "IDENTITY_NOT_BINDABLE");
+    assert.equal(catalog.writes.length, 1, "the denied create wrote nothing");
+});
+
+test("As Me is selectable without consent: create binds it with no token read, and stores the owner-bound projection, private", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const catalog = recordingCatalog();
+    await client(catalog).createSession({ sessionId: "me1", owner: ANDREW, identityId: "user", visibility: "shared_read",
+        identityBindContext: { surface: "portal", route: "generic" } });
+    const { opts } = catalog.writes[0];
+    assert.equal(opts.identityId, "user");
+    assert.equal(opts.identityMode, "user");
+    assert.equal(opts.visibility, "private", "a private identity's tree is created private");
+});
+
+test("MCP never binds an owner-bound identity; a Workflow root never runs as one", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const catalog = recordingCatalog();
+    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
+        identityBindContext: { surface: "mcp", route: "generic" } }))).code, "IDENTITY_NOT_BINDABLE");
+    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
+        identityBindContext: { surface: "portal", route: "workflow" } }))).code, "IDENTITY_SESSION_DENIED");
+    assert.equal(catalog.writes.length, 0);
+});
+
+test("a child inherits: an identityId there is only an equality assertion; a mismatch is IDENTITY_BINDING_IMMUTABLE, nothing written", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const catalog = recordingCatalog({ root: { owner: null, identity: "cluster", mode: "managed" } });
+    const c = client(catalog);
+    const mismatch = await refusal(() => c.createSession({ parentSessionId: "root", identityId: "user" }));
+    assert.deepEqual(mismatch, { code: "IDENTITY_BINDING_IMMUTABLE", status: 409, message: "A session's identity cannot change." });
+    assert.equal(catalog.writes.length, 0);
+    await c.createSession({ sessionId: "kid", parentSessionId: "root", identityId: "cluster" });
+    assert.equal(catalog.writes.length, 1);
+    assert.equal(catalog.writes[0].opts.identityId, undefined, "a child never asks for a name: the trigger copies its parent's");
+});
+
+test("a throwing bind rule at create is the fixed 503 and writes nothing", async (t) => {
+    withFlag(t);
+    deployment(t, { userCanBind: () => { throw new Error("upstream detail token=abc"); } });
+    const catalog = recordingCatalog();
+    const failed = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user" }));
+    assert.deepEqual(failed, { code: "IDENTITY_BIND_CHECK_UNAVAILABLE", status: 503, message: "Identity selection is temporarily unavailable." });
+    assert.equal(catalog.writes.length, 0);
+});
+
+test("legacy identityMode keeps its existing refusals first (flag off), then binds only through the designated identity", async (t) => {
+    const saved = process.env[FLAG];
+    delete process.env[FLAG];
+    t.after(() => { if (saved !== undefined) process.env[FLAG] = saved; });
+    deployment(t);
+    const catalog = recordingCatalog();
+    const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityMode: "user" }));
+    assert.equal(off.code, "IDENTITY_SESSIONS_DISABLED");
+    assert.equal(catalog.writes.length, 0);
+});
+
+test("the worker seals the registry in its constructor, before plugins, MCP servers or requests: a later registration throws", async (t) => {
+    resetIdentityRegistryForTests();
+    t.after(resetIdentityRegistryForTests);
+    const { PilotSwarmWorker } = await import("../../dist/worker.js");
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" });
+    assert.deepEqual(identityRegistry().ids(), ["cluster"]);
+    assert.throws(() => registerIdentity({ id: "late", label: "Late", provider: ambientProvider() }), { code: "IDENTITY_REGISTRY_SEALED" });
+    // An inconsistent registration stops the worker in its constructor; it never falls back to the implicit identity.
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
+    assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), { code: "IDENTITY_REGISTRY_INVALID" });
+});

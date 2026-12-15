@@ -32,13 +32,27 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
+    identityDenialFor,
     identityRequestValue,
+    setLegacyIdentityPins,
     identitySessionsDisabledReason,
     isIdentitySessionRefusal,
     rethrowIdentityError,
     type SessionIdentity,
     type SessionIdentityMode,
 } from "./identity-sessions.js";
+import {
+    IDENTITY_BINDING_IMMUTABLE,
+    IDENTITY_ID_PATTERN,
+    IDENTITY_SELECTOR_INVALID,
+    LEGACY_IDENTITY_SENTINELS,
+    identityBindError,
+    identityRegistry,
+    type LegacyIdentityPins,
+} from "./identity-registry.js";
+
+/** Transaction-local request for the identity name of one new root (read by the 0115 BEFORE INSERT trigger). */
+const IDENTITY_NAME_GUC = "pilotswarm.identity_id";
 import { workflowEventActorView } from "./workflow/actor-view.js";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -226,6 +240,8 @@ export interface SessionRow {
     identityMode?: SessionIdentityMode;
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identity?: { provider: string; subject: string } | null;
+    /** The stored identity name (migration 0115): a registered id, or a legacy sentinel for rows written before it. */
+    identityId?: string | null;
 }
 
 /** Sharing level of a session tree, set on the root row. */
@@ -1244,7 +1260,11 @@ export interface SessionCatalog {
          * PILOTSWARM_IDENTITY_SESSIONS). Children never pass it: they inherit their parent's identity.
          */
         identityMode?: SessionIdentityMode;
+        /** The registered identity a new ROOT binds to (migration 0115), already bind-checked; children inherit. */
+        identityId?: string | null;
     }): Promise<void>;
+    /** Read the legacy pins (migration 0115), recording the missing ones once from the sealed registry. */
+    pinLegacyIdentities?(): Promise<void>;
     /**
      * Whether this store holds session identities (migration 0111). PgSessionCatalog always answers true: the identity
      * migrations run on every deployment. Another store may answer false; then every session is managed.
@@ -1892,10 +1912,45 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        // Every migration runs on every deployment, the identity ones (0111-0114) included; PILOTSWARM_IDENTITY_SESSIONS
+        // Every migration runs on every deployment, the identity ones (0111-0115) included; PILOTSWARM_IDENTITY_SESSIONS
         // gates behaviour, never the schema (cms-migrator.ts).
         await runCmsMigrations(this.pool, this.sql.schema);
+        await this.pinLegacyIdentities();
         this.initialized = true;
+    }
+
+    /**
+     * Migration 0115's pin rule. Each legacy sentinel maps to one registered identity, recorded the first time a
+     * compatible one exists ('@legacy-managed' to an identity on the genuine ambient provider, '@legacy-user' to the
+     * owner-bound owner-token broker identity) and never changed while rows carry it. A pinned identity that is gone or
+     * now has another provider maps to nothing: its sentinel rows refuse; they never rebind. Moving the default changes
+     * only new roots.
+     */
+    async pinLegacyIdentities(): Promise<void> {
+        const registry = identityRegistry();
+        const table = `"${this.sql.schema}".identity_legacy_pins`;
+        const read = async () => {
+            const { rows } = await this.pool.query(`SELECT sentinel, identity_id, provider_kind FROM ${table}`);
+            return new Map<string, { id: string; kind: string }>(rows.map((row: any) => [String(row.sentinel), { id: String(row.identity_id), kind: String(row.provider_kind) }]));
+        };
+        let recorded = await read();
+        for (const sentinel of LEGACY_IDENTITY_SENTINELS) {
+            if (recorded.has(sentinel)) continue;
+            const candidate = registry.legacyCandidate(sentinel);
+            if (!candidate) continue;
+            await this.pool.query(
+                `INSERT INTO ${table} (sentinel, identity_id, provider_kind) VALUES ($1, $2, $3) ON CONFLICT (sentinel) DO NOTHING`,
+                [sentinel, candidate.id, candidate.providerKind]);
+        }
+        recorded = await read();
+        const pins: Record<string, string | null> = {};
+        for (const sentinel of LEGACY_IDENTITY_SENTINELS) {
+            const pin = recorded.get(sentinel);
+            if (!pin) { pins[sentinel] = null; continue; }
+            const target = registry.get(pin.id);
+            pins[sentinel] = target && target.providerKind === pin.kind ? target.id : null;
+        }
+        setLegacyIdentityPins(pins as LegacyIdentityPins);
     }
 
     /**
@@ -2073,8 +2128,12 @@ export class PgSessionCatalog implements SessionCatalog {
         refuseDeleted?: boolean;
         /** Identity sessions (migration 0111); see the interface. */
         identityMode?: SessionIdentityMode;
+        /** The registered identity a new root binds to (migration 0115); resolved and bind-checked by the caller. */
+        identityId?: string | null;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
+        const identityName = typeof opts?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identityId) ? opts.identityId : null;
+        if (opts?.identityId != null && !identityName) throw identityBindError(IDENTITY_SELECTOR_INVALID);
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -2140,6 +2199,10 @@ export class PgSessionCatalog implements SessionCatalog {
                 await client.query("SELECT set_config($1, $2, true)",
                     [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
             }
+            if (identityName) {
+                // Read by the 0115 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
+                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${identityName}\x1f${sessionId}`]);
+            }
             if (useVisibilityCreate) {
                 await client.query(
                     `SELECT ${this.sql.fn.createSession}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -2157,6 +2220,13 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
 
+            if (identityName) {
+                await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
+                // An existing row with this id keeps its identity: a retry of the same binding is accepted, any other refused.
+                const { rows } = await client.query(
+                    `SELECT identity FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`, [sessionId]);
+                if (rows[0] && rows[0].identity !== identityName) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
+            }
             if (identityOwner) {
                 await client.query("SELECT set_config($1, '', true)", [IDENTITY_REQUEST_GUC]);
                 // An existing row with this id (live or revived) keeps its identity: only the same owner's identity
@@ -2538,7 +2608,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // never widen a shared proc's RETURNS TABLE).
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
@@ -2558,7 +2628,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.listSessionsPage}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [
@@ -2584,7 +2654,7 @@ export class PgSessionCatalog implements SessionCatalog {
     ): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.listSessionsVisible}($1, $2, $3, $4, $5) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [viewer.provider, viewer.subject, viewer.systemVisible ?? true, placement?.provider ?? null, placement?.subject ?? null],
@@ -2613,7 +2683,7 @@ export class PgSessionCatalog implements SessionCatalog {
         const { rows } = await this.pool.query(
                 `SELECT g.*, s.transcript_epoch, s.last_regenerated_at, s.session_kind, s.service_kind, s.service_of,
                     s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.getSession}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
@@ -2623,7 +2693,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity
                FROM "${this.sql.schema}".sessions WHERE session_id = $1 AND deleted_at IS NULL`,
             [sessionId],
         );
@@ -2636,7 +2706,7 @@ export class PgSessionCatalog implements SessionCatalog {
         if (ids.length === 0) return out;
         const live = opts?.includeDeleted === true ? "" : " AND deleted_at IS NULL";
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity
                FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[])${live}`,
             [ids],
         );
@@ -2647,10 +2717,10 @@ export class PgSessionCatalog implements SessionCatalog {
         return out;
     }
 
-    /** Refuse sharing/visibility/public links on an identity session (migration 0111 triggers are the backstop). */
+    /** Refuse sharing/visibility/public links on a private identity's tree (migration 0111 triggers are the backstop). */
     private async refuseIdentitySharing(sessionId: string, what: string): Promise<void> {
         const identity = await this.getSessionIdentity(sessionId);
-        if (identity?.mode === "user") {
+        if (identityDenialFor(identity, null, { isShareOrVisibility: true })) {
             throw new IdentitySessionError(`${what} refused: session ${sessionId} is an identity session; identity sessions cannot be shared.`);
         }
     }
@@ -2842,7 +2912,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // Identity columns join the raw session row (children carry their root's identity) rather than
         // widening the shared access proc's RETURNS TABLE.
         const { rows } = await this.pool.query(
-            `SELECT a.*, s.identity_mode, s.identity_provider, s.identity_subject
+            `SELECT a.*, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.getSessionAccess}($1, $2, $3) a
                LEFT JOIN "${this.sql.schema}".sessions s ON s.session_id = $1`,
             [sessionId, viewer.provider ?? "", viewer.subject ?? ""],
@@ -2980,7 +3050,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject
+            `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
                FROM ${this.sql.fn.listGroupSessions}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [groupId, placement?.provider ?? null, placement?.subject ?? null],
@@ -4744,6 +4814,7 @@ function rowToSessionIdentity(row: any): SessionIdentity | null {
         subject: mode === "user" ? (row.identity_subject ?? null) : null,
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
         incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
+        identity: typeof row.identity === "string" && row.identity ? row.identity : null,
     };
 }
 
@@ -4802,6 +4873,7 @@ function rowToSessionRow(row: any): SessionRow {
             ? { provider: row.identity_provider, subject: row.identity_subject }
             : null;
     }
+    if (Object.hasOwn(row, "identity")) session.identityId = typeof row.identity === "string" && row.identity ? row.identity : null;
     return session;
 }
 

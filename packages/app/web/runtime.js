@@ -1,6 +1,7 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
+import { identityRegistry, sealIdentityRegistry, legacyIdentityPins } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
@@ -414,6 +415,8 @@ export class PortalRuntime {
         // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*). A bad value or an unknown setting stops the portal here.
         const identityEnabled = identitySessionsEnabled(process.env);
         this.userSessions = configureUserSessionSettings(parseUserSessionSettings(identityEnabled ? process.env : {}));
+        // The identity registry is sealed here, before the transport, plugins or any request: a later registration throws.
+        sealIdentityRegistry();
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
         // test passes null.
         this.transport = new NodeSdkTransport({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser,
@@ -1523,6 +1526,22 @@ export class PortalRuntime {
      * placed) is skipped via the viewerGroupId check; ownership was verified
      * before create, so a placement failure is unexpected and best-effort.
      */
+    /**
+     * The identity an `identityId` selector asks for, resolved by the sealed registry for the authenticated caller
+     * (unknown, unauthorized and denied selectors are the same 403; a conflict is disclosed only after every candidate
+     * may be). Null when the request names no identityId: the legacy identityMode path then keeps its own refusals, and
+     * the SDK client binds the default at the create boundary. This is an early answer; the client checks again.
+     */
+    _resolveRequestedIdentity(params, owner, ctx) {
+        if (params?.identityId === undefined) return null;
+        const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
+        const registry = identityRegistry();
+        const identity = registry.resolveCreate(
+            { identityId: params.identityId, ...(params.identityMode != null ? { identityMode: params.identityMode } : {}) },
+            principal, { surface: "portal", ...ctx }, { legacyPins: legacyIdentityPins() });
+        return { id: identity.id, mode: registry.projectedMode(identity.id) };
+    }
+
     async _ensureCreatedPlacement(view, groupId, authContext, isAdmin) {
         const normalized = groupId == null ? null : String(groupId).trim() || null;
         if (!normalized || !view?.sessionId || view.viewerGroupId === normalized) return view;
@@ -2110,10 +2129,12 @@ export class PortalRuntime {
             case "createSession": {
                 // Identity sessions: bound to the AUTHENTICATED caller
                 // (never to params), always private.
-                const identityMode = safeParams.identityMode == null || safeParams.identityMode === "managed" ? null : safeParams.identityMode;
+                const bound = this._resolveRequestedIdentity(safeParams, owner, { route: "generic" });
+                let identityMode = bound ? bound.mode : safeParams.identityMode == null || safeParams.identityMode === "managed" ? null : safeParams.identityMode;
                 if (identityMode !== null && identityMode !== "user") {
                     throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
                 }
+                if (identityMode === "managed") identityMode = null;
                 if (identityMode === "user") {
                     if (!owner) {
                         throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
@@ -2137,13 +2158,21 @@ export class PortalRuntime {
                     visibility: identityMode === "user" ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...(identityMode === "user" ? { identityMode: "user" } : {}),
+                    ...(bound ? { identityId: bound.id } : {}),
+                    identityBindContext: { surface: "portal", route: "generic" },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
+            }
+            case "listBindableIdentities": {
+                // Display only: filtered by the sealed bind rule for the authenticated caller; create checks again.
+                const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
+                return identityRegistry().listBindable(principal, { surface: "portal", route: "discovery" });
             }
             case "createSessionForAgent": {
                 // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
                 // decides; the worker checks again when it binds the agent.
-                const identityMode = requestedIdentityMode(safeParams.identityMode);
+                const bound = this._resolveRequestedIdentity(safeParams, owner, { route: "agent", agentName: safeParams.agentName });
+                const identityMode = bound ? (bound.mode === "user" ? "user" : null) : requestedIdentityMode(safeParams.identityMode);
                 if (identityMode === "user") {
                     if (!owner) {
                         throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
@@ -2176,6 +2205,8 @@ export class PortalRuntime {
                     visibility: identityMode === "user" ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...(identityMode === "user" ? { identityMode: "user" } : {}),
+                    ...(bound ? { identityId: bound.id } : {}),
+                    identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? "") },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
@@ -2186,8 +2217,9 @@ export class PortalRuntime {
             case "listCreatableWorkflows":
                 return this.transport.listCreatableWorkflows(owner);
             case "createSessionForWorkflow": {
-                // A Workflow does not run as you: a Workflow create takes no identity mode.
-                assertManagedOnlyCreate(safeParams.identityMode);
+                // A Workflow does not run as you: a Workflow create takes no identity mode, and no owner-bound identity.
+                const bound = this._resolveRequestedIdentity(safeParams, owner, { route: "workflow" });
+                assertManagedOnlyCreate(bound ? bound.mode : safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });
@@ -2204,6 +2236,8 @@ export class PortalRuntime {
                     owner,
                     visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
+                    ...(bound ? { identityId: bound.id } : {}),
+                    identityBindContext: { surface: "portal", route: "workflow" },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }

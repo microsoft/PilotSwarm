@@ -12,151 +12,15 @@
  * regardless of the gate (fail closed).
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
-import { sessionInteractionPermits, userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
+import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
+import {
+    identityRegistry, LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY,
+    type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
+} from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
-export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
-export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
-export const IDENTITY_SESSIONS_ENV = "PILOTSWARM_IDENTITY_SESSIONS";
-/** The fact store (facts, graph, curated-skill search) is off in identity sessions for the MVP. */
-export const IDENTITY_FACTS_DISABLED = "IDENTITY_FACTS_DISABLED";
-
-export type SessionIdentityMode = "managed" | "user";
-
-export class IdentitySessionError extends Error {
-    readonly code: string;
-    readonly status: number;
-    constructor(message: string, code: string = IDENTITY_SESSION_DENIED, status = 403) {
-        super(message);
-        this.name = "IdentitySessionError";
-        this.code = code;
-        this.status = status;
-    }
-}
-
-/** True when the PILOTSWARM_IDENTITY_SESSIONS flag itself is on ("1" | "true"); see identitySessionsEnabled. */
-export function identityFlagOn(env: Record<string, string | undefined> | null | undefined): boolean {
-    const value = String(env?.[IDENTITY_SESSIONS_ENV] ?? "").trim().toLowerCase();
-    return value === "1" || value === "true";
-}
-
-/**
- * No cluster managed identity in identity mode. Identity
- * mode refuses to enable, and identity sessions refuse to start, when the
- * platform database uses managed identity (Entra) auth
- * (PILOTSWARM_USE_MANAGED_IDENTITY, or the useManagedIdentity option seen by
- * the session catalog).
- */
-export const IDENTITY_PLATFORM_MI_ENV = "PILOTSWARM_USE_MANAGED_IDENTITY";
-export const IDENTITY_PLATFORM_MI_REASON = "the platform database uses managed identity (Entra) auth";
-
-/** Same truthiness as storage-config.ts boolFromEnv. */
-const PLATFORM_TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
-
-function envValue(env: Record<string, string | undefined> | null | undefined, name: string): string | undefined {
-    const value = env?.[name];
-    const t = typeof value === "string" ? value.trim() : "";
-    return t ? t : undefined;
-}
-
-/** The resolved runtime storage settings this check reads (RuntimeStorageConfig). */
-export interface IdentityPlatformStorage {
-    provider?: string;
-    url?: string;
-    sessionCatalogUrl?: string;
-    factStoreUrl?: string;
-    useManagedIdentity?: boolean;
-}
-
-/** Refusal reason for resolved storage settings (the options path), or null. */
-export function identityPlatformRefusalForStorage(
-    runtime: IdentityPlatformStorage | null | undefined,
-    duroxide?: { useManagedIdentity?: boolean } | null,
-): string | null {
-    if (!runtime) return null;
-    if (runtime.useManagedIdentity === true || duroxide?.useManagedIdentity === true) return IDENTITY_PLATFORM_MI_REASON;
-    return null;
-}
-
-/** Refusal reason from the environment (mirrors resolveStorageConfig's env resolution), or null. */
-function identityPlatformRefusalFromEnv(env: Record<string, string | undefined> | null | undefined): string | null {
-    const mi = envValue(env, IDENTITY_PLATFORM_MI_ENV)?.toLowerCase();
-    if (mi !== undefined && PLATFORM_TRUE_VALUES.has(mi)) return IDENTITY_PLATFORM_MI_REASON;
-    return null;
-}
-
-/** A session catalog that reports how the platform reaches its database (PgSessionCatalog). */
-export interface IdentityPlatformCatalog {
-    /** True when the catalog's pool authenticates with managed identity (Entra). */
-    readonly platformUsesManagedIdentity?: boolean;
-    /** A refusal recorded by the worker from its resolved storage settings (recordIdentityPlatformRefusal). */
-    identityPlatformRefusalReason?: string | null;
-}
-
-/** Refusal reason the catalog reports, or null. Duck-typed: legacy doubles report nothing. */
-export function catalogIdentityPlatformRefusal(catalog: unknown): string | null {
-    if (!catalog || typeof catalog !== "object") return null;
-    const c = catalog as IdentityPlatformCatalog & { usesManagedIdentity?: () => boolean };
-    if (c.platformUsesManagedIdentity === true) return IDENTITY_PLATFORM_MI_REASON;
-    if (typeof c.usesManagedIdentity === "function" && c.usesManagedIdentity() === true) return IDENTITY_PLATFORM_MI_REASON;
-    const recorded = typeof c.identityPlatformRefusalReason === "string" ? c.identityPlatformRefusalReason.trim() : "";
-    return recorded || null;
-}
-
-/** Record on the catalog a refusal derived from resolved storage settings (worker boot). Never clears one. */
-export function recordIdentityPlatformRefusal(
-    catalog: unknown,
-    storage: { runtime?: IdentityPlatformStorage | null; duroxide?: { useManagedIdentity?: boolean } | null } | null | undefined,
-): void {
-    if (!catalog || typeof catalog !== "object") return;
-    const reason = identityPlatformRefusalForStorage(storage?.runtime, storage?.duroxide);
-    if (!reason) return;
-    const c = catalog as IdentityPlatformCatalog;
-    if (catalogIdentityPlatformRefusal(c)) return;
-    try {
-        c.identityPlatformRefusalReason = reason;
-    } catch {
-        // A frozen catalog double cannot record; the env check still applies.
-    }
-}
-
-/**
- * Why identity mode cannot run on this platform, or null when the platform
- * allows it. Checks the environment, then the explicit options, then the
- * catalog. Independent of the
- * PILOTSWARM_IDENTITY_SESSIONS flag.
- */
-export function identityPlatformRefusal(
-    env: Record<string, string | undefined> = process.env,
-    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
-): string | null {
-    return identityPlatformRefusalFromEnv(env)
-        ?? (opts?.useManagedIdentity === true ? IDENTITY_PLATFORM_MI_REASON : null)
-        ?? identityPlatformRefusalForStorage(opts?.storage)
-        ?? catalogIdentityPlatformRefusal(opts?.catalog);
-}
-
-/**
- * Null when identity sessions may be created/started; otherwise the refusal,
- * always containing "identity sessions are disabled".
- */
-export function identitySessionsDisabledReason(
-    env: Record<string, string | undefined> = process.env,
-    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
-): string | null {
-    if (!identityFlagOn(env)) return `identity sessions are disabled (${IDENTITY_SESSIONS_ENV})`;
-    const refusal = identityPlatformRefusal(env, opts);
-    return refusal ? `identity sessions are disabled: ${refusal}` : null;
-}
-
-/**
- * True when creating identity sessions is enabled: PILOTSWARM_IDENTITY_SESSIONS
- * = "1" | "true" AND the platform (per the environment) allows identity mode
- * (no managed-identity database auth).
- */
-export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
-    return identityFlagOn(env) && identityPlatformRefusal(env) === null;
-}
+export * from "./identity-base.js";
+import { IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_ENV, IdentitySessionError, identityFlagOn, identityPlatformRefusal, type SessionIdentityMode } from "./identity-base.js";
 
 export interface SessionIdentity {
     mode: SessionIdentityMode;
@@ -165,6 +29,111 @@ export interface SessionIdentity {
     rootSessionId: string | null;
     /** Immutable per catalog row (CMS 0111); a reused session ID gets a new one. */
     incarnation?: string | null;
+    /** The stored identity name (CMS 0115): a registered id or a legacy sentinel. Absent on older catalogs. */
+    identity?: string | null;
+}
+
+let legacyPins: LegacyIdentityPins | null = null;
+
+/** The CMS's recorded legacy pins (migration 0115); the catalog sets them once it has read or recorded them. */
+export function setLegacyIdentityPins(pins: LegacyIdentityPins | null): void {
+    legacyPins = pins ? Object.freeze({ ...pins }) : null;
+}
+
+/** The pins this process uses for legacy sentinel rows, or null before a catalog recorded them. */
+export function legacyIdentityPins(): LegacyIdentityPins | null {
+    return legacyPins;
+}
+
+function isSentinel(value: string): value is LegacyIdentitySentinel {
+    return value === LEGACY_MANAGED_IDENTITY || value === LEGACY_USER_IDENTITY;
+}
+
+/**
+ * The registered identity a stored row runs under, or null when it cannot be established (an unknown name, a sentinel
+ * whose pinned identity is gone or changed provider, or a name that disagrees with the stored mode). A sentinel resolves
+ * only through the CMS pin (or, with no pin read, the registry's single compatible identity); it never rebinds.
+ */
+export function resolveSessionIdentityId(stored: string | null | undefined, mode: string | null | undefined): string | null {
+    const registry = identityRegistry();
+    const name = typeof stored === "string" && stored
+        ? stored
+        : mode === "user" ? LEGACY_USER_IDENTITY : mode === "managed" ? LEGACY_MANAGED_IDENTITY : null;
+    if (!name) return null;
+    if (isSentinel(name)) {
+        const pinned = legacyPins && Object.hasOwn(legacyPins, name) ? legacyPins[name] : undefined;
+        const target = pinned !== undefined ? (pinned ? registry.get(pinned) : null) : registry.legacyCandidate(name);
+        if (!target) return null;
+        const wanted = name === LEGACY_USER_IDENTITY ? "owner-token-broker" : "ambient";
+        if (target.providerKind !== wanted) return null;
+        if (mode && registry.projectedMode(target.id) !== mode) return null;
+        return target.id;
+    }
+    const found = registry.get(name);
+    if (!found) return null;
+    if (mode && registry.projectedMode(found.id) !== mode) return null;
+    return found.id;
+}
+
+function principalOf(value: { provider?: string | null; subject?: string | null } | null | undefined): { provider: string; subject: string } | null {
+    const provider = value?.provider;
+    const subject = value?.subject;
+    if (typeof provider !== "string" || typeof subject !== "string" || !provider.trim() || !subject.trim()) return null;
+    return { provider, subject };
+}
+
+/** A party as the registry's interaction rule sees it; the principal is the owner binding of an owner-bound session. */
+export function interactionPartyRef(party: InteractionParty | null | undefined, sessionId?: string | null): InteractionPartyRef {
+    const id = party ? resolveSessionIdentityId(party.identityId, party.identityMode) : null;
+    const ownerBound = id ? identityRegistry().get(id)?.ownerBound === true : false;
+    return {
+        identity: id,
+        rootSessionId: party?.rootSessionId ?? null,
+        principal: ownerBound ? principalOf(party?.identity) : null,
+        sessionId: sessionId ?? null,
+    };
+}
+
+/** The interaction decision between two stored parties for one kind (F2, F3, then the registered rule). */
+export function interactionDecision(
+    caller: InteractionParty | null | undefined,
+    target: InteractionParty | null | undefined,
+    kind: InteractionKind,
+    settings?: Pick<UserSessionSettings, "interaction">,
+): InteractionDecision {
+    return identityRegistry().interaction(interactionPartyRef(caller), interactionPartyRef(target), kind, settings ? { settings } : undefined);
+}
+
+/** True when the interaction is allowed. */
+export function interactionAllowed(
+    caller: InteractionParty | null | undefined,
+    target: InteractionParty | null | undefined,
+    kind: InteractionKind,
+    settings?: Pick<UserSessionSettings, "interaction">,
+): boolean {
+    return interactionDecision(caller, target, kind, settings).allow;
+}
+
+/** True when the stored identity of a session is owner-bound (today: a Run-as-me session). */
+export function sessionIsOwnerBound(identity: SessionIdentity | null | undefined): boolean {
+    if (!identity) return false;
+    const id = resolveSessionIdentityId(identity.identity, identity.mode);
+    // An owner-bound mode whose identity cannot be resolved stays private (fail closed).
+    if (!id) return identity.mode === "user";
+    return identityRegistry().get(id)?.ownerBound === true;
+}
+
+/**
+ * The owner-token path rule (F3): both parties resolve to the same owner-bound identity, the same principal and the
+ * same canonical root. Nothing that carries an owner's credential leaves that identity and tree.
+ */
+export function ownerTokenPathPermits(a: InteractionParty | null | undefined, b: InteractionParty | null | undefined): boolean {
+    const left = interactionPartyRef(a);
+    const right = interactionPartyRef(b);
+    if (!left.identity || left.identity !== right.identity) return false;
+    if (identityRegistry().get(left.identity)?.ownerBound !== true) return false;
+    if (!left.principal || !right.principal || left.principal.provider !== right.principal.provider || left.principal.subject !== right.principal.subject) return false;
+    return typeof left.rootSessionId === "string" && left.rootSessionId !== "" && left.rootSessionId === right.rootSessionId;
 }
 
 /** A catalog that can report session identities (optional on SessionCatalog for legacy doubles). */
@@ -249,6 +218,7 @@ function interactionParty(identity: SessionIdentity | null | undefined, sessionI
     if (!identity) return { identityMode: null };
     return {
         identityMode: identity.mode,
+        identityId: identity.identity ?? null,
         identity: { provider: identity.provider, subject: identity.subject },
         rootSessionId: treeRoot(identity, sessionId),
     };
@@ -270,15 +240,18 @@ export interface SessionInteractionOptions {
     failClosed?: boolean;
     /** The Workflow bridge: the caller must have a known mode, and a Run-as-me caller must name a known target. */
     workflow?: boolean;
-    /** Defaults to this process's settings (user-session-settings.ts). */
+    /** Defaults to this process's settings (user-session-settings.ts); read by the transitional rule only. */
     settings?: Pick<UserSessionSettings, "interaction">;
+    /** What the caller does to the target. Omitted: "control", which drives the target (fail closed). */
+    kind?: InteractionKind;
 }
 
 /**
  * The one check before a session (or a direct contact) reaches another session: message, message_agent, control,
- * inspect, or read its artifacts, canvas or facts. The rule is sessionInteractionPermits: across a binding difference
- * (managed and user, or two user trees) only when the deployment's PILOTSWARM_USER_SESSION_INTERACTION is open. A person
- * authenticated as the owner of a user session reaches it whatever the setting. A missing target is not refused (the
+ * inspect, or read its artifacts, canvas or facts. The decision is the identity registry's (identity-registry.ts):
+ * F2 (both identities registered), F3 (only the owner drives an owner-bound tree), then the deployment's sealed pair
+ * rule; with nothing registered, today's rule (PILOTSWARM_USER_SESSION_INTERACTION) for the transitional user. A person
+ * authenticated as the owner of an owner-bound session reaches it whatever the rule. A missing target is not refused (the
  * caller's not-found path applies), except on the Workflow bridge for a Run-as-me caller. Throws IdentitySessionError.
  */
 export async function checkSessionInteraction(
@@ -288,6 +261,7 @@ export async function checkSessionInteraction(
     opts: SessionInteractionOptions = {},
 ): Promise<void> {
     const action = opts.action || "Access";
+    const kind: InteractionKind = opts.kind ?? "control";
     const accessForm = typeof source === "object" && source !== null;
     const failClosed = accessForm || opts.workflow === true || opts.failClosed === true;
     const refuse = (message: string, code: string = IDENTITY_SESSION_DENIED): never => {
@@ -322,18 +296,20 @@ export async function checkSessionInteraction(
         const denied = (why: string): never => refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: ${why}. Nothing was read or changed.`);
         let caller: SessionIdentity | null = null;
         try { caller = callerSessionId ? await lookup!.call(catalog, callerSessionId) : null; } catch { caller = null; }
-        if (!caller || (caller.mode !== "managed" && caller.mode !== "user")) denied("this session's identity could not be established");
+        const callerId = caller ? resolveSessionIdentityId(caller.identity, caller.mode) : null;
+        if (!caller || !callerId) denied("this session's identity could not be established");
+        const callerOwnerBound = sessionIsOwnerBound(caller);
         if (!targetSessionId) {
-            if (caller!.mode === "managed") return;
+            if (!callerOwnerBound) return;
             denied("the Workflow is not known");
         }
         if (targetSessionId === callerSessionId) return;
         const target = await read(targetSessionId);
         if (!target) {
-            if (caller!.mode === "managed") return;
+            if (!callerOwnerBound) return;
             denied("the Workflow is not in this session tree");
         }
-        if (!sessionInteractionPermits(interactionParty(caller, callerSessionId!), interactionParty(target, targetSessionId), opts.settings)) {
+        if (!interactionAllowed(interactionParty(caller, callerSessionId!), interactionParty(target, targetSessionId), kind, opts.settings)) {
             denied("the Workflow is in another session tree");
         }
         return;
@@ -344,15 +320,17 @@ export async function checkSessionInteraction(
     const target = await read(targetSessionId);
     if (!target) return;
     if (accessForm && access?.owner && principalMatchesIdentity(target, access.owner)) return;
-    const targetIsUser = target.mode === "user";
+    const targetIsUser = sessionIsOwnerBound(target);
     if (accessForm && !callerSessionId) {
         if (!targetIsUser) return;
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
     const caller = callerSessionId ? await read(callerSessionId) : null;
-    // No calling session (or none the catalog knows) acts as a managed one.
-    const callerParty: InteractionParty = caller ? interactionParty(caller, callerSessionId!) : { identityMode: "managed" };
-    if (sessionInteractionPermits(callerParty, interactionParty(target, targetSessionId), opts.settings)) return;
+    // No calling session (or none the catalog knows) acts as a session of the default identity, with no principal.
+    const callerParty: InteractionParty = caller
+        ? interactionParty(caller, callerSessionId!)
+        : { identityMode: null, identityId: identityRegistry().defaultIdentity().id };
+    if (interactionAllowed(callerParty, interactionParty(target, targetSessionId), kind, opts.settings)) return;
     if (targetIsUser) {
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
@@ -364,17 +342,32 @@ export async function checkSessionInteraction(
  * sees no identity rows; a caller inside an identity tree sees only its own tree.
  * With PILOTSWARM_USER_SESSION_INTERACTION=open, every row is visible.
  */
-export function filterIdentityVisibleSessions<T extends { sessionId: string; rootSessionId?: string | null; identityMode?: string | null }>(
+export function filterIdentityVisibleSessions<T extends {
+    sessionId: string; rootSessionId?: string | null; identityMode?: string | null; identityId?: string | null;
+    identity?: { provider?: string | null; subject?: string | null } | null;
+}>(
     rows: T[],
     callerIdentity: SessionIdentity | null | undefined,
     settings: Pick<UserSessionSettings, "interaction"> = userSessionSettings(),
 ): T[] {
-    if (settings.interaction === "open") return rows;
-    if (callerIdentity?.mode === "user") {
-        const root = callerIdentity.rootSessionId;
-        return rows.filter((row) => (row.rootSessionId || row.sessionId) === root);
-    }
-    return rows.filter((row) => row.identityMode !== "user");
+    const caller: InteractionParty = callerIdentity
+        ? interactionParty(callerIdentity, callerIdentity.rootSessionId || "")
+        : { identityMode: null, identityId: identityRegistry().defaultIdentity().id };
+    const callerRoot = callerIdentity?.rootSessionId || null;
+    return rows.filter((row) => {
+        const root = row.rootSessionId || row.sessionId;
+        // A tree has one binding (migration 0111 triggers): a row of the caller's own tree carries the caller's.
+        const ownTree = callerIdentity && callerRoot && root === callerRoot;
+        return interactionAllowed(caller, {
+            identityMode: row.identityMode ?? null,
+            identityId: row.identityId ?? (ownTree ? callerIdentity!.identity ?? null : null),
+            // A listed row of another tree may carry no owner binding; it is still another principal's tree.
+            identity: row.identity ?? (ownTree
+                ? { provider: callerIdentity!.provider, subject: callerIdentity!.subject }
+                : { provider: "@unlisted", subject: `@root:${root}` }),
+            rootSessionId: root,
+        }, "see", settings);
+    });
 }
 
 /**
@@ -387,7 +380,14 @@ export function identityDenialFor(
     principal: { provider?: string | null; subject?: string | null } | null | undefined,
     opts?: { isShareOrVisibility?: boolean },
 ): string | null {
-    if (!identity || identity.mode !== "user") return null;
+    if (!identity) return null;
+    const id = resolveSessionIdentityId(identity.identity, identity.mode);
+    const registered = id ? identityRegistry().get(id) : null;
+    // A row whose identity cannot be established is treated as private and owner-bound when its mode says so.
+    const privateTree = registered ? registered.sharing === "private" : identity.mode === "user";
+    const ownerBound = registered ? registered.ownerBound : identity.mode === "user";
+    if (opts?.isShareOrVisibility && privateTree) return "Identity sessions cannot be shared.";
+    if (!ownerBound) return null;
     if (opts?.isShareOrVisibility) return "Identity sessions cannot be shared.";
     if (principalMatchesIdentity(identity, principal)) return null;
     return "Session not found.";

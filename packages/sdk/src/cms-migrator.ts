@@ -14,7 +14,7 @@ const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
 /**
  * Run all pending CMS migrations against the given schema.
  *
- * Every deployment gets every migration, Run-as-me's identity migrations (0111-0114) included: one schema for
+ * Every deployment gets every migration, Run-as-me's identity migrations (0111-0115) included: one schema for
  * everyone. The additions are inert until PILOTSWARM_IDENTITY_SESSIONS is on (sessions default to identity_mode
  * 'managed', the listing functions return the managed sessions they returned before, and the identity tables stay
  * empty). The flag gates behaviour only, never the schema; gating the schema would let a later flag flip replay 0111

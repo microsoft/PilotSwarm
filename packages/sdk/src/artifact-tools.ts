@@ -26,6 +26,7 @@
  * @internal
  */
 
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -77,7 +78,7 @@ async function identityRefusal(
 ): Promise<string | null> {
     if (!targetSessionId || targetSessionId === callerSessionId) return null;
     try {
-        await checkSessionInteraction(catalog, callerSessionId, String(targetSessionId), { action });
+        await checkSessionInteraction(catalog, callerSessionId, String(targetSessionId), { action, kind: /^(read|list)/.test(action) ? "see" : "send" });
         return null;
     } catch (err: any) {
         const message = err?.code === IDENTITY_SESSION_DENIED
@@ -152,7 +153,7 @@ function resolveJailedPath(candidate: string, mustExist: boolean): { path?: stri
  * Blob (SessionBlobStore) or local filesystem (FilesystemArtifactStore); the
  * `sessionId` for writes is injected via the session context.
  */
-export function createArtifactTools(opts: {
+function createArtifactToolsUnscoped(opts: {
     blobStore: ArtifactStore;
     /** Identity sessions: resolves session identities for the tree check on foreign session ids. */
     catalog?: SessionIdentityCatalog | null;
@@ -539,4 +540,9 @@ export function createArtifactTools(opts: {
     });
 
     return [writeTool, readTool, listTool];
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createArtifactTools(...args: Parameters<typeof createArtifactToolsUnscoped>): ReturnType<typeof createArtifactToolsUnscoped> {
+    return declareToolIdentityScopes(createArtifactToolsUnscoped(...args), "none");
 }

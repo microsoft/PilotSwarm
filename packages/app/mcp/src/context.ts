@@ -23,6 +23,7 @@ import {
     type EnhancedFactStore,
     type GraphStore,
 } from "pilotswarm-sdk";
+import { sealIdentityRegistry } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
 import { createApiTokenProvider } from "./auth.js";
 
@@ -198,6 +199,8 @@ export function createDirectArtifactStore(env: Record<string, string | undefined
 }
 
 export async function createContext(opts: CreateContextOptions): Promise<ServerContext> {
+    // The identity registry is sealed before any client, MCP server or request: a later registration throws.
+    sealIdentityRegistry();
     let client: PilotSwarmClient;
     let mgmt: SharedManagementSurface;
     // One value, so the api/web pair can only ever be set together.

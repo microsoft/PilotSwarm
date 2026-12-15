@@ -1,4 +1,5 @@
 import express from "express";
+import { identityBindErrorBody } from "./identity-bind-errors.js";
 import http from "node:http";
 import https from "node:https";
 import fs from "node:fs";
@@ -70,6 +71,8 @@ const LEGACY_RPC_STATUS_BY_CODE = {
 
 
 export function createJsonRpcError(error, fallbackStatus = 500) {
+    const bind = identityBindErrorBody(error);
+    if (bind) return bind;
     const status = LEGACY_RPC_STATUS_BY_CODE[error?.code]
         || (Number.isInteger(error?.status) ? error.status : fallbackStatus);
     const code = error?.code
@@ -353,6 +356,8 @@ export async function startServer(opts = {}) {
             res.status(400).json({ ok: false, error: "RPC method is required" });
             return;
         }
+        // Identity discovery: no shared or browser cache may keep any answer, success or failure.
+        if (method === "listBindableIdentities") res.setHeader("Cache-Control", "private, no-store");
         try {
             const result = await runtime.call(method, req.body?.params || {}, req.auth);
             res.json({ ok: true, result });

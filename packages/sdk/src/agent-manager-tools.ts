@@ -16,6 +16,7 @@
  * @module
  */
 
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import { defineTool } from "@github/copilot-sdk";
 import * as fs from "node:fs";
@@ -270,7 +271,7 @@ export async function resolveReference(
 const principalOf = (viewer: AgentManagerViewer): AgentPrincipal | null =>
     viewer.provider && viewer.subject ? { provider: viewer.provider, subject: viewer.subject } : null;
 
-export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): Tool<any>[] {
+function createAgentManagerToolsUnscoped(opts: CreateAgentManagerToolsOptions): Tool<any>[] {
     const { catalog, artifactStore, resolveViewer } = opts;
     let cachedPolicy: ImportPolicy | null = opts.importPolicy ?? null;
     const policy = (): ImportPolicy => {
@@ -1060,4 +1061,9 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
         messageAgentSessionTool,
         manageAgentSessionTool,
     ];
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createAgentManagerTools(...args: Parameters<typeof createAgentManagerToolsUnscoped>): ReturnType<typeof createAgentManagerToolsUnscoped> {
+    return declareToolIdentityScopes(createAgentManagerToolsUnscoped(...args), "none");
 }

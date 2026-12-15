@@ -14,6 +14,7 @@
  *
  * @internal
  */
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
@@ -29,7 +30,7 @@ const MAX_PAGE_SIZE = 100;
 /** Per-entry content clip — keeps a page well inside one tool result. */
 const ENTRY_CLIP = 2_000;
 
-export function createDistillerTools(opts: {
+function createDistillerToolsUnscoped(opts: {
     catalog: SessionCatalog;
     blobStore: ArtifactStore;
 }): Tool<any>[] {
@@ -115,4 +116,9 @@ export function createDistillerTools(opts: {
     });
 
     return [readTranscriptPage];
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createDistillerTools(...args: Parameters<typeof createDistillerToolsUnscoped>): ReturnType<typeof createDistillerToolsUnscoped> {
+    return declareToolIdentityScopes(createDistillerToolsUnscoped(...args), "none");
 }

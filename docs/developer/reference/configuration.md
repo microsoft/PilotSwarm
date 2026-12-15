@@ -302,6 +302,48 @@ existing collaborative deployment, explicitly share the sessions that should
 remain visible or keep enforcement disabled during the transition. See
 [Access, sharing & security](../../user-guide/security-and-sharing.md).
 
+## Logical identities
+
+A session runs under one registered identity, bound when its root is created and never changed. Children, Workflow runs
+and resumed sessions keep their root's identity. The deployment's trusted startup code registers its identities before
+the worker, the portal or the MCP server starts; each of those processes seals the registry before it loads plugins or
+MCP servers or serves a request, and a later registration throws (`IDENTITY_REGISTRY_SEALED`).
+
+```js
+import {
+    registerIdentity, declareNoInteractionPolicy, ambientProvider, PilotSwarmWorker,
+} from "pilotswarm-sdk";
+
+// Startup code, before the worker or portal is created.
+registerIdentity({
+    id: "service",                  // 1-40 characters of [a-z0-9-]
+    label: "As Service",            // shown in the identity picker
+    provider: ambientProvider(),    // the worker's own credentials, as tools use them today
+    default: true,                  // exactly one identity is the default
+    policy: { sharing: "allowed" }, // "private": created private, never shared or widened
+});
+declareNoInteractionPolicy();       // or registerInteractionPolicy(rule, { refusalCodes: [...] })
+
+const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
+```
+
+| Rule | Behaviour |
+|------|-----------|
+| Nothing registered | Today's behaviour: the implicit `default` identity on `ambientProvider()`, and the transitional owner-bound `user` identity that `PILOTSWARM_IDENTITY_SESSIONS` lets a signed-in person bind (`identityMode: "user"`), with today's `PILOTSWARM_USER_SESSION_INTERACTION` rule. |
+| Any identity registered | Exactly one default; the interaction rule must be named (`registerInteractionPolicy` or `declareNoInteractionPolicy`), otherwise the process does not start. A failed or inconsistent registration is a startup error, never a fallback to the implicit identity. |
+| `provider` | `ambientProvider()` (worker credentials, recognised only as that exact object) or `ownerTokenBrokerProvider()` (today's Run-as-me owner tokens; the identity must be `ownerBound` and `sharing: "private"`). An identity on any other provider is listed but not bindable in this version (`BIND_SETUP_REQUIRED`): credentials are never taken from another provider. |
+| `policy.canBind(principal, ctx)` | Optional. Who may bind a new root to the identity; `principal` is the verified caller. Must return a boolean; a throw or any other result refuses every create and discovery with `503 IDENTITY_BIND_CHECK_UNAVAILABLE`. |
+| `policy.bindPrerequisite(principal, ctx)` | Optional. A local check of something without which the binding cannot be stored: `{ ok: true }` or `{ ok: false, code: "BIND_SETUP_REQUIRED" }`. It never reads tokens or grant state. |
+| Interaction | Every session-to-session check (see, send, request, response, input, spawn, resume, control) first refuses an unregistered identity on either side, then refuses anyone but the owner driving an owner-bound tree, then applies the registered rule. A rule that throws or returns anything but `"allow"` or `{ refuse: <listed code> }` refuses. |
+| Tool scopes | Every PilotSwarm tool declares `identityScope` (`"none"`, `"inherit"` or a list of identity ids) through its defining module, or is listed in `AMBIENT_DIRECT_TOOLS`. In this version scopes are published metadata only: nothing dispatches or authorizes from them. |
+
+`GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the
+identities the caller may bind: `{ identities: [{ id, label, default }] }`. Create requests take `identityId`; an
+unknown or unauthorized id is the same `403 IDENTITY_NOT_BINDABLE`. Session views carry `identityId`, `identityLabel`
+and `identityImmutable: true`. Rows written before CMS migration 0115 keep a legacy name that maps, once, to the
+compatible registered identity (`identity_legacy_pins`); if that identity is later removed or changes provider, those
+sessions refuse instead of rebinding.
+
 ## PostgreSQL Setup
 
 ### Worker Runtime Tuning
@@ -1098,7 +1140,7 @@ is not enough.
 | `PILOTSWARM_USER_SESSION_CANVAS_APPS` | `true` | `true` lets Run-as-me sessions use `find_canvas_app` and `publish_canvas_app`. `false` refuses them with `IDENTITY_TOOL_NOT_SUPPORTED`. Warning: finding app templates is safe, but publishing a live canvas is not. One setting covers both. |
 | `PILOTSWARM_USER_SESSION_FACTS` | `on` | `on` lets Run-as-me sessions use facts, graph and skill search (`store_fact`, `read_facts`, `delete_fact`, `bulk_store_facts`, `facts_*`, `graph_*`, `search_skills`, `manage_embedder`), and lets the portal show a Run-as-me session's facts to its owner. `off` refuses them with `IDENTITY_FACTS_DISABLED`. Only `off` and `on` are accepted. `on` is not user-scoped yet: the fact store, graph and skill search are deployment-wide. Warning: `on` is unsafe until the server scopes fact reads, writes and searches to the signed-in user's session tree. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
-| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree when `PILOTSWARM_USER_SESSION_FACTS=off`. MCP cannot create or contact identity sessions on any transport. A named agent may run as you (`createSessionForAgent` with `identityMode: "user"`, or a named child spawned in a Run-as-me tree) only if every tool and MCP server it declares is supported as you: a tool the Run-as-me guard runs in the tree or as the user, and an MCP server whose `identityContexts` include `me` and whose `allowedAgents` admit the agent. Workers publish each agent copy's answer (migration 0114, `identity_runasme_eligibility`) at start and after every agent-package refresh; the portal shows it in the new-session picker and refuses an ineligible agent with `IDENTITY_SESSION_DENIED` (400) naming what is off as you, failing closed when nothing is published; each worker checks again when it binds the agent. Workflows do not run as you. The identity schema (CMS migrations 0111-0114) is always present: every deployment applies it whether this flag is on or off, and it is inert until the flag is on. Sessions default to `identity_mode` `managed` with no identity provider or subject, the session-group listings return the managed sessions they returned before, and the token, handoff, waiting, audit, stop and eligibility tables stay empty, under forced row security. The flag gates behaviour, never the schema, so turning it on later applies no migration. |
+| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree when `PILOTSWARM_USER_SESSION_FACTS=off`. MCP cannot create or contact identity sessions on any transport. A named agent may run as you (`createSessionForAgent` with `identityMode: "user"`, or a named child spawned in a Run-as-me tree) only if every tool and MCP server it declares is supported as you: a tool the Run-as-me guard runs in the tree or as the user, and an MCP server whose `identityContexts` include `me` and whose `allowedAgents` admit the agent. Workers publish each agent copy's answer (migration 0114, `identity_runasme_eligibility`) at start and after every agent-package refresh; the portal shows it in the new-session picker and refuses an ineligible agent with `IDENTITY_SESSION_DENIED` (400) naming what is off as you, failing closed when nothing is published; each worker checks again when it binds the agent. Workflows do not run as you. The identity schema (CMS migrations 0111-0115) is always present: every deployment applies it whether this flag is on or off, and it is inert until the flag is on. Sessions default to `identity_mode` `managed` with no identity provider or subject, the session-group listings return the managed sessions they returned before, and the token, handoff, waiting, audit, stop and eligibility tables stay empty, under forced row security. The flag gates behaviour, never the schema, so turning it on later applies no migration. |
 | `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
 | `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
 | `PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS` | unset (no providers) | Comma-separated delegated credential provider IDs to load. An unset variable registers no built-in provider; an explicit empty or unknown selection refuses with `IDENTITY_TOKEN_PROVIDER_UNKNOWN`. Every resource in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` must name one registered provider. Set the same value on the portal and workers. See [Delegated credential provider extensions](../../identity-credential-providers.md). |

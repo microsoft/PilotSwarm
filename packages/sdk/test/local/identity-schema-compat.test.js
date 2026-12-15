@@ -164,6 +164,8 @@ describe("identity schema compatibility", () => {
             await expect(reopened.getSessionIdentity(userSessionId)).resolves.toEqual({
                 mode: "user", provider: OWNER.provider, subject: OWNER.subject, rootSessionId: userSessionId,
                 incarnation: expect.any(String),
+                // Migration 0115: a create that names no identity (here, the catalog directly) stores the legacy sentinel.
+                identity: "@legacy-user",
             });
             await verifyWorkflowRoundTrip(env, reopened);
         } finally {

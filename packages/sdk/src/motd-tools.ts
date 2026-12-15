@@ -1,4 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdCreateInput, type MotdImageInput, type MotdStore, type MotdViewer } from "./motd-store.js";
 
 export const MOTD_OPERATION_SPECS = [
@@ -61,7 +62,7 @@ export function runMotdStoreOperation(store: MotdStore, spec: MotdOperationSpec,
         case "create": return store.create(viewer, motdCreateInput(args));
     }
 }
-export function createMotdTools(store: MotdStore, resolveViewer: () => Promise<MotdViewer>,
+function createMotdToolsUnscoped(store: MotdStore, resolveViewer: () => Promise<MotdViewer>,
     readPicture: (image: MotdArtifactImage, viewer: MotdViewer) => Promise<MotdImageInput>, { includeAdmin = true } = {}) {
     return MOTD_OPERATION_SPECS.filter(spec => includeAdmin || spec.access !== "fleet:admin").map(spec => defineTool(spec.name, {
         description: spec.description,
@@ -89,4 +90,9 @@ export function createMotdTools(store: MotdStore, resolveViewer: () => Promise<M
                 ? { contentType: result.contentType, alt: result.alt, hasImage: true } : result);
         },
     }));
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createMotdTools(...args: Parameters<typeof createMotdToolsUnscoped>): ReturnType<typeof createMotdToolsUnscoped> {
+    return declareToolIdentityScopes(createMotdToolsUnscoped(...args), "none");
 }

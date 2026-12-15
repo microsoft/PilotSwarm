@@ -5,6 +5,7 @@ import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
+import { identityBindErrorBody } from "../identity-bind-errors.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -73,6 +74,12 @@ function statusForError(error) {
 }
 
 function sendError(res, error, fallbackStatus) {
+    // Identity selection failures answer one fixed body per code: { ok: false, code, error, fix? }, nothing else.
+    const bind = identityBindErrorBody(error);
+    if (bind) {
+        res.status(bind.status).json(bind.body);
+        return;
+    }
     const status = fallbackStatus || statusForError(error);
     const code = error?.code || (status === 404 ? "NOT_FOUND" : status === 400 ? "INVALID_REQUEST" : status === 413 ? "PAYLOAD_TOO_LARGE" : "INTERNAL_ERROR");
     // 5xx messages stay on the server unless exposed; 4xx keep their
@@ -228,6 +235,8 @@ export function createApiRouter({ runtime, requireAuth }) {
                 }
                 return;
             }
+            // Identity discovery: no shared or browser cache may keep any answer, success or failure.
+            if (op.noStore) res.setHeader("Cache-Control", "private, no-store");
             try {
                 // Tier-2 operational ops require the admin role — a hard gate
                 // regardless of the ownership dark-launch flag. Finer-grained

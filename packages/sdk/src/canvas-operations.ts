@@ -413,7 +413,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
     const identityRefusal = async (targetSessionId: string, action: string): Promise<{ error: string; code: string } | null> => {
         if (!targetSessionId || targetSessionId === deps.writerSessionId) return null;
         try {
-            await checkSessionInteraction(catalog, deps.writerSessionId, targetSessionId, { action });
+            await checkSessionInteraction(catalog, deps.writerSessionId, targetSessionId, { action, kind: "send" });
             return null;
         } catch (err: any) {
             return {

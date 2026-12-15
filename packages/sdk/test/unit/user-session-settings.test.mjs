@@ -99,6 +99,10 @@ async function withSettings(settings, fn) {
 
 // The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.
 const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-root"], ["ua-root", "m-alice"], ["ua-root", "ub-root"], ["ub-root", "ua-child"]];
+// Rule F3 (WO-457-IDENTITY-MODEL): only its owner drives an owner-bound tree, whatever the setting. In every CROSS pair
+// whose target is a user tree the caller is not that tree's owner (a managed session never is), so "open" no longer
+// lets it send, reply, message, control or write there; reading ("see") still follows the setting.
+const drivesOwnerBound = (to) => ROWS[to].mode === "user";
 
 test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on, canvas KV on, canvas apps on, facts on", () => {
     const s = parseUserSessionSettings({});
@@ -193,7 +197,7 @@ test("U05 the rule: isolated refuses every binding difference, open allows it; s
     }
 });
 
-test("U06 send_session_message and replies across trees: refused when isolated (both directions, user A -> user B), allowed when open", async () => {
+test("U06 send_session_message and replies across trees: refused when isolated (both directions, user A -> user B), allowed when open unless they drive another owner's tree", async () => {
     for (const [settings, allowed] of [[ISOLATED, false], [OPEN, true]]) {
         await withSettings(settings, async () => {
             const enqueued = [];
@@ -206,33 +210,36 @@ test("U06 send_session_message and replies across trees: refused when isolated (
                 const send = await outcome(() => sendInternalSessionMessage(runtime, { fromSessionId: from, toSessionId: to, subject: "s", body: "b" }));
                 const reply = await outcome(() => replyInternalSessionMessage(runtime, { requestId: "r1", fromSessionId: from, toSessionId: to, body: "b" }));
                 for (const [kind, o] of [["send", send], ["reply", reply]]) {
-                    if (allowed) assert.ok(!o.error, `${settings.interaction} ${kind} ${from} -> ${to}: ${o.error?.message}`);
+                    if (allowed && !drivesOwnerBound(to)) assert.ok(!o.error, `${settings.interaction} ${kind} ${from} -> ${to}: ${o.error?.message}`);
                     else assert.ok(isRefused(o), `${settings.interaction} ${kind} ${from} -> ${to} must be refused`);
                 }
             }
-            assert.equal(enqueued.length, allowed ? CROSS.length * 2 : 0);
+            assert.equal(enqueued.length, allowed ? CROSS.filter(([, to]) => !drivesOwnerBound(to)).length * 2 : 0);
         });
     }
 });
 
-test("U07 message_agent and session control across trees: refused when isolated, allowed when open", async () => {
+test("U07 message_agent and session control across trees: refused when isolated, allowed when open unless they drive another owner's tree", async () => {
     for (const action of ["message_agent", "Session control"]) {
         for (const [a, b] of CROSS) {
             await assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: ISOLATED }),
                 { code: IDENTITY_SESSION_DENIED }, `${action} ${a} -> ${b}`);
-            await checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: OPEN });
+            const open = () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: OPEN });
+            if (drivesOwnerBound(b)) await assert.rejects(open(), { code: IDENTITY_SESSION_DENIED }, `open ${action} ${a} -> ${b}`);
+            else await open();
             // The process setting is what call sites read when they pass none.
             await withSettings(ISOLATED, () => assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }), { code: IDENTITY_SESSION_DENIED }));
-            await withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }));
+            if (!drivesOwnerBound(b)) await withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }));
         }
         await checkSessionInteraction(fakeCatalog(), "ua-root", "ua-child", { action, failClosed: true, settings: ISOLATED });
     }
 });
 
-test("U08 direct contact as a principal: open lets a managed caller in, but only a user session's owner may reach it without a session", async () => {
+test("U08 direct contact as a principal: open lets a managed caller see, never drive, a user tree; only its owner may reach it without a session", async () => {
     const access = (provider, subject, sessionId) => ({ access: { owner: { provider, subject }, ...(sessionId ? { sessionId } : {}) } });
     await assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: ISOLATED }), { code: IDENTITY_SESSION_DENIED });
-    await checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN });
+    await checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN, kind: "see" });
+    await assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN }), { code: IDENTITY_SESSION_DENIED });
     for (const s of [ISOLATED, OPEN]) await checkSessionInteraction(fakeCatalog(), access("dev", "alice"), "ua-root", { settings: s });
 });
 
@@ -255,8 +262,10 @@ test("U09 artifacts, facts, canvas and inspect across trees: refused when isolat
 
                 const ops = createCanvasOperations({ catalog: fakeCatalog(), artifactStore: fakeBlobStore(), factStore: null, writerSessionId: from, workerNodeId: "w1", agentIdentity: null, mode: "agent" });
                 const drawn = await outcome(() => ops.drawCanvas({ fromArtifact: { sessionId: to, filename: "page.html" } }));
-                // A Run-as-me canvas draws only its own artifacts, whatever the setting; a managed writer follows the setting.
+                // A Run-as-me canvas draws only its own artifacts, whatever the setting; a managed writer follows the setting,
+                // except that it never writes into a user tree (F3).
                 if (ROWS[from].mode === "user") assert.match(refusedText(drawn), /draws only its own artifacts/, `drawCanvas ${from} -> ${to}`);
+                else if (drivesOwnerBound(to)) assert.ok(isRefused(drawn), `drawCanvas fromArtifact ${from} -> ${to} must be refused`);
                 else check(drawn, `drawCanvas fromArtifact ${from} -> ${to}`);
 
                 const catalog = fakeCatalog();

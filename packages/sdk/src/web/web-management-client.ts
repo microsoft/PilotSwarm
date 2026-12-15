@@ -1,4 +1,5 @@
 import { requireWorkflowRerun, sendsWorkflowRerun, type ApiClient } from "pilotswarm-sdk/api";
+import type { ListBindableIdentitiesResult } from "../identity-registry.js";
 import {
     PilotSwarmWebOptions,
     createApiClientFromOptions,
@@ -478,10 +479,19 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("listCreatableWorkflows", {});
     }
 
+    /**
+     * The identities the signed-in caller may bind a new session to (display only; create checks again). The server
+     * binds the bearer's principal: a principal argument is never sent.
+     */
+    async listBindableIdentities(_principal?: unknown, _ctx?: unknown): Promise<ListBindableIdentitiesResult> {
+        return this._api.call("listBindableIdentities", {});
+    }
+
     /** Phase 4: create a coordinating session for a package Workflow Definition (createSessionForWorkflow, session:create). */
-    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null } = {}): Promise<any> {
+    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; identityId?: string } = {}): Promise<any> {
         return this._api.call("createSessionForWorkflow", {
             ref,
+            ...(options.identityId !== undefined ? { identityId: options.identityId } : {}),
             ...(options.model !== undefined ? { model: options.model } : {}),
             ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
             ...(options.contextTier !== undefined ? { contextTier: options.contextTier } : {}),

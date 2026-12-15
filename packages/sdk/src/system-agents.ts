@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { systemSessionIdentityId } from "./identity-registry.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, validateAgentDefinition, type AgentConfig } from "./agent-loader.js";
@@ -267,7 +268,7 @@ export async function startSystemAgents(opts: {
                     ...(Object.prototype.hasOwnProperty.call(opts, "defaultContextTier")
                         ? { contextTier: opts.defaultContextTier ?? null } : {}),
                     ...(opts.modelResolutionSource ? { modelResolutionSource: opts.modelResolutionSource } : {}),
-                    ...(parentSessionId ? { parentSessionId } : {}),
+                    ...(parentSessionId ? { parentSessionId } : { identityId: systemSessionIdentityId() }),
                     isSystem: true,
                     agentId: agent.id,
                     splash: agent.splash ?? undefined,

@@ -1,4 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
@@ -94,7 +95,7 @@ export interface CreateGraphToolsOptions {
  * ACL); `graph_stats` (read-only) goes to facts-manager + agent-tuner.
  * agent-tuner never gets a mutating tool.
  */
-export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
+function createGraphToolsUnscoped(opts: CreateGraphToolsOptions): Tool<any>[] {
     const { graphStore, factStore, agentIdentity, recordEvent } = opts;
     // Keys under `tools/` (and host-reserved prefixes) belong to tools: the
     // crawl queue reads across ALL scopes and would otherwise hand their
@@ -673,4 +674,9 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
     }));
 
     return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createGraphTools(...args: Parameters<typeof createGraphToolsUnscoped>): ReturnType<typeof createGraphToolsUnscoped> {
+    return declareToolIdentityScopes(createGraphToolsUnscoped(...args), "none");
 }

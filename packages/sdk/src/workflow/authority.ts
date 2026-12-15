@@ -1,6 +1,6 @@
 import type { SessionCatalog, SessionRow } from "../cms.js";
 import type { WorkflowStore } from "./store.js";
-import { sessionInteractionPermits } from "../user-session-settings.js";
+import { interactionAllowed } from "../identity-sessions.js";
 
 /**
  * Who may give a workflow run typed input (send_workflow_input), and who
@@ -41,6 +41,8 @@ export interface AuthoritySession {
      * Run-as-me session; null or absent is unknown and permits nothing.
      */
     identityMode?: "managed" | "user" | null;
+    /** The stored identity name (CMS 0115), when the row carries one. */
+    identityId?: string | null;
     /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
     identity?: { provider?: string | null; subject?: string | null } | null;
     /** The session's tree root (itself for a root); null when unknown. */
@@ -78,7 +80,7 @@ export function decideTypedInputAuthority(input: {
     const { workflow, definition, sender, senderSessionId } = input;
     if (!workflow || workflow.deleted || workflow.sessionKind !== "workflow" || !definition) return "unavailable";
     if (!sender || sender.deleted) return "unavailable";
-    if (!sessionInteractionPermits(workflow, sender)) return "forbidden";
+    if (!interactionAllowed(sender, workflow, "input")) return "forbidden";
     if (workflow.parentSessionId === senderSessionId && definition.parentSessionId === senderSessionId) return "allowed";
     const senderOwner = userOwnerKey(sender);
     const workflowOwner = userOwnerKey(workflow);
@@ -116,6 +118,7 @@ function authoritySessionOf(row: SessionRow | null): AuthoritySession | null {
         deleted: Boolean(row.deletedAt), isSystem: row.isSystem, sessionKind: row.sessionKind, parentSessionId: row.parentSessionId,
         owner: row.owner ? { provider: row.owner.provider, subject: row.owner.subject } : null,
         // The catalog reads a missing mode as managed (PgSessionCatalog always sets it); the store decides again on the raw column.
+        identityId: row.identityId ?? null,
         ...(row.identityMode === "user"
             ? { identityMode: "user" as const, identity: row.identity ?? null, rootSessionId: row.rootSessionId ?? row.sessionId }
             : { identityMode: "managed" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),

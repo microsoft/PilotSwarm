@@ -37,6 +37,7 @@
  * @internal
  */
 
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import type { Tool } from "@github/copilot-sdk";
@@ -236,7 +237,7 @@ export interface CreateInspectToolsOptions {
     reservedMcpServerNames?: string[];
 }
 
-export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[] {
+function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[] {
     const { catalog, agentIdentity, duroxideClient, factStore, resolveViewer } = opts;
     const isTuner = MANAGER_AGENT_IDS.has(agentIdentity || "");
     const isSystemAgent = SYSTEM_AGENT_IDS.has(agentIdentity || "");
@@ -282,7 +283,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
      */
     const ensureIdentityTree = async (toolName: string, targetSessionId: string, callerSessionId?: string | null): Promise<null | { error: string }> => {
         try {
-            await checkSessionInteraction(catalog, callerSessionId ?? null, targetSessionId, { action: toolName });
+            await checkSessionInteraction(catalog, callerSessionId ?? null, targetSessionId, { action: toolName, kind: "see" });
             return null;
         } catch (err: any) {
             return {
@@ -1637,4 +1638,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
     }
 
     return tools;
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createInspectTools(...args: Parameters<typeof createInspectToolsUnscoped>): ReturnType<typeof createInspectToolsUnscoped> {
+    return declareToolIdentityScopes(createInspectToolsUnscoped(...args), "none");
 }

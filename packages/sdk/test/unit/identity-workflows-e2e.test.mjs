@@ -279,9 +279,10 @@ test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fail
         ["boom", "a-wf"], ["missing", "a-wf"], ["a", "a-wf", {}]]) {
         await assert.rejects(check(caller, target, cat), denied, `${caller} -> ${target}`);
     }
-    // open: across trees is allowed; an unknown caller or target still fails closed.
+    // open: across trees of the same owner is allowed; a managed caller never drives a Run-as-me tree (F3); an unknown
+    // caller or target still fails closed.
     await check("a", "b-wf", catalog, open);
-    await check("m", "b-wf", catalog, open);
+    await assert.rejects(check("m", "b-wf", catalog, open), denied, "open m -> b-wf");
     for (const [caller, target] of [["a", "missing"], ["a", "boom"], ["boom", "a-wf"]]) {
         await assert.rejects(check(caller, target, catalog, open), denied, `open ${caller} -> ${target}`);
     }

@@ -1,4 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import { createHash } from "node:crypto";
 import type { EnhancedFactStore, FactStore } from "./facts-store.js";
@@ -316,7 +317,7 @@ function checkNamespaceDeletePattern(keyPattern: string, agentIdentity?: string,
     return null;
 }
 
-export function createFactTools(opts: {
+function createFactToolsUnscoped(opts: {
     factStore: FactStore;
     /** Identity session tree with facts off (PILOTSWARM_USER_SESSION_FACTS). Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
@@ -659,7 +660,7 @@ export function createFactTools(opts: {
                 // of any session outside it) is not read. A failed lookup refuses.
                 if (sourceSessionId !== ctx?.sessionId) {
                     try {
-                        await checkSessionInteraction(catalog, ctx?.sessionId ?? null, sourceSessionId, { action: "bulk_store_facts" });
+                        await checkSessionInteraction(catalog, ctx?.sessionId ?? null, sourceSessionId, { action: "bulk_store_facts", kind: "see" });
                     } catch (err: any) {
                         return identityError(err?.code === IDENTITY_SESSION_DENIED
                             ? `${err.message} Nothing was written.`
@@ -1407,4 +1408,9 @@ export function createFactTools(opts: {
 
 function safeParse(s: string): any {
     try { return JSON.parse(s); } catch { return undefined; }
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createFactTools(...args: Parameters<typeof createFactToolsUnscoped>): ReturnType<typeof createFactToolsUnscoped> {
+    return declareToolIdentityScopes(createFactToolsUnscoped(...args), "none");
 }

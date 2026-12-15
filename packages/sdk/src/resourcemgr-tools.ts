@@ -12,6 +12,7 @@
  * @internal
  */
 
+import { declareToolIdentityScopes } from "./identity-registry.js";
 import { parseEpochSnapshotName } from "./session-store.js";
 import { defineTool } from "@github/copilot-sdk";
 import { execSync } from "node:child_process";
@@ -22,7 +23,7 @@ import type { Tool } from "@github/copilot-sdk";
 /**
  * Create resource manager tools bound to the given dependencies.
  */
-export function createResourceManagerTools(opts: {
+function createResourceManagerToolsUnscoped(opts: {
     catalog: SessionCatalog;
     duroxideClient: any;
     blobStore: SessionBlobStore | null;
@@ -749,4 +750,9 @@ export function createResourceManagerTools(opts: {
         scaleWorkersTool,
         forceTerminateTool,
     ];
+}
+
+/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+export function createResourceManagerTools(...args: Parameters<typeof createResourceManagerToolsUnscoped>): ReturnType<typeof createResourceManagerToolsUnscoped> {
+    return declareToolIdentityScopes(createResourceManagerToolsUnscoped(...args), "none", { except: ["get_infrastructure_stats", "scale_workers"] });
 }

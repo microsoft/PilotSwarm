@@ -1,0 +1,673 @@
+/**
+ * Logical identities: the names a session runs under, registered by the deployment's trusted startup code and sealed
+ * before plugins, MCP servers or requests load.
+ *
+ * A deployment calls registerIdentity() once per identity and names its session-interaction rule with
+ * registerInteractionPolicy() or declareNoInteractionPolicy(). The worker, the portal and the MCP server seal the
+ * registry before they load anything else; a registration after that throws. A deployment that registers nothing gets
+ * today's behaviour: one implicit identity ("default", on the worker's own credentials) and, when identity sessions are
+ * on, the transitional owner-bound "user" identity with today's interaction rule.
+ *
+ * In this version identities are declarations: the registry decides which identity a new root binds to (discovery and
+ * create), whether its tree may be shared, and whether two sessions may interact. Credential dispatch is unchanged: an
+ * identity whose provider is neither the worker's own credentials nor the owner-token broker cannot be bound yet.
+ */
+import { createHash } from "node:crypto";
+import { IdentitySessionError, identityFlagOn, identityPlatformRefusal } from "./identity-base.js";
+import { sessionInteractionPermits, type InteractionParty, type UserSessionSettings, userSessionSettings } from "./user-session-settings.js";
+
+export const IDENTITY_REGISTRY_INVALID = "IDENTITY_REGISTRY_INVALID";
+export const IDENTITY_REGISTRY_SEALED = "IDENTITY_REGISTRY_SEALED";
+export const IDENTITY_REGISTRY_MISMATCH = "IDENTITY_REGISTRY_MISMATCH";
+
+/** Fixed wire codes for identity selection (team API contract). */
+export const IDENTITY_SELECTOR_INVALID = "IDENTITY_SELECTOR_INVALID";
+export const IDENTITY_SELECTOR_CONFLICT = "IDENTITY_SELECTOR_CONFLICT";
+export const IDENTITY_NOT_BINDABLE = "IDENTITY_NOT_BINDABLE";
+export const IDENTITY_UNAVAILABLE = "IDENTITY_UNAVAILABLE";
+export const IDENTITY_BINDING_IMMUTABLE = "IDENTITY_BINDING_IMMUTABLE";
+export const IDENTITY_BIND_CHECK_UNAVAILABLE = "IDENTITY_BIND_CHECK_UNAVAILABLE";
+export const BIND_SETUP_REQUIRED = "BIND_SETUP_REQUIRED";
+export const BIND_SETUP_FIX = "Contact your administrator, then refresh.";
+
+/** Fixed diagnostic codes of the interaction check. */
+export const IDENTITY_INTERACTION_REFUSED = "IDENTITY_INTERACTION_REFUSED";
+export const IDENTITY_INTERACTION_UNAVAILABLE = "IDENTITY_INTERACTION_UNAVAILABLE";
+export const IDENTITY_PARTY_UNKNOWN = "IDENTITY_PARTY_UNKNOWN";
+export const IDENTITY_OWNER_BOUND = "IDENTITY_OWNER_BOUND";
+
+export const IDENTITY_ERROR_MESSAGES = Object.freeze({
+    [IDENTITY_SELECTOR_INVALID]: "The identity selector is not valid.",
+    [IDENTITY_SELECTOR_CONFLICT]: "Identity selectors disagree. Send identityId alone.",
+    [IDENTITY_NOT_BINDABLE]: "This identity is not available for binding.",
+    [IDENTITY_UNAVAILABLE]: "Identity setup is incomplete.",
+    [IDENTITY_BINDING_IMMUTABLE]: "A session's identity cannot change.",
+    [IDENTITY_BIND_CHECK_UNAVAILABLE]: "Identity selection is temporarily unavailable.",
+} as const);
+
+const IDENTITY_ERROR_STATUS: Readonly<Record<keyof typeof IDENTITY_ERROR_MESSAGES, number>> = Object.freeze({
+    [IDENTITY_SELECTOR_INVALID]: 400,
+    [IDENTITY_SELECTOR_CONFLICT]: 400,
+    [IDENTITY_NOT_BINDABLE]: 403,
+    [IDENTITY_UNAVAILABLE]: 409,
+    [IDENTITY_BINDING_IMMUTABLE]: 409,
+    [IDENTITY_BIND_CHECK_UNAVAILABLE]: 503,
+});
+
+/** The bind error with its fixed status, code and message; IDENTITY_UNAVAILABLE also carries the fixed fix. */
+export function identityBindError(code: keyof typeof IDENTITY_ERROR_MESSAGES): IdentitySessionError {
+    const error = new IdentitySessionError(IDENTITY_ERROR_MESSAGES[code], code, IDENTITY_ERROR_STATUS[code]);
+    if (code === IDENTITY_UNAVAILABLE) Object.defineProperty(error, "fix", { value: BIND_SETUP_FIX, enumerable: true });
+    return error;
+}
+
+/** True for one of the fixed identity-selection errors above. */
+export function isIdentityBindError(error: unknown): error is IdentitySessionError & { fix?: string } {
+    return error instanceof IdentitySessionError && Object.hasOwn(IDENTITY_ERROR_MESSAGES, error.code);
+}
+
+/** Identity ids: 1-40 characters of [a-z0-9-], exact match. */
+export const IDENTITY_ID_PATTERN = /^[a-z0-9-]{1,40}$/;
+const REFUSAL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
+
+/** Legacy row sentinels written by migration 0115; never registrable (ids have no "@"). */
+export const LEGACY_MANAGED_IDENTITY = "@legacy-managed";
+export const LEGACY_USER_IDENTITY = "@legacy-user";
+export const LEGACY_IDENTITY_SENTINELS = Object.freeze([LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY] as const);
+export type LegacyIdentitySentinel = typeof LEGACY_IDENTITY_SENTINELS[number];
+
+/** Implicit identity of a deployment that registers nothing. */
+export const IMPLICIT_IDENTITY_ID = "default";
+/** The transitional owner-bound identity PilotSwarm registers for today's Run-as-me sessions. */
+export const TRANSITIONAL_USER_IDENTITY_ID = "user";
+
+/** What a tool may act as: nothing beyond PilotSwarm storage, the session's credential handle, or the listed identities. */
+export type IdentityScope = "none" | "inherit" | readonly string[];
+
+export interface IdentityTokenProvider {
+    readonly id: string;
+    getToken(resource: string, ctx?: unknown): Promise<unknown>;
+}
+
+function unusedProvider(id: string): IdentityTokenProvider {
+    return Object.freeze({
+        id,
+        async getToken(): Promise<never> {
+            throw new IdentitySessionError("This identity provider issues no tokens through the registry in this version.", "IDENTITY_PROVIDER_UNUSED", 500);
+        },
+    });
+}
+
+const AMBIENT_PROVIDER = unusedProvider("ambient");
+const OWNER_TOKEN_BROKER_PROVIDER = unusedProvider("owner-token-broker");
+
+/**
+ * The worker's own credentials, as tools use them today. An identity is ambient only when it registers this exact
+ * object; a provider with the same id, or any other look-alike, is not ambient.
+ */
+export function ambientProvider(): IdentityTokenProvider {
+    return AMBIENT_PROVIDER;
+}
+
+/** The owner-token broker that today's Run-as-me sessions use (delegated, owner-bound). Exact object, as above. */
+export function ownerTokenBrokerProvider(): IdentityTokenProvider {
+    return OWNER_TOKEN_BROKER_PROVIDER;
+}
+
+export type IdentityProviderKind = "ambient" | "owner-token-broker" | "custom";
+
+export function identityProviderKind(provider: unknown): IdentityProviderKind {
+    if (provider === AMBIENT_PROVIDER) return "ambient";
+    if (provider === OWNER_TOKEN_BROKER_PROVIDER) return "owner-token-broker";
+    return "custom";
+}
+
+/** The verified caller, from authenticated ingress; never from request arguments. */
+export interface IdentityBindPrincipal {
+    readonly provider: string;
+    readonly subject: string;
+}
+
+export interface IdentityBindContext {
+    /** Where the request came in. */
+    readonly surface: "portal" | "rest" | "rpc" | "mcp" | "sdk" | "worker";
+    /** Which create route, or "discovery". */
+    readonly route: "generic" | "agent" | "workflow" | "discovery";
+    readonly agentName?: string;
+}
+
+export type IdentityBindPrerequisiteResult = { ok: true } | { ok: false; code: typeof BIND_SETUP_REQUIRED };
+
+export interface IdentityPolicy {
+    /** New roots record the creating principal as owner; only that principal reaches the tree. */
+    ownerBound?: boolean;
+    /** private: the tree is created private and can never be shared or widened. Owner-bound identities must say private. */
+    sharing?: "allowed" | "private";
+    /** Who may bind a new root to this identity. Absent: anyone ordinary authorization admits. Must return a boolean. */
+    canBind?: (principal: IdentityBindPrincipal | null, ctx: IdentityBindContext) => boolean;
+    /** A trusted local check of a prerequisite without which the binding cannot be stored. Never reads tokens or grants. */
+    bindPrerequisite?: (principal: IdentityBindPrincipal | null, ctx: IdentityBindContext) => IdentityBindPrerequisiteResult;
+    /** Deployment data for later enforcement hooks; opaque to PilotSwarm. */
+    [deploymentData: string]: unknown;
+}
+
+export interface IdentityRegistration {
+    id: string;
+    label: string;
+    provider: IdentityTokenProvider;
+    default?: boolean;
+    policy?: IdentityPolicy;
+}
+
+export interface RegisteredIdentity {
+    readonly id: string;
+    readonly label: string;
+    readonly default: boolean;
+    readonly provider: IdentityTokenProvider;
+    readonly providerKind: IdentityProviderKind;
+    readonly ownerBound: boolean;
+    readonly sharing: "allowed" | "private";
+    readonly policy: Readonly<IdentityPolicy>;
+}
+
+/** One side of an interaction, from authenticated ingress and persisted state; never from caller fields. */
+export interface InteractionPartyRef {
+    /** Registered identity id, or null when the session's identity is unknown. */
+    readonly identity: string | null;
+    readonly rootSessionId: string | null;
+    /** The acting principal (a person) or the owner binding of the session; null for a session with neither. */
+    readonly principal: IdentityBindPrincipal | null;
+    /** Session id of the party, when it is a session. */
+    readonly sessionId?: string | null;
+}
+
+export const INTERACTION_KINDS = Object.freeze(["see", "send", "request", "response", "input", "spawn", "resume", "control"] as const);
+export type InteractionKind = typeof INTERACTION_KINDS[number];
+/** Kinds that drive (or can start or resume work in) the target tree. "response" counts when it can start work. */
+const DRIVING_KINDS: ReadonlySet<string> = new Set(["send", "request", "response", "input", "spawn", "resume", "control"]);
+
+export interface InteractionRuleParty {
+    readonly identity: string;
+    readonly rootSessionId: string | null;
+    readonly principal: IdentityBindPrincipal | null;
+    readonly ownerBound: boolean;
+}
+
+export type InteractionRuleResult = "allow" | { refuse: string };
+export type InteractionRule = (caller: InteractionRuleParty, target: InteractionRuleParty, kind: InteractionKind) => InteractionRuleResult;
+
+export type InteractionDecision = { allow: true } | { allow: false; code: string; fixed: string };
+
+export interface ListBindableIdentitiesResult {
+    identities: Array<{ id: string; label: string; default: boolean }
+        | { id: string; label: string; default: boolean; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
+}
+
+/** Selectors a create request may carry. Only presence counts: an omitted field is not false. */
+export interface IdentitySelection {
+    identityId?: unknown;
+    /** @deprecated compatibility selector: "managed" | "user". */
+    identityMode?: unknown;
+}
+
+export interface SealedIdentityRegistry {
+    /** sha256 over the sealed configuration, including the callables' source. */
+    readonly fingerprint: string;
+    /** True when the deployment registered nothing. */
+    readonly implicit: boolean;
+    /** rule: a registered rule; none: declared or implicit absence; transitional: today's rule for the transitional user. */
+    readonly interactionMode: "rule" | "none" | "transitional";
+    ids(): string[];
+    get(id: unknown): RegisteredIdentity | null;
+    defaultIdentity(): RegisteredIdentity;
+    /** The identity a legacy sentinel maps to before the CMS pin is read; null when there is no single compatible one. */
+    legacyCandidate(sentinel: LegacyIdentitySentinel): RegisteredIdentity | null;
+    /** The compatibility projection: owner-token broker identities are "user", everything else "managed". */
+    projectedMode(id: string): "managed" | "user";
+    listBindable(principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): ListBindableIdentitiesResult;
+    resolveCreate(selection: IdentitySelection, principal: IdentityBindPrincipal | null, ctx: IdentityBindContext,
+        opts?: { legacyPins?: LegacyIdentityPins | null }): RegisteredIdentity;
+    /** F2, then F3, then the sealed rule. `settings` is read only by the transitional rule (today's interaction setting). */
+    interaction(caller: InteractionPartyRef, target: InteractionPartyRef, kind: InteractionKind,
+        opts?: { settings?: Pick<UserSessionSettings, "interaction"> }): InteractionDecision;
+}
+
+/** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0115 pin rule). */
+export type LegacyIdentityPins = Readonly<Partial<Record<LegacyIdentitySentinel, string | null>>>;
+
+function invalid(message: string): IdentitySessionError {
+    return new IdentitySessionError(`${IDENTITY_REGISTRY_INVALID}: ${message}`, IDENTITY_REGISTRY_INVALID, 500);
+}
+
+function sealedError(): IdentitySessionError {
+    return new IdentitySessionError(`${IDENTITY_REGISTRY_SEALED}: identities and the interaction rule are sealed at startup; register them before the worker, portal or MCP server starts.`, IDENTITY_REGISTRY_SEALED, 500);
+}
+
+type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: ReadonlySet<string> } | { kind: "none" };
+
+interface PendingState {
+    identities: IdentityRegistration[];
+    interaction: InteractionDeclaration | null;
+}
+
+let pending: PendingState = { identities: [], interaction: null };
+let sealed: SealedIdentityRegistry | null = null;
+
+function checkRegistrationShape(reg: IdentityRegistration): void {
+    if (!reg || typeof reg !== "object") throw invalid("an identity registration must be an object.");
+    if (typeof reg.id !== "string" || !IDENTITY_ID_PATTERN.test(reg.id)) throw invalid(`identity id ${JSON.stringify((reg as any).id)} must be 1-40 characters of [a-z0-9-].`);
+    if (typeof reg.label !== "string" || !reg.label.trim() || reg.label.length > 80) throw invalid(`identity ${reg.id} needs a label of 1-80 characters.`);
+    const provider = reg.provider as unknown;
+    if (identityProviderKind(provider) === "custom") {
+        const p = provider as Partial<IdentityTokenProvider> | null;
+        if (!p || typeof p !== "object" || typeof p.id !== "string" || !p.id || typeof p.getToken !== "function") {
+            throw invalid(`identity ${reg.id} needs a provider: ambientProvider(), ownerTokenBrokerProvider() or { id, getToken }.`);
+        }
+    }
+    if (reg.default !== undefined && typeof reg.default !== "boolean") throw invalid(`identity ${reg.id}: default must be a boolean.`);
+    const policy = reg.policy;
+    if (policy !== undefined && (policy === null || typeof policy !== "object" || Array.isArray(policy))) throw invalid(`identity ${reg.id}: policy must be an object.`);
+    if (policy?.ownerBound !== undefined && typeof policy.ownerBound !== "boolean") throw invalid(`identity ${reg.id}: policy.ownerBound must be a boolean.`);
+    if (policy?.sharing !== undefined && policy.sharing !== "allowed" && policy.sharing !== "private") {
+        throw invalid(`identity ${reg.id}: policy.sharing must be "allowed" or "private".`);
+    }
+    if (policy?.canBind !== undefined && typeof policy.canBind !== "function") throw invalid(`identity ${reg.id}: policy.canBind must be a function.`);
+    if (policy?.bindPrerequisite !== undefined && typeof policy.bindPrerequisite !== "function") {
+        throw invalid(`identity ${reg.id}: policy.bindPrerequisite must be a function.`);
+    }
+}
+
+/** Register one identity. Trusted startup code only; throws once the registry is sealed. */
+export function registerIdentity(reg: IdentityRegistration): void {
+    if (sealed) throw sealedError();
+    checkRegistrationShape(reg);
+    if (pending.identities.some((existing) => existing.id === reg.id)) throw invalid(`identity ${reg.id} is registered twice.`);
+    pending.identities.push({ ...reg, policy: reg.policy ? { ...reg.policy } : undefined });
+}
+
+/**
+ * Register the deployment's session-interaction rule, with the closed table of refusal codes it may return. Called once,
+ * or declareNoInteractionPolicy() instead; never both.
+ */
+export function registerInteractionPolicy(rule: InteractionRule, opts: { refusalCodes: readonly string[] }): void {
+    if (sealed) throw sealedError();
+    if (pending.interaction) throw invalid("the interaction rule is declared twice.");
+    if (typeof rule !== "function") throw invalid("the interaction rule must be a function.");
+    const codes = opts?.refusalCodes;
+    if (!Array.isArray(codes) || codes.length === 0 || codes.some((code) => typeof code !== "string" || !REFUSAL_CODE_PATTERN.test(code))) {
+        throw invalid("the interaction rule needs refusalCodes: a non-empty list of codes like EXAMPLE_REFUSED.");
+    }
+    pending.interaction = { kind: "rule", rule, codes: new Set(codes) };
+}
+
+/** Declare, on purpose, that this deployment has no extra pair rule. Ordinary authorization and F2-F3 still apply. */
+export function declareNoInteractionPolicy(): void {
+    if (sealed) throw sealedError();
+    if (pending.interaction) throw invalid("the interaction rule is declared twice.");
+    pending.interaction = { kind: "none" };
+}
+
+function signedIn(principal: IdentityBindPrincipal | null | undefined): boolean {
+    return typeof principal?.provider === "string" && principal.provider.trim() !== ""
+        && typeof principal?.subject === "string" && principal.subject.trim() !== "";
+}
+
+function freezeIdentity(reg: IdentityRegistration): RegisteredIdentity {
+    const policy = Object.freeze({ ...(reg.policy ?? {}) });
+    return Object.freeze({
+        id: reg.id,
+        label: reg.label,
+        default: reg.default === true,
+        provider: reg.provider,
+        providerKind: identityProviderKind(reg.provider),
+        ownerBound: policy.ownerBound === true,
+        sharing: policy.sharing ?? "allowed",
+        policy,
+    });
+}
+
+function fnSource(fn: unknown): string | null {
+    return typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
+}
+
+function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: InteractionDeclaration | "transitional", interactionSetting: string | null): string {
+    const config = {
+        identities: identities.map((identity) => ({
+            id: identity.id,
+            label: identity.label,
+            default: identity.default,
+            provider: identity.providerKind === "custom" ? ["custom", identity.provider.id, fnSource(identity.provider.getToken)] : [identity.providerKind],
+            ownerBound: identity.ownerBound,
+            sharing: identity.sharing,
+            canBind: fnSource(identity.policy.canBind),
+            bindPrerequisite: fnSource(identity.policy.bindPrerequisite),
+        })),
+        interaction: interaction === "transitional"
+            ? ["transitional", interactionSetting]
+            : interaction.kind === "rule"
+                ? ["rule", fnSource(interaction.rule), [...interaction.codes].sort()]
+                : ["none"],
+    };
+    return createHash("sha256").update(JSON.stringify(config)).digest("hex");
+}
+
+export interface SealIdentityRegistryOptions {
+    /** Defaults to process.env; the identity flag decides whether the transitional user is registered. */
+    env?: Record<string, string | undefined>;
+    /** The interaction setting the transitional rule reads (today's PILOTSWARM_USER_SESSION_INTERACTION). */
+    settings?: Pick<UserSessionSettings, "interaction">;
+}
+
+function bindCheckFailed(): IdentitySessionError {
+    return identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+}
+
+function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): SealedIdentityRegistry {
+    const env = opts.env ?? process.env;
+    const implicit = state.identities.length === 0;
+    let registrations = state.identities;
+    let interaction: InteractionDeclaration | "transitional";
+    if (implicit) {
+        if (state.interaction) throw invalid("an interaction rule was declared but no identity was registered.");
+        registrations = [{ id: IMPLICIT_IDENTITY_ID, label: "Default", provider: AMBIENT_PROVIDER, default: true, policy: { sharing: "allowed" } }];
+        // Rows of today's Run-as-me sessions must keep resolving whatever the flag says (their isolation does not depend
+        // on it), so the transitional user is always registered here; only binding a new root to it needs the flag.
+        registrations.push({
+            id: TRANSITIONAL_USER_IDENTITY_ID,
+            label: "Run as me",
+            provider: OWNER_TOKEN_BROKER_PROVIDER,
+            default: false,
+            policy: {
+                ownerBound: true,
+                sharing: "private",
+                // Today's rule: the identity flag on (and the platform able to keep tokens apart), and a signed-in principal.
+                canBind: (principal) => identityFlagOn(env) && identityPlatformRefusal(env) === null && signedIn(principal),
+            },
+        });
+        interaction = "transitional";
+    } else {
+        if (!state.interaction) {
+            throw invalid("identities are registered but the interaction rule is not named: call registerInteractionPolicy() or declareNoInteractionPolicy().");
+        }
+        interaction = state.interaction;
+    }
+    const identities = registrations.map(freezeIdentity);
+    const defaults = identities.filter((identity) => identity.default);
+    if (defaults.length !== 1) throw invalid(`exactly one identity must be the default; ${defaults.length} are.`);
+    for (const identity of identities) {
+        if (identity.ownerBound && identity.policy.sharing !== "private") {
+            throw invalid(`identity ${identity.id} is owner-bound and must declare sharing: "private".`);
+        }
+        if (identity.providerKind === "ambient" && identity.ownerBound) {
+            throw invalid(`identity ${identity.id} uses the worker's credentials and cannot be owner-bound.`);
+        }
+        if (identity.providerKind === "owner-token-broker" && !identity.ownerBound) {
+            throw invalid(`identity ${identity.id} uses the owner-token broker and must be owner-bound.`);
+        }
+    }
+    const byId = new Map(identities.map((identity) => [identity.id, identity] as const));
+    const defaultIdentity = defaults[0];
+    const interactionSetting = interaction === "transitional" ? (opts.settings ?? userSessionSettings()).interaction : null;
+    const fingerprint = fingerprintOf(identities, interaction, interactionSetting);
+    const interactionMode: SealedIdentityRegistry["interactionMode"] = interaction === "transitional" ? "transitional" : interaction.kind;
+
+    const compatibleFor = (sentinel: LegacyIdentitySentinel): RegisteredIdentity[] => identities.filter((identity) => sentinel === LEGACY_MANAGED_IDENTITY
+        ? identity.providerKind === "ambient"
+        : identity.providerKind === "owner-token-broker" && identity.ownerBound);
+
+    const legacyCandidate = (sentinel: LegacyIdentitySentinel): RegisteredIdentity | null => {
+        const compatible = compatibleFor(sentinel);
+        if (compatible.length === 1) return compatible[0];
+        if (compatible.includes(defaultIdentity)) return defaultIdentity;
+        return null;
+    };
+
+    /** canBind for one identity: true/false, or throws the fixed 503 on a throw or a non-boolean. */
+    const bindable = (identity: RegisteredIdentity, principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): boolean => {
+        const rule = identity.policy.canBind;
+        if (!rule) return true;
+        let result: unknown;
+        try { result = rule(principal, ctx); } catch { throw bindCheckFailed(); }
+        if (typeof result !== "boolean") throw bindCheckFailed();
+        return result;
+    };
+
+    /** Built-in step A prerequisite: a custom-provider identity cannot be bound until credential dispatch exists. */
+    const prerequisite = (identity: RegisteredIdentity, principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): boolean => {
+        if (identity.providerKind === "custom") return false;
+        const check = identity.policy.bindPrerequisite;
+        if (!check) return true;
+        let result: unknown;
+        try { result = check(principal, ctx); } catch { throw bindCheckFailed(); }
+        if (!result || typeof result !== "object" || Array.isArray(result)) throw bindCheckFailed();
+        const r = result as Record<string, unknown>;
+        if (r.ok === true && Object.keys(r).length === 1) return true;
+        if (r.ok === false && r.code === BIND_SETUP_REQUIRED && Object.keys(r).length === 2) return false;
+        throw bindCheckFailed();
+    };
+
+    const ordered = (): RegisteredIdentity[] => [...identities].sort((a, b) => {
+        if (a.default !== b.default) return a.default ? -1 : 1;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+
+    const registry: SealedIdentityRegistry = {
+        fingerprint,
+        implicit,
+        interactionMode,
+        ids: () => identities.map((identity) => identity.id),
+        get: (id) => (typeof id === "string" ? byId.get(id) ?? null : null),
+        defaultIdentity: () => defaultIdentity,
+        legacyCandidate,
+        projectedMode: (id) => (byId.get(id)?.providerKind === "owner-token-broker" ? "user" : "managed"),
+
+        listBindable(principal, ctx) {
+            try {
+                // Filter the whole candidate set first; prerequisites run only on what the caller may see.
+                const visible = ordered().filter((identity) => bindable(identity, principal, ctx));
+                const rows = visible.map((identity) => prerequisite(identity, principal, ctx)
+                    ? { id: identity.id, label: identity.label, default: identity.default }
+                    : { id: identity.id, label: identity.label, default: identity.default, available: false as const,
+                        unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX });
+                return { identities: rows };
+            } catch {
+                throw bindCheckFailed();
+            }
+        },
+
+        resolveCreate(selection, principal, ctx, resolveOpts) {
+            const has = (key: keyof IdentitySelection) => selection != null && Object.hasOwn(selection, key) && selection[key] !== undefined;
+            // Syntax first: the only check that may run before visibility is decided.
+            if (has("identityId") && (typeof selection.identityId !== "string" || !IDENTITY_ID_PATTERN.test(selection.identityId))) {
+                throw identityBindError(IDENTITY_SELECTOR_INVALID);
+            }
+            if (has("identityMode") && selection.identityMode !== "managed" && selection.identityMode !== "user") {
+                throw identityBindError(IDENTITY_SELECTOR_INVALID);
+            }
+            const candidates: Array<RegisteredIdentity | null> = [];
+            if (has("identityId")) candidates.push(byId.get(selection.identityId as string) ?? null);
+            if (has("identityMode")) {
+                const sentinel = selection.identityMode === "user" ? LEGACY_USER_IDENTITY : LEGACY_MANAGED_IDENTITY;
+                const pinned = resolveOpts?.legacyPins?.[sentinel];
+                candidates.push(pinned !== undefined ? (pinned ? byId.get(pinned) ?? null : null) : legacyCandidate(sentinel));
+            }
+            if (candidates.length === 0) candidates.push(defaultIdentity);
+            try {
+                // Every candidate must be disclosable before anything else is said about it.
+                for (const candidate of candidates) {
+                    if (!candidate || !bindable(candidate, principal, ctx)) throw identityBindError(IDENTITY_NOT_BINDABLE);
+                }
+            } catch (error) {
+                if (isIdentityBindError(error)) throw error;
+                throw bindCheckFailed();
+            }
+            const chosen = candidates[0] as RegisteredIdentity;
+            if (candidates.some((candidate) => candidate !== chosen)) throw identityBindError(IDENTITY_SELECTOR_CONFLICT);
+            if (!prerequisite(chosen, principal, ctx)) throw identityBindError(IDENTITY_UNAVAILABLE);
+            return chosen;
+        },
+
+        interaction(caller, target, kind, decideOpts) {
+            const refuse = (code: string): InteractionDecision => ({ allow: false, code, fixed: code });
+            if (!(INTERACTION_KINDS as readonly string[]).includes(kind)) return refuse(IDENTITY_INTERACTION_UNAVAILABLE);
+            // F2: an unknown or unregistered identity on either side refuses.
+            const callerIdentity = caller?.identity ? byId.get(caller.identity) : undefined;
+            const targetIdentity = target?.identity ? byId.get(target.identity) : undefined;
+            if (!callerIdentity || !targetIdentity) return refuse(IDENTITY_PARTY_UNKNOWN);
+            const callerParty: InteractionRuleParty = Object.freeze({
+                identity: callerIdentity.id, rootSessionId: caller.rootSessionId ?? null,
+                principal: caller.principal ? Object.freeze({ provider: caller.principal.provider, subject: caller.principal.subject }) : null,
+                ownerBound: callerIdentity.ownerBound,
+            });
+            const targetParty: InteractionRuleParty = Object.freeze({
+                identity: targetIdentity.id, rootSessionId: target.rootSessionId ?? null,
+                principal: target.principal ? Object.freeze({ provider: target.principal.provider, subject: target.principal.subject }) : null,
+                ownerBound: targetIdentity.ownerBound,
+            });
+            // F3: only the owner drives an owner-bound tree; no pair-rule allow overrides this.
+            if (targetIdentity.ownerBound && DRIVING_KINDS.has(kind)) {
+                // The actor is the caller's own owner binding: a session with none (a non-owner-bound session, which anyone
+                // with access may drive) is never the owner.
+                const owner = targetParty.principal;
+                const actor = callerParty.principal;
+                if (!owner || !actor || !signedIn(owner) || owner.provider !== actor.provider || owner.subject !== actor.subject) {
+                    return refuse(IDENTITY_OWNER_BOUND);
+                }
+            }
+            if (interaction === "transitional") {
+                const asLegacy = (party: InteractionRuleParty): InteractionParty => party.ownerBound
+                    ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
+                    : { identityMode: "managed" };
+                const setting = decideOpts?.settings?.interaction ?? (opts.settings ? interactionSetting : userSessionSettings().interaction);
+                return sessionInteractionPermits(asLegacy(callerParty), asLegacy(targetParty), { interaction: setting as UserSessionSettings["interaction"] })
+                    ? { allow: true }
+                    : refuse(IDENTITY_INTERACTION_REFUSED);
+            }
+            if (interaction.kind === "none") return { allow: true };
+            let result: unknown;
+            try { result = interaction.rule(callerParty, targetParty, kind); } catch { return refuse(IDENTITY_INTERACTION_UNAVAILABLE); }
+            if (result === "allow") return { allow: true };
+            if (result && typeof result === "object" && !Array.isArray(result) && Object.keys(result).length === 1
+                && typeof (result as { refuse?: unknown }).refuse === "string" && interaction.codes.has((result as { refuse: string }).refuse)) {
+                const code = (result as { refuse: string }).refuse;
+                return { allow: false, code, fixed: IDENTITY_INTERACTION_REFUSED };
+            }
+            return refuse(IDENTITY_INTERACTION_UNAVAILABLE);
+        },
+    };
+    return Object.freeze(registry);
+}
+
+/**
+ * Seal this process's registry. The worker, portal and MCP server call it at startup before plugins, MCP servers or
+ * requests load; it is idempotent once sealed. An invalid or inconsistent registration throws, so the process does not
+ * serve; it never falls back to the implicit identity.
+ */
+export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): SealedIdentityRegistry {
+    if (sealed) return sealed;
+    const state = pending;
+    const built = buildSealed(state, opts);
+    for (const [name, scope] of toolScopes) {
+        if (Array.isArray(scope)) {
+            const unknown = scope.filter((id) => !built.get(id));
+            if (unknown.length) throw invalid(`tool ${name} names unregistered identities: ${unknown.join(", ")}.`);
+        }
+    }
+    sealed = built;
+    pending = { identities: [], interaction: null };
+    return sealed;
+}
+
+/**
+ * The identity a system (platform-started) root binds to: the default when it runs on the worker's own credentials,
+ * else the single ambient identity the legacy managed rows map to; null when there is none (the row keeps a sentinel).
+ */
+export function systemSessionIdentityId(): string | null {
+    const registry = identityRegistry();
+    const fallback = registry.defaultIdentity();
+    const ambient = fallback.providerKind === "ambient" ? fallback : registry.legacyCandidate(LEGACY_MANAGED_IDENTITY);
+    return ambient?.id ?? null;
+}
+
+/** This process's sealed registry; the first read seals it (an SDK client without a worker or portal). */
+export function identityRegistry(): SealedIdentityRegistry {
+    return sealed ?? sealIdentityRegistry();
+}
+
+/** True once this process's registry is sealed. */
+export function identityRegistrySealed(): boolean {
+    return sealed !== null;
+}
+
+/**
+ * A queued operation carries the fingerprint of the process that admitted it; a delivering process with a different
+ * configuration refuses the item (it may be retried after rollout, never revived as allowed).
+ */
+export function assertIdentityFingerprint(admitted: unknown): void {
+    if (typeof admitted !== "string" || admitted !== identityRegistry().fingerprint) {
+        throw new IdentitySessionError(`${IDENTITY_REGISTRY_MISMATCH}: this item was admitted under another identity configuration and was not delivered.`, IDENTITY_REGISTRY_MISMATCH, 409);
+    }
+}
+
+// ── Tool identity scopes ───────────────────────────────────────────
+
+/**
+ * PilotSwarm tools that read the worker's own credentials directly and so declare no scope ("needs worker
+ * credentials": they match every identity on the genuine ambient provider). Each is a candidate to move to "inherit".
+ * - decide: calls the deployment's Foundry endpoint with the worker's token (foundry-credentials.ts).
+ * - get_infrastructure_stats, scale_workers: run kubectl with the worker's cluster credentials (resourcemgr-tools.ts).
+ */
+export const AMBIENT_DIRECT_TOOLS: readonly string[] = Object.freeze(["decide", "get_infrastructure_stats", "scale_workers"]);
+
+const toolScopes = new Map<string, IdentityScope>();
+
+function checkScope(scope: unknown, where: string): IdentityScope {
+    if (scope === "none" || scope === "inherit") return scope;
+    if (Array.isArray(scope) && scope.length > 0 && scope.every((id) => typeof id === "string" && IDENTITY_ID_PATTERN.test(id))) {
+        if (sealed) {
+            const unknown = scope.filter((id) => !sealed!.get(id));
+            if (unknown.length) throw invalid(`${where} names unregistered identities: ${unknown.join(", ")}.`);
+        }
+        return Object.freeze([...scope]);
+    }
+    throw invalid(`${where}: identityScope must be "none", "inherit" or a non-empty list of identity ids.`);
+}
+
+/**
+ * Declare the identity scope of the tools a trusted module defines (PilotSwarm's tool modules, or a deployment's own
+ * tool code at startup). Declarations from agent definitions, packages, MCP advertisements or tool arguments do not
+ * exist: only code calls this. A name declared twice with different scopes, or a listed ambient-direct tool, throws.
+ * In this version a scope is inert metadata: nothing dispatches, consents or authorizes from it.
+ */
+export function declareToolIdentityScopes<T extends { name: string } | readonly { name: string }[]>(
+    tools: T, scope: IdentityScope, opts?: { except?: readonly string[] },
+): T {
+    const checked = checkScope(scope, "a tool scope declaration");
+    const list = (Array.isArray(tools) ? tools : [tools]) as readonly { name: string }[];
+    for (const tool of list) {
+        const name = String(tool?.name ?? "");
+        if (!name || opts?.except?.includes(name)) continue;
+        if (AMBIENT_DIRECT_TOOLS.includes(name)) throw invalid(`tool ${name} reads worker credentials directly; it is listed ambient-direct and declares no scope.`);
+        const existing = toolScopes.get(name);
+        if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(checked)) throw invalid(`tool ${name} is declared with two scopes.`);
+        toolScopes.set(name, checked);
+    }
+    return tools;
+}
+
+/** The declared identity scope of a tool, or undefined when it declares none (an ambient-direct or unknown tool). */
+export function toolIdentityScope(name: string): IdentityScope | undefined {
+    return toolScopes.get(name);
+}
+
+/** Every declared tool scope (for the eligibility snapshot and the lint test). */
+export function declaredToolIdentityScopes(): ReadonlyMap<string, IdentityScope> {
+    return new Map(toolScopes);
+}
+
+/** @internal Tests only. */
+export function resetIdentityRegistryForTests(): void {
+    pending = { identities: [], interaction: null };
+    sealed = null;
+    toolScopes.clear();
+}

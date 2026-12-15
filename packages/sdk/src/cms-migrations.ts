@@ -44,6 +44,7 @@ import { identitySessionsMigration } from "./migrations/identity-sessions-0111.j
 import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0112.js";
 import { identityTokenStopMigration } from "./migrations/identity-token-stop-0113.js";
 import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0114.js";
+import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0115.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -468,6 +469,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0112", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
         { version: "0113", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
         { version: "0114", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
+        { version: "0115", name: "identity_names", sql: identityListingFilterMigration(schema) },
     ];
 }
 

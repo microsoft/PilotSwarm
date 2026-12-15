@@ -127,6 +127,7 @@ async function validateSessionMessageTarget(
     // Identity sessions: no message crosses an identity tree boundary (either side). A lookup failure refuses.
     await checkSessionInteraction(catalog, fromSessionId, toSessionId, {
         action: operationKind === "replies" ? "reply_session_message" : "send_session_message",
+        kind: operationKind === "replies" ? "response" : "send",
     });
     if (targetRow.sessionKind === "workflow") {
         throw new Error(`Session ${toSessionId.slice(0, 8)} is a workflow session; it runs a workflow graph and takes no session ${operationKind}.`);

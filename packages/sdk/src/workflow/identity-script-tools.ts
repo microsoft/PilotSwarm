@@ -10,7 +10,7 @@
  *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE; a canvas KV, canvas app or facts tool:
  *      its setting's code while the setting is off, IDENTITY_TOOL_DENIED while it is on);
  *   2. identity: the Workflow session and its parent are Run-as-me sessions of one identity and one root
- *      (sessionInteractionPermits with SAME_TREE_ONLY: a user token never leaves its tree, whatever the setting), and both match what the first call bound; anything else, or an as-cluster session on
+ *      (ownerTokenPathPermits, rule F3: an owner's token never leaves its identity and tree, whatever the pair rule), and both match what the first call bound; anything else, or an as-cluster session on
  *      either side, fails closed (IDENTITY_TREE_MISMATCH) before any executor or tool binding is opened;
  *   3. consent: the same one approval agent tools use. The token broker serves this tree's cached token for the
  *      service, or asks the owner with the normal Allow prompt (per session tree and service). There is no stored
@@ -24,11 +24,11 @@
  *      sees the result, or fixed coded text.
  * Run, step and session come from the host, never from the script's arguments.
  */
-import { SAME_TREE_ONLY, sessionInteractionPermits, userSessionSettings } from "../user-session-settings.js";
+import { userSessionSettings } from "../user-session-settings.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, sessionIsOwnerBound, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-user-fetch.js";
 import {
     IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN, identityToolOutcome, type IdentityToolAudit,
@@ -88,6 +88,7 @@ async function identityOf(catalog: IdentityScriptCallContext["catalog"], session
 function asAuthority(identity: SessionIdentity) {
     return {
         identityMode: identity.mode === "user" || identity.mode === "managed" ? identity.mode : null,
+        identityId: identity.identity ?? null,
         identity: { provider: identity.provider, subject: identity.subject },
         rootSessionId: identity.rootSessionId,
     } as const;
@@ -115,7 +116,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         const wf = await identityOf(ctx.catalog, ctx.workflowSessionId);
         const parentId = await ctx.parentSessionIdOf().catch(() => null);
         const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
-        if (!wf || !parent || wf.mode !== "user" || parent.mode !== "user" || !sessionInteractionPermits(asAuthority(wf), asAuthority(parent), SAME_TREE_ONLY)) {
+        if (!wf || !parent || !ownerTokenPathPermits(asAuthority(wf), asAuthority(parent))) {
             throw scriptToolError(`${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: the Workflow and its parent are not in one `
                 + `Run-as-me tree of one identity${MISMATCH_TAIL}`);
         }
@@ -156,8 +157,8 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
             const mismatch = (why: string) => new Refusal(IDENTITY_TREE_MISMATCH, `${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: ${why}${MISMATCH_TAIL}`);
             if (!wf || !parent) throw mismatch("the identity of the Workflow or its parent could not be established");
-            if (wf.mode !== "user" || parent.mode !== "user") throw mismatch("the Workflow or its parent is not a Run-as-me session");
-            if (!sessionInteractionPermits(asAuthority(wf), asAuthority(parent), SAME_TREE_ONLY)) {
+            if (!sessionIsOwnerBound(wf) || !sessionIsOwnerBound(parent)) throw mismatch("the Workflow or its parent is not a Run-as-me session");
+            if (!ownerTokenPathPermits(asAuthority(wf), asAuthority(parent))) {
                 throw mismatch("the Workflow and its parent are not in one Run-as-me tree of one identity");
             }
             const now: Bound = { provider: wf.provider!, subject: wf.subject!, rootSessionId: wf.rootSessionId!, incarnation: wf.incarnation ?? null };

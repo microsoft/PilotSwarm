@@ -505,6 +505,12 @@ function resolveUserPrincipalFor(transport, principal) {
     return normalizeUserPrincipal(transport.currentUser);
 }
 
+/** The non-secret identity fields of a created session's view, when it has them. */
+function identityFieldsOf(view) {
+    if (!view || typeof view.identityId !== "string") return {};
+    return { identityId: view.identityId, identityLabel: view.identityLabel, identityImmutable: true };
+}
+
 export class NodeSdkTransport {
     constructor({ store, mode, currentUser, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
         this.store = store;
@@ -1629,7 +1635,7 @@ export class NodeSdkTransport {
         return model || null;
     }
 
-    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityMode } = {}) {
+    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityMode, identityId, identityBindContext } = {}) {
         const session = await this.client.createSession({
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -1639,6 +1645,8 @@ export class NodeSdkTransport {
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
             ...(identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(identityId !== undefined ? { identityId } : {}),
+            ...(identityBindContext ? { identityBindContext } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1647,10 +1655,11 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             contextTier: created?.contextTier || contextTier || undefined,
+            ...identityFieldsOf(created),
         };
     }
 
-    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityMode } = {}) {
+    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityMode, identityId, identityBindContext } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
@@ -1669,6 +1678,8 @@ export class NodeSdkTransport {
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
             ...(identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(identityId !== undefined ? { identityId } : {}),
+            ...(identityBindContext ? { identityBindContext } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1677,7 +1688,8 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             agentName,
-            ...(identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(identityMode === "user" || created?.identityMode === "user" ? { identityMode: "user" } : {}),
+            ...identityFieldsOf(created),
         };
     }
 

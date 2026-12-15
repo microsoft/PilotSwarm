@@ -197,6 +197,8 @@ export function resetUserSessionSettingsForTests(): void {
 export interface InteractionParty {
     /** "managed" or "user"; anything else is unknown and permits nothing. */
     identityMode?: string | null;
+    /** The stored identity name (CMS 0115), when the row has one; resolved through the identity registry. */
+    identityId?: string | null;
     identity?: { provider?: string | null; subject?: string | null } | null;
     rootSessionId?: string | null;
 }

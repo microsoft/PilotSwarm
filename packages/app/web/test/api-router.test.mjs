@@ -466,3 +466,67 @@ test("/api/v1 errors keep a workspace conflict's etag, a too-large size, and an 
         await close();
     }
 });
+
+// ── WO-457-IDENTITY-MODEL step A: identity discovery and bind errors on the wire ──
+
+test("identity discovery: private, no-store on success and on failure; the 503 body is fixed, never partial", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    let fail = false;
+    const { baseUrl, close } = await createHarness({
+        callImpl: (name) => {
+            if (name !== "listBindableIdentities") return { echoed: name };
+            if (fail) throw identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE");
+            return { identities: [{ id: "cluster", label: "As Cluster", default: true }] };
+        },
+    });
+    try {
+        let response = await fetch(`${baseUrl}/api/v1/identities/bindable`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), "private, no-store");
+        assert.deepEqual(await response.json(), { ok: true, result: { identities: [{ id: "cluster", label: "As Cluster", default: true }] } });
+        fail = true;
+        response = await fetch(`${baseUrl}/api/v1/identities/bindable`);
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get("cache-control"), "private, no-store");
+        assert.deepEqual(await response.json(), { ok: false, code: "IDENTITY_BIND_CHECK_UNAVAILABLE", error: "Identity selection is temporarily unavailable." });
+    } finally {
+        await close();
+    }
+});
+
+test("create with an unknown or an unauthorized identityId: identical 403 status and body; a smuggled message never reaches the wire", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    const { baseUrl, close } = await createHarness({
+        callImpl: (name, params) => {
+            if (name !== "createSession") return { echoed: name };
+            const error = identityBindError("IDENTITY_NOT_BINDABLE");
+            // Whatever text a lower layer attached, the body is rebuilt from the code.
+            if (params.identityId === "user") error.message = "user exists but you may not <b>token=abc</b>";
+            throw error;
+        },
+    });
+    try {
+        const post = async (identityId) => {
+            const response = await fetch(`${baseUrl}/api/v1/sessions`, {
+                method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identityId }),
+            });
+            return { status: response.status, body: await response.json() };
+        };
+        const unknown = await post("never-registered");
+        const unauthorized = await post("user");
+        assert.deepEqual(unknown, unauthorized);
+        assert.deepEqual(unknown, { status: 403, body: { ok: false, code: "IDENTITY_NOT_BINDABLE", error: "This identity is not available for binding." } });
+    } finally {
+        await close();
+    }
+});
+
+test("RPC: identity bind errors use the same fixed status and body", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    assert.deepEqual(createJsonRpcError(identityBindError("IDENTITY_UNAVAILABLE")), {
+        status: 409, body: { ok: false, code: "IDENTITY_UNAVAILABLE", error: "Identity setup is incomplete.", fix: "Contact your administrator, then refresh." },
+    });
+    assert.deepEqual(createJsonRpcError(identityBindError("IDENTITY_SELECTOR_CONFLICT")), {
+        status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Identity selectors disagree. Send identityId alone." },
+    });
+});

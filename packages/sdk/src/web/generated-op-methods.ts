@@ -115,6 +115,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listAgentWorkerState",
     "listArtifacts",
     "listAuthzAudit",
+    "listBindableIdentities",
     "listChildOutcomes",
     "listCreatableAgents",
     "listCreatableWorkflows",
@@ -391,6 +392,7 @@ export interface ManagementOps {
         visibility?: any;
         workspace?: any;
         identityMode?: any;
+        identityId?: any;
     }): Promise<any>;
 
     /**
@@ -410,6 +412,7 @@ export interface ManagementOps {
         visibility?: any;
         workspace?: any;
         identityMode?: any;
+        identityId?: any;
     }): Promise<any>;
 
     /**
@@ -425,6 +428,7 @@ export interface ManagementOps {
         visibility?: any;
         originatingSessionId?: any;
         identityMode?: any;
+        identityId?: any;
     }): Promise<any>;
 
     /**
@@ -1179,6 +1183,12 @@ export interface ManagementOps {
         limit?: number;
         sessionId?: string;
     }): Promise<any>;
+
+    /**
+     * The identities the caller may bind a new session to: { identities: [{ id, label, default }] }, default first. A row adds available: false, unavailableReason and fix only when a bind-time prerequisite fails. Display only: create checks again.
+     * @remarks `GET /identities/bindable` — access: `session:create`
+     */
+    listBindableIdentities(params?: Record<string, never>): Promise<any>;
 
     /**
      * Child outcomes recorded under a parent session.
@@ -2267,6 +2277,7 @@ export function createManagementOps(
         listAgentWorkerState: (params: Record<string, unknown> = {}) => callOp("listAgentWorkerState", params),
         listArtifacts: (params: Record<string, unknown> = {}) => callOp("listArtifacts", params),
         listAuthzAudit: (params: Record<string, unknown> = {}) => callOp("listAuthzAudit", params),
+        listBindableIdentities: (params: Record<string, unknown> = {}) => callOp("listBindableIdentities", params),
         listChildOutcomes: (params: Record<string, unknown> = {}) => callOp("listChildOutcomes", params),
         listCreatableAgents: (params: Record<string, unknown> = {}) => callOp("listCreatableAgents", params),
         listCreatableWorkflows: (params: Record<string, unknown> = {}) => callOp("listCreatableWorkflows", params),

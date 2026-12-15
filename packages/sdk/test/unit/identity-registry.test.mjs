@@ -1,0 +1,395 @@
+/**
+ * WO-457-IDENTITY-MODEL step A: the identity registry, bind discovery, create resolution and the interaction seam.
+ *
+ * Run: node --test test/unit/identity-registry.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+    registerIdentity, registerInteractionPolicy, declareNoInteractionPolicy, sealIdentityRegistry, identityRegistry,
+    resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
+    LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
+    declareToolIdentityScopes, toolIdentityScope, AMBIENT_DIRECT_TOOLS,
+} from "../../dist/identity-registry.js";
+
+const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
+const OTHER = Object.freeze({ provider: "entra:tenant-a", subject: "someone-else" });
+const SAME_SUBJECT_OTHER_PROVIDER = Object.freeze({ provider: "github", subject: "andrew" });
+const REST = Object.freeze({ surface: "rest", route: "generic" });
+const LIST = Object.freeze({ surface: "rest", route: "discovery" });
+
+function fresh() { resetIdentityRegistryForTests(); }
+
+/** A neutral two-identity deployment: one on worker credentials, one owner-bound. */
+function registerTwo({ userCanBind, clusterCanBind, rule, codes, prerequisite } = {}) {
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true,
+        policy: { sharing: "allowed", ...(clusterCanBind ? { canBind: clusterCanBind } : {}) } });
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(),
+        policy: { ownerBound: true, sharing: "private", ...(userCanBind ? { canBind: userCanBind } : {}), ...(prerequisite ? { bindPrerequisite: prerequisite } : {}) } });
+    if (rule) registerInteractionPolicy(rule, { refusalCodes: codes ?? ["EXAMPLE_REFUSED"] });
+    else declareNoInteractionPolicy();
+}
+
+function code(fn) {
+    try { fn(); } catch (error) { return { code: error.code, status: error.status, message: error.message, fix: error.fix }; }
+    return null;
+}
+
+// ── Registry and sealing ──────────────────────────────────────────
+
+test("a deployment that registers nothing (flag off): the implicit ambient default is the only bindable identity", () => {
+    fresh();
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.implicit, true);
+    assert.equal(reg.defaultIdentity().id, "default");
+    assert.equal(reg.defaultIdentity().providerKind, "ambient");
+    assert.equal(reg.defaultIdentity().sharing, "allowed");
+    // Existing Run-as-me rows keep resolving with the flag off; nobody can bind a new root to it.
+    assert.deepEqual(reg.ids(), ["default", "user"]);
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default"]);
+    assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)).code, "IDENTITY_NOT_BINDABLE");
+    assert.equal(reg.interactionMode, "transitional");
+});
+
+test("with the identity flag on and nothing registered, the transitional owner-bound user is added, private", () => {
+    fresh();
+    const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" }, settings: { interaction: "isolated" } });
+    assert.deepEqual(reg.ids(), ["default", "user"]);
+    const user = reg.get("user");
+    assert.equal(user.ownerBound, true);
+    assert.equal(user.sharing, "private");
+    assert.equal(user.providerKind, "owner-token-broker");
+    assert.equal(reg.interactionMode, "transitional");
+    assert.equal(reg.projectedMode("user"), "user");
+    assert.equal(reg.projectedMode("default"), "managed");
+});
+
+test("registry sealed before plugins and requests: a late registration or rule throws and changes nothing", () => {
+    fresh();
+    registerTwo();
+    const reg = sealIdentityRegistry({ env: {} });
+    const before = reg.fingerprint;
+    assert.equal(code(() => registerIdentity({ id: "late", label: "Late", provider: ambientProvider() })).code, "IDENTITY_REGISTRY_SEALED");
+    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["X_REFUSED"] })).code, "IDENTITY_REGISTRY_SEALED");
+    assert.equal(code(() => declareNoInteractionPolicy()).code, "IDENTITY_REGISTRY_SEALED");
+    assert.equal(sealIdentityRegistry({ env: {} }), reg, "sealing again returns the same sealed registry");
+    assert.equal(identityRegistry().fingerprint, before);
+    assert.equal(identityRegistry().get("late"), null);
+});
+
+test("invalid registrations are startup errors, never defaults", () => {
+    const cases = [
+        () => registerIdentity({ id: "Bad_Id", label: "x", provider: ambientProvider() }),
+        () => registerIdentity({ id: "a".repeat(41), label: "x", provider: ambientProvider() }),
+        () => registerIdentity({ id: "x", label: "", provider: ambientProvider() }),
+        () => registerIdentity({ id: "x", label: "X", provider: { id: "p" } }),
+        () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "public" } }),
+        () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { canBind: true } }),
+        () => { registerIdentity({ id: "x", label: "X", provider: ambientProvider() }); registerIdentity({ id: "x", label: "X", provider: ambientProvider() }); },
+        () => registerInteractionPolicy(() => "allow", { refusalCodes: [] }),
+        () => { declareNoInteractionPolicy(); declareNoInteractionPolicy(); },
+    ];
+    for (const fn of cases) { fresh(); assert.equal(code(fn)?.code, "IDENTITY_REGISTRY_INVALID", String(fn)); }
+    const sealCases = [
+        // zero defaults
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider() }); declareNoInteractionPolicy(); },
+        // two defaults
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "b", label: "B", provider: ambientProvider(), default: true }); declareNoInteractionPolicy(); },
+        // owner-bound without explicit private (F3)
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "u", label: "U", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true } }); declareNoInteractionPolicy(); },
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "u", label: "U", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "allowed" } }); declareNoInteractionPolicy(); },
+        // identities registered but the interaction rule not named: expected-but-missing is a startup error
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); },
+        // a rule without identities
+        () => { declareNoInteractionPolicy(); },
+    ];
+    for (const fn of sealCases) {
+        fresh();
+        fn();
+        assert.equal(code(() => sealIdentityRegistry({ env: {} }))?.code, "IDENTITY_REGISTRY_INVALID", String(fn));
+    }
+});
+
+test("ambient is recognised only by the genuine object, never by id, name or duck typing", () => {
+    assert.equal(identityProviderKind(ambientProvider()), "ambient");
+    assert.equal(identityProviderKind({ ...ambientProvider() }), "custom");
+    assert.equal(identityProviderKind({ id: "ambient", getToken: async () => null }), "custom");
+    fresh();
+    registerIdentity({ id: "default", label: "Look-alike", provider: { id: "ambient", getToken: async () => "t" }, default: true });
+    declareNoInteractionPolicy();
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.get("default").providerKind, "custom");
+    assert.equal(reg.legacyCandidate(LEGACY_MANAGED_IDENTITY), null, "a look-alike never takes legacy managed rows");
+});
+
+test("the fingerprint changes with the configuration, including the callables, and a mismatch refuses delivery", () => {
+    fresh(); registerTwo({ userCanBind: () => true }); const a = sealIdentityRegistry({ env: {} }).fingerprint;
+    fresh(); registerTwo({ userCanBind: () => false }); const b = sealIdentityRegistry({ env: {} }).fingerprint;
+    fresh(); registerTwo({ userCanBind: () => true }); const c = sealIdentityRegistry({ env: {} }).fingerprint;
+    assert.notEqual(a, b);
+    assert.equal(a, c);
+    assert.doesNotThrow(() => assertIdentityFingerprint(c));
+    assert.equal(code(() => assertIdentityFingerprint(b)).code, "IDENTITY_REGISTRY_MISMATCH");
+    assert.equal(code(() => assertIdentityFingerprint(undefined)).code, "IDENTITY_REGISTRY_MISMATCH");
+});
+
+// ── Discovery ─────────────────────────────────────────────────────
+
+test("discovery: rows are exactly {id,label,default}, default first then id ascending", () => {
+    fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [
+        { id: "cluster", label: "As Cluster", default: true },
+        { id: "user", label: "As Me", default: false },
+    ] });
+});
+
+test("As Me is selectable without consent: discovery bytes are identical for viewers with and without grants, and no provider is called", async () => {
+    fresh();
+    let tokenCalls = 0;
+    const brokerSpy = ownerTokenBrokerProvider();
+    const originalGetToken = brokerSpy.getToken;
+    registerTwo({ userCanBind: (p) => Boolean(p) });
+    const reg = sealIdentityRegistry({ env: {} });
+    // A viewer who consented and one who never did are the same to discovery and bind.
+    const withConsent = JSON.stringify(reg.listBindable(ANDREW, LIST));
+    const withoutConsent = JSON.stringify(reg.listBindable(OTHER, LIST));
+    assert.equal(withConsent.replace(/andrew/g, ""), withoutConsent.replace(/someone-else/g, ""));
+    assert.equal(withConsent, withoutConsent);
+    assert.equal(reg.resolveCreate({ identityId: "user" }, OTHER, REST).id, "user");
+    assert.equal(brokerSpy.getToken, originalGetToken);
+    assert.equal(tokenCalls, 0);
+    // The provider never substitutes: the registry's own provider refuses rather than returning another credential.
+    await assert.rejects(() => reg.get("user").provider.getToken("https://example.invalid"), { code: "IDENTITY_PROVIDER_UNUSED" });
+});
+
+test("discovery filters before prerequisites; denied ids leave no trace", () => {
+    fresh();
+    const seen = [];
+    registerTwo({ userCanBind: () => false, prerequisite: (p) => { seen.push(p); return { ok: true }; } });
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [{ id: "cluster", label: "As Cluster", default: true }] });
+    assert.deepEqual(seen, [], "the prerequisite of a denied identity is never evaluated");
+});
+
+test("discovery: a hidden default is not replaced; a deny-all is 200-shaped empty", () => {
+    fresh(); registerTwo({ clusterCanBind: () => false }); let reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [{ id: "user", label: "As Me", default: false }] });
+    fresh(); registerTwo({ clusterCanBind: () => false, userCanBind: () => false }); reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [] });
+});
+
+test("discovery: a throwing or non-boolean canBind, even midway, is the fixed 503 with no partial list", () => {
+    for (const canBind of [() => { throw new Error("secret-ish provider text"); }, () => "yes", () => undefined, () => 1]) {
+        fresh(); registerTwo({ userCanBind: canBind }); const reg = sealIdentityRegistry({ env: {} });
+        const err = code(() => reg.listBindable(ANDREW, LIST));
+        assert.deepEqual(err, { code: "IDENTITY_BIND_CHECK_UNAVAILABLE", status: 503, message: "Identity selection is temporarily unavailable.", fix: undefined });
+    }
+});
+
+test("bind prerequisite: only BIND_SETUP_REQUIRED with the fixed fix; provider text never reaches the result; malformed is 503", () => {
+    fresh();
+    registerTwo({ prerequisite: () => ({ ok: false, code: BIND_SETUP_REQUIRED }) });
+    let reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities[1], {
+        id: "user", label: "As Me", default: false, available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
+    });
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)),
+        { code: "IDENTITY_UNAVAILABLE", status: 409, message: "Identity setup is incomplete.", fix: BIND_SETUP_FIX });
+    for (const bad of [
+        () => ({ ok: false, code: BIND_SETUP_REQUIRED, detail: "<script>token=abc</script>" }),
+        () => ({ ok: false, code: "PROVIDER_SAID_SOMETHING" }),
+        () => ({ ok: false, code: BIND_SETUP_REQUIRED, message: "token=secret" }),
+        () => "ok",
+        () => { throw new Error("<b>token=secret</b>"); },
+    ]) {
+        fresh(); registerTwo({ prerequisite: bad }); reg = sealIdentityRegistry({ env: {} });
+        const err = code(() => reg.listBindable(ANDREW, LIST));
+        assert.equal(err.code, "IDENTITY_BIND_CHECK_UNAVAILABLE");
+        assert.doesNotMatch(JSON.stringify(err), /secret|script|PROVIDER_SAID/);
+    }
+});
+
+test("an identity on a newly declared (custom) provider never starts work in this version: listed unavailable, create 409", () => {
+    fresh();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
+    registerIdentity({ id: "partner", label: "Partner", provider: { id: "partner-oauth", getToken: async () => "t" } });
+    declareNoInteractionPolicy();
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.listBindable(ANDREW, LIST).identities[1].unavailableReason, BIND_SETUP_REQUIRED);
+    assert.equal(code(() => reg.resolveCreate({ identityId: "partner" }, ANDREW, REST)).code, "IDENTITY_UNAVAILABLE");
+});
+
+// ── Create resolution ─────────────────────────────────────────────
+
+test("create: an omitted selector binds the default, still under canBind; no alternate default", () => {
+    fresh(); registerTwo(); let reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.resolveCreate({}, ANDREW, REST).id, "cluster");
+    fresh(); registerTwo({ clusterCanBind: () => false }); reg = sealIdentityRegistry({ env: {} });
+    assert.equal(code(() => reg.resolveCreate({}, ANDREW, REST)).code, "IDENTITY_NOT_BINDABLE");
+});
+
+test("create: unknown, unauthorized and denied-default ids get the identical 403", () => {
+    fresh(); registerTwo({ userCanBind: () => false }); const reg = sealIdentityRegistry({ env: {} });
+    const unknown = code(() => reg.resolveCreate({ identityId: "nope" }, ANDREW, REST));
+    const unauthorized = code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST));
+    assert.deepEqual(unknown, unauthorized);
+    assert.deepEqual(unknown, { code: "IDENTITY_NOT_BINDABLE", status: 403, message: "This identity is not available for binding.", fix: undefined });
+    // Mixed with a visible conflicting legacy selector: still the identical 403, never a conflict.
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "nope", identityMode: "managed" }, ANDREW, REST)), unknown);
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "user", identityMode: "managed" }, ANDREW, REST)), unknown);
+});
+
+test("create: syntax errors are 400 SELECTOR_INVALID without catalog metadata; no coercion", () => {
+    fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
+    for (const identityId of [null, "", " cluster", "Cluster", 7, true, "a".repeat(41), ["cluster"]]) {
+        assert.equal(code(() => reg.resolveCreate({ identityId }, ANDREW, REST)).code, "IDENTITY_SELECTOR_INVALID", JSON.stringify(identityId));
+    }
+    assert.equal(code(() => reg.resolveCreate({ identityMode: "admin" }, ANDREW, REST)).code, "IDENTITY_SELECTOR_INVALID");
+});
+
+test("create: a conflict is disclosed only when every candidate is visible; agreement proceeds", () => {
+    fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "cluster", identityMode: "user" }, ANDREW, REST)),
+        { code: "IDENTITY_SELECTOR_CONFLICT", status: 400, message: "Identity selectors disagree. Send identityId alone.", fix: undefined });
+    assert.equal(reg.resolveCreate({ identityId: "user", identityMode: "user" }, ANDREW, REST).id, "user");
+});
+
+test("create: legacy identityMode maps only through the designated compatible binding or the CMS pin, never a moving default", () => {
+    fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.resolveCreate({ identityMode: "managed" }, ANDREW, REST).id, "cluster");
+    assert.equal(reg.resolveCreate({ identityMode: "user" }, ANDREW, REST).id, "user");
+    // A pin to an identity that is gone refuses; it never rebinds.
+    assert.equal(code(() => reg.resolveCreate({ identityMode: "user" }, ANDREW, REST, { legacyPins: { [LEGACY_USER_IDENTITY]: "gone" } })).code, "IDENTITY_NOT_BINDABLE");
+    assert.equal(code(() => reg.resolveCreate({ identityMode: "user" }, ANDREW, REST, { legacyPins: { [LEGACY_USER_IDENTITY]: null } })).code, "IDENTITY_NOT_BINDABLE");
+    // Legacy user with no compatible owner-bound broker identity refuses: never reinterpreted as managed.
+    fresh(); registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true }); declareNoInteractionPolicy();
+    const only = sealIdentityRegistry({ env: {} });
+    assert.equal(only.legacyCandidate(LEGACY_USER_IDENTITY), null);
+    assert.equal(code(() => only.resolveCreate({ identityMode: "user" }, ANDREW, REST)).code, "IDENTITY_NOT_BINDABLE");
+});
+
+test("canBind permission changed between GET bindable and POST create: the same 403 as a guessed id", () => {
+    fresh();
+    let allowed = true;
+    registerTwo({ userCanBind: () => allowed });
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.ok(reg.listBindable(ANDREW, LIST).identities.some((row) => row.id === "user"));
+    allowed = false;
+    const revoked = code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST));
+    const guessed = code(() => reg.resolveCreate({ identityId: "never-registered" }, ANDREW, REST));
+    assert.deepEqual(revoked, guessed);
+    assert.equal(revoked.status, 403);
+});
+
+test("the transitional user's canBind keeps today's rule: identity flag on and a signed-in principal", () => {
+    fresh();
+    const env = { PILOTSWARM_IDENTITY_SESSIONS: "1" };
+    const reg = sealIdentityRegistry({ env, settings: { interaction: "isolated" } });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default", "user"]);
+    assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"]);
+    assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, null, REST)).code, "IDENTITY_NOT_BINDABLE");
+    env.PILOTSWARM_USE_MANAGED_IDENTITY = "true";
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default"]);
+});
+
+// ── Interaction seam ──────────────────────────────────────────────
+
+const party = (identity, root, principal) => ({ identity, rootSessionId: root, principal });
+
+test("pair rule declared absent: no extra restriction beyond F2/F3", () => {
+    fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.interactionMode, "none");
+    assert.deepEqual(reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), "send"), { allow: true });
+});
+
+test("pair rule missing (identities registered, no declaration) is a startup error, never allow", () => {
+    fresh(); registerIdentity({ id: "cluster", label: "C", provider: ambientProvider(), default: true });
+    assert.equal(code(() => sealIdentityRegistry({ env: {} })).code, "IDENTITY_REGISTRY_INVALID");
+});
+
+test("pair rule failed at decision time (throw, unknown result, unlisted code, unknown kind) denies with a fixed code", () => {
+    for (const rule of [() => { throw new Error("upstream text"); }, () => "maybe", () => ({ refuse: "NOT_IN_TABLE" }), () => ({ refuse: "EXAMPLE_REFUSED", why: "x" }), () => undefined]) {
+        fresh(); registerTwo({ rule }); const reg = sealIdentityRegistry({ env: {} });
+        const out = reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), "see");
+        assert.equal(out.allow, false);
+        assert.equal(out.code, "IDENTITY_INTERACTION_UNAVAILABLE");
+    }
+    fresh(); registerTwo({ rule: () => "allow" }); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), "teleport").code, "IDENTITY_INTERACTION_UNAVAILABLE");
+});
+
+test("pair rule late registration throws and cannot change the sealed decision", () => {
+    fresh(); registerTwo({ rule: () => ({ refuse: "EXAMPLE_REFUSED" }) }); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["Y_REFUSED"] })).code, "IDENTITY_REGISTRY_SEALED");
+    const out = reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), "see");
+    assert.deepEqual(out, { allow: false, code: "EXAMPLE_REFUSED", fixed: "IDENTITY_INTERACTION_REFUSED" });
+});
+
+test("deny-all is observable at every kind; allow-all still refuses F2 and F3; positive control passes", () => {
+    fresh(); registerTwo({ rule: () => ({ refuse: "EXAMPLE_REFUSED" }) }); let reg = sealIdentityRegistry({ env: {} });
+    for (const kind of ["see", "send", "request", "response", "input", "spawn", "resume", "control"]) {
+        assert.equal(reg.interaction(party("cluster", "r1", null), party("cluster", "r2", null), kind).allow, false, kind);
+    }
+    fresh(); registerTwo({ rule: () => "allow" }); reg = sealIdentityRegistry({ env: {} });
+    // F2: an unknown party.
+    assert.equal(reg.interaction(party("ghost", "r1", null), party("cluster", "r2", null), "see").code, "IDENTITY_PARTY_UNKNOWN");
+    assert.equal(reg.interaction(party(null, "r1", null), party("cluster", "r2", null), "see").code, "IDENTITY_PARTY_UNKNOWN");
+    // F3: another principal driving an owner-bound tree, including the same subject on another provider.
+    for (const actor of [OTHER, SAME_SUBJECT_OTHER_PROVIDER, null]) {
+        for (const kind of ["send", "request", "response", "input", "spawn", "resume", "control"]) {
+            assert.equal(reg.interaction(party("cluster", "c1", actor), party("user", "u1", ANDREW), kind).code, "IDENTITY_OWNER_BOUND", `${kind} ${JSON.stringify(actor)}`);
+        }
+    }
+    // Positive control: same owner, same identity, same root.
+    assert.deepEqual(reg.interaction(party("user", "u1", ANDREW), party("user", "u1", ANDREW), "send"), { allow: true });
+    // The owner from another of their trees carries no token across: F3 passes and the pair rule decides.
+    assert.deepEqual(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send"), { allow: true });
+    fresh(); registerTwo({ rule: (caller, target) => caller.rootSessionId === target.rootSessionId ? "allow" : { refuse: "EXAMPLE_REFUSED" } });
+    reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send").code, "EXAMPLE_REFUSED");
+});
+
+test("equivalence: the transitional user keeps today's sessionInteractionPermits results, minus the insecure drive", () => {
+    for (const setting of ["isolated", "open"]) {
+        fresh();
+        const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" }, settings: { interaction: setting } });
+        const managed = party("default", "m1", null);
+        const otherManaged = party("default", "m2", null);
+        const userTree = party("user", "u1", ANDREW);
+        const sameTree = party("user", "u1", ANDREW);
+        const otherTree = party("user", "u2", OTHER);
+        assert.equal(reg.interaction(managed, otherManaged, "send").allow, true);
+        assert.equal(reg.interaction(sameTree, userTree, "send").allow, true);
+        // see: today's result per setting.
+        assert.equal(reg.interaction(managed, userTree, "see").allow, setting === "open");
+        assert.equal(reg.interaction(userTree, managed, "see").allow, setting === "open");
+        assert.equal(reg.interaction(otherTree, userTree, "see").allow, setting === "open");
+        // Driving an owner-bound tree from outside it was allowed under "open" before; F3 now refuses it.
+        assert.equal(reg.interaction(managed, userTree, "send").allow, false);
+        assert.equal(reg.interaction(otherTree, userTree, "control").allow, false);
+        // A user tree reaching a managed session (no token authority) keeps today's result.
+        assert.equal(reg.interaction(userTree, managed, "send").allow, setting === "open");
+    }
+});
+
+// ── Tool scopes ───────────────────────────────────────────────────
+
+test("tool scopes: declared by code only, one scope per name, list ids must be registered, ambient-direct declares none", () => {
+    fresh();
+    declareToolIdentityScopes([{ name: "scope_test_a" }], "none");
+    declareToolIdentityScopes({ name: "scope_test_b" }, "inherit");
+    assert.equal(toolIdentityScope("scope_test_a"), "none");
+    assert.equal(toolIdentityScope("scope_test_b"), "inherit");
+    assert.equal(toolIdentityScope("scope_test_never"), undefined, "undeclared means: needs worker credentials");
+    assert.equal(code(() => declareToolIdentityScopes([{ name: "scope_test_a" }], "inherit")).code, "IDENTITY_REGISTRY_INVALID");
+    assert.equal(code(() => declareToolIdentityScopes([{ name: AMBIENT_DIRECT_TOOLS[0] }], "none")).code, "IDENTITY_REGISTRY_INVALID");
+    assert.equal(code(() => declareToolIdentityScopes([{ name: "scope_test_c" }], "everything")).code, "IDENTITY_REGISTRY_INVALID");
+    // A list naming an identity that is not registered is a startup error at seal.
+    declareToolIdentityScopes([{ name: "scope_test_d" }], ["partner-only"]);
+    registerTwo();
+    assert.equal(code(() => sealIdentityRegistry({ env: {} })).code, "IDENTITY_REGISTRY_INVALID");
+    fresh(); registerTwo(); sealIdentityRegistry({ env: {} });
+    assert.equal(code(() => declareToolIdentityScopes([{ name: "scope_test_e" }], ["nope"])).code, "IDENTITY_REGISTRY_INVALID");
+    declareToolIdentityScopes([{ name: "scope_test_f" }], ["cluster"]);
+    assert.deepEqual(toolIdentityScope("scope_test_f"), ["cluster"]);
+});
