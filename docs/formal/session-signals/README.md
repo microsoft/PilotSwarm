@@ -5,8 +5,10 @@ The refreshed model checks the integrated orchestration 1.0.89 and the
 The previous 86-to-87 check was bound to code commit
 `c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
 [action correspondence](CORRESPONDENCE-c209b629.md).
-The current review/routing code binding is
-[`dfeee989a3104f4164b7d3095cfbbc3336fa07ab`](CORRESPONDENCE-dfeee989.md).
+The current packet/routing code binding is
+[`77eda9e1b8ab52fcc338457f7e91e36480c1f3b4`](CORRESPONDENCE-77eda9e1.md).
+The [previous integration binding](CORRESPONDENCE-dfeee989.md) retains
+the unchanged action mappings and historical results.
 The [previous follow-up binding](CORRESPONDENCE-cd33c013.md) is historical.
 The [earlier review binding](CORRESPONDENCE-27079f62.md) is historical.
 The integration binding at [`b6ad0255`](CORRESPONDENCE-b6ad0255.md) is retained
@@ -24,7 +26,7 @@ This is a bounded model check, not a proof of the TypeScript implementation.
 | `SignalHandoff` | One 88-to-89 hand-off; historical replay, 21 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
 | `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 88/89. | 2 PASS, 1 expected deployment hazard |
 | `ReviewBoundaries` | TypeOK; one error plus ready signal, one turn-close/mint lookup, two wait IDs with/without replacement across a version-check await, one outbox acknowledgement/copy purge. | 1 PASS, 5 fault/comparison violations, 6 reachability witnesses |
-| `WebhookRouting` | TypeOK; one creator receipt/abstract follower, four atomic finish phases with status/delete/retention triggers, queued/failure outcome, one payload/replay, creator row/kickoff acknowledgement, consumption before/after finish, one in-flight shutdown. | 1 PASS, 4 implementation-shaped violations, 5 reachability witnesses |
+| `WebhookRouting` | TypeOK; one creator/follower, separate readiness and outbox snapshots, guarded conflict resolution, one creator exhaustion, four finish phases with status/delete/retention triggers, queued/failure outcome, one payload/replay, consumption before/after finish and one shutdown. | 1 PASS, 5 implementation-shaped violations, 7 reachability witnesses |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -35,6 +37,30 @@ and `LockLapse`, and check eventual turn execution. The one-phase hazard
 case checks safety with `Spec`, without fairness.
 
 ## Refreshed results
+
+2026-12-15, at code head `77eda9e1b8ab52fcc338457f7e91e36480c1f3b4`,
+Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
+**42/42 expected: 8 PASS, 34 expected named safety violations,
+0 unexpected, 0 PARTIAL, 0 VOID; six SANY checks passed.**
+`routing.correct` explores 1,088 distinct states; unchanged `review.correct`
+explores 288. A reproduced READ COMMITTED race required splitting the
+previous atomic follower decision into map-read, outbox-check and conflict
+resolution. The faulty comparison overwrites an acknowledged creator.
+Two new witnesses establish late-acknowledgement recovery after both earlier
+reads and legitimate replacement of an exhausted unacknowledged creator.
+The existing correct case is the fixed comparison at identical bounds,
+not a second duplicate configuration.
+
+Three controlled PostgreSQL schedules fail against the exact previous
+migration and pass after the conditional conflict-update guard.
+Acknowledgement wins only if committed before replacement resolves;
+the model records that decision, not a claim that already-started work can
+never consume later. See [the correspondence](CORRESPONDENCE-77eda9e1.md)
+for SQL anchors, lock ordering, regression evidence and exclusions.
+All routing comparisons/witnesses were run with the full packet; fairness
+and other module bounds are unchanged.
+
+### Prior integration results
 
 2026-12-15, at code head `dfeee989a3104f4164b7d3095cfbbc3336fa07ab`,
 Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
@@ -142,6 +168,9 @@ timestamps, validate webhook authentication or delivery, or exercise real
 LLM/model providers. `WebhookRouting` abstracts one atomic finish and one
 replay, not arbitrary creator attempts/leases, expiry clocks or network
 cancellation; PostgreSQL regressions check the concrete procedures separately.
+It now distinguishes the follower's READ COMMITTED statement snapshots and
+the conflict-update decision, but does not model an arbitrary SQL engine
+or guarantee against external effects acknowledged only after replacement.
 Existing Workflow and hydration/snapshot models remain separate; this
 packet checks only the new wait carry and version boundary.
 
