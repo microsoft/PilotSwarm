@@ -103,10 +103,9 @@ starts the package's newer version when `list` shows `newerVersion`.
 
 ### Test a revision
 
-Test only on request or before package publication; `start` needs no test.
-`test` runs the revision in a hidden test, not a Workflow. Scripts run for
-real (files, network); waits pass at once. Fixtures answer tools, agents,
-Decision, send, request and approval calls; unanswered calls fail the test.
+Test on request or before publication; `start` needs no test.
+`test` runs a hidden test, not a Workflow. Scripts run for real (files,
+network); waits pass at once. Fixtures answer calls; unanswered calls fail.
 
 A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 { kind, value } }`:
@@ -116,9 +115,9 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 - `arguments`: exact call arguments/state input; omitted: any. `receive` forbids it.
 - `visit: n` selects only the n-th visit of the state (or tool call's script)
   in its branch/item, starting at 1. With equally specific `arguments`, it
-  wins over an unbounded fixture.
+  wins over any-visit fixtures.
 - Script `tool.call` only: optional `state` (1-256 characters) and `call`
-  (1-100) select the script and its n-th admitted call across all tools.
+  (1-100) select its n-th admitted call across all tools.
   Pre-interception refusals do not count. Each visit/branch restarts at 1;
   replay keeps its numbers. Omitted selectors (`call: null` too) match any.
   Fixtures are reused, not consumed; real-agent calls cannot use these selectors.
