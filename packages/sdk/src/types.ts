@@ -966,6 +966,12 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityTreeCanvas?: boolean;
     /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
     identityTreeWorkflows?: boolean;
+    /** @internal Run-as-me tree whose facts, graph and skill-search tools run (PILOTSWARM_USER_SESSION_FACTS=on). Unset: the configured setting (identityTreeSettingFlags). */
+    identityTreeFacts?: boolean;
+    /** @internal Run-as-me tree whose canvas_kv runs (PILOTSWARM_USER_SESSION_CANVAS_KV=true). Unset: the configured setting. */
+    identityTreeCanvasKv?: boolean;
+    /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (PILOTSWARM_USER_SESSION_CANVAS_APPS=true). Unset: the configured setting. */
+    identityTreeCanvasApps?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */

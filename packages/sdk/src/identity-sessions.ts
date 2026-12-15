@@ -13,7 +13,7 @@
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { sessionInteractionPermits, userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
-import { delegatedToolNames, identityRouteRefusal, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -461,12 +461,22 @@ function trustedDelegateFor(tool: any, delegate: unknown): boolean {
 /** Base-prompt sections that teach tools a Run-as-me session does not have, or teach them with shared or stamp access. */
 const IDENTITY_SESSION_ABSENT_SECTIONS = ["Visuals and the Canvas", "Facts Table", "Shared Knowledge Pipeline", "Workflows"];
 
-/** Which optional tool families a Run-as-me session is offered. The prompt names only what is really there. */
+/**
+ * Which optional tool families a Run-as-me session is offered. The prompt names only what is really there. This only
+ * describes; it grants nothing: a missing field is described as not available, and the session manager passes facts,
+ * canvasKv and canvasApps already resolved against the settings (identityTreeSettingFlags).
+ */
 export interface IdentitySessionOfferedTools {
     /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
     canvas?: boolean;
     /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials (declared owner tools run host-side, with the session's Allow prompt), agents run as the user. */
     workflows?: boolean;
+    /** Facts, graph and skill search (PILOTSWARM_USER_SESSION_FACTS=on). */
+    facts?: boolean;
+    /** canvas_kv (PILOTSWARM_USER_SESSION_CANVAS_KV=true). */
+    canvasKv?: boolean;
+    /** publish_canvas_app and find_canvas_app (PILOTSWARM_USER_SESSION_CANVAS_APPS=true). */
+    canvasApps?: boolean;
 }
 
 /** What a Run-as-me session is told about its Workflows when they are offered. */
@@ -482,7 +492,7 @@ Workflows are available in this Run-as-me session, with these limits:
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
 export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedTools | null): string {
-    const missing = [...(offered?.canvas ? [] : ["Canvas"]), ...(offered?.workflows ? [] : ["Workflows"]), "facts"];
+    const missing = [...(offered?.canvas ? [] : ["Canvas"]), ...(offered?.workflows ? [] : ["Workflows"]), ...(offered?.facts ? [] : ["facts"])];
     const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
     const single: Record<string, string> = { Canvas: "a Canvas", Workflows: "a Workflow", facts: "facts" };
     const plural = missing.length > 1 || missing[0] === "Workflows" || missing[0] === "facts";
@@ -497,9 +507,15 @@ ${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not
         parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE.replace("TOOLS_ACTING_AS_USER", names.length ? names.join(", ") : "none on this worker"));
     }
     if (offered?.canvas) {
+        // What the deployment's canvas settings leave off (PILOTSWARM_USER_SESSION_CANVAS_KV and _CANVAS_APPS).
+        const off = offered.canvasKv
+            ? (offered.canvasApps ? "Interactive canvases (responseContract) are" : "Interactive canvases (responseContract), publishing and the app catalog are")
+            : (offered.canvasApps ? "Interactive canvases (responseContract) and canvas_kv are" : "Interactive canvases (responseContract), canvas_kv, publishing and the app catalog are");
+        const on = [...(offered.canvasKv ? ["canvas_kv stores this canvas's shared state (every viewer of the canvas can change it)"] : []),
+            ...(offered.canvasApps ? ["find_canvas_app finds published app templates and publish_canvas_app publishes a canvas to the whole deployment"] : [])];
         parts.push(`## Canvas in this session
 
-draw_canvas, update_canvas, read_canvas and show_canvas show a display-only page on this session's own canvas or an ancestor's in this tree. Interactive canvases (responseContract), canvas_kv, publishing and the app catalog are not available. Only the signed-in user can see these canvases.`);
+draw_canvas, update_canvas, read_canvas and show_canvas show a display-only page on this session's own canvas or an ancestor's in this tree. ${off} not available.${on.map(t => ` ${t}.`).join("")} Only the signed-in user can see these canvases${offered.canvasApps ? ", unless one is published" : ""}.`);
     }
     return parts.join("\n\n");
 }
@@ -588,7 +604,8 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
     for (const line of text.split("\n")) {
         const heading = /^## (.+?)\s*$/.exec(line);
         // The Workflows section stays when this session is offered its tree's Workflows; the note adds the limits.
-        if (heading) skipping = IDENTITY_SESSION_ABSENT_SECTIONS.includes(heading[1]) && !(offered?.workflows && heading[1] === "Workflows");
+        if (heading) skipping = IDENTITY_SESSION_ABSENT_SECTIONS.includes(heading[1]) && !(offered?.workflows && heading[1] === "Workflows")
+            && !(offered?.facts && (heading[1] === "Facts Table" || heading[1] === "Shared Knowledge Pipeline"));
         else if (/^# /.test(line)) skipping = false;
         if (!skipping) kept.push(line);
     }
@@ -692,25 +709,43 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
 }
 
 /**
+ * A Run-as-me session config's three setting flags (identityTreeFacts, identityTreeCanvasKv, identityTreeCanvasApps). An
+ * explicit boolean wins; a missing one is this process's configured setting (identitySettingFlag; on by default).
+ */
+export function identityTreeSettingFlags(config?: { identityTreeFacts?: boolean; identityTreeCanvasKv?: boolean; identityTreeCanvasApps?: boolean } | null):
+    { facts: boolean; canvasKv: boolean; canvasApps: boolean } {
+    const given = { facts: config?.identityTreeFacts, canvasKv: config?.identityTreeCanvasKv, canvasApps: config?.identityTreeCanvasApps };
+    return { facts: identitySettingFlag(given, "facts"), canvasKv: identitySettingFlag(given, "canvasKv"), canvasApps: identitySettingFlag(given, "canvasApps") };
+}
+
+/**
  * Execution-time guard for an identity session's tool handlers (root, child or Workflow agent in the tree). Every
  * declared tool is kept so a call never falls through to another dispatcher; identityToolRoute decides how its call
- * runs: its own handler (tree-local), the owner-token entry point (delegated), or a coded refusal returned as a tool
- * result (denied, stamp, or a tree setting that is off). The guard is the only place an identity session changes a handler.
+ * runs: its own handler (tree-local, or a setting tool whose setting is on), the owner-token entry point (delegated), or a
+ * coded refusal returned as a tool result (denied, stamp, or a tree setting that is off). The guard is the only place an identity session changes a handler.
  */
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[],
-    opts?: { durableSessionId?: string; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean },
+    opts?: {
+        durableSessionId?: string; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean;
+        /** The deployment's settings (PILOTSWARM_USER_SESSION_FACTS, _CANVAS_KV, _CANVAS_APPS). Absent: the configured setting. */
+        treeFactsEnabled?: boolean; treeCanvasKvEnabled?: boolean; treeCanvasAppsEnabled?: boolean;
+    },
     context: Exclude<IdentityToolPolicyContext, "script-step"> = "root",
 ): T[] {
+    const settings = identityTreeSettingFlags({
+        identityTreeFacts: opts?.treeFactsEnabled, identityTreeCanvasKv: opts?.treeCanvasKvEnabled, identityTreeCanvasApps: opts?.treeCanvasAppsEnabled,
+    });
     const flags = {
-        facts: false, canvas: opts?.treeCanvasEnabled === true,
+        ...settings, canvas: opts?.treeCanvasEnabled === true,
         workflows: opts?.treeWorkflowsEnabled === true, delegatedApp: true,
     };
     // Every handler runs in the identity-tree scope: a stamp credential source throws there (all-or-nothing identity).
     const inTree = <U extends { handler?: (...args: any[]) => any }>(tool: U): U => typeof tool.handler !== "function" ? tool
         : { ...tool, handler: (...args: any[]) => runInIdentityTree(opts?.durableSessionId, () => tool.handler!(...args)) };
     return tools.map(tool => {
-        if (isIdentityFactsOffTool(tool.name)) {
+        // The facts group follows the facts setting: off, the IDENTITY_FACTS_DISABLED result; on, the route decides.
+        if (!flags.facts && isIdentityFactsOffTool(tool.name)) {
             const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(tool.name).message);
             return { ...tool, handler: async () => ({ ...refusal }) };
         }

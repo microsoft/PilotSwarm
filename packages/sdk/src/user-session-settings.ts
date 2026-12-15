@@ -9,15 +9,18 @@
  * | PILOTSWARM_USER_SESSION_STEP_KINDS     | stepKinds       | comma list of script, agent    | script,agent |
  * | PILOTSWARM_USER_SESSION_CANVAS         | canvas          | true, false                    | true         |
  * | PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS | canvasScripts   | true, false                    | true         |
+ * | PILOTSWARM_USER_SESSION_CANVAS_KV      | canvasKv        | true, false                    | true         |
+ * | PILOTSWARM_USER_SESSION_CANVAS_APPS    | canvasApps      | true, false                    | true         |
+ * | PILOTSWARM_USER_SESSION_FACTS          | facts           | off, on                        | on           |
  *
- * The defaults match regular sessions; a deployment restricts Run-as-me sessions by setting these.
+ * Every default matches regular sessions (unopinionated); a deployment restricts Run-as-me sessions by setting these.
+ * With the defaults a Run-as-me tree reaches data shared beyond the tree: canvas KV is shared by every viewer of a
+ * canvas, the app catalog by the deployment, and the fact store, graph and skill search are deployment-wide (not
+ * user-scoped). A deployment that isolates Run-as-me sessions sets CANVAS_KV=false, CANVAS_APPS=false and FACTS=off.
  *
  * An option given to the worker or portal wins over its env setting. Any other env name that starts with
  * PILOTSWARM_USER_SESSION_, any unknown option key, or a bad value throws USER_SESSION_SETTINGS_INVALID, so the process
  * does not start.
- *
- * Facts are not a setting: they stay off in user trees (IDENTITY_FACTS_DISABLED). A later private-facts change adds a
- * `facts` key here.
  *
  * Always on, whatever the settings: a session's binding is inherited from its root and cannot change, a tree never mixes
  * bindings, and a user token never leaves the user's tree.
@@ -29,6 +32,9 @@ export const USER_SESSION_SETTING_PREFIX = "PILOTSWARM_USER_SESSION_";
 export type UserSessionInteraction = "isolated" | "open";
 export const USER_SESSION_STEP_KINDS = ["script", "agent"] as const;
 export type UserSessionStepKind = typeof USER_SESSION_STEP_KINDS[number];
+/** A string, not a boolean, so a later value (a tree-scoped fact store) needs no rename. */
+export const USER_SESSION_FACTS_VALUES = ["off", "on"] as const;
+export type UserSessionFacts = typeof USER_SESSION_FACTS_VALUES[number];
 
 export interface UserSessionSettings {
     /** isolated: no interaction across a binding difference (managed vs user, or one user tree vs another). open: allowed. */
@@ -41,6 +47,12 @@ export interface UserSessionSettings {
     readonly canvas: boolean;
     /** Whether a user tree's canvas pages and HTML previews run their own scripts in the portal. */
     readonly canvasScripts: boolean;
+    /** Whether user trees may use canvas KV (canvas_kv, and the portal's canvas KV reads and writes). */
+    readonly canvasKv: boolean;
+    /** Whether user trees may publish and find canvas apps (publish_canvas_app, find_canvas_app). */
+    readonly canvasApps: boolean;
+    /** Whether user trees reach the fact store, the graph and skill search: off or on. */
+    readonly facts: UserSessionFacts;
 }
 
 /** The worker and portal option: any subset of the keys, as values or as the env strings. */
@@ -50,6 +62,9 @@ export interface UserSessionSettingsOptions {
     stepKinds?: readonly string[] | string;
     canvas?: boolean | string;
     canvasScripts?: boolean | string;
+    canvasKv?: boolean | string;
+    canvasApps?: boolean | string;
+    facts?: UserSessionFacts | string;
 }
 
 type Key = keyof UserSessionSettingsOptions;
@@ -59,6 +74,9 @@ export const USER_SESSION_SETTING_VARIABLES: Readonly<Record<Key, string>> = Obj
     stepKinds: "PILOTSWARM_USER_SESSION_STEP_KINDS",
     canvas: "PILOTSWARM_USER_SESSION_CANVAS",
     canvasScripts: "PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS",
+    canvasKv: "PILOTSWARM_USER_SESSION_CANVAS_KV",
+    canvasApps: "PILOTSWARM_USER_SESSION_CANVAS_APPS",
+    facts: "PILOTSWARM_USER_SESSION_FACTS",
 });
 
 export const DEFAULT_USER_SESSION_SETTINGS: UserSessionSettings = Object.freeze({
@@ -67,6 +85,9 @@ export const DEFAULT_USER_SESSION_SETTINGS: UserSessionSettings = Object.freeze(
     stepKinds: new Set<UserSessionStepKind>(["script", "agent"]),
     canvas: true,
     canvasScripts: true,
+    canvasKv: true,
+    canvasApps: true,
+    facts: "on",
 });
 
 function invalid(message: string): Error {
@@ -87,6 +108,12 @@ function parseInteraction(name: string, value: unknown): UserSessionInteraction 
     const text = typeof value === "string" ? value.trim().toLowerCase() : "";
     if (text === "isolated" || text === "open") return text;
     throw invalid(`${name} must be isolated or open, not ${JSON.stringify(value)}.`);
+}
+
+function parseFacts(name: string, value: unknown): UserSessionFacts {
+    const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+    if ((USER_SESSION_FACTS_VALUES as readonly string[]).includes(text)) return text as UserSessionFacts;
+    throw invalid(`${name} must be ${USER_SESSION_FACTS_VALUES.join(" or ")}, not ${JSON.stringify(value)}.`);
 }
 
 function parseStepKinds(name: string, value: unknown): ReadonlySet<UserSessionStepKind> {
@@ -110,6 +137,9 @@ const PARSERS: Record<Key, (name: string, value: unknown) => unknown> = {
     stepKinds: parseStepKinds,
     canvas: parseBool,
     canvasScripts: parseBool,
+    canvasKv: parseBool,
+    canvasApps: parseBool,
+    facts: parseFacts,
 };
 
 /**

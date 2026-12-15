@@ -91,6 +91,8 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
                 case "refuse-denied": return { ok: false, reason: `not available as you: ${IDENTITY_DENIED_TOOLS[name.replace(/^custom:/, "")]}` };
                 case "refuse-stamp": return { ok: false, reason: "uses the cluster identity" };
                 case "refuse-flag-facts": return { ok: false, reason: "the fact store is off as you" };
+                case "refuse-flag-canvas-kv": return { ok: false, reason: "canvas KV is off as you on this deployment" };
+                case "refuse-flag-canvas-apps": return { ok: false, reason: "canvas apps are off as you on this deployment" };
                 case "refuse-flag-canvas": return { ok: false, reason: "canvases are off as you on this deployment" };
                 case "refuse-flag-workflows": return { ok: false, reason: "Workflows are off as you on this deployment" };
                 default: return { ok: false, reason: "not supported as you" };

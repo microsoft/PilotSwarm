@@ -205,6 +205,15 @@ function flagSets() {
     return out;
 }
 const label = (flags) => Object.entries(flags).map(([k, v]) => `${k}=${v ? "on" : "off"}`).join(",");
+/**
+ * The facts bit sets the three shared-data settings together (on by default): PILOTSWARM_USER_SESSION_FACTS,
+ * _CANVAS_KV and _CANVAS_APPS. The flags passed to the policy leave canvasKv and canvasApps out, so they follow these.
+ */
+const sharedDataSettings = (flags) => ({
+    PILOTSWARM_USER_SESSION_FACTS: flags.facts ? "on" : "off",
+    PILOTSWARM_USER_SESSION_CANVAS_KV: String(flags.facts),
+    PILOTSWARM_USER_SESSION_CANVAS_APPS: String(flags.facts),
+});
 
 /**
  * The canvas setting cannot be off for a session the real assembly builds: a Run-as-me session is only recognised
@@ -220,9 +229,9 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
         test(`PARITY ${context} ${label(flags)}: Run-as-me tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
             withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
-            // workflows=on: the deployment lets Run-as-me sessions run Workflows, with agent steps.
-            configureUserSessionSettings(parseUserSessionSettings(flags.workflows
-                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" } : {}));
+            // workflows=on: the deployment lets Run-as-me sessions run Workflows, with agent steps. facts: the shared-data settings.
+            configureUserSessionSettings(parseUserSessionSettings({ ...sharedDataSettings(flags), ...(flags.workflows
+                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" } : {}) }));
             t.after(resetUserSessionSettingsForTests);
             const regular = managerFixture(t, "managed", flags);
             const identity = managerFixture(t, "user", flags);
@@ -267,7 +276,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                 assert.ok(call?.offered, `${name} has a handler in the turn`);
                 const route = policy.identityToolRoute(name, context, flags);
                 const cls = policy.toolCredentialClass(name);
-                if (policy.isIdentityFactsOffTool(name)) {
+                if (policy.isIdentityFactsOffTool(name) && !flags.facts) {
                     assert.equal(call.result?.code, "IDENTITY_FACTS_DISABLED", name);
                 } else if (cls === "stamp") {
                     assert.equal(call.threw, null, `${name}: the refusal is a tool result, not a crash`);
@@ -324,13 +333,15 @@ async function regularToolUniverse(t) {
 
 // The script-step context, all 16 flag sets. A script has no tool session: the worker's real script caller is built
 // with the tree's canvas hook only when canvas is on and the owner-token tools only when delegated tools are on. Each
-// tool in the regular universe is declared and called once. Rules: a denied tool is unsupported, a stamp tool needs
+// tool in the regular universe is declared and called once. Rules: a denied tool is unsupported (so are canvas KV and the canvas app tools while their settings are off), a facts tool is facts-disabled while facts are off, a stamp tool needs
 // user auth, a delegated tool goes only to the owner-token entry point, a display-only canvas runs host-side when
 // canvas is on, and every other tool is refused (a script has no session to run it in).
 const DISPLAY_CANVAS = /^(draw|update|read|show)_canvas$/;
 for (const flags of flagSets()) {
     test(`PARITY script-step ${label(flags)}: each tool follows its class through the real script caller`, async (t) => {
         withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+        configureUserSessionSettings(parseUserSessionSettings(sharedDataSettings(flags)));
+        t.after(resetUserSessionSettingsForTests);
         const universe = await regularToolUniverse(t);
         const identity = { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT };
         const hostCanvas = []; const ownerRuns = []; const ownerAsked = [];
@@ -349,8 +360,8 @@ for (const flags of flagSets()) {
             try { await call(name, {}); } catch (error) { threw = error; }
             const cls = policy.toolCredentialClass(name);
             const where = `${name} (${cls})`;
-            if (policy.isIdentityDeniedTool(name)) assert.equal(threw?.code, "IDENTITY_TOOL_NOT_SUPPORTED", where);
-            else if (policy.isIdentityFactsOffTool(name)) assert.equal(threw?.code, "IDENTITY_FACTS_DISABLED", where);
+            if (policy.isIdentityDeniedTool(name) || (!flags.facts && /^(canvas_kv|publish_canvas_app|find_canvas_app)$/.test(name))) assert.equal(threw?.code, "IDENTITY_TOOL_NOT_SUPPORTED", where);
+            else if (policy.isIdentityFactsOffTool(name) && !flags.facts) assert.equal(threw?.code, "IDENTITY_FACTS_DISABLED", where);
             else if (cls === "stamp") assert.equal(threw?.code, "IDENTITY_USER_AUTH_UNAVAILABLE", where);
             else if (cls === "delegated") {
                 assert.ok(ownerAsked.includes(name), `${where}: reaches the owner-token entry point`);

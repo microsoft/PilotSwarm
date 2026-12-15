@@ -196,6 +196,31 @@ Operators control the posture with these environment variables:
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
 | `PILOTSWARM_USER_SESSION_INTERACTION` | `isolated` / `open` | Whether sessions with different identity bindings (a regular session and a Run-as-me session, or two people's Run-as-me sessions) may message, control, inspect or read each other. Default `open`, as for regular sessions; `isolated` keeps them apart. |
 | `PILOTSWARM_USER_SESSION_WORKFLOWS`, `_STEP_KINDS`, `_CANVAS`, `_CANVAS_SCRIPTS` | see [Configuration](../developer/reference/configuration.md) | What Run-as-me sessions may use: Workflows, step kinds (`script`, `agent`), canvases, canvas page scripts. All are on by default, as for regular sessions. |
+| `PILOTSWARM_USER_SESSION_CANVAS_KV`, `_CANVAS_APPS`, `_FACTS` | see [Configuration](../developer/reference/configuration.md) | Whether Run-as-me sessions may use canvas KV, canvas apps (find and publish), and facts, graph and skill search. All are on by default, as for regular sessions. Each reaches data shared beyond the session tree; see the warnings below. |
+
+With the defaults, a Run-as-me tree can use the deployment-wide fact store,
+graph and skill search and the shared canvas KV, and can find and publish
+canvas apps. Facts are not user-scoped yet: the fact store, graph and skill
+search are deployment-wide.
+
+Warnings:
+
+- `PILOTSWARM_USER_SESSION_FACTS=on` is unsafe until the server scopes fact
+  reads, writes and searches to the signed-in user's session tree.
+- `PILOTSWARM_USER_SESSION_CANVAS_KV=true` is safe only with per-caller
+  permission checks. Every viewer of a canvas can change its KV.
+- `PILOTSWARM_USER_SESSION_CANVAS_APPS=true`: finding app templates is safe,
+  but publishing a live canvas is not. The one setting turns on both.
+
+To keep Run-as-me sessions isolated, set these on the workers, the portal and
+the MCP server:
+
+```bash
+PILOTSWARM_USER_SESSION_INTERACTION=isolated
+PILOTSWARM_USER_SESSION_CANVAS_KV=false
+PILOTSWARM_USER_SESSION_CANVAS_APPS=false
+PILOTSWARM_USER_SESSION_FACTS=off
+```
 
 `SESSIONS_DEFAULT_VISIBILITY` affects only sessions created after the setting
 is deployed. Migration `0029` stamps existing sessions as `private`; changing
@@ -288,20 +313,25 @@ declares one of:
 |---|---|
 | `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
 | `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
-| none | Treated as stamp (fail closed), unless it is a tree-local platform tool. |
+| none | Treated as stamp (fail closed), unless it is a tree-local platform tool or a platform tool that a `PILOTSWARM_USER_SESSION_*` setting turns on. |
 
 Regular sessions are unchanged. A tool cannot claim `"user"` through its
 description, and a platform or stamp tool never becomes a user tool.
 
-**Agent packages and canvas apps.** Nothing is published, imported or changed
+**Agent packages.** No agent package is published, imported or changed
 from a Run-as-me session. The package tools (`stage_agent_package_edit`,
 `propose_agent_patch`, `publish_agent_package`, `import_agent_package`,
-`set_agent_package_enabled`, `pin_agent_package_version`) and
-`publish_canvas_app` are not offered, and each handler refuses a call with
-`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything (a failed
-identity lookup refuses too). The portal's package operations are your own
-signed-in calls, not a session's. Use a regular session or the portal to
-publish.
+`set_agent_package_enabled`, `pin_agent_package_version`) are not offered, and
+each handler refuses a call with `IDENTITY_TOOL_NOT_SUPPORTED` before it reads
+or writes anything (a failed identity lookup refuses too). No setting changes
+this. The portal's package operations are your own signed-in calls, not a
+session's. Use a regular session or the portal to publish.
+
+**Canvas apps.** `publish_canvas_app` and `find_canvas_app` follow
+`PILOTSWARM_USER_SESSION_CANVAS_APPS` (default `true`). Off, each refuses with
+`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything. On, a
+Run-as-me session may find app templates and publish a canvas of its own tree.
+A published app is visible to the whole deployment.
 
 **`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the
 `resource` or one of the `audiences` of a configured resource; anything else

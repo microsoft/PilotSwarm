@@ -7,7 +7,7 @@
  * other target or artifact source, an interactive contract, a manifest that
  * asks for workspace or KV access, and an identity lookup that fails are
  * refused before any read or write. canvas_kv, publish_canvas_app and
- * find_canvas_app refuse with IDENTITY_TOOL_NOT_SUPPORTED.
+ * find_canvas_app refuse with IDENTITY_TOOL_NOT_SUPPORTED while their settings are off (set off here; the default is on).
  *
  * Run: node --test test/unit/identity-runasme-batch.test.mjs
  */
@@ -26,8 +26,8 @@ import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { createCanvasOperations, canvasTickKeyCount } from "../../dist/canvas-operations.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover the isolating settings; the unconfigured defaults are open and on.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
 const OFF = "IDENTITY_FACTS_DISABLED";
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
@@ -580,10 +580,10 @@ test("RB-C11 a malformed or unknown identity for the writer or the target refuse
 
 const CANVAS_TREE_TOOLS = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas"];
 
-test("RB-C6 the guard passes the four tree canvas tools only when tree canvas is on; kv, publish and find never run", async () => {
+test("RB-C6 the guard passes the four tree canvas tools only when tree canvas is on; kv, publish and find do not run with their settings off", async () => {
     const names = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app"];
     for (const name of names.slice(0, 4)) assert.equal(toolPolicy.toolCredentialClass(name), "tree-local", name);
-    for (const name of names.slice(4)) assert.equal(toolPolicy.isIdentityDeniedTool(name), true, `${name} is on the deny list`);
+    for (const name of names.slice(4)) assert.equal(toolPolicy.toolCredentialClass(name), "setting", `${name} follows its setting`);
     const make = () => names.map((name) => ({ name, handler: async () => "ran" }));
     for (const tool of identitySessions.guardIdentitySessionToolHandlers(make(), { treeCanvasEnabled: true })) {
         const result = await tool.handler({}, { sessionId: "ida-root" });
@@ -611,7 +611,7 @@ test("RB-C7 an identity root and child are offered the four canvas tools, can ca
             assert.match(String(decision?.kind), /^approve/, `${id}: ${name} can be called`);
         }
         for (const name of ["canvas_kv", "publish_canvas_app", "find_canvas_app"]) {
-            assert.ok(!config.availableTools.includes(name), `${id}: ${name} is not offered`);
+            assert.ok(config.availableTools.includes(name), `${id}: ${name} is offered; its setting (off) refuses the call`);
         }
         const prompt = JSON.stringify(config.systemMessage ?? null);
         assert.match(prompt, /## Canvas in this session/);

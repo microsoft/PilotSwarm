@@ -1,5 +1,5 @@
 /**
- * The fact store is OFF in identity sessions (MVP).
+ * The fact store is OFF in identity sessions with PILOTSWARM_USER_SESSION_FACTS=off (on by default; this suite sets it off).
  *
  * In an identity session tree every fact, graph and skill-search tool refuses with
  * IDENTITY_FACTS_DISABLED and never touches the fact or graph store. The refusal is
@@ -22,6 +22,10 @@ import { createToolFactsAccessor } from "../../dist/tool-facts-accessor.js";
 import { capabilityRef } from "../../dist/capability-catalog.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { registerActivities } from "../../dist/session-proxy.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// These cases cover facts off; the unconfigured default is on.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
 const CODE = "IDENTITY_FACTS_DISABLED";
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -73,24 +77,24 @@ function withFlag(t, value) {
     });
 }
 
-test("OFF-01 with tree facts off, the three tree fact tools refuse with IDENTITY_FACTS_DISABLED; shared search and graph are stamp", () => {
+test("OFF-01 with tree facts off, the facts group refuses with IDENTITY_FACTS_DISABLED; with facts on it runs (class setting)", () => {
     assert.equal(identitySessions.IDENTITY_FACTS_DISABLED, CODE);
     const off = { canvas: true, facts: false, workflows: true, delegatedApp: true };
     for (const name of ["store_fact", "read_facts", "delete_fact"]) {
-        assert.equal(toolPolicy.toolCredentialClass(name), "tree-local", name);
+        assert.equal(toolPolicy.toolCredentialClass(name), "setting", name);
         assert.equal(toolPolicy.identityToolRoute(name, "root", off), "refuse-flag-facts", `${name} is a facts-off tool`);
     }
     for (const name of ["bulk_store_facts", "facts_search", "facts_similar", "search_skills", "manage_embedder", "facts_read_uncrawled",
         "graph_search_nodes", "graph_upsert_node", "graph_upsert_edge", "graph_neighbourhood", "graph_list_namespaces", "graph_delete_node"]) {
-        assert.equal(toolPolicy.toolCredentialClass(name), "stamp", `${name} reaches shared data: stamp`);
-        assert.equal(toolPolicy.identityToolRoute(name, "root", { ...off, facts: true }), "refuse-stamp", `${name} is refused even with facts on`);
+        assert.equal(toolPolicy.toolCredentialClass(name), "setting", `${name} reaches shared data: the facts setting decides`);
+        assert.equal(toolPolicy.identityToolRoute(name, "root", { ...off, facts: true }), "run", `${name} runs with facts on`);
     }
     for (const name of ["load_skill", "spawn_agent", "wait"]) assert.equal(toolPolicy.identityToolRoute(name, "root", off), "run", `${name} runs`);
 });
 
 test("OFF-02 no fact tool is on the deny list: a Run-as-me session is offered what a regular session is offered", () => {
     for (const name of ["store_fact", "read_facts", "delete_fact", "load_skill"]) assert.equal(toolPolicy.isIdentityDeniedTool(name), false, name);
-    assert.deepEqual(toolPolicy.identityToolPolicy(["store_fact", "load_skill", "canvas_kv"], "root",
+    assert.deepEqual(toolPolicy.identityToolPolicy(["store_fact", "load_skill", "publish_agent_package"], "root",
         { canvas: true, facts: false, workflows: false, delegatedApp: false }), ["store_fact", "load_skill"]);
 });
 

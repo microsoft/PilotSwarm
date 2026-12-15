@@ -2130,8 +2130,8 @@ export class PilotSwarmWorker {
         }
         const settings = userSessionSettings();
         const delegated = this._identityUserDelegation != null;
-        return { catalog, flags: { canvas: settings.canvas === true, workflows: settings.workflows === true, facts: false,
-            delegatedApp: delegated, relay: delegated } };
+        return { catalog, flags: { canvas: settings.canvas === true, workflows: settings.workflows === true, facts: settings.facts === "on",
+            canvasKv: settings.canvasKv === true, canvasApps: settings.canvasApps === true, delegatedApp: delegated, relay: delegated } };
     }
 
     /** The named agents a person can start, with what they declare (system, base and pinned copies excluded). */

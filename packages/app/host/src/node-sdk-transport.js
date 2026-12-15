@@ -1364,9 +1364,15 @@ export class NodeSdkTransport {
         return this.mgmt.getWorkflowCapabilities();
     }
 
-    /** What Run-as-me sessions may use here, for the UI: whether their canvas pages run scripts. */
+    /** What Run-as-me sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions. */
     getUserSessionCapabilities() {
-        return { canvasScripts: userSessionSettings().canvasScripts === true };
+        const settings = userSessionSettings();
+        return {
+            canvasScripts: settings.canvasScripts === true,
+            canvasKv: settings.canvasKv === true,
+            canvasApps: settings.canvasApps === true,
+            facts: settings.facts === "on" ? "on" : "off",
+        };
     }
 
     async setSessionWorkspace(sessionId, input = {}, options = {}) {

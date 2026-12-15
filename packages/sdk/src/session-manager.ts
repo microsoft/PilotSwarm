@@ -100,10 +100,10 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags } from "./identity-sessions.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
-import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -4036,16 +4036,21 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
-        // Facts are not a PILOTSWARM_USER_SESSION_* setting (user-session-settings.ts): in a user session tree the fact
-        // tools refuse with IDENTITY_FACTS_DISABLED until a later private-facts change adds a setting.
+        // In a user session tree the facts, graph and skill-search tools follow PILOTSWARM_USER_SESSION_FACTS (default on):
+        // off, they refuse with IDENTITY_FACTS_DISABLED. Canvas KV and canvas apps follow their settings the same way.
         // Display-only canvases inside the tree, when the deployment allows them (PILOTSWARM_USER_SESSION_CANVAS), need the
         // catalog's identity lookup, which the canvas handlers enforce with.
-        config.identityTreeCanvas = identityRestricted && userSessionSettings().canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        const treeSettings = userSessionSettings();
+        config.identityTreeCanvas = identityRestricted && treeSettings.canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         config.identityTreeWorkflows = identityTreeWorkflows;
+        config.identityTreeFacts = identityRestricted && treeSettings.facts === "on";
+        config.identityTreeCanvasKv = identityRestricted && treeSettings.canvasKv === true;
+        config.identityTreeCanvasApps = identityRestricted && treeSettings.canvasApps === true;
+        const identityFactsOff = identityRestricted && !identityTreeSettingFlags(config).facts;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
-            factsDisabled: identityRestricted,
+            factsDisabled: identityFactsOff,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -4055,7 +4060,7 @@ export class SessionManager {
         const graphTools = this._createSessionGraphTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
-            factsDisabled: identityRestricted,
+            factsDisabled: identityFactsOff,
         });
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
@@ -4576,7 +4581,8 @@ export class SessionManager {
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
         const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name).filter((name: any) => typeof name === "string"));
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
-        const identityFlags = { canvas: config.identityTreeCanvas === true, facts: false,
+        // A setting flag left unset on the config is the configured setting (identityTreeSettingFlags), never off.
+        const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
         const sessionToolAllowlist = identityRestricted
             ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
@@ -4843,8 +4849,10 @@ export class SessionManager {
             const identityInner = typeof sessionConfig.onPermissionRequest === "function"
                 ? sessionConfig.onPermissionRequest : approvePermissionForSession;
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
-                // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute).
-                if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName) && !isIdentityDeniedTool(request.toolName)) {
+                // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute). A denied tool
+                // (IDENTITY_DENIED_TOOLS) is never offered; one that is listed anyway is refused below by its route.
+                if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName)
+                    && identityToolRoute(request.toolName, identityContext, identityFlags) !== "refuse-denied") {
                     return identityInner(request, invocation);
                 }
                 if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,
@@ -4855,7 +4863,8 @@ export class SessionManager {
                 const name = request?.kind === "custom-tool" ? request.toolName
                     : request?.kind === "mcp" && request.serverName && request.toolName ? `mcp:${request.serverName}-${request.toolName}`
                     : request?.kind;
-                if (typeof name === "string" && isIdentityFactsOffTool(name)) {
+                // The facts group follows the facts setting: off, the IDENTITY_FACTS_DISABLED refusal; on, its route decides.
+                if (typeof name === "string" && !identityFlags.facts && isIdentityFactsOffTool(name)) {
                     return { kind: "reject", feedback: identityFactsDisabledError().message };
                 }
                 const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
@@ -5114,7 +5123,7 @@ export class SessionManager {
             durableSessionId: sessionId,
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
-            factsDisabled: identityRestricted,
+            factsDisabled: identityRestricted && !identityTreeSettingFlags(config).facts,
         }));
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
@@ -5522,9 +5531,10 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
-                                    // Fail closed when the identity mode cannot be read.
-                                    factsDisabled: config.identityRestricted === true || await this._identityModeOf(sessionId)
-                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== "managed", () => true),
+                                    // Fail closed when the identity mode cannot be read. A user tree's facts follow PILOTSWARM_USER_SESSION_FACTS.
+                                    factsDisabled: (config.identityRestricted === true || await this._identityModeOf(sessionId)
+                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== "managed", () => true))
+                                        && !(userSessionSettings().facts === "on" && await this._identityModeOf(sessionId).then(mode => mode === "user", () => false)),
                                 }));
                             }
                             if (resumeTimedOut) {
@@ -7501,10 +7511,11 @@ export class SessionManager {
     }
 
     private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
-        config?: { identityRestricted?: boolean }): SectionOverride | undefined {
+        config?: { identityRestricted?: boolean; identityTreeFacts?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
-        // The fact store is off in identity sessions, so their prompt names no knowledge tool.
-        if (config?.identityRestricted === true) return undefined;
+        // The fact store follows PILOTSWARM_USER_SESSION_FACTS in identity sessions (default on); off, their prompt names
+        // no knowledge tool.
+        if (config?.identityRestricted === true && !identityTreeSettingFlags(config).facts) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three
         // independent axes drive the content: enhanced-search facts, whether an
@@ -7984,7 +7995,7 @@ export class SessionManager {
         // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
             ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
-                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true })
+                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true, ...identityTreeSettingFlags(config) })
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

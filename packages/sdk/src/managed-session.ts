@@ -4483,7 +4483,8 @@ export class ManagedSession {
         // handler-refresh API exists.
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
-        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
+        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
+            treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
         // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
         const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"

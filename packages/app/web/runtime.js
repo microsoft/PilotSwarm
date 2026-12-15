@@ -39,7 +39,9 @@ function packageSelectorParams(params, opts = {}) {
     return Object.keys(selector).length > 0 ? selector : null;
 }
 
-const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set(["readCanvasKv", "writeCanvasKv", "canvasWorkspace"]);
+// Run-as-me canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
+const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
+const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set([...IDENTITY_CANVAS_KV_METHODS, "canvasWorkspace"]);
 
 function assertManagedOnlyCreate(identityMode) {
     if (identityMode == null || identityMode === "managed") return;
@@ -739,11 +741,11 @@ export class PortalRuntime {
      * column to filter on). A lookup that throws propagates (fail closed).
      */
     async _refuseIdentityFacts(sessionId, owner) {
-        // The fact store is off in identity sessions. Reachability first (another principal,
-        // admins included, gets NOT_FOUND), then the owner gets IDENTITY_FACTS_DISABLED. No transport call.
+        // The fact store follows PILOTSWARM_USER_SESSION_FACTS in identity sessions. Reachability first (another principal,
+        // admins included, gets NOT_FOUND), then, while facts are off, the owner gets IDENTITY_FACTS_DISABLED. No transport call.
         if (sessionId == null || String(sessionId).trim() === "") return;
         const snapshot = await this._assertIdentityReachable(sessionId, owner);
-        if (snapshot?.identityMode === "user") {
+        if (snapshot?.identityMode === "user" && this.userSessions.facts !== "on") {
             throw new IdentitySessionError(
                 `${IDENTITY_FACTS_DISABLED}: the fact store is off in identity sessions.`, IDENTITY_FACTS_DISABLED, 403);
         }
@@ -1649,7 +1651,12 @@ export class PortalRuntime {
                 : null,
             ...(identitySessionsEnabled(process.env) ? {
                 identitySessions: "available",
-                userSessions: { canvasScripts: this.userSessions.canvasScripts === true },
+                userSessions: {
+                    canvasScripts: this.userSessions.canvasScripts === true,
+                    canvasKv: this.userSessions.canvasKv === true,
+                    canvasApps: this.userSessions.canvasApps === true,
+                    facts: this.userSessions.facts === "on" ? "on" : "off",
+                },
             } : {}),
         };
     }
@@ -1699,12 +1706,14 @@ export class PortalRuntime {
         }
         if (IDENTITY_CANVAS_PORTAL_UNSUPPORTED.has(method)
             || (method === "sendMessage" && typeof safeParams.prompt === "string" && safeParams.prompt.startsWith("[canvas-action] "))) {
-            // Run-as-me canvases are display-only: no shared KV, no session files, no page actions.
-            // Another principal (admins included) gets NOT_FOUND first; the owner gets a clear refusal. No transport call.
+            // Run-as-me canvases are display-only: no session files, no page actions, and no shared KV unless
+            // PILOTSWARM_USER_SESSION_CANVAS_KV is true. Another principal (admins included) gets NOT_FOUND first; the
+            // owner gets a clear refusal. No transport call.
             const snapshot = await this._assertIdentityReachable(safeParams.sessionId, owner);
-            if (snapshot?.identityMode === "user") {
+            const kvOn = this.userSessions.canvasKv === true;
+            if (snapshot?.identityMode === "user" && !(kvOn && IDENTITY_CANVAS_KV_METHODS.has(method))) {
                 throw new IdentitySessionError(
-                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Run-as-me canvases are display-only; canvas KV, canvas files and page actions are off. Nothing was changed.`,
+                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Run-as-me canvases are display-only; ${kvOn ? "canvas files and page actions are" : "canvas KV, canvas files and page actions are"} off. Nothing was changed.`,
                     IDENTITY_TOOL_NOT_SUPPORTED, 403);
             }
         }

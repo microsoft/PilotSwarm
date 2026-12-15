@@ -9,7 +9,7 @@ import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnaps
 import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
 
 registerDelegatedTool("example_rest_as_user");
-const FLAGS = { canvas: false, facts: false, workflows: false, delegatedApp: true, relay: true };
+const FLAGS = { canvas: false, facts: false, canvasKv: false, canvasApps: false, workflows: false, delegatedApp: true, relay: true };
 const CATALOG = {
     userapi: { identityContexts: ["me"], allowedAgents: ["assistant", "userapi-reader"], credentialTarget: "userapi" },
     wiki: { identityContexts: ["cluster", "me"] },
@@ -35,13 +35,12 @@ test("each unsupported tool and server is a blocker with its reason", () => {
     assert.deepEqual(out.blockers, [
         { kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" },
         { kind: "tool", name: "read_facts", reason: "the fact store is off as you" },
-        { kind: "tool", name: "canvas_kv", reason: "not available as you: shared canvas state is written by every viewer of a canvas, not only the signed-in user" },
+        { kind: "tool", name: "canvas_kv", reason: "canvas KV is off as you on this deployment" },
         { kind: "mcp", name: "clusterOnly", reason: "serves the cluster identity only" },
     ]);
     assert.deepEqual(out.warnings, ["MCP server missing is not in the deployment catalog"]);
     assert.equal(runAsMeBlockerSummary(out.blockers), "Off as you: create_work_pod (uses the cluster identity), "
-        + "read_facts (the fact store is off as you), canvas_kv (not available as you: shared canvas state is written by every viewer "
-        + "of a canvas, not only the signed-in user), and 1 more");
+        + "read_facts (the fact store is off as you), canvas_kv (canvas KV is off as you on this deployment), and 1 more");
 });
 
 test("a user-token server is a blocker for an agent outside allowedAgents, or when user tokens are off", () => {

@@ -117,6 +117,7 @@ import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from ".
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
+import { userSessionSettings } from "./user-session-settings.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
 
@@ -8089,19 +8090,22 @@ export function registerActivities(
         ): Promise<{ skills: Array<{ key: string; name: string; description: string }>; asks: Array<{ key: string; summary: string }> }> => {
             activityCtx.traceInfo("[loadKnowledgeIndex] loading curated skills and open asks");
             const cap = input.cap ?? 50;
-            // The fact store is off in identity sessions. Read nothing for one; an unknown caller or a failed
-            // identity lookup reads nothing too (fail closed).
+            // The fact store is off in identity sessions unless PILOTSWARM_USER_SESSION_FACTS is on. Read nothing for
+            // one; an unknown caller or a failed identity lookup reads nothing too (fail closed).
             if (catalog) {
                 const caller = sessionIdOfInstance(activityCtx?.instanceId);
                 let mode: string | null | undefined = "user";
+                let known = false;
                 try {
                     mode = caller && typeof catalog.getSessionIdentity === "function"
                         ? (await catalog.getSessionIdentity(caller))?.mode ?? null
                         : "user";
+                    known = Boolean(caller) && typeof catalog.getSessionIdentity === "function";
                 } catch {
                     mode = "user";
                 }
-                if (mode !== "managed") {
+                const userFactsOn = known && mode === "user" && userSessionSettings().facts === "on";
+                if (mode !== "managed" && !userFactsOn) {
                     activityCtx.traceInfo("[loadKnowledgeIndex] identity session: the fact store is off");
                     return { skills: [], asks: [] };
                 }

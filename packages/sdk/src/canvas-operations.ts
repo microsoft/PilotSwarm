@@ -28,6 +28,7 @@ import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
 import { checkSessionInteraction, IDENTITY_SESSION_DENIED, identityFlagOn } from "./identity-sessions.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
+import { userSessionSettings } from "./user-session-settings.js";
 
 /** A Run-as-me canvas call outside the tree, or not display-only. */
 const IDENTITY_CANVAS_FORBIDDEN = "FORBIDDEN";
@@ -480,9 +481,12 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             && String(identity.rootSessionId || target) === writer.treeRoot;
         return sameTree ? null : treeRefusal(action, tail);
     };
-    /** The classifier's deny-list refusal: one text for the tool layer and this layer. */
-    const notSupported = (action: string) => {
-        const refusal = identityRouteRefusal(action, "refuse-denied")!;
+    /**
+     * The policy's refusal for a Run-as-me writer whose setting is off (PILOTSWARM_USER_SESSION_CANVAS_KV or _CANVAS_APPS):
+     * one text for the tool layer and this layer.
+     */
+    const notSupported = (action: "canvas_kv" | "publish_canvas_app") => {
+        const refusal = identityRouteRefusal(action, action === "canvas_kv" ? "refuse-flag-canvas-kv" : "refuse-flag-canvas-apps")!;
         return { error: refusal.message, code: refusal.code };
     };
     /**
@@ -876,7 +880,8 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             if (typeof (catalog as any).canvasKvWrite !== "function") return { error: "this deployment's catalog predates the canvas KV store (migration 0064)" };
             const writer = await writerIdentity("canvas_kv");
             if ("refusal" in writer) return writer.refusal;
-            if (writer.identity) return notSupported("canvas_kv");
+            // A Run-as-me writer follows PILOTSWARM_USER_SESSION_CANVAS_KV; on, the tree rule below still applies.
+            if (writer.identity && userSessionSettings().canvasKv !== true) return notSupported("canvas_kv");
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
             const resolved = await resolveCanvasTarget(deps, args.session_id);
@@ -938,15 +943,15 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         publishCanvasApp: async (args: { name?: string; description?: string; tags?: string[]; slot?: number; session_id?: string }) => {
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
-            // Identity sessions: publishing writes a shared catalog fact and a public app; an identity tree
-            // keeps its canvases to itself. A failed lookup refuses.
+            // Identity sessions: publishing writes a shared catalog fact and a public app. A Run-as-me writer publishes
+            // only when PILOTSWARM_USER_SESSION_CANVAS_APPS is true, and only a canvas of its own tree. A failed lookup refuses.
             const writer = await writerIdentity("publish_canvas_app");
             if ("refusal" in writer) return writer.refusal;
-            if (writer.identity) return notSupported("publish_canvas_app");
+            if (writer.identity && userSessionSettings().canvasApps !== true) return notSupported("publish_canvas_app");
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
-            // A managed writer never publishes a Run-as-me session's canvas.
-            const refused = await targetRefusal(null, resolved.target, "publish_canvas_app", "Nothing was published.");
+            // A managed writer never publishes a Run-as-me session's canvas; a Run-as-me writer only its own tree's.
+            const refused = await targetRefusal(writer.identity, resolved.target, "publish_canvas_app", "Nothing was published.");
             if (refused) return refused;
             return publishCanvasApp(
                 {

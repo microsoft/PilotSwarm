@@ -35,6 +35,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -50,6 +51,8 @@ const MANAGED = { mode: "managed", provider: null, subject: null, rootSessionId:
 const IR = "ir-sha-1";
 
 process.env[FLAG] = "1";
+// The refusal cases below run with canvas KV, canvas apps and facts set off; the unconfigured defaults are on.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
 const ENV = Object.freeze({ ...fixtureKeyProviderEnv(), [FLAG]: "1" });
 

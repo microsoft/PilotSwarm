@@ -100,9 +100,9 @@ async function withSettings(settings, fn) {
 // The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.
 const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-root"], ["ua-root", "m-alice"], ["ua-root", "ub-root"], ["ub-root", "ua-child"]];
 
-test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on", () => {
+test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on, canvas KV on, canvas apps on, facts on", () => {
     const s = parseUserSessionSettings({});
-    const literal = { interaction: "open", workflows: true, stepKinds: ["agent", "script"], canvas: true, canvasScripts: true };
+    const literal = { interaction: "open", workflows: true, stepKinds: ["agent", "script"], canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" };
     assert.deepEqual({ ...s, stepKinds: [...s.stepKinds].sort() }, literal);
     assert.deepEqual({ ...DEFAULT_USER_SESSION_SETTINGS, stepKinds: [...DEFAULT_USER_SESSION_SETTINGS.stepKinds].sort() }, literal);
 });

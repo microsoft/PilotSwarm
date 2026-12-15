@@ -11,6 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PortalRuntime } from "../runtime.js";
+import { parseUserSessionSettings } from "pilotswarm-sdk";
 
 const ALICE = { provider: "dev", subject: "alice" };
 const BOB = { provider: "dev", subject: "bob" };
@@ -473,9 +474,10 @@ test("P20 paging past hidden identity rows still reaches every visible row exact
     assert.deepEqual(page.nextCursor, { updatedAt: rows[7].updatedAt, sessionId: "m4-07" });
 });
 
-// ── The fact store is OFF in identity sessions (MVP) ──
+// ── The fact store is OFF in identity sessions with PILOTSWARM_USER_SESSION_FACTS=off (the default is on) ──
 test("P21: facts REST naming an identity session refuses IDENTITY_FACTS_DISABLED (owner included); others get NOT_FOUND; no store call", async () => {
     const { runtime, calls } = fixture();
+    runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" });
     runtime.transport.storeFact = async (...a) => { calls.push(["storeFact", ...a]); return { stored: true }; };
     runtime.transport.deleteFactRecord = async (...a) => { calls.push(["deleteFact", ...a]); return { deleted: true }; };
     const factsOff = (err) => {
@@ -674,9 +676,10 @@ test("P26: the HTTP agent and Workflow create routes carry identityMode to the s
     }
 });
 
-// ── Run-as-me canvases are display-only in the portal too ──
+// ── Run-as-me canvases are display-only in the portal too (canvas KV with PILOTSWARM_USER_SESSION_CANVAS_KV=false; the default is true) ──
 test("P-C1: canvas KV, canvas files and page actions on an identity session refuse IDENTITY_TOOL_NOT_SUPPORTED for the owner, NOT_FOUND for others; no transport call", async () => {
     const { runtime, calls } = fixture();
+    runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false" });
     for (const name of ["readCanvasKv", "writeCanvasKv", "canvasWorkspace", "canvasKvSubscribe"]) {
         runtime.transport[name] = async (...a) => { calls.push([name, ...a]); return { ok: true }; };
     }

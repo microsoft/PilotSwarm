@@ -29,8 +29,8 @@ import { createHash } from "node:crypto";
 import * as canvasOperations from "../../dist/canvas-operations.js";
 import { expectIdentityDenied, identityFixture, identityTest } from "../helpers/identity-mode.mjs";
 
-// canvas_kv is on IDENTITY_DENIED_TOOLS: in identity mode each test passes once its first canvas_kv call returns
-// the deny-list refusal.
+// canvas_kv follows PILOTSWARM_USER_SESSION_CANVAS_KV in Run-as-me sessions: in identity mode with the setting off, each test
+// passes once its first canvas_kv call returns that setting's refusal; on (the default), canvas_kv runs as in the normal run.
 const test = identityTest(nodeTest);
 import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS } from "../../dist/canvas-kv.js";
 

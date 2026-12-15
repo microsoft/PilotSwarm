@@ -239,6 +239,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import type { IdentityTokenStore } from "./identity-token-store.js";
 import type { IdentityTokenStopState } from "./identity-token-stop.js";
+import { userSessionSettings } from "./user-session-settings.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
@@ -5402,9 +5403,10 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Refuse a fact write or delete that targets a Run-as-me session: facts are off in its tree.
-     * Every target must be a session the catalog knows as managed (deleted sessions included); an unknown target, a
-     * catalog without identity lookup or a failed lookup refuses.
+     * Refuse a fact read, write or delete that targets a Run-as-me session while facts are off in its tree
+     * (PILOTSWARM_USER_SESSION_FACTS, default on). Every target must be a session the catalog knows (deleted sessions
+     * included), and managed unless facts are on; an unknown target, a catalog without identity lookup or a failed
+     * lookup refuses.
      */
     private async _refuseIdentityFactTarget(sessionIds: Array<string | null | undefined>, action: string): Promise<void> {
         const ids = [...new Set(sessionIds.filter((sid): sid is string => typeof sid === "string" && sid.length > 0))];
@@ -5424,7 +5426,9 @@ export class PilotSwarmManagementClient {
         for (const sid of ids) {
             const mode = identities.get(sid)?.mode;
             if (!mode) refuse("IDENTITY_TARGET_UNKNOWN", "the target session is unknown.");
-            if (mode !== "managed") refuse("IDENTITY_FACTS_DISABLED", "facts are disabled for the target session.");
+            if (mode !== "managed" && !(mode === "user" && userSessionSettings().facts === "on")) {
+                refuse("IDENTITY_FACTS_DISABLED", "facts are disabled for the target session.");
+            }
         }
     }
 

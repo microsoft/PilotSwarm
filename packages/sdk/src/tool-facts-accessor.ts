@@ -52,7 +52,7 @@ export function createToolFactsAccessor(opts: {
     rootSessionId?: string | null;
     /** Recorded as the writing agent on stored facts (provenance only). */
     agentId?: string | null;
-    /** Identity session tree. Every call refuses with IDENTITY_FACTS_DISABLED. */
+    /** Identity session tree with facts off (PILOTSWARM_USER_SESSION_FACTS). Every call refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
 }): ToolFactsAccessor {
     const { factStore } = opts;

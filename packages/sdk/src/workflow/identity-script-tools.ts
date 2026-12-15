@@ -7,7 +7,8 @@
  *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool needs no declaration in the definition:
  *      like an agent step's call, it is gated by the consent below. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
  *      inside the tree and display-only; it holds no credential, so it writes no audit row. Every other tool is refused
- *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE);
+ *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE; a canvas KV, canvas app or facts tool:
+ *      its setting's code while the setting is off, IDENTITY_TOOL_DENIED while it is on);
  *   2. identity: the Workflow session and its parent are Run-as-me sessions of one identity and one root
  *      (sessionInteractionPermits with SAME_TREE_ONLY: a user token never leaves its tree, whatever the setting), and both match what the first call bound; anything else, or an as-cluster session on
  *      either side, fails closed (IDENTITY_TREE_MISMATCH) before any executor or tool binding is opened;
@@ -129,10 +130,14 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         return runInIdentityTree(ctx.workflowSessionId, () => callOwnerToolInTree(name, args));
     };
     async function callOwnerToolInTree(name: string, args: unknown): Promise<unknown> {
-        if (isIdentityFactsOffTool(name)) throw scriptToolError(identityFactsDisabledError(name).message);
+        // The settings decide only the refusal code of a setting tool here: off, its setting's code (facts:
+        // IDENTITY_FACTS_DISABLED); on, the script-step rule (a script has no session to run it in: IDENTITY_TOOL_DENIED).
+        const settings = userSessionSettings();
+        if (settings.facts !== "on" && isIdentityFactsOffTool(name)) throw scriptToolError(identityFactsDisabledError(name).message);
         const route = identityToolRoute(name, "script-step", {
-            canvas: userSessionSettings().canvas && typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
-            facts: false, workflows: true, delegatedApp: true,
+            canvas: settings.canvas && typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
+            facts: settings.facts === "on", canvasKv: settings.canvasKv === true, canvasApps: settings.canvasApps === true,
+            workflows: true, delegatedApp: true,
         });
         if (route === "host-canvas") return callCanvas(name, args);
         if (route !== "delegated") {

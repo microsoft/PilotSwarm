@@ -5,6 +5,7 @@ import type { EnhancedFactStore, FactStore } from "./facts-store.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { userSessionSettings } from "./user-session-settings.js";
 import { checkSessionInteraction, catalogHasIdentityLookup, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, lookupSessionIdentities, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // ─── Knowledge Pipeline Namespace Access Control ────────────────────────────
@@ -317,7 +318,7 @@ function checkNamespaceDeletePattern(keyPattern: string, agentIdentity?: string,
 
 export function createFactTools(opts: {
     factStore: FactStore;
-    /** Identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
+    /** Identity session tree with facts off (PILOTSWARM_USER_SESSION_FACTS). Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
     getDescendantSessionIds?: (sessionId: string) => Promise<string[]>;
     getLineageSessionIds?: (sessionId: string) => Promise<string[]>;
@@ -413,9 +414,11 @@ export function createFactTools(opts: {
     /**
      * Refusal for a call an identity session may not make (it reads and changes only its own
      * tree's session facts, never global shared facts), or null. A failed lookup refuses (fail closed).
+     * With PILOTSWARM_USER_SESSION_FACTS=on the deployment allows these calls (search and shared reads);
+     * filterIdentityFacts still drops other trees' session facts from what they return.
      */
     const identityCallerRefusal = async (sessionId: string | null | undefined, action: string, why: string) => {
-        if (!sessionId || !identityLookupAvailable()) return null;
+        if (!sessionId || !identityLookupAvailable() || userSessionSettings().facts === "on") return null;
         try {
             const identity = await catalog?.getSessionIdentity?.(sessionId);
             if (identity?.mode !== "user") return null;

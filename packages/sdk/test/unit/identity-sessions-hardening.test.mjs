@@ -23,8 +23,8 @@ import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover the isolating settings; the unconfigured defaults are open and on.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -116,7 +116,7 @@ test("(04a): an identity session has no MCP server, custom agent or file hook, a
     assert.notEqual(config.enableFileHooks, true);
     assert.equal(typeof config.onPermissionRequest, "function");
     for (const request of [{ kind: "shell", fullCommandText: "id" }, { kind: "write", fileName: "/tmp/x" }, { kind: "url", url: "https://example.invalid" },
-        { kind: "mcp", serverName: "remote", toolName: "x" }, { kind: "custom-tool", toolName: "canvas_kv" },
+        { kind: "mcp", serverName: "remote", toolName: "x" }, { kind: "custom-tool", toolName: "publish_agent_package" },
         { kind: "custom-tool", toolName: "zz_not_offered" }]) {
         const decision = await config.onPermissionRequest(request, { sessionId: "ida-root" });
         assert.notEqual(decision?.kind, "approved", `${request.kind} is not approved`);

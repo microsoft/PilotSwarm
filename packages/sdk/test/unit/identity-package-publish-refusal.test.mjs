@@ -1,5 +1,6 @@
 /**
- * M5-04: no agent package and no canvas app is published, imported or changed from a Run-as-me session.
+ * M5-04: no agent package is published, imported or changed from a Run-as-me session, and no canvas app while
+ * PILOTSWARM_USER_SESSION_CANVAS_APPS is off (set off here; it is on by default).
  *
  * The turn's identity guard (guardIdentitySessionToolHandlers) refuses every IDENTITY_DENIED_TOOLS entry before its
  * handler runs. This suite checks the layer under it: each publish path's own handler, called directly with a Run-as-me
@@ -26,6 +27,10 @@ import { guardIdentitySessionToolHandlers } from "../../dist/identity-sessions.j
 import * as policy from "../../dist/identity-tool-policy.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "../../dist/reserved-tool-names.js";
 import { NATIVE_SUBAGENT_TOOLS } from "../../dist/native-subagents.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// The canvas-app case covers PILOTSWARM_USER_SESSION_CANVAS_APPS=false; the unconfigured default is true.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_APPS: "false" }));
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
@@ -88,8 +93,8 @@ const PACKAGE_CASES = [
     ["import_agent_package", { url: "https://packages.example.com/p.tgz", dry_run: false }, null],
 ];
 
-function assertDenyListRefusal(name, result) {
-    const expected = policy.identityRouteRefusal(name, "refuse-denied");
+function assertDenyListRefusal(name, result, route = "refuse-denied") {
+    const expected = policy.identityRouteRefusal(name, route);
     assert.equal(result?.code, NOT_SUPPORTED, `${name}: ${text(result)}`);
     assert.equal(result.error, expected.message, `${name}: the deny-list refusal text`);
 }
@@ -157,9 +162,9 @@ function canvasWorld(writer) {
 const APP = { name: "release-board", description: "Use when several approvers sign off a release train together." };
 
 test(`M5-04 publish_canvas_app: its handler refuses a Run-as-me session with ${NOT_SUPPORTED} and touches no store`, async () => {
-    assert.equal(policy.isIdentityDeniedTool("publish_canvas_app"), true);
+    assert.equal(policy.isIdentityDeniedTool("publish_canvas_app"), false, "a setting (PILOTSWARM_USER_SESSION_CANVAS_APPS), not the deny list");
     const world = canvasWorld(ME);
-    assertDenyListRefusal("publish_canvas_app", await world.ops.publishCanvasApp({ ...APP }));
+    assertDenyListRefusal("publish_canvas_app", await world.ops.publishCanvasApp({ ...APP }), "refuse-flag-canvas-apps");
     assert.deepEqual(world.calls, [], "no catalog, artifact or fact store call");
 });
 
@@ -206,7 +211,7 @@ function policyListNames() {
         WORKFLOW_TOOLS: literals(block("const WORKFLOW_TOOLS =", ";"), /"([^"]+)"/g),
     };
     // The parse found the lists (a broken parse must not pass as "nothing stale").
-    assert.ok(lists.IDENTITY_DENIED_TOOLS.includes("publish_canvas_app") && lists.IDENTITY_DENIED_TOOLS.length >= 10, text(lists.IDENTITY_DENIED_TOOLS));
+    assert.ok(lists.IDENTITY_DENIED_TOOLS.includes("publish_agent_package") && lists.IDENTITY_DENIED_TOOLS.length >= 10, text(lists.IDENTITY_DENIED_TOOLS));
     assert.ok(lists.TREE_LOCAL_TOOLS.includes("use_package") && lists.TREE_LOCAL_TOOLS.includes("spawn_agent"), text(lists.TREE_LOCAL_TOOLS));
     assert.ok(lists.STAMP_TOOLS.includes("write_artifact") && lists.STAMP_TOOLS.includes("list_sessions"), text(lists.STAMP_TOOLS));
     assert.ok(lists.CANVAS_TOOLS.includes("draw_canvas") && lists.FACT_TOOLS.includes("store_fact") && lists.WORKFLOW_TOOLS.includes("spawn_workflow"));
@@ -245,9 +250,9 @@ test("M5-04 every tool name in the identity tool policy's lists is a registered 
     assert.deepEqual(stale, [], "remove these names from identity-tool-policy.ts: nothing registers a tool of that name");
 });
 
-test("M5-04 every package and canvas-app publish tool is on the deny list and is a registered tool", () => {
+test("M5-04 every package publish tool is on the deny list and is a registered tool", () => {
     const registered = registeredToolNames();
-    for (const name of [...PACKAGE_CASES.map(([name]) => name), "publish_canvas_app",
+    for (const name of [...PACKAGE_CASES.map(([name]) => name),
         "push_agent_package", "republish_agent_package_version", "set_agent_package_scope", "delete_agent_package"]) {
         assert.equal(policy.isIdentityDeniedTool(name), true, `${name} is on IDENTITY_DENIED_TOOLS`);
         assert.ok(registered.has(name), `${name} is registered somewhere`);
