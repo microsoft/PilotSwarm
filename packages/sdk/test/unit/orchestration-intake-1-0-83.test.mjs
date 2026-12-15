@@ -124,7 +124,7 @@ const stateOf = carriedForm => ({ queue: carriedForm.queue, invocation: carriedF
 
 const VALID = carried({ queue: [unclaimed(1), held(2, TEXT_A)], invocation: boundInvocation([TEXT_B], { sent: true }) });
 
-// ─── Inactive ────────────────────────────────────────────────â”€
+// ─── Inactive ────────────────────────────────────────────────
 
 test("1.0.83 has its frozen replay tree; only the registry and the orchestration.ts shim import the live tree", () => {
     assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.89");

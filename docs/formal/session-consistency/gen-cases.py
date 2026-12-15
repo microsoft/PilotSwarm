@@ -21,12 +21,12 @@ import tlc_cases  # noqa: E402
 ORDER = ["MaxTurn", "MaxTry", "Head0", "Warm0", "DiskLoss",
          "BStore", "BLost", "BStale", "BCms", "BLock", "BCrash", "BRt", "BRefuse", "BSweep", "BStop", "BErr", "BDel",
          "BRead",
-         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "OldB", "Fault", "Fix"]
-# Main at the bound head: PR 505 is in (317 items 1 and 2, 386, 175); 317 item 3 and 466 are not.
+         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Fault", "Fix"]
+# Shipped code at the bound head: PR 505 is in (317 items 1 and 2, 386, 175) and issue 520 (F520, the guard); 317 item 3 and 466 are not.
 MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Warm0=False, DiskLoss=False,
             BStore=0, BLost=0, BStale=0, BCms=0, BLock=0, BCrash=0, BRt=0, BRefuse=0, BSweep=0, BStop=0, BErr=0, BDel=0,
             BRead=0,
-            F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False,
+            F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False, F520=True,
             OldB=[], Fault="none", Fix=[])
 
 P1 = ["Inv_SavedTurnKept", "Inv_TurnOnce", "Inv_TurnNotRunOnItself", "Inv_RunSeesSavedTurns"]
@@ -41,7 +41,7 @@ P9 = ["Inv_FailureStaysVisible"]
 PROG = ["Inv_OrchWriteLands"]     # the safety form of "every prompt ends" (finding F12)
 ALL = ["TypeOK"] + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + PROG
 FENCES = ["fence-start", "fence-end", "fence-run"]
-ALLFIX = ["hydrate-key", "first-reset", "lossy-guard", "end-state"] + FENCES
+ALLFIX = ["hydrate-key", "first-reset", "end-state"] + FENCES
 # Findings that are known to break each check (for the notes). They are examples: the counterexample in a case's
 # log is the evidence for that configuration, and it may take another path.
 WHY = {
@@ -114,9 +114,12 @@ promise("tc.runtime-handoff",
         "count again (the lossy handoff, after returned or thrown losses); it never gives up.",
         MaxTurn=1, Warm0=True, BRt=3)
 promise("tc.refuse",
-        "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it. "
-        "(A second refusal, a failed recovery or a failed setup after the refusal is finding F11.)",
+        "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it.",
         Warm0=True, BRefuse=1, BCrash=1)
+promise("tc.refuse-twice",
+        "Issue 520 (shipped): the SDK refuses twice, a recovery store call can fail and a second open can fail. "
+        "The guard throws instead of replaying lossily, so every promise holds (no lost lock here).",
+        BRefuse=2, BStore=1, BRt=1)
 promise("tc.sweep", "Two eviction sweeps, a crash and two failed store calls, on a saved session.",
         Warm0=True, BSweep=2, BCrash=1, BStore=2)
 promise("tc.stop", "A Stop and a model error.", Warm0=True, BStop=1, BErr=1)
@@ -184,6 +187,13 @@ def finding(cid, checks, note, **over):
 
 def fix(cid, checks, note, **over):
     case(cid, "fix", "PASS", checks, note, **over)
+
+
+def fixed(cid, checks, note, **over):
+    """A finding closed by issue 520 (F520=True): holds on the shipped code, and its comparison twin shows the loss with F520=False."""
+    case(cid, "promise", "PASS", checks, "Issue 520 closed this case on shipped code. " + note, **over)
+    old_id = "old.520-" + cid.removeprefix("find.")
+    case(old_id, "known-bug", "safety", checks, "Before issue 520 (F520=False): " + note, F520=False, **over)
 
 
 finding("find.f12-last-prompt", ["Inv_OrchWriteLands"],
@@ -322,11 +332,12 @@ finding("find.f4e-stale-after-giveup", ["Inv_FailureStaysVisible"],
         "lock passes every fence and replaces the error with running.",
         MaxTurn=1, BLock=1, BStore=2, Fix=["hydrate-key", "end-state"] + FENCES)
 finding("find.f4f-stale-failed-write", ["Inv_StaleLeavesNewerRow"],
-        "F4f (comparison, every proposed fence on): one of the two attempts is refused twice, and its lossy replay "
-        "cannot recreate the session; its write of failed has no fence and names no attempt. Either the stale "
-        "attempt writes failed over the state that the retry wrote, or the retry writes failed and the stale "
-        "attempt's pre-turn update then replaces it with running.",
-        MaxTurn=1, BLock=1, BRefuse=2, BRt=1, Fix=["hydrate-key", "end-state"] + FENCES)
+        "F4f (comparison, every proposed fence on): a session that never saved a turn has no proof of that (one "
+        "failed CMS call), so its second prompt enters the lossy replay; the replay cannot recreate the session, "
+        "and its write of failed has no fence and names no attempt. Either the stale attempt writes failed over the "
+        "state that the retry wrote, or the retry writes failed and the stale attempt's pre-turn update replaces "
+        "it with running.",
+        Head0="none", BStop=1, BCms=1, BLock=1, BRt=1, Fix=["hydrate-key", "end-state"] + FENCES)
 finding("find.f4e-stale-error-text", ["Path_NoStaleErrorText"],
         "F4e (comparison, every proposed fence on): the stale attempt's failed writeback lands after the give-up. "
         "The state stays error; the error text of the give-up is replaced by the stale attempt's.",
@@ -367,45 +378,41 @@ fix("fix.f10-read-cond", ALL,
     "Issue 466's change and a repair write that applies only to the row version the client read: every check "
     "holds.",
     BErr=2, BRead=1, F466=True, Fix=["read-cond"])
-finding("find.f11-lossy-replay-delete", ["Inv_SavedTurnKept"],
-        "F11 on main: no lost lock and no failed store call. The SDK refuses to resume the session; the activity "
-        "restores the snapshot and the resume is refused again; the lossy replay resets the session and deletes the "
-        "stored snapshot.",
-        MaxTurn=1, BRefuse=2)
-finding("find.f11-recovery-fails", ["Inv_SavedTurnKept"],
-        "F11 on main, the second way in: one refused resume, and the store recovery fails on one store call.",
-        MaxTurn=1, BRefuse=1, BStore=1)
-finding("find.f11-setup-fails", ["Inv_SavedTurnKept"],
-        "F11 on main, the third way in: one refused resume; the recovery restores the snapshot; the second open "
-        "fails for another reason (the session's setup).",
-        MaxTurn=1, BRefuse=1, BRt=1)
-finding("find.f11-next-turn-blind", ["Inv_RunSeesSavedTurns"],
-        "F11 on main, what the model run sees: the replayed turn runs on an empty conversation, without the "
-        "conversation that was saved before it.",
-        BRefuse=2)
-finding("find.f11-failed-delete-moves-back", ["Prop_HeadKeepsTurns"],
-        "F11 on main, when the reset's delete fails and the code drops the error: the old snapshot stays, the turn "
-        "runs on an empty conversation, and its commit replaces the snapshot with a higher version that holds less.",
-        MaxTurn=1, BRefuse=2, BStore=1)
-fix("fix.f11-lossy-guard", ALL,
-    "F11 with a lossy replay that starts only after the recovery's probe answered that nothing is stored. No lost "
-    "lock here.",
-    BRefuse=2, BStore=1, BRt=1, Fix=["lossy-guard"])
+fixed("find.f11-lossy-replay-delete", ["Inv_SavedTurnKept"],
+      "No lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the "
+      "snapshot and the resume is refused again; before issue 520 the lossy replay reset the session and deleted "
+      "the stored snapshot.",
+      MaxTurn=1, BRefuse=2)
+fixed("find.f11-recovery-fails", ["Inv_SavedTurnKept"],
+      "The second way into F11: one refused resume, and the store recovery fails on one store call.",
+      MaxTurn=1, BRefuse=1, BStore=1)
+fixed("find.f11-setup-fails", ["Inv_SavedTurnKept"],
+      "The third way into F11: one refused resume; the recovery restores the snapshot; the second open fails for "
+      "another reason (the session's setup).",
+      MaxTurn=1, BRefuse=1, BRt=1)
+fixed("find.f11-next-turn-blind", ["Inv_RunSeesSavedTurns"],
+      "What the model run saw under F11: the replayed turn ran on an empty conversation, without the conversation "
+      "that was saved before it.",
+      BRefuse=2)
+fixed("find.f11-failed-delete-moves-back", ["Prop_HeadKeepsTurns"],
+      "When the reset's delete failed and the code dropped the error: the old snapshot stayed, the turn ran on an "
+      "empty conversation, and its commit replaced the snapshot with a higher version that held less.",
+      MaxTurn=1, BRefuse=2, BStore=1)
 finding("find.f11-stale-lossy-delete", ["Path_NoStaleLossyDelete"],
-        "F11 (comparison, lossy-guard on): the guard is not enough beside a lost lock. The second prompt of a "
-        "session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS "
-        "call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which "
-        "finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that "
-        "snapshot.",
-        Head0="none", BStop=1, BLock=1, BCms=1, Fix=["lossy-guard", "hydrate-key"])
+        "F11 beside a lost lock (isolated with the unshipped hydrate-key fix; still open on shipped code, see "
+        "wit.520-stale-lossy-delete): the guard is not enough beside a lost lock. The second prompt of a session "
+        "that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the "
+        "first turn's record is not written, or its read fails), so it goes to the store recovery, which finds "
+        "nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
+        Head0="none", BStop=1, BLock=1, BCms=1, Fix=["hydrate-key"])
 fix("fix.f11-guard-and-reset", ["Inv_SavedTurnKept", "Prop_HeadKeepsTurns", "Path_NoStaleLossyDelete"],
-    "The same with a reset that does not delete the stored snapshot.",
-    Head0="none", BStop=1, BLock=1, BCms=1, Fix=["lossy-guard", "first-reset", "hydrate-key"])
-finding("find.f11-fatal-commit-moves-back", ["Prop_Path_NoFatalOverSnapshot"],
-        "F11 on main, when the replay's own session creation fails too: two refused resumes; the reset's delete "
-        "fails (the error is dropped); the creation fails after the SDK made the folder; the activity's common end "
-        "commits the fatal error as version 2 over the intact version 1.",
-        MaxTurn=1, BRefuse=2, BStore=1, BRt=1)
+    "The same with the proposed first-reset (not shipped): a reset that does not delete the stored snapshot.",
+    Head0="none", BStop=1, BLock=1, BCms=1, Fix=["first-reset", "hydrate-key"])
+fixed("find.f11-fatal-commit-moves-back", ["Prop_Path_NoFatalOverSnapshot"],
+      "When the replay's own session creation failed too: two refused resumes; the reset's delete failed (the "
+      "error was dropped); the creation failed after the SDK made the folder; the activity's common end committed "
+      "the fatal error as version 2 over the intact version 1.",
+      MaxTurn=1, BRefuse=2, BStore=1, BRt=1)
 fix("fix.f1-hydrate-key-refuse", P1,
     "The key check beside a refused resume and a lost lock: a store recovery that restores this turn's own commit "
     "returns its saved result without a second open (wit.recovery-adopts shows that path).",
@@ -543,7 +550,7 @@ witness("wit.fenced-writeback", "W_NoFencedWriteback",
         "Migration 0109 refuses a writeback because of its attempt id (the attempt lost its lock and the retry "
         "started).",
         MaxTurn=1, BLock=1)
-witness("wit.lossy-replay", "W_NoLossyReplay", "A turn runs after a lossy replay.", MaxTurn=1, BRefuse=2)
+witness("wit.lossy-replay", "W_NoLossyReplay", "A turn runs after a lossy replay when nothing is stored.", Head0="none", BStop=1, BCms=1)
 witness("wit.open-fail", "W_NoOpenFail",
         "The session's setup fails after its folder exists and before the turn sentinel.",
         Head0="none", MaxTurn=1, BRt=1)
@@ -559,13 +566,22 @@ witness("wit.handoff-thrown", "W_NoThrownHandoff",
         "sends a new one.",
         MaxTurn=1, Warm0=True, BRt=3)
 witness("wit.fatal", "W_NoFatal",
-        "The lossy replay cannot recreate the session: the session is failed on purpose.",
-        MaxTurn=1, BRefuse=2, BRt=1)
+        "The lossy replay (with nothing stored) cannot recreate the session: the session is failed on purpose.",
+        Head0="none", BStop=1, BCms=1, BRt=1)
 witness("wit.orch-failure", "W_NoOrchFailure", "The orchestration fails on its own CMS write.",
         MaxTurn=1, BCms=1, BErr=2)
 witness("wit.fatal-commit", "W_NoFatalCommit",
-        "The lossy replay's failed creation leaves a folder, and the fatal error is committed as a snapshot.",
-        MaxTurn=1, BRefuse=2, BRt=1)
+        "The lossy replay's failed creation (with nothing stored) leaves a folder, and the fatal error is committed as a snapshot.",
+        Head0="none", BStop=1, BCms=1, BRt=1)
+witness("wit.520-guard-throws", "W_NoGuardThrow",
+        "Issue 520: a second refused resume on a stored snapshot hits the guard and throws instead of replaying lossily.",
+        MaxTurn=1, BRefuse=2)
+witness("wit.520-guard-gives-up", "W_NoGuardGiveUp",
+        "Issue 520: three consecutive guarded recovery failures of prompt 1 (MaxTry=3) exhaust the generic retry budget and park in error with the version-1 stored snapshot intact.",
+        MaxTurn=1, MaxTry=3, BRefuse=3, BStore=3)
+witness("wit.520-stale-lossy-delete", "Path_NoStaleLossyDelete",
+        "Issue 520 (shipped settings, Fix={}): on a session that never saved a turn, a stale later-turn attempt whose recovery probe saw nothing stored still deletes the retry's saved snapshot when its lossy replay runs.",
+        Head0="none", BStop=1, BLock=1, BCms=1)
 witness("wit.recovery-adopts", "W_NoRecoveryAdoption",
         "With the proposed key check, a store recovery finds this turn's own commit and returns its result.",
         MaxTurn=1, BLock=1, BRefuse=1, Fix=["hydrate-key"])

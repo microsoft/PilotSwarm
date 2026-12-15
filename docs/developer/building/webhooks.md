@@ -30,6 +30,13 @@ is disabled or uses the development provider. Explicit loopback development
 remains available. Management still uses normal portal authentication; `/hooks`
 uses its own capability or provider credentials.
 
+For explicitly trusted socket peers, `X-Forwarded-For` accepts bare IPs,
+`IPv4:port` and `[IPv6]:port` with decimal ports 1–65535. Bare IPv6 is always
+an address, never an address with an inferred port. Addresses canonicalize
+before the right-to-left trusted-proxy walk; malformed chains return 400,
+not a shared-proxy quota fallback. This endpoint syntax is provider-neutral;
+for example, [Application Gateway documents an IP:port forwarding list](https://learn.microsoft.com/en-us/azure/application-gateway/how-application-gateway-works#modifications-to-the-request).
+
 The shipped host starts the leased outbox pump and stops it before closing
 its clients. Management can prepare policy while ingress is disabled.
 The server mounts exact-byte, non-decompressing hook routes **before** shared
@@ -301,7 +308,10 @@ checked again at routing time.
 ### Optional coalescing
 
 Followers wait for the creator's durable kickoff acknowledgement, not merely
-its session row. Failed/crashed or exhausted creators do not poison the key.
+its session row. Recorded kickoff consumption is also an acknowledgement,
+even when it precedes the router's finish call; a follower reuses that session
+instead of creating another template session. A dropped disposition is not
+such an acknowledgement. Failed/crashed or exhausted creators do not poison the key.
 Explicit replay of a create-session receipt can reserve a new deterministic
 identity after its old target terminates; it never resurrects that target.
 
@@ -393,7 +403,11 @@ URLs are not observability attributes.
 
 The outbox uses contract-versioned claims, 60-second leases, eight attempts,
 and exponential backoff capped at five minutes. Crashed claims count toward
-the bound. At most three explicitly confirmed replays can reset attempts.
+the bound. Waiting for a coalesced creator's readiness also uses that bounded
+attempt budget: a follower can exhaust its attempts before a backed-off
+creator resumes. It then dead-letters explicitly rather than creating a
+duplicate; inspect and explicitly replay it after the creator becomes ready.
+At most three explicitly confirmed replays can reset attempts.
 Replay never silently retargets a receipt after a binding change; unavailable
 routing data or unauthorized/currently leased work refuses explicitly.
 Routing has a 45-second deadline by default, below the 60-second lease;

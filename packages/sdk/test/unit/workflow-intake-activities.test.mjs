@@ -158,7 +158,7 @@ test("only a test or the full-engine worker module registers the intake activiti
     assert.match(worker, /const milestone = await import\("\.\/workflow\/milestone-worker\.js"\);/);
 });
 
-// ─── The claim ───────────────────────────────────────────────â”€
+// ─── The claim ───────────────────────────────────────────────
 
 test("the claim renders with the sender's own renderer and answers the store's result", async () => {
     const result = { result: "accepted", inserted: true, item: { exchangeId: X1 } };
@@ -274,7 +274,7 @@ test("a transient store error is retried after 1 s, 5 s and 15 s, then thrown; a
     }
 });
 
-// ─── The settlements ─────────────────────────────────────────â”€
+// ─── The settlements ─────────────────────────────────────────
 
 test("each settlement goes to its one store write with exactly the fields given", async () => {
     const h = harness({

@@ -39,6 +39,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -115,6 +116,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -193,6 +195,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -271,6 +274,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -349,6 +353,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -428,6 +433,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -506,6 +512,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -584,6 +591,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -626,7 +634,7 @@
   "config": "tc.refuse.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it. (A second refusal, a failed recovery or a failed setup after the refusal is finding F11.)",
+  "note": "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it.",
   "budget": {
    "Warm0": true,
    "BRefuse": 1,
@@ -662,6 +670,86 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_CmsQuietAtEnd",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_DeletedRowQuiet",
+    "Inv_FailureStaysVisible",
+    "Inv_OrchWriteLands"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.refuse-twice",
+  "module": "TurnConsistency",
+  "config": "tc.refuse-twice.cfg",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 (shipped): the SDK refuses twice, a recovery store call can fail and a second open can fail. The guard throws instead of replaying lossily, so every promise holds (no lost lock here).",
+  "budget": {
+   "BRefuse": 2,
+   "BStore": 1,
+   "BRt": 1
+  },
+  "tlc": {
+   "comment": "tc.refuse-twice: expected PASS; promise",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -741,6 +829,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -819,6 +908,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -898,6 +988,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -974,6 +1065,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1051,6 +1143,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1127,6 +1220,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1180,6 +1274,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1258,6 +1353,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1337,6 +1433,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1422,6 +1519,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1505,6 +1603,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1565,6 +1664,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1624,6 +1724,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1706,6 +1807,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1765,6 +1867,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1820,6 +1923,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1896,6 +2000,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1951,6 +2056,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2006,6 +2112,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2061,6 +2168,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2114,6 +2222,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2190,6 +2299,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2243,6 +2353,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2294,6 +2405,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2364,6 +2476,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2415,6 +2528,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2466,6 +2580,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2517,6 +2632,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2568,6 +2684,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2619,6 +2736,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2672,6 +2790,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2740,6 +2859,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2793,6 +2913,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2846,6 +2967,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2899,6 +3021,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2952,6 +3075,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3005,6 +3129,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3058,6 +3183,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3111,6 +3237,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3164,6 +3291,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3217,6 +3345,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3274,6 +3403,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3349,6 +3479,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3406,6 +3537,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3463,6 +3595,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3520,6 +3653,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3577,6 +3711,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3634,6 +3769,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3691,6 +3827,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3746,6 +3883,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3799,6 +3937,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3851,6 +3990,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3904,6 +4044,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3956,6 +4097,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4011,6 +4153,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -4067,6 +4210,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4120,6 +4264,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4177,6 +4322,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"first-reset\", \"hydrate-key\"}"
@@ -4232,6 +4378,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4287,6 +4434,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"end-state\"}"
@@ -4341,6 +4489,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4393,6 +4542,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4445,6 +4595,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4502,6 +4653,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-end\", \"fence-run\"}"
@@ -4560,6 +4712,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4619,6 +4772,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4680,6 +4834,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{\"b\"}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4737,6 +4892,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\"}"
@@ -4795,6 +4951,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4881,6 +5038,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4928,7 +5086,6 @@
    "Fix": [
     "hydrate-key",
     "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -4965,9 +5122,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "TypeOK",
@@ -5043,6 +5201,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5098,6 +5257,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5156,6 +5316,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5217,6 +5378,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5271,6 +5433,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5328,6 +5491,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5405,6 +5569,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5457,6 +5622,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5513,6 +5679,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5569,6 +5736,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5625,6 +5793,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5685,6 +5854,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5745,6 +5915,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5798,6 +5969,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5858,6 +6030,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5875,11 +6048,12 @@
   "config": "find.f4f-stale-failed-write.cfg",
   "group": "finding",
   "expected": "safety",
-  "note": "F4f (comparison, every proposed fence on): one of the two attempts is refused twice, and its lossy replay cannot recreate the session; its write of failed has no fence and names no attempt. Either the stale attempt writes failed over the state that the retry wrote, or the retry writes failed and the stale attempt's pre-turn update then replaces it with running.",
+  "note": "F4f (comparison, every proposed fence on): a session that never saved a turn has no proof of that (one failed CMS call), so its second prompt enters the lossy replay; the replay cannot recreate the session, and its write of failed has no fence and names no attempt. Either the stale attempt writes failed over the state that the retry wrote, or the retry writes failed and the stale attempt's pre-turn update replaces it with running.",
   "budget": {
-   "MaxTurn": 1,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BLock": 1,
-   "BRefuse": 2,
    "BRt": 1,
    "Fix": [
     "hydrate-key",
@@ -5893,21 +6067,21 @@
    "comment": "find.f4f-stale-failed-write: expected safety; finding",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "1",
     "BCrash": "0",
     "BRt": "1",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -5919,6 +6093,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5980,6 +6155,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -6037,6 +6213,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -6090,6 +6267,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6144,6 +6322,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6197,6 +6376,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6249,6 +6429,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6302,6 +6483,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6356,6 +6538,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6412,6 +6595,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"read-cond\"}"
@@ -6452,15 +6636,15 @@
   "id": "find.f11-lossy-replay-delete",
   "module": "TurnConsistency",
   "config": "find.f11-lossy-replay-delete.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main: no lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the snapshot and the resume is refused again; the lossy replay resets the session and deletes the stored snapshot.",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. No lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the snapshot and the resume is refused again; before issue 520 the lossy replay reset the session and deleted the stored snapshot.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2
   },
   "tlc": {
-   "comment": "find.f11-lossy-replay-delete: expected safety; finding",
+   "comment": "find.f11-lossy-replay-delete: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6489,6 +6673,61 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-lossy-replay-delete",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-lossy-replay-delete.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): No lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the snapshot and the resume is refused again; before issue 520 the lossy replay reset the session and deleted the stored snapshot.",
+  "budget": {
+   "F520": false,
+   "MaxTurn": 1,
+   "BRefuse": 2
+  },
+  "tlc": {
+   "comment": "old.520-f11-lossy-replay-delete: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6504,16 +6743,16 @@
   "id": "find.f11-recovery-fails",
   "module": "TurnConsistency",
   "config": "find.f11-recovery-fails.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, the second way in: one refused resume, and the store recovery fails on one store call.",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. The second way into F11: one refused resume, and the store recovery fails on one store call.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 1,
    "BStore": 1
   },
   "tlc": {
-   "comment": "find.f11-recovery-fails: expected safety; finding",
+   "comment": "find.f11-recovery-fails: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6542,6 +6781,62 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-recovery-fails",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-recovery-fails.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): The second way into F11: one refused resume, and the store recovery fails on one store call.",
+  "budget": {
+   "F520": false,
+   "MaxTurn": 1,
+   "BRefuse": 1,
+   "BStore": 1
+  },
+  "tlc": {
+   "comment": "old.520-f11-recovery-fails: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "1",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6557,16 +6852,16 @@
   "id": "find.f11-setup-fails",
   "module": "TurnConsistency",
   "config": "find.f11-setup-fails.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, the third way in: one refused resume; the recovery restores the snapshot; the second open fails for another reason (the session's setup).",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. The third way into F11: one refused resume; the recovery restores the snapshot; the second open fails for another reason (the session's setup).",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 1,
    "BRt": 1
   },
   "tlc": {
-   "comment": "find.f11-setup-fails: expected safety; finding",
+   "comment": "find.f11-setup-fails: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6595,6 +6890,62 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-setup-fails",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-setup-fails.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): The third way into F11: one refused resume; the recovery restores the snapshot; the second open fails for another reason (the session's setup).",
+  "budget": {
+   "F520": false,
+   "MaxTurn": 1,
+   "BRefuse": 1,
+   "BRt": 1
+  },
+  "tlc": {
+   "comment": "old.520-f11-setup-fails: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "1",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6610,14 +6961,14 @@
   "id": "find.f11-next-turn-blind",
   "module": "TurnConsistency",
   "config": "find.f11-next-turn-blind.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, what the model run sees: the replayed turn runs on an empty conversation, without the conversation that was saved before it.",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. What the model run saw under F11: the replayed turn ran on an empty conversation, without the conversation that was saved before it.",
   "budget": {
    "BRefuse": 2
   },
   "tlc": {
-   "comment": "find.f11-next-turn-blind: expected safety; finding",
+   "comment": "find.f11-next-turn-blind: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "2",
@@ -6646,6 +6997,60 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_RunSeesSavedTurns"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-next-turn-blind",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-next-turn-blind.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): What the model run saw under F11: the replayed turn ran on an empty conversation, without the conversation that was saved before it.",
+  "budget": {
+   "F520": false,
+   "BRefuse": 2
+  },
+  "tlc": {
+   "comment": "old.520-f11-next-turn-blind: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6661,16 +7066,16 @@
   "id": "find.f11-failed-delete-moves-back",
   "module": "TurnConsistency",
   "config": "find.f11-failed-delete-moves-back.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, when the reset's delete fails and the code drops the error: the old snapshot stays, the turn runs on an empty conversation, and its commit replaces the snapshot with a higher version that holds less.",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. When the reset's delete failed and the code dropped the error: the old snapshot stayed, the turn ran on an empty conversation, and its commit replaced the snapshot with a higher version that held less.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2,
    "BStore": 1
   },
   "tlc": {
-   "comment": "find.f11-failed-delete-moves-back: expected safety; finding",
+   "comment": "find.f11-failed-delete-moves-back: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6699,6 +7104,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6711,25 +7117,23 @@
   }
  },
  {
-  "id": "fix.f11-lossy-guard",
+  "id": "old.520-f11-failed-delete-moves-back",
   "module": "TurnConsistency",
-  "config": "fix.f11-lossy-guard.cfg",
-  "group": "fix",
-  "expected": "PASS",
-  "note": "F11 with a lossy replay that starts only after the recovery's probe answered that nothing is stored. No lost lock here.",
+  "config": "old.520-f11-failed-delete-moves-back.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): When the reset's delete failed and the code dropped the error: the old snapshot stayed, the turn ran on an empty conversation, and its commit replaced the snapshot with a higher version that held less.",
   "budget": {
+   "F520": false,
+   "MaxTurn": 1,
    "BRefuse": 2,
-   "BStore": 1,
-   "BRt": 1,
-   "Fix": [
-    "lossy-guard"
-   ]
+   "BStore": 1
   },
   "tlc": {
-   "comment": "fix.f11-lossy-guard: expected PASS; fix",
+   "comment": "old.520-f11-failed-delete-moves-back: expected safety; known-bug",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "2",
+    "MaxTurn": "1",
     "MaxTry": "2",
     "Head0": "\"ver\"",
     "Warm0": "FALSE",
@@ -6740,7 +7144,7 @@
     "BCms": "0",
     "BLock": "0",
     "BCrash": "0",
-    "BRt": "1",
+    "BRt": "0",
     "BRefuse": "2",
     "BSweep": "0",
     "BStop": "0",
@@ -6755,38 +7159,14 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\"}"
+    "Fix": "{}"
    },
-   "invariants": [
-    "TypeOK",
-    "Inv_SavedTurnKept",
-    "Inv_TurnOnce",
-    "Inv_TurnNotRunOnItself",
-    "Inv_RunSeesSavedTurns",
-    "Inv_StoreClean",
-    "Inv_RunStartsClean",
-    "Inv_NoDeadWarmReuse",
-    "Inv_CmsShowsRunningTurn",
-    "Inv_CmsQuietAtEnd",
-    "Inv_StopHitsItsPrompt",
-    "Inv_StaleLeavesNewerRow",
-    "Inv_StaleLeavesNewerHead",
-    "Inv_StoppedTurnNotSaved",
-    "Inv_NoStaleStopClose",
-    "Inv_WarmOnlyOnHead",
-    "Inv_MemoryIsDir",
-    "Inv_UnsavedReplyRecorded",
-    "Inv_DeleteClosesControls",
-    "Inv_DeletedRowQuiet",
-    "Inv_FailureStaysVisible",
-    "Inv_OrchWriteLands"
-   ],
+   "invariants": [],
    "properties": [
-    "Prop_HeadKeepsTurns",
-    "Prop_VersionGrows",
-    "Prop_NoLegacyOverVersioned"
+    "Prop_HeadKeepsTurns"
    ],
    "deadlock": true
   }
@@ -6797,14 +7177,13 @@
   "config": "find.f11-stale-lossy-delete.cfg",
   "group": "finding",
   "expected": "safety",
-  "note": "F11 (comparison, lossy-guard on): the guard is not enough beside a lost lock. The second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
+  "note": "F11 beside a lost lock (isolated with the unshipped hydrate-key fix; still open on shipped code, see wit.520-stale-lossy-delete): the guard is not enough beside a lost lock. The second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
   "budget": {
    "Head0": "none",
    "BStop": 1,
    "BLock": 1,
    "BCms": 1,
    "Fix": [
-    "lossy-guard",
     "hydrate-key"
    ]
   },
@@ -6838,9 +7217,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\", \"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}"
    },
    "invariants": [
     "Path_NoStaleLossyDelete"
@@ -6855,14 +7235,13 @@
   "config": "fix.f11-guard-and-reset.cfg",
   "group": "fix",
   "expected": "PASS",
-  "note": "The same with a reset that does not delete the stored snapshot.",
+  "note": "The same with the proposed first-reset (not shipped): a reset that does not delete the stored snapshot.",
   "budget": {
    "Head0": "none",
    "BStop": 1,
    "BLock": 1,
    "BCms": 1,
    "Fix": [
-    "lossy-guard",
     "first-reset",
     "hydrate-key"
    ]
@@ -6897,9 +7276,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\", \"first-reset\", \"hydrate-key\"}"
+    "Fix": "{\"first-reset\", \"hydrate-key\"}"
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -6915,9 +7295,9 @@
   "id": "find.f11-fatal-commit-moves-back",
   "module": "TurnConsistency",
   "config": "find.f11-fatal-commit-moves-back.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, when the replay's own session creation fails too: two refused resumes; the reset's delete fails (the error is dropped); the creation fails after the SDK made the folder; the activity's common end commits the fatal error as version 2 over the intact version 1.",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "Issue 520 closed this case on shipped code. When the replay's own session creation failed too: two refused resumes; the reset's delete failed (the error was dropped); the creation failed after the SDK made the folder; the activity's common end committed the fatal error as version 2 over the intact version 1.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2,
@@ -6925,7 +7305,7 @@
    "BRt": 1
   },
   "tlc": {
-   "comment": "find.f11-fatal-commit-moves-back: expected safety; finding",
+   "comment": "find.f11-fatal-commit-moves-back: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6954,6 +7334,63 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_Path_NoFatalOverSnapshot"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-fatal-commit-moves-back",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-fatal-commit-moves-back.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Before issue 520 (F520=False): When the replay's own session creation failed too: two refused resumes; the reset's delete failed (the error was dropped); the creation failed after the SDK made the folder; the activity's common end committed the fatal error as version 2 over the intact version 1.",
+  "budget": {
+   "F520": false,
+   "MaxTurn": 1,
+   "BRefuse": 2,
+   "BStore": 1,
+   "BRt": 1
+  },
+  "tlc": {
+   "comment": "old.520-f11-fatal-commit-moves-back: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7010,6 +7447,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -7065,6 +7503,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7120,6 +7559,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"del-fence\"}"
@@ -7197,6 +7637,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7252,6 +7693,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7333,6 +7775,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7414,6 +7857,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7470,6 +7914,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7529,6 +7974,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"legacy-swap\"}"
@@ -7587,6 +8033,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7643,6 +8090,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7700,6 +8148,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7755,6 +8204,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7808,6 +8258,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7861,6 +8312,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7915,6 +8367,7 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7969,6 +8422,7 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8023,6 +8477,7 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8077,6 +8532,7 @@
     "F329": "TRUE",
     "F175": "FALSE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8130,6 +8586,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8183,6 +8640,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8236,6 +8694,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8312,6 +8771,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8365,6 +8825,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8418,6 +8879,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8471,6 +8933,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8524,6 +8987,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8600,6 +9064,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8655,6 +9120,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8710,6 +9176,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8765,6 +9232,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8820,6 +9288,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8894,6 +9363,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -8947,6 +9417,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -9024,6 +9495,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9077,6 +9549,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9130,6 +9603,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9183,6 +9657,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9229,7 +9704,6 @@
    "Fix": [
     "hydrate-key",
     "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9266,9 +9740,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -9290,7 +9765,6 @@
    "Fix": [
     "hydrate-key",
     "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9327,9 +9801,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -9351,7 +9826,6 @@
    "Fix": [
     "hydrate-key",
     "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9388,9 +9862,10 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "TypeOK",
@@ -9463,6 +9938,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9515,6 +9991,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9567,6 +10044,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9642,6 +10120,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9694,6 +10173,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9746,6 +10226,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9822,6 +10303,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9875,6 +10357,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9928,6 +10411,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9981,6 +10465,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10055,6 +10540,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10107,6 +10593,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10158,6 +10645,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10214,6 +10702,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10266,6 +10755,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10318,6 +10808,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10371,6 +10862,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10423,6 +10915,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10440,30 +10933,31 @@
   "config": "wit.lossy-replay.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "A turn runs after a lossy replay.",
+  "note": "A turn runs after a lossy replay when nothing is stored.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1
   },
   "tlc": {
    "comment": "wit.lossy-replay: expected safety; witness",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "0",
     "BCrash": "0",
     "BRt": "0",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -10475,6 +10969,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10528,6 +11023,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10581,6 +11077,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10634,6 +11131,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10687,6 +11185,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10704,31 +11203,32 @@
   "config": "wit.fatal.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "The lossy replay cannot recreate the session: the session is failed on purpose.",
+  "note": "The lossy replay (with nothing stored) cannot recreate the session: the session is failed on purpose.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BRt": 1
   },
   "tlc": {
    "comment": "wit.fatal: expected safety; witness",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "0",
     "BCrash": "0",
     "BRt": "1",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -10740,6 +11240,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10793,6 +11294,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10810,14 +11312,68 @@
   "config": "wit.fatal-commit.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "The lossy replay's failed creation leaves a folder, and the fatal error is committed as a snapshot.",
+  "note": "The lossy replay's failed creation (with nothing stored) leaves a folder, and the fatal error is committed as a snapshot.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BRt": 1
   },
   "tlc": {
    "comment": "wit.fatal-commit: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoFatalCommit"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-guard-throws",
+  "module": "TurnConsistency",
+  "config": "wit.520-guard-throws.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: a second refused resume on a stored snapshot hits the guard and throws instead of replaying lossily.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2
+  },
+  "tlc": {
+   "comment": "wit.520-guard-throws: expected safety; witness",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -10831,7 +11387,7 @@
     "BCms": "0",
     "BLock": "0",
     "BCrash": "0",
-    "BRt": "1",
+    "BRt": "0",
     "BRefuse": "2",
     "BSweep": "0",
     "BStop": "0",
@@ -10846,12 +11402,123 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
    },
    "invariants": [
-    "W_NoFatalCommit"
+    "W_NoGuardThrow"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-guard-gives-up",
+  "module": "TurnConsistency",
+  "config": "wit.520-guard-gives-up.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: three consecutive guarded recovery failures of prompt 1 (MaxTry=3) exhaust the generic retry budget and park in error with the version-1 stored snapshot intact.",
+  "budget": {
+   "MaxTurn": 1,
+   "MaxTry": 3,
+   "BRefuse": 3,
+   "BStore": 3
+  },
+  "tlc": {
+   "comment": "wit.520-guard-gives-up: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "3",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "3",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "3",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoGuardGiveUp"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-stale-lossy-delete",
+  "module": "TurnConsistency",
+  "config": "wit.520-stale-lossy-delete.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520 (shipped settings, Fix={}): on a session that never saved a turn, a stale later-turn attempt whose recovery probe saw nothing stored still deletes the retry's saved snapshot when its lossy replay runs.",
+  "budget": {
+   "Head0": "none",
+   "BStop": 1,
+   "BLock": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "wit.520-stale-lossy-delete: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Path_NoStaleLossyDelete"
    ],
    "properties": [],
    "deadlock": true
@@ -10902,6 +11569,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -10957,6 +11625,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -11009,6 +11678,7 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"

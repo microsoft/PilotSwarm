@@ -684,9 +684,9 @@
     "module": "WebhookRouting",
     "config": "routing.correct.cfg",
     "expected": "PASS",
-    "note": "One receipt, one replay, finish statement/trigger ordering within a transaction, concurrent row creation/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+    "note": "One receipt/replay, atomic finish phases, durable prompt consumption before or after finish, creator acknowledgement/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
     "tlc": {
-      "comment": "PASS: One receipt, one replay, finish statement/trigger ordering within a transaction, concurrent row creation/follower and shutdown. Expiry clocks, claims and crash recovery are abstracted.",
+      "comment": "PASS: One receipt/replay, atomic finish phases, consumption/creator acknowledgement/follower and shutdown; clocks/claims/crashes abstracted.",
       "spec": "Spec",
       "constants": {
         "Fault": "\"none\""
@@ -696,7 +696,8 @@
         "ReplayBytes",
         "PendingBytes",
         "FollowerReady",
-        "ShutdownDrains"
+        "ShutdownDrains",
+        "NoConsumedReplacement"
       ],
       "properties": [],
       "deadlock": true
@@ -862,6 +863,55 @@
         "FollowerReady",
         "ShutdownDrains",
         "W_DrainedAfterStop"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.code-consume-ack",
+    "module": "WebhookRouting",
+    "config": "routing.code-consume-ack.cfg",
+    "expected": "violation of NoConsumedReplacement",
+    "note": "Pre-fix consumption deletes the creator outbox before finish can acknowledge readiness; a follower then replaces an already-consumed creator.",
+    "tlc": {
+      "comment": "violation of NoConsumedReplacement: consumption-before-finish loses creator readiness.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"consume-ack\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "NoConsumedReplacement"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "routing.witness-consumed-follower",
+    "module": "WebhookRouting",
+    "config": "routing.witness-consumed-follower.cfg",
+    "expected": "violation of W_ConsumedFollower",
+    "note": "A durable consumed kickoff still admits a follower on its original coalescing identity even before finish acknowledgement.",
+    "tlc": {
+      "comment": "violation of W_ConsumedFollower: consumed kickoff and coalesced follower are reachable.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReplayBytes",
+        "PendingBytes",
+        "FollowerReady",
+        "ShutdownDrains",
+        "NoConsumedReplacement",
+        "W_ConsumedFollower"
       ],
       "properties": [],
       "deadlock": false

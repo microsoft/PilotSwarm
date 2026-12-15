@@ -35,3 +35,5 @@ routing.witness-failure	routing.witness-failure.cfg	WebhookRouting
 routing.witness-replay	routing.witness-replay.cfg	WebhookRouting
 routing.witness-cleanup	routing.witness-cleanup.cfg	WebhookRouting
 routing.witness-drain	routing.witness-drain.cfg	WebhookRouting
+routing.code-consume-ack	routing.code-consume-ack.cfg	WebhookRouting
+routing.witness-consumed-follower	routing.witness-consumed-follower.cfg	WebhookRouting

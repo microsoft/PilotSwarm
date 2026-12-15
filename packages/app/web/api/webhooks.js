@@ -21,6 +21,16 @@ const normalizePeer = value => {
     return address;
 };
 
+const normalizeForwardedPeer = value => {
+    const address = value.trim();
+    if (isIP(address)) return normalizePeer(address);
+    const bracketed = address.startsWith("[");
+    const endpoint = (bracketed ? /^\[([^\]]+)\]:(\d+)$/ : /^([^:]+):(\d+)$/).exec(address);
+    if (!endpoint || isIP(endpoint[1]) !== (bracketed ? 6 : 4)) return "";
+    const port = Number(endpoint[2]);
+    return port >= 1 && port <= 65535 ? normalizePeer(endpoint[1]) : "";
+};
+
 export function webhookRequestContext(req, trustedProxyIps = []) {
     const socketPeer = normalizePeer(req.socket.remoteAddress);
     let peerAddress = socketPeer;
@@ -41,7 +51,7 @@ export function webhookRequestContext(req, trustedProxyIps = []) {
     }
     const trusted = new Set(trustedProxyIps.map(normalizePeer).filter(value => isIP(value)));
     if (trusted.has(socketPeer) && addresses.length) {
-        const chain = addresses.join(",").split(",").map(value => normalizePeer(value.trim()));
+        const chain = addresses.join(",").split(",").map(normalizeForwardedPeer);
         if (chain.length > 16 || chain.some(value => !isIP(value))) {
             throw Object.assign(new Error("Invalid forwarding chain."), { status: 400, code: "WEBHOOK_INVALID" });
         }

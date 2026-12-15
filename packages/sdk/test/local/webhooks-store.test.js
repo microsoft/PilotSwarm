@@ -169,6 +169,46 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         expect((await f.store.routeContext(follower.receiptId, follower.leaseToken)).sessionId).toBe(recovered.sessionId);
     }));
 
+    it("keeps the coalesced creator when kickoff consumption commits before routing finishes", () => fixture(async f => {
+        const connector = await f.connector(), template = await f.template();
+        await f.management.createWebhookBinding({ label: "Consumed kickoff", connectorId: connector.id, filters: {},
+            action: { type: "create_session", templateId: template.id,
+                coalescing: { key: "repository_pull_request", onMatch: { type: "noop" } } } }, alice);
+        const enqueue = f.client._enqueueWebhookPrompt.bind(f.client);
+        f.client._enqueueWebhookPrompt = async (sessionId, prompt, messageId, bootstrap) => {
+            await enqueue(sessionId, prompt, messageId, bootstrap);
+            await f.catalog.recordEvents(sessionId, [{ eventType: "session.webhook_prompt_consumed",
+                data: { receiptId: messageId.slice("webhook:".length), messageId } }]);
+        };
+        const finish = f.store.finish.bind(f.store), acknowledgements = [];
+        f.store.finish = async (...args) => {
+            const result = await finish(...args);
+            acknowledgements.push(result);
+            return result;
+        };
+        const routeContext = f.store.routeContext.bind(f.store), contexts = [];
+        f.store.routeContext = async (...args) => {
+            const context = await routeContext(...args);
+            contexts.push(context);
+            return context;
+        };
+        await f.runtime.acceptConnector(connector.id, event("consumed-creator"));
+        await f.runtime.runOnce();
+        const [creator] = await f.management.listWebhookReceipts({}, alice);
+        expect(creator.status).toBe("consumed");
+        expect(acknowledgements).toEqual([false]);
+        await f.runtime.acceptConnector(connector.id, event("consumed-follower"));
+        await f.runtime.runOnce();
+        const receipts = await f.management.listWebhookReceipts({}, alice);
+        const follower = receipts.find(receipt => receipt.receiptId !== creator.receiptId);
+        expect(follower).toMatchObject({ status: "routed", sessionId: creator.sessionId });
+        expect(contexts.find(context => context.receiptId === follower.receiptId))
+            .toMatchObject({ coalesced: true, sessionId: creator.sessionId });
+        expect(f.starts.size).toBe(1);
+        expect(f.queued).toHaveLength(1);
+        console.log("  Consumed kickoff acknowledged before finish; follower reused the creator without another template session.");
+    }));
+
     it("replays create-session receipts onto a fresh deterministic identity after the prior target terminates", () => fixture(async f => {
         const connector = await f.connector(), template = await f.template();
         await f.management.createWebhookBinding({ label: "Recovery", connectorId: connector.id, filters: {},

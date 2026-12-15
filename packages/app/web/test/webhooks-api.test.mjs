@@ -40,6 +40,32 @@ test("trusted proxy chains use the rightmost untrusted address and reject malfor
     }, ["2001:db8::2", "2001:db8::1"]).peerAddress, "2001:db8::9");
 });
 
+test("trusted forwarding accepts endpoint ports without reinterpreting bare IPv6", () => {
+    const request = value => ({ socket: { remoteAddress: "10.0.0.2" },
+        rawHeaders: ["X-Forwarded-For", value] });
+    for (const [value, expected] of [
+        ["192.0.2.128:1024", "192.0.2.128"],
+        ["[2001:0db8:0::9]:65535", "2001:db8::9"],
+        ["[::ffff:c000:280]:1", "192.0.2.128"],
+        ["2001:db8::9:443", "2001:db8::9:443"],
+    ]) assert.equal(webhookRequestContext(request(value), ["10.0.0.2"]).peerAddress, expected);
+    const chain = request("203.0.113.9:1234, [2001:0db8::3]:54321");
+    chain.rawHeaders.push("X-Forwarded-For", "10.0.0.1:443, [2001:db8::1]:65535");
+    assert.equal(webhookRequestContext(chain, ["10.0.0.2", "10.0.0.1", "2001:db8::1"]).peerAddress, "2001:db8::3");
+});
+
+test("trusted forwarding rejects malformed endpoints and out-of-range ports anywhere in the chain", () => {
+    for (const value of [
+        "192.0.2.1:0", "192.0.2.1:65536", "192.0.2.1:-1", "192.0.2.1:+443",
+        "192.0.2.1:443.0", "192.0.2.1:1e2", "192.0.2.1: 443",
+        "[2001:db8::1]:65536", "[2001:db8::1]:", "[2001:db8::1]",
+        "[192.0.2.1]:443", "[fe80::1%scope]:443", "example.invalid:443",
+        "malformed, 198.51.100.3:443",
+    ]) assert.throws(() => webhookRequestContext({
+        socket: { remoteAddress: "10.0.0.2" }, rawHeaders: ["X-Forwarded-For", value],
+    }, ["10.0.0.2"]), error => error.status === 400 && error.code === "WEBHOOK_INVALID", value);
+});
+
 test("public binds reject the resolved development provider regardless of spelling, plugin source or public origin", () => {
     for (const env of [{ PORTAL_AUTH_PROVIDER: " DEV " }, {}]) {
         const provider = resolveAuthProviderId({ env, pluginAuthConfig: { provider: " Dev " } });

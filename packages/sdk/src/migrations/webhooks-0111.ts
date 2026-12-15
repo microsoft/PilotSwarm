@@ -692,6 +692,10 @@ BEGIN
         WHERE receipt_id=p_id AND session_id=p_session AND signal_id=p_signal
             AND attempts>0 FOR UPDATE;
     IF NOT FOUND THEN RETURN FALSE; END IF;
+    IF p_disposition='consumed' AND v_row.status<>'dropped' THEN
+        UPDATE ${s}.webhook_coalescing SET kickoff_queued=TRUE
+            WHERE creator_receipt_id=p_id AND session_id=p_session;
+    END IF;
     IF v_row.status IN ('consumed','dropped') THEN RETURN v_row.status=p_disposition; END IF;
     PERFORM ${s}.cms_webhook_transition(p_id,p_disposition);
     DELETE FROM ${s}.webhook_outbox WHERE receipt_id=p_id;
