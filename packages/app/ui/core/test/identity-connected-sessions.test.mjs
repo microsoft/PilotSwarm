@@ -23,7 +23,9 @@ const ROW = {
     revocationScope: "session-tree", envelope: "must-not-survive",
 };
 
-function makeController({ capability = "available", rows = [ROW], audit = "recorded", revokingPolls = 1 } = {}) {
+const BOUND = [{ id: "id-base", label: "Base identity", default: true }, { id: "id-personal", label: "Personal sign-in", default: false }];
+
+function makeController({ capability = "available", identities = BOUND, principal = ALICE, rows = [ROW], audit = "recorded", revokingPolls = 1 } = {}) {
     const calls = { list: 0, revoke: [], revokeAll: 0, status: 0 };
     let polls = 0;
     let current = rows.map((r) => ({ ...r }));
@@ -33,6 +35,7 @@ function makeController({ capability = "available", rows = [ROW], audit = "recor
         subscribeSession: () => () => {},
         getSessionEvents: async () => [],
         getIdentitySessionsCapability: () => capability,
+        listBindableIdentities: async () => ({ identities: identities.map((i) => ({ ...i })) }),
         listIdentityTokens: async () => { calls.list += 1; return { rows: current.map((r) => ({ ...r })) }; },
         revokeIdentityToken: async (sessionId, resource) => {
             calls.revoke.push({ sessionId, resource });
@@ -44,19 +47,22 @@ function makeController({ capability = "available", rows = [ROW], audit = "recor
         getIdentityTokenRevokeStatus: async () => { calls.status += 1; polls += 1; return { state: polls > revokingPolls ? "revoked" : "revoking" }; },
     };
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
-    store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
+    if (principal) store.dispatch({ type: "auth/context", principal, authorization: { role: "user" } });
     const controller = new PilotSwarmUiController({ store, transport });
     controller._connectedSessionsRevokePollMs = 0;
     return { controller, store, calls };
 }
 
-test("CS-01 the Settings tree offers Connected sessions only where Run as me is available", async () => {
-    const on = makeController();
+test("CS-01 the Settings tree offers Connected sessions only when the identity list has a non-default identity and someone is signed in", async () => {
+    const on = makeController({ capability: "unavailable" });
     await on.controller.openAdminConsole();
-    assert.ok(selectAdminConsole(on.store.getState()).settingsTree.some((row) => row.id === "connected" && row.label === "Connected sessions"));
-    const off = makeController({ capability: "unavailable" });
-    await off.controller.openAdminConsole();
-    assert.ok(!selectAdminConsole(off.store.getState()).settingsTree.some((row) => row.id === "connected"));
+    assert.ok(selectAdminConsole(on.store.getState()).settingsTree.some((row) => row.id === "connected" && row.label === "Connected sessions"),
+        "the identity list decides, not the old capability signal");
+    for (const opts of [{ identities: [BOUND[0]] }, { principal: null }]) {
+        const off = makeController(opts);
+        await off.controller.openAdminConsole();
+        assert.ok(!selectAdminConsole(off.store.getState()).settingsTree.some((row) => row.id === "connected"), JSON.stringify(opts));
+    }
 });
 
 test("CS-02 opening the section lists the owner's rows; the state keeps no token material", async () => {

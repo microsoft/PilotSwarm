@@ -67,31 +67,45 @@ const render = (controller) => renderToStaticMarkup(
 
 const ALICE = { provider: "dev", subject: "alice", displayName: "Alice" };
 
-test("RR01 the agent picker footer renders the Run as me (beta) toggle with its tooltip", async () => {
+const IDS = [
+    { id: "id-personal", label: "Personal sign-in", default: false },
+    { id: "id-base", label: "Base identity", default: true },
+    { id: "id-team", label: "Team robot", default: false, available: false, unavailableReason: "Team robot is not set up" },
+];
+
+test("RR01 the agent picker footer renders an Identity select with every identity the server returns, the default selected", async () => {
     const controller = makeController({}, {
-        getIdentitySessionsCapability: () => "available",
+        listBindableIdentities: async () => ({ identities: IDS }),
         listCreatableAgents: async () => [{ name: "alpha", title: "Alpha" }],
         getSessionCreationPolicy: () => ({ creation: { allowGeneric: true } }),
     });
+    // An ordinary signed-in user, not an admin.
     controller.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     await controller.openSessionAgentPicker({});
     assert.equal(controller.getState().ui.modal?.type, "sessionAgentPicker");
     const html = render(controller);
-    assert.ok(html.includes("Run as me (beta)"), "the footer shows the toggle label");
-    assert.ok(html.includes("You cannot change this later."), "the toggle carries its tooltip");
-    assert.ok(html.includes("ps-modal-toggle"), "it uses the shared modal toggle style");
+    assert.ok(!html.includes("Run as me (beta)"), "the checkbox is gone");
+    assert.match(html, /<select[^>]*ps-identity-select/, "an Identity select");
+    assert.ok(html.includes("You cannot change this later."), "it carries its tooltip");
+    const options = [...html.matchAll(/<option([^>]*)>([^<]*)<\/option>/g)].map((m) => ({ attrs: m[1], label: m[2] }));
+    assert.deepEqual(options.map((o) => o.label), ["Base identity", "Personal sign-in", "Team robot — Team robot is not set up"]);
+    assert.match(options[0].attrs, /value="id-base"/);
+    assert.match(options[0].attrs, /selected/, "the default is selected");
+    assert.doesNotMatch(options[1].attrs, /disabled/, "a non-default identity is offered to a non-admin");
+    assert.match(options[2].attrs, /disabled/, "an unavailable identity is disabled");
 });
 
-test("RR02 a disabled Run as me toggle renders its short reason", async () => {
+test("RR02 an identity list that cannot be read renders its error instead of a choice", async () => {
     const controller = makeController({}, {
-        getIdentitySessionsCapability: () => "unavailable",
+        listBindableIdentities: async () => { throw new Error("identities offline"); },
         listCreatableAgents: async () => [{ name: "alpha", title: "Alpha" }],
         getSessionCreationPolicy: () => ({ creation: { allowGeneric: true } }),
     });
     controller.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     await controller.openSessionAgentPicker({});
     const html = render(controller);
-    assert.ok(html.includes("Unavailable on this deployment"), "the reason is shown next to the disabled toggle");
+    assert.ok(html.includes("identities offline"), "the error is shown in the picker");
+    assert.doesNotMatch(html, /<option/, "no identity to choose");
 });
 
 test("RR03 the session list renders the Run as me badge only for identity sessions; sharing is hidden for them", async () => {

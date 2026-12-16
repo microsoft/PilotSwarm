@@ -60,3 +60,25 @@ test("an agent create as you forwards identityMode user to the SDK client", asyn
     await transport.createSessionForAgent("reader", { owner: ALICE });
     assert.equal(calls[1][1].identityMode, undefined);
 });
+
+test("the host lists bindable identities for its own user through the management client, unchanged", async () => {
+    const { transport } = makeTransport();
+    transport.currentUser = { provider: "dev", subject: "alice", email: null, displayName: "Alice" };
+    const seen = [];
+    const list = { identities: [{ id: "id-base", label: "Base identity", default: true }, { id: "id-x", label: "X", default: false, available: false, unavailableReason: "r" }] };
+    transport.mgmt.listBindableIdentities = async (principal, ctx) => { seen.push([principal, ctx]); return list; };
+    assert.deepEqual(await transport.listBindableIdentities(), list);
+    assert.deepEqual(seen[0][0], { provider: "dev", subject: "alice" }, "the host's own user, identity fields only");
+});
+
+test("a create forwards the chosen identityId to the SDK client, for Generic and for a named agent", async () => {
+    const { transport, calls } = makeTransport();
+    transport.allowedAgentNames = ["reader"];
+    const generic = [];
+    transport.client.createSession = async (opts) => { generic.push(opts); return { sessionId: "g1" }; };
+    await transport.createSession({ owner: ALICE, identityId: "id-x" });
+    assert.equal(generic[0].identityId, "id-x");
+    assert.equal(generic[0].identityMode, undefined);
+    await transport.createSessionForAgent("reader", { owner: ALICE, identityId: "id-x" });
+    assert.equal(calls[0][1].identityId, "id-x");
+});
