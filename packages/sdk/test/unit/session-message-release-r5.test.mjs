@@ -172,7 +172,15 @@ test("R5-FINAL: the final recheck runs after the last wait of the preparation, i
     const refused = fakeRuntime();
     const none = drive(processPrompt(refused.runtime, HEADER, false, undefined, ids, undefined, SENDER), () => REFUSED);
     assert.deepEqual(turns(none), []);
-    assert.equal(none.some(call => sent(call).includes(SECRET) && !/^(recheckSessionMessage|releaseSessionMessages)$/.test(call.kind)), false);
+    // The one authorized checker on this path: exactly one final release decision, for this item only. Every other
+    // call, a recheckSessionMessage included, carries no text of the refused message.
+    const releases = none.filter(call => call?.kind === "releaseSessionMessages");
+    assert.equal(releases.length, 1, "one final release decision");
+    const [release] = releases;
+    assert.equal(release.input.recipientSessionId, SELF);
+    assert.deepEqual(release.input.items.map(item => ({ clientMessageIds: item.clientMessageIds, sender: item.sender })),
+        [{ clientMessageIds: ids, sender: SENDER }]);
+    assert.equal(none.some(call => call !== release && sent(call).includes(SECRET)), false);
 });
 
 test("R5-WAKE: a follow-up queued behind a carried message survives its refusal, once, without the refused text", () => {
