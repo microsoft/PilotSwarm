@@ -14,6 +14,7 @@ import { CopilotClient } from "@github/copilot-sdk";
 import { CopilotClient as CopilotClientV2 } from "@microsoft/copilot-sdk";
 import { SessionManager } from "../../dist/session-manager.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const IDLE_MS = 40;
 const DEADLINE_MS = 20_000;
@@ -668,9 +669,7 @@ test("#396 (review R1): getOrCreate runtime-loss teardown bounds hung disconnect
 // outside the identity wrapper. Only a session known to be managed may take it; a Run-as-me or unclassified session
 // is never resumed that way, on SDK v1 or v2.
 test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-me or unclassified one is not resumed", async (t) => {
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-    t.after(() => { if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before; });
+    identityRegistryFor(t, true);
     const modes = new Map();
     const sessionCatalog = {
         identitySchemaAvailable: () => true,
@@ -684,7 +683,7 @@ test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-
     h.hooks.disconnect = async (id) => { if (failing.has(id)) throw new Error("disconnect failed"); };
     const resumes = (id) => h.log.filter((e) => e.startsWith(`resume:${id}:`)).length;
     for (const sdk of ["v1", "v2"]) {
-        for (const [id, mode, unclassified] of [[`u-${sdk}`, "user", false], [`x-${sdk}`, "managed", true], [`m-${sdk}`, "managed", false]]) {
+        for (const [id, mode, unclassified] of [[`u-${sdk}`, "user", false], [`x-${sdk}`, "default", true], [`m-${sdk}`, "default", false]]) {
             modes.set(id, mode);
             await h.manager.getOrCreate(id, {}, { turnIndex: 0 });
             h.manager.sessionSdkVersions.set(id, sdk);
@@ -702,9 +701,7 @@ test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-
 // TEARDOWN-01: a catalog that cannot report a session's stored identity is not proof of a managed session, even with
 // identity sessions off on this worker.
 test("TEARDOWN-01: a legacy catalog without an identity lookup never takes the unrestricted resume on SDK v1 or v2", async (t) => {
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    t.after(() => { if (before !== undefined) process.env.PILOTSWARM_IDENTITY_SESSIONS = before; });
+    identityRegistryFor(t, false);
     const sessionCatalog = {
         getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
     };

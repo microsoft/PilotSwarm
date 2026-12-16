@@ -50,7 +50,7 @@ function harness() {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
             owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),

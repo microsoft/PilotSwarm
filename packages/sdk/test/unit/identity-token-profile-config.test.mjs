@@ -31,6 +31,9 @@ import {
     FIXTURE_RESOURCE_KEY,
     FIXTURE_RESOURCES_JSON,
     FIXTURE_TENANT_ID, BEARER_CREDENTIAL, storedBearerCredential } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const missing = (name) => () => assert.fail(`the SDK does not export ${name}`);
 const identityTokenConfigFromEnv = cryptoModule.identityTokenConfigFromEnv ?? missing("identityTokenConfigFromEnv");

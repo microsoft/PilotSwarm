@@ -11,11 +11,16 @@ import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts"
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+// The stock host and portal load the SDK package (dist): the shared helper sets that registry.
+import { useRunAsMeRegistry as useHostRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
-const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
 const OWNER = { provider: "compat", subject: "alice" };
-const SCHEMA_ENV = ["PILOTSWARM_CMS_SCHEMA", "PILOTSWARM_DUROXIDE_SCHEMA", FLAG];
+const SCHEMA_ENV = ["PILOTSWARM_CMS_SCHEMA", "PILOTSWARM_DUROXIDE_SCHEMA"];
 const SENDS = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -45,6 +50,8 @@ afterEach(() => {
         if (savedEnv[key] === undefined) delete process.env[key];
         else process.env[key] = savedEnv[key];
     }
+    useRunAsMeRegistry(false);
+    useHostRunAsMeRegistry(false);
 });
 
 async function verifyWorkflowRoundTrip(env, catalog) {
@@ -106,7 +113,7 @@ async function verifyWorkflowRoundTrip(env, catalog) {
 describe("identity schema compatibility", () => {
     it("attests a fresh 0105 session as managed through the stock host and portal", async () => {
         const env = getEnv();
-        delete process.env[FLAG];
+        useHostRunAsMeRegistry(false);
         process.env.PILOTSWARM_CMS_SCHEMA = env.cmsSchema;
         process.env.PILOTSWARM_DUROXIDE_SCHEMA = env.duroxideSchema;
         const transport = new NodeSdkTransport({ store: env.store, mode: "remote" });
@@ -124,7 +131,7 @@ describe("identity schema compatibility", () => {
             await expect(runtime.call("getSessionEvents", { sessionId }, auth)).resolves.toEqual([]);
             await expect(transport.getSessionAccess(sessionId, OWNER)).resolves.toMatchObject({
                 rootSessionId: sessionId,
-                identityMode: "managed",
+                identityMode: "default",
                 identityOwner: null,
                 viewerIsIdentityOwner: false,
             });
@@ -135,7 +142,7 @@ describe("identity schema compatibility", () => {
 
     it("delivers and claims an ordinary Workflow message on a fresh 0105 schema", async () => {
         const env = getEnv();
-        delete process.env[FLAG];
+        useRunAsMeRegistry(false);
         const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
         try {
             await catalog.initialize();
@@ -147,7 +154,7 @@ describe("identity schema compatibility", () => {
 
     it("keeps migrated 0113 identity state protected after identity creation is turned off", async () => {
         const env = getEnv();
-        process.env[FLAG] = "1";
+        useRunAsMeRegistry();
         const migrated = await PgSessionCatalog.create(env.store, env.cmsSchema);
         const userSessionId = randomUUID();
         try {
@@ -157,7 +164,7 @@ describe("identity schema compatibility", () => {
             await migrated.close();
         }
 
-        delete process.env[FLAG];
+        useRunAsMeRegistry(false);
         const reopened = await PgSessionCatalog.create(env.store, env.cmsSchema);
         try {
             await reopened.initialize();

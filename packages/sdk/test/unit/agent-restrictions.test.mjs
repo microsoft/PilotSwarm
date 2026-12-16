@@ -20,6 +20,7 @@ import { loadAgentFiles } from "../../dist/agent-loader.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { AgentPlacementError, agentCeilingToolAllowlist } from "../../dist/session-manager.js";
 import { registerActivities, resolveAgentDefinitionForCaller } from "../../dist/session-proxy.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 // The fixture's own model catalog. Without it the worker reads whatever catalog the working directory holds
@@ -83,9 +84,9 @@ function plugin() {
     const dir = tmp("ps-restrict-plugin-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "app", version: "1.0.0" }));
     fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({
-        userapi: STDIO("userapi", { identityContexts: ["me"], credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
-        opsapi: STDIO("opsapi", { identityContexts: ["me"], credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
-        memo: STDIO("memo", { identityContexts: ["me"], credentialTarget: "memo" }),
+        userapi: STDIO("userapi", { identityContexts: ["user"], credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
+        opsapi: STDIO("opsapi", { identityContexts: ["user"], credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
+        memo: STDIO("memo", { identityContexts: ["user"], credentialTarget: "memo" }),
         wiki: STDIO("wiki"),
     }, null, 2));
     fs.mkdirSync(path.join(dir, "agents"));
@@ -101,15 +102,13 @@ function plugin() {
 
 function fixture(t, { rows = {} } = {}) {
     quiet(t);
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-    t.after(() => { if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before; });
+    identityRegistryFor(t, true);
     const stateDir = path.join(tmp("ps-restrict-state-"), "session-state");
     const worker = new PilotSwarmWorker({
         sessionStateDir: stateDir, pluginDirs: [plugin()], workerNodeId: "test-restrict",
         modelProvidersPath: modelCatalog(),
         // Direct worker-config servers apply to every session (the base map).
-        mcpServers: { common: STDIO("common", { identityContexts: ["cluster", "me"] }) },
+        mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"] }) },
     });
     // The worker's user delegation is what lets a relayed server run as you; a stand-in here, as the relay below is.
     worker._identityUserDelegation = {};
@@ -133,8 +132,8 @@ function fixture(t, { rows = {} } = {}) {
         return fakeCopilotSession(c, plans, results);
     };
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
-    const ROWS = { "id-root": { mode: "user" }, "m-root": { mode: "managed" }, "id-child": { mode: "user", parent: "id-root" },
-        "m-child": { mode: "managed", parent: "m-root" }, ...rows };
+    const ROWS = { "id-root": { mode: "user" }, "m-root": { mode: "default" }, "id-child": { mode: "user", parent: "id-root" },
+        "m-child": { mode: "default", parent: "m-root" }, ...rows };
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id].mode, provider: ROWS[id].mode === "user" ? "test" : null,
             subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].parent ?? id } : null,

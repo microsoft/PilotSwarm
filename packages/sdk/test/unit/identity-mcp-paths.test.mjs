@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runAsMeAdmittingPaths } from "../../dist/identity-mcp-paths.js";
 
-const ME_ONLY_RESTRICTED = { identityContexts: ["me"], allowedAgents: ["assistant"] };
+const ME_ONLY_RESTRICTED = { identityContexts: ["user"], allowedAgents: ["assistant"] };
 
 test("an eligible admitted agent reaches a user-only server as a root and as a child; Generic says why not", () => {
     const out = runAsMeAdmittingPaths("userapi", { userapi: ME_ONLY_RESTRICTED }, [{ name: "assistant", eligible: true, mcpServers: ["userapi"] }]);
@@ -30,16 +30,16 @@ test("the guards contradict: the only admitted agent cannot run as you, so no pa
 });
 
 test("an unrestricted user server in the base map reaches a Generic root; a default server counts only when a base agent inherits it", () => {
-    const declared = runAsMeAdmittingPaths("wiki", { wiki: { identityContexts: ["cluster", "me"] } }, [{ name: "base", base: true, mcpServers: ["wiki"] }]);
+    const declared = runAsMeAdmittingPaths("wiki", { wiki: { identityContexts: ["default", "user"] } }, [{ name: "base", base: true, mcpServers: ["wiki"] }]);
     assert.deepEqual(declared.paths, [{ path: "root-generic" }]);
-    const def = { wiki: { identityContexts: ["me"], default: true } };
+    const def = { wiki: { identityContexts: ["user"], default: true } };
     assert.deepEqual(runAsMeAdmittingPaths("wiki", def, [{ name: "base", base: true, inheritDefaultMcpServers: true }]).paths, [{ path: "root-generic" }]);
     assert.deepEqual(runAsMeAdmittingPaths("wiki", def, [{ name: "base", base: true }]).paths, []);
 });
 
 test("a cluster-only server and an unknown name have no Run-as-me path", () => {
     assert.deepEqual(runAsMeAdmittingPaths("rw", { rw: { allowedAgents: ["assistant"] } }, [{ name: "assistant", eligible: true, mcpServers: ["rw"] }]),
-        { server: "rw", paths: [], blocked: ['identityContexts has no "me", so no Run-as-me session keeps it'] });
+        { server: "rw", paths: [], blocked: ['identityContexts has no "user", so no Run-as-me session keeps it'] });
     assert.deepEqual(runAsMeAdmittingPaths("missing", {}, []).blocked, ["not in the deployment catalog"]);
 });
 
@@ -47,7 +47,7 @@ test("system agents never count, and a package agent needs its namespaced shared
     const pkg = { name: "assistant", namespace: "acme", packageId: "p1", packageScope: "shared", eligible: true, mcpServers: ["userapi"] };
     assert.deepEqual(runAsMeAdmittingPaths("userapi", { userapi: ME_ONLY_RESTRICTED },
         [{ name: "assistant", system: true, eligible: true, mcpServers: ["userapi"] }, pkg]).paths, []);
-    const ns = { userapi: { identityContexts: ["me"], allowedAgents: ["acme:assistant"] } };
+    const ns = { userapi: { identityContexts: ["user"], allowedAgents: ["acme:assistant"] } };
     assert.deepEqual(runAsMeAdmittingPaths("userapi", ns, [pkg]).paths,
         [{ path: "root-named", agent: "acme:assistant" }, { path: "child", agent: "acme:assistant" }]);
     assert.deepEqual(runAsMeAdmittingPaths("userapi", ns, [{ ...pkg, packageScope: "user" }]).paths, []);

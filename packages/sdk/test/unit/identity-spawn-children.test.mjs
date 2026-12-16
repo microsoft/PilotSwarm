@@ -14,6 +14,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 const { IdentitySessionError } = identitySessions;
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -28,9 +29,7 @@ const identityOf = (id) => (ROWS[id]
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false } : null);
 
 function withFlag(t) {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
-    t.after(() => { if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before; });
+    identityRegistryFor(t, true);
 }
 
 function managerFixture(t) {

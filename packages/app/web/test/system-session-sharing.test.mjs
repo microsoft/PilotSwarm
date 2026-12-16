@@ -20,7 +20,7 @@ function fixture() {
         getSessionAccess: async (id) => {
             reads.push(id);
             return id === "missing" ? null : {
-                identityMode: "managed", rootSessionId: id === "child" ? "system" : id,
+                identityMode: "default", rootSessionId: id === "child" ? "system" : id,
                 isSystem: id !== "ordinary",
                 systemVisibility: "read",
                 visibility: "private",

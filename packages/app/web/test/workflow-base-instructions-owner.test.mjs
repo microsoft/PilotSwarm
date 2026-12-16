@@ -30,7 +30,7 @@ function runtimeWith({ enforce }) {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (!visibility[sessionId] ? null : {
-            identityMode: "managed", rootSessionId: sessionId,
+            identityMode: "default", rootSessionId: sessionId,
             isSystem: false,
             visibility: visibility[sessionId],
             owner: { ...ownerOf(sessionId), displayName: ownerOf(sessionId).subject },

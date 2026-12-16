@@ -18,6 +18,9 @@ import fs from "node:fs";
 
 import {
     fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCES_JSON, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const loadMod = () => import("../../dist/identity-user-fetch.js");
 const loadSessions = () => import("../../dist/identity-sessions.js");
@@ -61,7 +64,7 @@ function setup({ broker, response } = {}) {
     };
     s.resolveIdentity = async (sessionId) => (USER_SESSIONS.has(sessionId)
         ? { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject }
-        : { mode: "managed", rootSessionId: sessionId, provider: null, subject: null });
+        : { mode: "default", rootSessionId: sessionId, provider: null, subject: null });
     return s;
 }
 
@@ -413,7 +416,7 @@ test("UF-07 the worker delegation exists only with the flag, a catalog token sto
     assert.equal(ok.audit, null, "the tool-call audit is off unless set");
     const sessions = await loadSessions();
     assert.equal(sessions.trustedIdentityDelegateBinding(ok.delegate), "user-fetch-v1");
-    assert.equal(mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env: { ...fullEnv(), PILOTSWARM_IDENTITY_SESSIONS: "" } }), null);
+    assert.equal(withIdentityRegistry(false, () => mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env: fullEnv() })), null);
     assert.equal(mod.createIdentityUserDelegation({ catalog: null, env: fullEnv() }), null);
     const noStore = wiringCatalog();
     delete noStore.identityTokenStore;
@@ -901,7 +904,7 @@ test("UF-RATE a per-session rate limit refuses before the token is asked, with t
 
 test("UF-STEPA the owner's token is used only while the session's stored identity resolves to a registered owner-bound broker identity", async (t) => {
     const reg = await import("../../dist/identity-registry.js");
-    t.after(() => reg.resetIdentityRegistryForTests());
+    t.after(() => useRunAsMeRegistry());
     const tree = (identity) => async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity });
     // A deployment whose owner-bound identity is "me": a removed name, an unregistered name, or a re-providered one
     // refuses with no broker or transport call; the current name proceeds.

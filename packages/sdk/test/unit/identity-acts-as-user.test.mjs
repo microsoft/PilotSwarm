@@ -23,6 +23,7 @@ import {
 } from "../../dist/identity-sessions.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice-subject-0001", email: "alice@example.test", displayName: "Alice Example" };
@@ -30,7 +31,7 @@ const ROWS = {
     "ida-root": { parent: null, root: "ida-root", mode: "user", owner: ALICE },
     // A child row without its own owner: the notice follows the tree's owner.
     "ida-child": { parent: "ida-root", root: "ida-root", mode: "user", owner: null },
-    "m-alice": { parent: null, root: "m-alice", mode: "managed", owner: ALICE },
+    "m-alice": { parent: null, root: "m-alice", mode: "default", owner: ALICE },
 };
 const IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)\b/i;
 const STATIC_DESCRIPTION = "Call the Example REST API authenticated as the Example workload identity. "
@@ -51,12 +52,7 @@ const catalog = () => ({
 });
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 function ownerTokenTool(name) {

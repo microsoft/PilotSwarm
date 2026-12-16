@@ -1,10 +1,14 @@
 import test, { after, before, mock } from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import WebSocket from "ws";
 
 const savedEnv = { ...process.env };
 let server;
 let port;
+
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 before(async () => {
     for (const key of Object.keys(process.env)) {
@@ -12,7 +16,7 @@ before(async () => {
     }
     Object.assign(process.env, {
         PORTAL_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
-        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PILOTSWARM_IDENTITY_SESSIONS: "1",
+        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true",
     });
     const web = new URL("../", import.meta.url);
     const { PortalRuntime } = await import(new URL("runtime.js", web));

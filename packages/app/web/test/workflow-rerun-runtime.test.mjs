@@ -57,7 +57,7 @@ function harness() {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

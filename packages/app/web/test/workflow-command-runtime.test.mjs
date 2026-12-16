@@ -43,7 +43,7 @@ function runtimeWith({ enforce }) {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            identityMode: "managed", rootSessionId: sessionId,
+            identityMode: "default", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_write" : "private",
             owner: { ...owner, displayName: "Alice" },
@@ -166,7 +166,7 @@ async function routeHarness(answer) {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -340,7 +340,7 @@ test("sendWorkflowInput over HTTP: preserves falsy payloads, forged sessionId ca
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

@@ -18,6 +18,9 @@ import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.workflow-user-canary.sig";
@@ -34,7 +37,7 @@ const ROWS = {
 };
 const identityOf = (id) => (ROWS[id]
     ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT }
-    : { mode: "managed", provider: null, subject: null, rootSessionId: id });
+    : { mode: "default", provider: null, subject: null, rootSessionId: id });
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
     ...(ROWS[id].parent ? { parentSessionId: ROWS[id].parent } : {}) } : null);
 
@@ -227,7 +230,7 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
         ["the Workflow has no row", async (id) => (id === WORKFLOW ? null : identityOf(id))],
         ["the step has no row", async (id) => (id === AGENT_STEP ? null : identityOf(id))],
         ["an unknown mode", async (id) => (id === WORKFLOW ? { mode: "weird" } : identityOf(id))],
-        ["a managed step under a Run-as-me Workflow", async (id) => (id === AGENT_STEP ? { mode: "managed", rootSessionId: id } : identityOf(id))],
+        ["a managed step under a Run-as-me Workflow", async (id) => (id === AGENT_STEP ? { mode: "default", rootSessionId: id } : identityOf(id))],
     ];
     for (const [label, lookup] of cases) {
         const calls = { mi: [], broker: [], fetch: [] };
@@ -265,7 +268,7 @@ test("E2E-WF-04 a regular session's Workflow tools and guard are unchanged", asy
 
 test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fails closed", async () => {
     const tree = (root) => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: root });
-    const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "managed", rootSessionId: "m" } };
+    const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "default", rootSessionId: "m" } };
     const catalog = { getSessionIdentity: async (id) => { if (id === "boom") throw new Error("db down"); return ids[id] ?? null; } };
     const isolated = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
     const open = parseUserSessionSettings({});

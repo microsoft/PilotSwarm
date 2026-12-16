@@ -25,6 +25,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { createCanvasOperations, canvasTickKeyCount } from "../../dist/canvas-operations.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 // These cases cover the isolating settings; the unconfigured defaults are open and on.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
@@ -37,7 +38,7 @@ const ROWS = {
     "ida-root": { root: "ida-root", mode: "user", owner: ALICE },
     "ida-child": { root: "ida-root", mode: "user", owner: ALICE },
     "idb-root": { root: "idb-root", mode: "user", owner: ALICE },
-    "m-alice": { root: "m-alice", mode: "managed", owner: ALICE },
+    "m-alice": { root: "m-alice", mode: "default", owner: ALICE },
 };
 const identityOf = (id) => {
     const r = ROWS[id];
@@ -79,13 +80,7 @@ const methods = (calls) => calls.map((call) => call.method);
 const text = (value) => JSON.stringify(value ?? null);
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    if (value === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 // ── Workflows ────────────────────────────────────────────────
@@ -292,14 +287,14 @@ const CANVAS_ROWS = {
     "ida-grand": { root: "ida-root", mode: "user", owner: ALICE, parent: "ida-child" },
     "idb-root": { root: "idb-root", mode: "user", owner: ALICE, parent: null },
     "bob-root": { root: "bob-root", mode: "user", owner: BOB, parent: null },
-    "m-alice": { root: "m-alice", mode: "managed", owner: ALICE, parent: null },
+    "m-alice": { root: "m-alice", mode: "default", owner: ALICE, parent: null },
     "ida-x-root": { root: "ida-root", mode: "user", owner: ALICE, parent: "idb-root" },
     "ida-x-bob": { root: "ida-root", mode: "user", owner: ALICE, parent: "bob-root" },
     "ida-x-managed": { root: "ida-root", mode: "user", owner: ALICE, parent: "m-alice" },
-    "m-under-ida": { root: "m-under-ida", mode: "managed", owner: ALICE, parent: "ida-root" },
-    "m-noid": { root: "m-noid", mode: "managed", owner: ALICE, parent: null },
-    "m-under-noid": { root: "m-noid", mode: "managed", owner: ALICE, parent: "m-noid" },
-    "m-orphan": { root: "m-orphan", mode: "managed", owner: ALICE, parent: "gone-parent" },
+    "m-under-ida": { root: "m-under-ida", mode: "default", owner: ALICE, parent: "ida-root" },
+    "m-noid": { root: "m-noid", mode: "default", owner: ALICE, parent: null },
+    "m-under-noid": { root: "m-noid", mode: "default", owner: ALICE, parent: "m-noid" },
+    "m-orphan": { root: "m-orphan", mode: "default", owner: ALICE, parent: "gone-parent" },
 };
 const canvasIdentity = (id) => {
     const r = CANVAS_ROWS[id];

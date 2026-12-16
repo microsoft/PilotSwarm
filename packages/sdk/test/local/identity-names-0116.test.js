@@ -1,7 +1,7 @@
 /**
  * WO-457-IDENTITY-MODEL step A, migration 0116 on a disposable PostgreSQL: one identity name per session.
  *
- * - Backfill: managed rows get '@legacy-managed'; user rows '@legacy-user' with their owner binding; descendants and
+ * - Backfill: managed rows get '@legacy-default'; user rows '@legacy-user' with their owner binding; descendants and
  *   Workflow runs carry their tree's name and binding.
  * - Old writers (no 0116 name request) still write protected sentinel rows; a current writer's name sticks to exactly
  *   its session id; a child always takes its parent's name. Names never change.
@@ -79,8 +79,8 @@ describe("migration 0116: identity names, legacy pins and Workflow runs", () => 
     it("backfills sentinels with the owner binding, for roots and descendants", { timeout: 120_000 }, async () => {
         const schema = await legacySchema();
         const rows = await names(schema);
-        expect(rows["m-root"].identity).toBe("@legacy-managed");
-        expect(rows["m-child"].identity).toBe("@legacy-managed");
+        expect(rows["m-root"].identity).toBe("@legacy-default");
+        expect(rows["m-child"].identity).toBe("@legacy-default");
         expect(rows["u-root"]).toMatchObject({ identity: "@legacy-user", identity_mode: "user", identity_provider: "entra:t", identity_subject: "alice" });
         expect(rows["u-child"]).toMatchObject({ identity: "@legacy-user", identity_provider: "entra:t", identity_subject: "alice" });
     });
@@ -103,8 +103,8 @@ describe("migration 0116: identity names, legacy pins and Workflow runs", () => 
         // A child of a current root takes its parent's name.
         await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["new-child", "new-root"]);
         const rows = await names(schema);
-        expect(rows["old-root"].identity).toBe("@legacy-managed");
-        expect(rows["stray"].identity).toBe("@legacy-managed");
+        expect(rows["old-root"].identity).toBe("@legacy-default");
+        expect(rows["stray"].identity).toBe("@legacy-default");
         expect(rows["new-root"].identity).toBe("cluster");
         expect(rows["new-child"].identity).toBe("cluster");
         // A child whose parent does not exist is refused: it never becomes an unchecked root.
@@ -147,21 +147,21 @@ describe("migration 0116: identity names, legacy pins and Workflow runs", () => 
             return legacyIdentityPins();
         };
         deployment();
-        expect(await startup()).toEqual({ "@legacy-managed": "cluster", "@legacy-user": "user" });
+        expect(await startup()).toEqual({ "@legacy-default": "cluster", "@legacy-user": "user" });
         const pinRows = async () => (await pool.query(`SELECT sentinel, identity_id, provider_kind FROM ${S}.identity_legacy_pins ORDER BY sentinel`)).rows;
         expect(await pinRows()).toEqual([
-            { sentinel: "@legacy-managed", identity_id: "cluster", provider_kind: "ambient" },
+            { sentinel: "@legacy-default", identity_id: "cluster", provider_kind: "ambient" },
             { sentinel: "@legacy-user", identity_id: "user", provider_kind: "owner-token-broker" },
         ]);
         expect(resolveSessionIdentityId("@legacy-user", "user")).toBe("user");
 
         // Moving the default to another ambient identity changes only new roots: the pin stays.
         deployment({ extraAmbient: "cluster-b", defaultId: "cluster-b" });
-        expect(await startup()).toEqual({ "@legacy-managed": "cluster", "@legacy-user": "user" });
+        expect(await startup()).toEqual({ "@legacy-default": "cluster", "@legacy-user": "user" });
 
         // The pinned user identity now has another provider: its sentinel rows refuse; they never rebind.
         deployment({ userProvider: { id: "owner-token-broker", getToken: async () => "x" } });
-        expect(await startup()).toEqual({ "@legacy-managed": "cluster", "@legacy-user": null });
+        expect(await startup()).toEqual({ "@legacy-default": "cluster", "@legacy-user": null });
         expect(resolveSessionIdentityId("@legacy-user", "user")).toBe(null);
         expect(interactionAllowed(
             { identityMode: "user", identityId: "@legacy-user", identity: { provider: "entra:t", subject: "alice" }, rootSessionId: "u-root" },
@@ -170,11 +170,11 @@ describe("migration 0116: identity names, legacy pins and Workflow runs", () => 
 
         // The pinned managed identity is gone: legacy managed rows refuse too.
         deployment({ clusterId: "cluster-c" });
-        expect((await startup())["@legacy-managed"]).toBe(null);
+        expect((await startup())["@legacy-default"]).toBe(null);
 
         // Pins never change and are not removed while rows carry them.
-        await expect(pool.query(`UPDATE ${S}.identity_legacy_pins SET identity_id = 'cluster-c' WHERE sentinel = '@legacy-managed'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
-        await expect(pool.query(`DELETE FROM ${S}.identity_legacy_pins WHERE sentinel = '@legacy-managed'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
+        await expect(pool.query(`UPDATE ${S}.identity_legacy_pins SET identity_id = 'cluster-c' WHERE sentinel = '@legacy-default'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
+        await expect(pool.query(`DELETE FROM ${S}.identity_legacy_pins WHERE sentinel = '@legacy-default'`)).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
     });
 
     it("Workflow runs carry their session's name and owner binding, copied at insert and immutable", { timeout: 120_000 }, async () => {

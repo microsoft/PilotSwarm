@@ -33,6 +33,9 @@ import { foundryBearerTokenProvider } from "../../dist/foundry-credentials.js";
 import { AnthropicWifCredentials } from "../../dist/wif-credentials.js";
 import { runInIdentityTree, IDENTITY_STAMP_CREDENTIAL_REFUSED } from "../../dist/identity-stamp-guard.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.credential-canary.sig";
@@ -45,7 +48,6 @@ const IDENTITIES = {
 };
 const BASE_ENV = Object.freeze({
     ...fixtureKeyProviderEnv(),
-    PILOTSWARM_IDENTITY_SESSIONS: "1",
     PILOTSWARM_IDENTITY_TOOL_AUDIT: "on",
 });
 const CONTEXT_KEY = Symbol.for("pilotswarm.identityToolContext");
@@ -401,7 +403,7 @@ test("CRED-DELEG no delegation without the flag, the catalog token store, a key 
     const broker = fakeBroker({ broker: [] });
     const make = (over) => userFetchModule.createIdentityUserDelegation({ log: () => {}, broker, catalog, env: BASE_ENV, ...over });
     assert.ok(make({}));
-    assert.equal(make({ env: { ...BASE_ENV, PILOTSWARM_IDENTITY_SESSIONS: "0" } }), null, "flag off");
+    assert.equal(withIdentityRegistry(false, () => make({})), null, "flag off");
     assert.equal(make({ catalog: null }), null, "no catalog");
     assert.equal(make({ catalog: { ...catalog, identityTokenStore: undefined } }), null, "no token store");
     const noKey = { ...BASE_ENV };

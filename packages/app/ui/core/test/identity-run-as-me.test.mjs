@@ -314,7 +314,7 @@ test("R07 identity sessions wear a 'Run as me' badge in the list and the header,
     state = appReducer(state, { type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     state = appReducer(state, { type: "sessions/loaded", sessions: [
         { sessionId: "ida", title: "Mine", status: "idle", owner: ALICE, identityMode: "user" },
-        { sessionId: "m1", title: "Managed", status: "idle", owner: ALICE, identityMode: "managed" },
+        { sessionId: "m1", title: "Managed", status: "idle", owner: ALICE, identityMode: "default" },
     ] });
     const badge = (row) => (row?.titleRuns || row?.runs || []).find((r) => r?.role === "identityBadge") || null;
     const rows = new Map(selectSessionRows(state).map((r) => [r.sessionId, r]));

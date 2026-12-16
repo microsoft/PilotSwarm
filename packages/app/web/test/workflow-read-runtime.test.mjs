@@ -57,7 +57,7 @@ function runtimeWith({ enforce }) {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            identityMode: "managed", rootSessionId: sessionId,
+            identityMode: "default", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_read" : "private",
             owner: { ...owner, displayName: "Alice" },
@@ -100,7 +100,7 @@ test("a retained child outcome is authorized through its live owner after the ch
         getChildOutcome: async (childSessionId) => childSessionId === outcome.childSessionId ? outcome : null,
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => sessionId === "owner" ? {
-            identityMode: "managed", rootSessionId: "owner", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: "owner", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         } : null,
         readWorkflow: async () => retainedRead,
@@ -252,7 +252,7 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: shared.includes(sessionId) ? "shared_read" : "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: shared.includes(sessionId) ? "shared_read" : "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -561,7 +561,7 @@ test("R2-SF-2 and S-SF-F2: a reader who cannot change the workflow gets only its
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -648,7 +648,7 @@ test("S2SF-F1: a reader gets no agent state's inline prompt on the Workflow rout
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

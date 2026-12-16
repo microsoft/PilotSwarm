@@ -25,6 +25,9 @@ import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { toolIdentityScope, AMBIENT_DIRECT_TOOLS } from "../../dist/identity-registry.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.parity-canary.sig";
@@ -132,7 +135,7 @@ function ownerDelegation(calls, identityOf) {
     return delegation;
 }
 
-/** One SessionManager whose tree is either regular ("managed") or Run-as-me ("user"), with the given tree settings. */
+/** One SessionManager whose tree is either regular ("default") or Run-as-me ("user"), with the given tree settings. */
 function managerFixture(t, mode, flags) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-identity-parity-"));
     const configs = new Map();
@@ -141,7 +144,7 @@ function managerFixture(t, mode, flags) {
     const calls = { mi: [], broker: [], fetch: [] };
     const identityOf = (id) => (id in PARENT
         ? (mode === "user" ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT }
-            : { mode: "managed", provider: null, subject: null, rootSessionId: ROOT })
+            : { mode: "default", provider: null, subject: null, rootSessionId: ROOT })
         : null);
     const rowOf = (id) => (id in PARENT ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
         ...(PARENT[id] ? { parentSessionId: PARENT[id] } : {}), ...(id === WORKFLOW ? { sessionKind: "workflow" } : {}) } : null);
@@ -234,7 +237,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
             configureUserSessionSettings(parseUserSessionSettings({ ...sharedDataSettings(flags), ...(flags.workflows
                 ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" } : {}) }));
             t.after(resetUserSessionSettingsForTests);
-            const regular = managerFixture(t, "managed", flags);
+            const regular = managerFixture(t, "default", flags);
             const identity = managerFixture(t, "user", flags);
             const open = async (fx) => {
                 try { return { session: await fx.manager.getOrCreate(spec.id, structuredClone(spec.config), structuredClone(spec.options)) }; }
@@ -311,7 +314,7 @@ test("PARITY coverage: every tool a regular session is offered has an explicit c
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const all = new Set();
     for (const [, spec] of Object.entries(CONTEXTS)) {
-        const fx = managerFixture(t, "managed", { canvas: true, facts: true, workflows: true, delegatedApp: true });
+        const fx = managerFixture(t, "default", { canvas: true, facts: true, workflows: true, delegatedApp: true });
         await fx.manager.getOrCreate(spec.id, structuredClone(spec.config), structuredClone(spec.options));
         for (const name of (fx.configs.get(spec.id).tools ?? []).map(tool => tool.name)) all.add(name);
     }
@@ -335,7 +338,7 @@ test("SCOPE-LINT every PilotSwarm tool a regular session is offered declares an 
 async function regularToolUniverse(t) {
     const all = new Set(policy.delegatedToolNames());
     for (const [, spec] of Object.entries(CONTEXTS)) {
-        const fx = managerFixture(t, "managed", { canvas: true, facts: true, workflows: true, delegatedApp: true });
+        const fx = managerFixture(t, "default", { canvas: true, facts: true, workflows: true, delegatedApp: true });
         await fx.manager.getOrCreate(spec.id, structuredClone(spec.config), structuredClone(spec.options));
         for (const name of (fx.configs.get(spec.id).tools ?? []).map(tool => tool.name)) all.add(name);
     }

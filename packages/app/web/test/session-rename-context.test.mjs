@@ -9,7 +9,7 @@ for (const role of ["user", "admin"]) {
         const calls = [];
         runtime.transport = {
             getSessionIdentities: async () => new Map(),
-            getSessionAccess: async () => ({ identityMode: "managed", canManage: true, canWrite: true, canRead: true }),
+            getSessionAccess: async () => ({ identityMode: "default", canManage: true, canWrite: true, canRead: true }),
             renameSession: async (...args) => calls.push(args),
         };
         const principal = { provider: "dev", subject: "rename-owner", email: "owner@example.com", displayName: "Owner" };

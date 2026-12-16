@@ -16,6 +16,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
 import { IDENTITY_MCP_RELAY_SOCKET_ENV, IDENTITY_MCP_RELAY_TICKET_ENV } from "../../dist/identity-mcp-relay.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -25,8 +26,8 @@ const CLUSTER = { type: "http", url: "https://mcp.example.com/cluster", tools: [
 
 const ROWS = {
     "id-root": { mode: "user", root: "id-root" },
-    "m-root": { mode: "managed", root: "m-root" },
-    "m-child": { mode: "managed", root: "m-root", parent: "m-root" },
+    "m-root": { mode: "default", root: "m-root" },
+    "m-child": { mode: "default", root: "m-root", parent: "m-root" },
 };
 const OWNER = { provider: "test", subject: "alice" };
 const catalog = {
@@ -54,13 +55,12 @@ function relayFixture({ fail = false } = {}) {
 }
 
 function managerFixture(t, { relay } = {}) {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
+    identityRegistryFor(t, true);
     const home = tmp("ps-useronly-home-");
     const configs = [];
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { wiq: USER_ONLY, cluster: CLUSTER },
-        mcpIdentityContexts: new Map([["wiq", new Set(["me"])]]),
+        mcpIdentityContexts: new Map([["wiq", new Set(["user"])]]),
         mcpCredentialTargets: new Map([["wiq", "workiq"]]),
         ...(relay ? { identityMcpRelay: () => relay } : {}),
     }, home);
@@ -77,7 +77,6 @@ function managerFixture(t, { relay } = {}) {
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
-        if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before;
     });
     return { manager, configs };
 }
@@ -140,12 +139,10 @@ test("a cluster Workflow's agent step is not offered the user-only server", asyn
 });
 
 test("a package .mcp.json cannot re-add the user-only server under another identity context", async (t) => {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
-    t.after(() => { if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before; });
+    identityRegistryFor(t, true);
     const dir = tmp("ps-useronly-pkg-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "pkg", version: "1.0.0", description: "p" }));
-    for (const contexts of [["cluster"], ["cluster", "me"]]) {
+    for (const contexts of [["default"], ["default", "user"]]) {
         fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, identityContexts: contexts } }));
         const result = await validateAgentPackageDir(dir, { skipSyntaxCheck: true });
         assert.equal(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), false, JSON.stringify(result.errors));
@@ -154,18 +151,18 @@ test("a package .mcp.json cannot re-add the user-only server under another ident
     const base = tmp("ps-useronly-deploy-");
     fs.writeFileSync(path.join(base, "plugin.json"), JSON.stringify({ name: "deploy", version: "1.0.0" }));
     fs.writeFileSync(path.join(base, ".mcp.json"), JSON.stringify({
-        wiq: { ...USER_ONLY, identityContexts: ["me"], credentialTarget: "workiq" }, cluster: CLUSTER,
+        wiq: { ...USER_ONLY, identityContexts: ["user"], credentialTarget: "workiq" }, cluster: CLUSTER,
     }));
     const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-useronly-state-"), "s"), pluginDirs: [base],
         workerNodeId: "test-useronly" });
-    for (const [label, cfg] of [["field", { ...USER_ONLY, identityContexts: ["cluster"] }], ["plain", { ...USER_ONLY }]]) {
+    for (const [label, cfg] of [["field", { ...USER_ONLY, identityContexts: ["default"] }], ["plain", { ...USER_ONLY }]]) {
         fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: cfg }));
         worker._packageDirOwners = new Map([[path.resolve(dir), { packageId: "p1", scope: "shared", owner: null }]]);
         worker._resetLoadedPluginState();
         worker.config.pluginDirs = [base, dir];
         worker._loadPlugins();
         const contexts = worker.sessionManager.workerDefaults.mcpIdentityContexts;
-        assert.deepEqual([...contexts.get("wiq")], ["me"], label);
+        assert.deepEqual([...contexts.get("wiq")], ["user"], label);
         assert.equal(worker.sessionManager.workerDefaults.mcpCredentialTargets.get("wiq"), "workiq", label);
         assert.deepEqual(worker._loadedMcpServers.wiq.args, USER_ONLY.args, label);
     }

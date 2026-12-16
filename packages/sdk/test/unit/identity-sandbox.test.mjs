@@ -25,6 +25,9 @@ import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { realSandboxSkip } from "../support/real-sandbox.mjs";
 import { applyWorkflowUpdate, controlWorkflowRun, recoverWorkflowRun } from "../../dist/workflow/service.js";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const sandboxModule = () => import("../../dist/workflow/script-sandbox.js");
 async function setSandboxOptions(options) {

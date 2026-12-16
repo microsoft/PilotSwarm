@@ -11,10 +11,12 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import { PortalRuntime } from "../runtime.js";
 import { IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
 
-process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
@@ -34,7 +36,7 @@ const identityOf = (id) => {
     if (!s) return null;
     return s.identity
         ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
-        : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+        : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
 };
 
 /** Store rows as the audit table holds them: ids, owner and the base URL with its path. */
@@ -65,7 +67,7 @@ function fixture({ rows = ROWS, listFails = null } = {}) {
             return {
                 rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: s.identity ? "private" : "shared_write",
                 viewerIsOwner: same(owner, viewer), owner: { ...owner }, viewerShareAccess: null,
-                identityMode: s.identity ? "user" : "managed",
+                identityMode: s.identity ? "user" : "default",
                 identityOwner: s.identity ? { ...s.identity } : null,
                 viewerIsIdentityOwner: same(s.identity, viewer),
             };
@@ -147,16 +149,12 @@ test("IT-05 a managed session is refused with IDENTITY_TOKEN_NOT_IDENTITY_TREE, 
     assert.deepEqual(asked, []);
 });
 
-test("IT-06 identity sessions off: refused; a store failure leaves as a fixed error with nothing of its message", async () => {
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
-    try {
+test("IT-06 a registry without Run-as-me: refused; a store failure leaves as a fixed error with nothing of its message", async () => {
+    await withIdentityRegistry(false, async () => {
         const { runtime, asked } = fixture();
         await rejectsWith(runtime.call("listIdentityToolCalls", { sessionId: "ida" }, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
         assert.deepEqual(asked, []);
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
     const { runtime } = fixture({ listFails: new Error("relation identity_tool_calls at db-canary.internal does not exist") });
     const err = await rejectsWith(runtime.call("listIdentityToolCalls", { sessionId: "ida" }, as(ALICE)), { status: 500, code: "INTERNAL_ERROR" });
     assert.ok(!String(err.message).includes("canary"));

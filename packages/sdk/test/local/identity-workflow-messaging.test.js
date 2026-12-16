@@ -19,13 +19,13 @@ import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts"
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_INBOX_LIMITS, WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
-const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ACTOR = { kind: "system", name: "identity-workflow-messaging-test" };
 const SENDS = `
 apiVersion: pilotswarm.dev/v1
@@ -46,9 +46,11 @@ states:
   failed: { type: terminal, outcome: failed }
 `;
 
-let saved;
-beforeAll(() => { saved = process.env[FLAG]; process.env[FLAG] = "1"; });
-afterAll(() => { if (saved === undefined) delete process.env[FLAG]; else process.env[FLAG] = saved; });
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+beforeAll(() => useRunAsMeRegistry());
+afterAll(() => useRunAsMeRegistry(false));
 
 async function fixture(env) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
@@ -87,7 +89,7 @@ async function fixture(env) {
     // The synthetic identities are what the test claims they are.
     expect(await identity(wfA.workflowSessionId)).toEqual({ identity_mode: "user", root: s.rootA });
     expect(await identity(s.childA2)).toEqual({ identity_mode: "user", root: s.rootA2 });
-    expect(await identity(wfM.workflowSessionId)).toEqual({ identity_mode: "managed", root: s.managedA });
+    expect(await identity(wfM.workflowSessionId)).toEqual({ identity_mode: "default", root: s.managedA });
     const refusal = (code, winner) => ({ result: { outcome: code, resultKind: "runtime_error",
         valueText: canonicalJson({ code, message: code }), winner } });
     let ordinal = 0;

@@ -15,6 +15,7 @@
  */
 import test, { before, after, mock } from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import * as jose from "jose";
 import {
     createFixtureKeyProvider,
@@ -182,13 +183,16 @@ function trace(name, { body, response, error, token }) {
 let startServer, PortalRuntime, server, base;
 const savedEnv = { ...process.env };
 
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
+
 before(async () => {
     for (const key of Object.keys(process.env)) {
         if (/^(PORTAL_|AUTHZ_|SESSIONS_|TLS_|PLUGIN_|PILOTSWARM_|DATABASE_URL|KUBERNETES_)/.test(key)) delete process.env[key];
     }
     Object.assign(process.env, {
         PORTAL_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
-        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PILOTSWARM_IDENTITY_SESSIONS: "1", ...fixtureProfileEnv(),
+        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", ...fixtureProfileEnv(),
     });
     captureStreams();
     ({ PortalRuntime } = await import("../runtime.js"));
@@ -277,13 +281,12 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
 
 // ── route allowlist and flag-off gate ───────────────────────────────────
 
-test("P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
+test("P01 portal submission is refused under a registry without Run-as-me; nothing is written", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
         requestedScope: RESOURCES[KEY].scope, targetBinding: identityTokenTargetBinding(RESOURCES[KEY]), action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const token = await mint();
-    delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    try {
+    await withIdentityRegistry(false, async () => {
         for (const call of [() => v1("submit", { requestId: "r-off", action: "act", token }, { token }),
             () => rpc("submitIdentityToken", { requestId: "r-off", action: "act", token }, { token })]) {
             const r = await call();
@@ -291,9 +294,7 @@ test("P01 portal submission is refused while identity sessions are off; nothing 
             assert.equal(r.body.error.code, "IDENTITY_SESSIONS_DISABLED");
             assert.equal(r.text.includes(token), false);
         }
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-    }
+    });
     assert.equal(state.store.handoffs.size, 0);
     assert.equal(state.store.requests.get("r-off").status, "pending");
     const ok = await v1("submit", { requestId: "r-off", action: "act", token }, { token });

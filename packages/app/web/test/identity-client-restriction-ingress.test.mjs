@@ -9,6 +9,7 @@
  */
 import test, { before, after, mock } from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 
 const web = new URL("../", import.meta.url);
 const PORTAL = "11111111-1111-1111-1111-111111111111";
@@ -24,6 +25,9 @@ const CLAIMS = {
 let server;
 let base;
 const writes = [];
+
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 before(async () => {
     for (const key of Object.keys(process.env)) {

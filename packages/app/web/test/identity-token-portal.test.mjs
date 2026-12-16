@@ -13,6 +13,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import crypto from "node:crypto";
 import * as jose from "jose";
 import { PortalRuntime } from "../runtime.js";
@@ -36,7 +37,8 @@ import { identityTokenQueueRequest, sanitizeIdentityTokenApprovalEvent } from ".
 // The required profile settings (fake values); the validator reads them from the process environment.
 Object.assign(process.env, fixtureProfileEnv());
 
-process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 import { validateIdentityToken, identityTokenDiagnostics } from "../identity-providers/entra-portal.js";
 
 const TENANT = FIXTURE_TENANT_ID;
@@ -83,7 +85,7 @@ const identityOf = (id) => {
     if (!s) return null;
     return s.identity
         ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
-        : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+        : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
 };
 
 function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows = [], auditFails = false, markFails = false, resources = RESOURCES } = {}) {
@@ -114,7 +116,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             return {
                 rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: s.identity ? "private" : "shared_write",
                 viewerIsOwner: same(owner, viewer), owner: { ...owner }, viewerShareAccess: null,
-                identityMode: s.identity ? "user" : "managed",
+                identityMode: s.identity ? "user" : "default",
                 identityOwner: s.identity ? { ...s.identity } : null,
                 viewerIsIdentityOwner: same(s.identity, viewer),
             };
@@ -408,20 +410,16 @@ test("PT-15 revoke without a resource drops every resource of that tree; another
     assert.equal(audit.sessionId, "ida");
 });
 
-test("PT-16 a one-resource revoke is audited too; list and revoke-all are refused when identity sessions are off", async () => {
+test("PT-16 a one-resource revoke is audited too; list and revoke-all are refused under a registry without Run-as-me", async () => {
     const { runtime, audits } = fixture({ requests: REQ, cacheRows: CACHE_ROWS });
     const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: KEY }, as(ALICE));
     assert.equal(res.resource, KEY);
     assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.target === KEY));
     assert.equal(res.audit, "recorded");
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
-    try {
+    await withIdentityRegistry(false, async () => {
         await rejectsWith(runtime.call("listIdentityTokens", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
         await rejectsWith(runtime.call("revokeAllIdentityTokens", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
 });
 
 test("PT-17 list and revoke-all are authenticated owner-scoped routes", async () => {
@@ -594,19 +592,15 @@ test("PT-32 a request with no valid bound scope fails closed: submit is refused,
     assert.equal(items.filter((i) => i.expired).length, 4);
 });
 
-test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {
+test("PT-19 the approval queue is owner-scoped and refused under a registry without Run-as-me", async () => {
     const { runtime } = fixture({ pendingRows: PENDING_ROWS });
     const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
     assert.deepEqual(bob.requests.map((r) => r.requestId), ["q-bob"]);
     const ada = await runtime.call("listIdentityTokenRequests", {}, as(ADA, "admin"));
     assert.deepEqual(ada.requests, [], "an admin sees only their own requests");
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
-    try {
+    await withIdentityRegistry(false, async () => {
         await rejectsWith(runtime.call("listIdentityTokenRequests", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
 });
 
 test("PT-20 the approval queue is an authenticated GET route", async () => {
@@ -660,13 +654,9 @@ test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until t
     assert.equal(status.state, "revoked");
     assert.ok(sweeps.length >= 1);
     assert.deepEqual(await runtime.call("getIdentityTokenRevokeStatus", {}, as(BOB)), { state: "none" });
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
-    try {
+    await withIdentityRegistry(false, async () => {
         await rejectsWith(runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
 });
 
 // ── durable wait: "Waiting on your approval" ──────────────────────────────

@@ -17,6 +17,7 @@ import * as mcpLoader from "../../dist/mcp-loader.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -31,18 +32,18 @@ const buildWorker = (pluginDirs) => new PilotSwarmWorker({
     sessionStateDir: path.join(tmp("ps-idctx-state-"), "session-state"), pluginDirs, workerNodeId: "test-idctx",
 });
 
-const BOTH = { type: "http", url: "https://mcp.example.com/both", tools: ["*"], identityContexts: ["cluster", "me"] };
+const BOTH = { type: "http", url: "https://mcp.example.com/both", tools: ["*"], identityContexts: ["default", "user"] };
 const CLUSTER = { type: "http", url: "https://mcp.example.com/cluster", tools: ["*"] };
-const ME = { type: "http", url: "https://mcp.example.com/me", tools: ["ask"], identityContexts: ["me"] };
+const ME = { type: "http", url: "https://mcp.example.com/me", tools: ["ask"], identityContexts: ["user"] };
 
 test("a missing field means cluster only; a known list is kept", () => {
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", {})], ["cluster"]);
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["cluster", "me"] })].sort(), ["cluster", "me"]);
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["me"] })], ["me"]);
+    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", {})], ["default"]);
+    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["default", "user"] })].sort(), ["default", "user"]);
+    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["user"] })], ["user"]);
 });
 
 test("an unknown, empty or malformed value is refused with a clear error", () => {
-    for (const bad of [["bogus"], [], "me", ["me", 1], null, ["user"]]) {
+    for (const bad of [["bogus"], [], "user", ["user", 1], null, ["me"]]) {
         assert.throws(() => mcpLoader.mcpIdentityContexts("srv", { identityContexts: bad }), /MCP server "srv".*identityContexts/,
             JSON.stringify(bad));
     }
@@ -50,20 +51,18 @@ test("an unknown, empty or malformed value is refused with a clear error", () =>
 
 test("the filter keeps only the servers that serve the context", () => {
     const servers = { both: BOTH, cluster: CLUSTER, me: ME };
-    const contexts = new Map([["both", new Set(["cluster", "me"])], ["me", new Set(["me"])]]);
-    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "me")).sort(), ["both", "me"]);
-    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "cluster")).sort(), ["both", "cluster"]);
+    const contexts = new Map([["both", new Set(["default", "user"])], ["me", new Set(["user"])]]);
+    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "user")).sort(), ["both", "me"]);
+    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "default")).sort(), ["both", "cluster"]);
 });
 
 test("the worker reads the field, strips it before the CLI, and fails closed on an unknown value", (t) => {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
-    t.after(() => { if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before; });
+    identityRegistryFor(t, true);
     const worker = buildWorker([writePlugin("deploy", { both: BOTH, cluster: CLUSTER, me: ME })]);
     const map = worker.sessionManager.workerDefaults.mcpIdentityContexts;
-    assert.deepEqual([...map.get("both")].sort(), ["cluster", "me"]);
-    assert.deepEqual([...map.get("me")], ["me"]);
-    assert.deepEqual([...(map.get("cluster") ?? ["cluster"])], ["cluster"], "a missing field is the cluster default");
+    assert.deepEqual([...map.get("both")].sort(), ["default", "user"]);
+    assert.deepEqual([...map.get("me")], ["user"]);
+    assert.deepEqual([...(map.get("cluster") ?? ["default"])], ["default"], "a missing field is the cluster default");
     for (const cfg of Object.values(worker._loadedMcpServers)) assert.equal("identityContexts" in cfg, false);
     assert.throws(() => buildWorker([writePlugin("bad", { bad: { ...CLUSTER, identityContexts: ["everyone"] } })]),
         /MCP server "bad".*identityContexts/);
@@ -89,7 +88,7 @@ test("a package .mcp.json with identityContexts is accepted but cannot alter dep
 
 // ─── Sessions ────────────────────────────────────────────────────
 
-const ROWS = { "id-root": "user", "m-root": "managed" };
+const ROWS = { "id-root": "user", "m-root": "default" };
 const OWNER = { provider: "test", subject: "alice" };
 const catalog = {
     getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
@@ -98,13 +97,12 @@ const catalog = {
 };
 
 function managerFixture(t) {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
+    identityRegistryFor(t, true);
     const home = tmp("ps-idctx-home-");
     const configs = [];
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { both: BOTH, cluster: CLUSTER, me: ME },
-        mcpIdentityContexts: new Map([["both", new Set(["cluster", "me"])], ["me", new Set(["me"])]]),
+        mcpIdentityContexts: new Map([["both", new Set(["default", "user"])], ["me", new Set(["user"])]]),
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
@@ -119,7 +117,6 @@ function managerFixture(t) {
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
-        if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before;
     });
     return { manager, configs };
 }

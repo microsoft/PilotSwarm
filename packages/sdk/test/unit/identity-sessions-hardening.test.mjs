@@ -22,6 +22,7 @@ import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 // These cases cover the isolating settings; the unconfigured defaults are open and on.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
@@ -36,8 +37,8 @@ const ROWS = {
     "ida-child": { root: "ida-root", mode: "user", owner: ALICE },
     "ida2-root": { root: "ida2-root", mode: "user", owner: ALICE },
     "idb-root": { root: "idb-root", mode: "user", owner: BOB },
-    "m-alice": { root: "m-alice", mode: "managed", owner: ALICE },
-    "m-carol": { root: "m-carol", mode: "managed", owner: CAROL },
+    "m-alice": { root: "m-alice", mode: "default", owner: ALICE },
+    "m-carol": { root: "m-carol", mode: "default", owner: CAROL },
 };
 const identityOf = (id) => {
     const r = ROWS[id];
@@ -47,13 +48,7 @@ const identityOf = (id) => {
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ROWS[id].owner, state: "running", status: "running", isSystem: false } : null);
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    if (value === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 /** A SessionManager whose Copilot transport is stubbed; each handle's config. */
@@ -133,14 +128,14 @@ test("(04a): a managed session keeps its tools", async (t) => {
     assert.ok(declared(config).length > 0, "a managed session declares its tools");
 });
 
-test("(flag off): an existing identity session does not run, cold or warm", async (t) => {
+test("(registry without user): an existing identity session does not run, cold or warm", async (t) => {
     withFlag(t, "1");
     const { manager, configs } = managerFixture(t, identityCatalog());
     await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
     const opened = configs.length;
-    delete process.env[FLAG];
-    await assert.rejects(manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 1 }), /identity sessions are disabled/);
-    await assert.rejects(manager.getOrCreate("ida-child", { toolNames: [] }, { turnIndex: 0 }), /identity sessions are disabled/);
+    withFlag(t, undefined);
+    await assert.rejects(manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 1 }), /its identity is no longer registered as it was/);
+    await assert.rejects(manager.getOrCreate("ida-child", { toolNames: [] }, { turnIndex: 0 }), /its identity is no longer registered as it was/);
     assert.equal(configs.length, opened, "no Copilot session was opened");
 });
 
@@ -203,7 +198,8 @@ test("(04b): the management client queues nothing for an identity session withou
     }
 });
 
-test("(04b): the owner and the identity session's own tree still reach it", async () => {
+test("(04b): the owner and the identity session's own tree still reach it", async (t) => {
+    withFlag(t, "1");
     for (const access of [{ owner: ALICE }, { sessionId: "ida-child" }, { sessionId: "ida-root" }]) {
         const { client, enqueued } = managementFixture();
         await client.sendCommand("ida-root", COMMAND, { identityAccess: access });

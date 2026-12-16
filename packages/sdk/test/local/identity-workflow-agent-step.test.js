@@ -12,15 +12,17 @@ import { PilotSwarmClient } from "../helpers/local-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { clientWorkflowAgentChildCreator } from "../../src/workflow/agent-host.ts";
 import { WORKFLOW_STEP_PARENT } from "../../src/identity-sessions.ts";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
-const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 
-let saved;
-beforeAll(() => { saved = process.env[FLAG]; process.env[FLAG] = "1"; });
-afterAll(() => { if (saved === undefined) delete process.env[FLAG]; else process.env[FLAG] = saved; });
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+beforeAll(() => useRunAsMeRegistry());
+afterAll(() => useRunAsMeRegistry(false));
 
 async function caught(call) {
     try { await call(); return null; } catch (error) { return error; }
@@ -94,7 +96,7 @@ describe("a Run-as-me Workflow's agent step on the real client", () => {
                 expect(error?.code, String(error?.message)).toBe("IDENTITY_STEP_MISMATCH");
                 expect(client.sessionConfigs?.has?.(id) ?? false).toBe(false);
             }
-            expect((await f.catalog.getSessionIdentity(squatManaged))?.mode).toBe("managed");
+            expect((await f.catalog.getSessionIdentity(squatManaged))?.mode).toBe("default");
             expect((await f.catalog.getSession(squatOther))?.parentSessionId).toBe(f.other);
             expect(sent.map(([id]) => id)).toEqual([good.sessionId]);
 
@@ -112,7 +114,7 @@ describe("a Run-as-me Workflow's agent step on the real client", () => {
             // 4. A managed Workflow's step: created exactly as before, managed.
             const plain = stepSpec(f.wfManaged, f.ALICE);
             await create(plain);
-            expect((await f.catalog.getSessionIdentity(plain.sessionId))?.mode).toBe("managed");
+            expect((await f.catalog.getSessionIdentity(plain.sessionId))?.mode).toBe("default");
             expect(created).toEqual([good.sessionId, plain.sessionId]);
         } finally {
             await client.stop();

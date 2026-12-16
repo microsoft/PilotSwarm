@@ -7,7 +7,7 @@ import * as identityCanvas from "../src/identity-canvas.js";
 const { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } = identityCanvas;
 
 test("managed sessions, and Run as me sessions with canvas scripts on, get the same scripted policy", () => {
-    const managed = canvasFramePolicy({ sessionId: "s2", identityMode: "managed" });
+    const managed = canvasFramePolicy({ sessionId: "s2", identityMode: "default" });
     const user = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, { userSessionCanvasScripts: true });
     assert.equal(user, managed);
     assert.equal(managed.restricted, false);
@@ -54,7 +54,7 @@ for (const [label, session] of RESTRICTED_SESSIONS) {
 
 test("the policy objects are frozen and the source notice does not blame Run as me", () => {
     assert.equal(Object.isFrozen(canvasFramePolicy(null)), true);
-    assert.equal(Object.isFrozen(canvasFramePolicy({ identityMode: "managed" })), true);
+    assert.equal(Object.isFrozen(canvasFramePolicy({ identityMode: "default" })), true);
     assert.equal(Object.isFrozen(canvasFramePolicy({ identityMode: "user" })), true);
     assert.match(IDENTITY_HTML_SOURCE_NOTICE, /page source/);
     assert.doesNotMatch(IDENTITY_HTML_SOURCE_NOTICE, /Run as me/);

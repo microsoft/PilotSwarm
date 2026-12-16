@@ -21,6 +21,9 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { IDENTITY_SESSIONS_DISABLED, identitySessionsEnabled } from "../../dist/identity-sessions.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const MI = "PILOTSWARM_USE_MANAGED_IDENTITY";
@@ -33,7 +36,7 @@ const ALICE = { provider: "test", subject: "alice" };
 const ROWS = {
     "ida-root": { root: "ida-root", mode: "user", owner: ALICE },
     "ida-child": { root: "ida-root", mode: "user", owner: ALICE },
-    "m-alice": { root: "m-alice", mode: "managed", owner: ALICE },
+    "m-alice": { root: "m-alice", mode: "default", owner: ALICE },
 };
 const identityOf = (id) => {
     const r = ROWS[id];

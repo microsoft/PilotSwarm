@@ -11,6 +11,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL, storedBearerCredential } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadStore = () => import("../../dist/identity-token-store.js");

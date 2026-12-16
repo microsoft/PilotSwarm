@@ -23,6 +23,7 @@ import { capabilityRef } from "../../dist/capability-catalog.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 // These cases cover facts off; the unconfigured default is on.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" }));
@@ -33,7 +34,7 @@ const ALICE = { provider: "test", subject: "alice" };
 const ROWS = {
     "ida-root": { root: "ida-root", mode: "user", owner: ALICE },
     "ida-child": { root: "ida-root", mode: "user", owner: ALICE },
-    "m-alice": { root: "m-alice", mode: "managed", owner: ALICE },
+    "m-alice": { root: "m-alice", mode: "default", owner: ALICE },
 };
 const identityOf = (id) => {
     const r = ROWS[id];
@@ -68,13 +69,7 @@ const refusal = (value) => JSON.stringify(value ?? null);
 const isFactsDisabled = (err) => err?.code === CODE;
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    if (value === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 test("OFF-01 with tree facts off, the facts group refuses with IDENTITY_FACTS_DISABLED; with facts on it runs (class setting)", () => {

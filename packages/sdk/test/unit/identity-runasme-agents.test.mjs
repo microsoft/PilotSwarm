@@ -15,8 +15,9 @@ import path from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
 import { bindCapabilities } from "../../dist/capability-runtime.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
-const ROWS = { "id-root": "user", "id-child": "user", "m-root": "managed" };
+const ROWS = { "id-root": "user", "id-child": "user", "m-root": "default" };
 const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
 const ELIGIBILITY = {
     reader: { eligible: true, blockers: [], warnings: [] },
@@ -26,8 +27,7 @@ const ELIGIBILITY = {
 const agentEntry = (name) => ({ prompt: name, kind: "app-agent", toolNames: [], descriptor: { name } });
 
 function managerFixture(t, { check = true } = {}) {
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+    identityRegistryFor(t, true);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idagents-"));
     const configs = [];
     const opened = [];
@@ -39,7 +39,7 @@ function managerFixture(t, { check = true } = {}) {
     };
     const checked = [];
     const manager = new SessionManager(undefined, null, {
-        mcpIdentityContexts: new Map([["userapi", new Set(["me"])]]),
+        mcpIdentityContexts: new Map([["userapi", new Set(["user"])]]),
         mcpCredentialTargets: new Map([["userapi", "userapi"]]),
         identityMcpRelay: () => relay,
         agentMcpServers: { reader: { userapi: USER_API }, assistant: { userapi: USER_API }, analyst: {} },
@@ -62,7 +62,6 @@ function managerFixture(t, { check = true } = {}) {
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
-        if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before;
     });
     return { manager, configs, opened, checked };
 }

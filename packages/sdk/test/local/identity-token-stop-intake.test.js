@@ -19,14 +19,18 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createPgIdentityTokenStore } from "../../src/identity-token-store.ts";
 import { createIdentityTokenBroker } from "../../src/identity-token-broker.ts";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
-const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 const STOPPED = "IDENTITY_TOKEN_STOPPED";
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const ADA = { provider: "entra", subject: "oid-ada" };
 // What the store keeps for an approved answer is opaque JSON; this placeholder stands in for a sealed envelope.
 const ENVELOPE = Object.freeze({ v: 1, placeholder: "stop-intake" });
+
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
 
 async function caught(promise) {
     try { await promise; } catch (err) { return err; }
@@ -38,8 +42,7 @@ async function caught(promise) {
  * can hold (holdNextCommit), so a write can be stopped just before it commits; `admin` is an ordinary store.
  */
 async function withIntake(run) {
-    const saved = process.env[GATE];
-    process.env[GATE] = "1";
+    useRunAsMeRegistry();
     const url = getEnv().store;
     const schema = `itstopin_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const S = `"${schema}"`;
@@ -129,7 +132,7 @@ async function withIntake(run) {
         await pool.query(`DROP SCHEMA IF EXISTS ${S} CASCADE`).catch(() => {});
         await pool.end();
         await catalog?.close?.();
-        if (saved === undefined) delete process.env[GATE]; else process.env[GATE] = saved;
+        useRunAsMeRegistry(false);
     }
 }
 

@@ -16,6 +16,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import express from "express";
 import { PortalRuntime } from "../runtime.js";
 import { IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
@@ -23,7 +24,8 @@ import { createApiRouter } from "../api/router.js";
 import { createNoAuthUnknownPrincipal } from "../auth/index.js";
 import { authorizePrincipal } from "../auth/authz/engine.js";
 
-process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
@@ -204,18 +206,14 @@ test("SP-09 the admin operations fail closed with a fixed error when the flag ca
     }
 });
 
-test("SP-10 identity sessions off: the admin operations are refused", async () => {
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
-    try {
+test("SP-10 a registry without Run-as-me: the admin operations are refused", async () => {
+    await withIdentityRegistry(false, async () => {
         const { runtime, seen } = fixture();
         await rejectsWith(runtime.call("getIdentityTokenStop", {}, as(ADA, "admin")), { code: "IDENTITY_SESSIONS_DISABLED" });
         await rejectsWith(runtime.call("setIdentityTokenStop", { stopped: true }, as(ADA, "admin")), { code: "IDENTITY_SESSIONS_DISABLED" });
         assert.equal(seen.stopReads, 0);
         assert.deepEqual(seen.stopSets, []);
-    } finally {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
 });
 
 // ── STOP-ADMIN: only a signed-in admin ──

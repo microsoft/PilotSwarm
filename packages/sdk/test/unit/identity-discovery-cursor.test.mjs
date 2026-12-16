@@ -24,7 +24,7 @@ function catalogRows() {
         return {
             sessionId, state: "idle", createdAt: new Date(0), updatedAt: new Date((t -= 1000)),
             ...(kind === "b" ? { serviceKind: "workflow-test" } : {}),
-            identityMode: identity ? "user" : "managed",
+            identityMode: identity ? "user" : "default",
             identity,
         };
     });

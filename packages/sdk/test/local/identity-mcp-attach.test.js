@@ -15,9 +15,12 @@ import {
     identityRouteRefusal, identityToolRoute, identityUsePackageRefusal, toolCredentialClass,
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 
 const owner = { provider: "test", subject: "alice", email: null, displayName: null };
-const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
@@ -58,8 +61,7 @@ function publishedSource() {
 }
 
 async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
-    const before = process.env[FLAG];
-    process.env[FLAG] = "1";
+    useRunAsMeRegistry();
     const dir = mkdtempSync(join(tmpdir(), "ps-identity-attach-"));
     const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
@@ -80,7 +82,7 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     const manager = new SessionManager(undefined, null, {
         frameworkBasePrompt: "base", nativeSubagents: "off", getCapabilitySources: () => sources,
         // One entry per name, as the worker keeps it: "twin" is approved for me by the me-twin's declaration.
-        mcpIdentityContexts: new Map([["public_me", new Set(["cluster", "me"])], ["user_me", new Set(["me"])], ["twin", new Set(["me"])]]),
+        mcpIdentityContexts: new Map([["public_me", new Set(["default", "user"])], ["user_me", new Set(["user"])], ["twin", new Set(["user"])]]),
     }, dir);
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
@@ -95,7 +97,7 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     cleanup.push(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(dir, { recursive: true, force: true });
-        if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before;
+        useRunAsMeRegistry(false);
     });
     const ref = id => capabilityRef(id, sources.find(s => s.id === id).revision, "source");
     return { manager, opened, ref, get state() { return state; },
@@ -175,7 +177,7 @@ describe("use_package in a Run-as-me session", () => {
     });
 
     it("a managed session still attaches tools and servers as before", async () => {
-        const h = await fixture("managed");
+        const h = await fixture("default");
         const first = await h.turn(0);
         await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("static:deploy"), tools: ["deploy_lookup"],
             mcp_servers: ["cluster_only"], expected_revision: 0, request_id: "managed-1" })).resolves.toEqual({ changed: true, revision: 1 });

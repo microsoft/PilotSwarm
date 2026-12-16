@@ -1,6 +1,6 @@
 /**
  * "Most restrictive wins" for identity-tree Workflow scripts:
- *   (a) only an explicit, successful { mode: "managed" } identity answer runs a script normally; a lookup that is missing,
+ *   (a) only an explicit, successful { mode: "default" } identity answer runs a script normally; a lookup that is missing,
  *       throws, answers null/undefined or anything unknown refuses that run (IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE:
  *       IDENTITY_LOOKUP_FAILED) before it is entered, never with the worker's authority;
  *   (b) a scrubbed (identity-tree) script runs under a kernel-enforced file boundary: Landlock via util-linux setpriv inside
@@ -50,7 +50,7 @@ assert.equal(COMPILED.valid, true, JSON.stringify(COMPILED.diagnostics));
 
 const ACTOR = { kind: "system", name: "identity-workflows-discovery" };
 const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user" };
-const MANAGED = { mode: "managed", provider: null, subject: null, rootSessionId: "chat-managed" };
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed" };
 
 const SANDBOX_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE:/;
 const LOOKUP_FAILED = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: IDENTITY_LOOKUP_FAILED: /;
@@ -210,7 +210,7 @@ test("regression: an explicit managed identity still runs managed (loopback TCP,
 try { await requestCredential("scope"); credential = "resolved"; } catch (error) { credential = error.message; }
 await setResult("done", { keys: Object.keys(process.env).sort(), endpoint: process.env.PILOTSWARM_WORKFLOW_ENDPOINT, credential });`,
             catalog: identityCatalog({ "wf-managed": MANAGED }), workflowSessionId: "wf-managed" });
-        const output = succeeded(await runScript(), "managed");
+        const output = succeeded(await runScript(), "default");
         assert.match(output.endpoint, /^http:\/\/127\.0\.0\.1:\d+$/, "the loopback endpoint, as before");
         assert.ok(output.keys.includes("NO_COLOR"), "the unscrubbed environment, as before");
         assert.match(output.credential, /^CREDENTIAL_REQUEST_UNSUPPORTED: scripts cannot request credentials/, "a credential request is still refused");

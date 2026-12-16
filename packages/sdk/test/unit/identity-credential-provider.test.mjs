@@ -11,6 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const core = () => import("../../dist/identity-credential-provider.js");
 const resourcesMod = () => import("../../dist/identity-token-resources.js");
@@ -378,7 +381,7 @@ test("SELECT-01a provider selection is dormant while identity sessions are off",
     const { registerBuiltinDelegatedCredentialProviders, registerBuiltinDelegatedCredentialProvidersForStartup,
         ENTRA_PROVIDER_ID, IDENTITY_CREDENTIAL_PROVIDERS_ENV } = await builtins();
     const off = createDelegatedCredentialRegistry();
-    registerBuiltinDelegatedCredentialProvidersForStartup(off, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider" });
+    withIdentityRegistry(false, () => registerBuiltinDelegatedCredentialProvidersForStartup(off, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider" }));
     assert.deepEqual(off.ids(), [], "off startup did not parse or register the dormant selection");
     const on = createDelegatedCredentialRegistry();
     assert.throws(() => registerBuiltinDelegatedCredentialProvidersForStartup(on, {

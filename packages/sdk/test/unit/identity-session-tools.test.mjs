@@ -28,6 +28,9 @@ import { createFactTools } from "../../dist/facts-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createInspectTools } from "../../dist/inspect-tools.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -39,10 +42,10 @@ const ROWS = {
     "ida-root": { parent: null, root: "ida-root", mode: "user", provider: "dev", subject: "alice" },
     "ida-child": { parent: "ida-root", root: "ida-root", mode: "user", provider: "dev", subject: "alice" },
     "idb-root": { parent: null, root: "idb-root", mode: "user", provider: "dev", subject: "bob" },
-    "m-root": { parent: null, root: "m-root", mode: "managed", provider: null, subject: null },
-    "m-child": { parent: "m-root", root: "m-root", mode: "managed", provider: null, subject: null },
-    "m-other": { parent: null, root: "m-other", mode: "managed", provider: null, subject: null },
-    "m-alice": { parent: null, root: "m-alice", mode: "managed", provider: "dev", subject: "alice" },
+    "m-root": { parent: null, root: "m-root", mode: "default", provider: null, subject: null },
+    "m-child": { parent: "m-root", root: "m-root", mode: "default", provider: null, subject: null },
+    "m-other": { parent: null, root: "m-other", mode: "default", provider: null, subject: null },
+    "m-alice": { parent: null, root: "m-alice", mode: "default", provider: "dev", subject: "alice" },
 };
 
 const identityOf = (id) => {
@@ -113,10 +116,10 @@ const sessionIdsOf = (result) => (result?.facts ?? []).map((f) => f.sessionId ??
 test("K00 module surface: gate, error, legacy catalog doubles", async () => {
     assert.equal(IDENTITY_SESSION_DENIED, "IDENTITY_SESSION_DENIED");
     assert.equal(IDENTITY_SESSIONS_DISABLED, "IDENTITY_SESSIONS_DISABLED");
-    assert.equal(identitySessionsEnabled({}), false);
-    assert.equal(identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "1" }), true);
-    assert.equal(identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "true" }), true);
-    assert.equal(identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "0" }), false);
+    assert.equal(withIdentityRegistry(false, () => identitySessionsEnabled({})), false);
+    assert.equal(withIdentityRegistry(true, () => identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "1" })), true);
+    assert.equal(withIdentityRegistry(true, () => identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "true" })), true);
+    assert.equal(withIdentityRegistry(false, () => identitySessionsEnabled({ PILOTSWARM_IDENTITY_SESSIONS: "0" })), false);
     const err = new IdentitySessionError("x");
     assert.ok(err instanceof Error);
     assert.equal(err.code, IDENTITY_SESSION_DENIED);
@@ -132,16 +135,15 @@ test("K00 module surface: gate, error, legacy catalog doubles", async () => {
 });
 
 test("C01b RESUME-01 a catalog that cannot report identities gives no handle, whatever this process's identity setting", async () => {
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     const legacy = {};
     const identityBearing = { getSession: async () => ({ sessionId: "s-1", identityMode: "user", identity: { provider: "entra", subject: "oid-a" } }) };
     const failingGetter = Object.defineProperty({}, "getSessionIdentity", { get() { throw new Error("skewed catalog"); } });
     const notCallable = { getSessionIdentity: "yes" };
-    const managedOnly = { getSessionIdentity: async (id) => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
+    const managedOnly = { getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id }) };
     const resume = (catalog, access = null) => checkSessionInteraction(catalog, { access }, "s-1", { action: "Resume session" });
     try {
         for (const flag of [undefined, "0", "1"]) {
-            if (flag) process.env.PILOTSWARM_IDENTITY_SESSIONS = flag; else delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+            useRunAsMeRegistry(flag === "1");
             // A process flag does not prove what the store holds: a missing, broken or unusable lookup refuses.
             for (const catalog of [legacy, identityBearing, failingGetter, notCallable]) {
                 await assert.rejects(resume(catalog), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" }, String(flag));
@@ -158,7 +160,7 @@ test("C01b RESUME-01 a catalog that cannot report identities gives no handle, wh
             await assert.rejects(checkSessionInteraction(legacy, { access: null }, "s-1", { failClosed: true }), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
         }
     } finally {
-        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+        useRunAsMeRegistry();
     }
 });
 

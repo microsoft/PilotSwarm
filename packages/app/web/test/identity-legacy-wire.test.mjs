@@ -1,5 +1,6 @@
 import test, { after, before, mock } from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import http from "node:http";
 
 const web = new URL("../", import.meta.url);
@@ -7,13 +8,16 @@ const savedEnv = { ...process.env };
 let server;
 let base;
 
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
+
 before(async () => {
     for (const key of Object.keys(process.env)) {
         if (/^(PORTAL_|AUTHZ_|SESSIONS_|TLS_|PLUGIN_|PILOTSWARM_|DATABASE_URL|KUBERNETES_)/.test(key)) delete process.env[key];
     }
     Object.assign(process.env, {
         PORTAL_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
-        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PILOTSWARM_IDENTITY_SESSIONS: "1",
+        PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true",
     });
     const { PortalRuntime } = await import(new URL("runtime.js", web));
     mock.method(PortalRuntime.prototype, "start", async function () { this.started = true; });

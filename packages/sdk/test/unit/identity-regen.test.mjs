@@ -9,7 +9,7 @@ const ALICE = { provider: "test", subject: "alice" };
 const ROWS = {
     "ida-root": { root: "ida-root", mode: "user" },
     "ida-child": { root: "ida-root", mode: "user" },
-    "m-alice": { root: "m-alice", mode: "managed" },
+    "m-alice": { root: "m-alice", mode: "default" },
 };
 const identityOf = (id) => {
     const r = ROWS[id];

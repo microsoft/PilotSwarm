@@ -17,6 +17,10 @@ import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runti
 import { resolveWorkflowStepKindPolicy } from "../../dist/worker.js";
 import { workflowStepKindAllowed } from "../../dist/workflow/step-kind-policy.js";
 import { parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+// These suites run Run-as-me (mode user) sessions: the deployment registers user.
+useRunAsMeRegistry();
 
 const CODE = "WORKFLOW_STEP_KIND_NOT_ALLOWED";
 const SETTING = "PILOTSWARM_WORKFLOW_STEP_KINDS";
@@ -41,7 +45,7 @@ states:
 `;
 const ACTOR = { kind: "system", name: "step-kind-test" };
 // An example application policy (regular: every kind; Run-as-me: scripts only).
-const POLICY_TEXT = "managed=agent,script,decision,spawn;user=script";
+const POLICY_TEXT = "default=agent,script,decision,spawn;user=script";
 
 const untouchable = what => new Proxy({}, { get: (_target, name) => { throw new Error(`${what}.${String(name)} was used`); } });
 /** A catalog that answers only the identity read, with `mode` for every session. */
@@ -60,15 +64,15 @@ test("parse: unset is no regular-session policy; a valid value parses; the SDK e
     assert.equal(sdk.WORKFLOW_STEP_KINDS_VARIABLE, SETTING);
     assert.equal(sdk.WORKFLOW_STEP_KIND_NOT_ALLOWED, CODE);
     for (const unset of [undefined, null]) assert.equal(parse(unset), null, JSON.stringify(unset));
-    const policy = parse(" managed = agent , script ; user=script; ");
-    assert.deepEqual([...policy.modes.managed].sort(), ["agent", "script"]);
+    const policy = parse(" default = agent , script ; user=script; ");
+    assert.deepEqual([...policy.modes.default].sort(), ["agent", "script"]);
     assert.deepEqual([...policy.modes.user], ["script"]);
     assert.deepEqual([...parse("user=").modes.user], []);
-    assert.ok(sdk.workflowStepKindsOptionFromEnv({ [SETTING]: "managed=agent,script" }, USER_OFF).workflowStepKinds.modes.managed.has("agent"));
+    assert.ok(sdk.workflowStepKindsOptionFromEnv({ [SETTING]: "default=agent,script" }, USER_OFF).workflowStepKinds.modes.default.has("agent"));
 });
 
 test("parse: a malformed value is refused with WORKFLOW_STEP_KINDS_INVALID, never read as no policy", () => {
-    for (const bad of ["user", "user=script;user=agent", "robot=script", "user=script,teleport", "=agent", "user=agent;;managed=agent"]) {
+    for (const bad of ["user", "user=script;user=agent", "robot=script", "managed=agent", "user=script,teleport", "=agent", "user=agent;;default=agent"]) {
         assert.throws(() => parse(bad), error => error.code === "WORKFLOW_STEP_KINDS_INVALID" && error.message.includes(SETTING), bad);
         assert.throws(() => sdk.workflowStepKindsOptionFromEnv({ [SETTING]: bad }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID", bad);
         // The worker resolves it at start: a malformed value stops it.
@@ -78,9 +82,9 @@ test("parse: a malformed value is refused with WORKFLOW_STEP_KINDS_INVALID, neve
     assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "user=script" }),
         error => error.code === "WORKFLOW_STEP_KINDS_INVALID" && /PILOTSWARM_USER_SESSION_WORKFLOWS/.test(error.message));
     // An explicit option wins over the variable.
-    assert.equal(resolveWorkflowStepKindPolicy(null, { [SETTING]: "user=script" }).modes.managed, undefined);
-    assert.throws(() => resolveWorkflowStepKindPolicy("  ", { [SETTING]: "managed=agent" }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
-    assert.ok(resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "managed=script" }).modes.managed.has("script"));
+    assert.equal(resolveWorkflowStepKindPolicy(null, { [SETTING]: "user=script" }).modes.default, undefined);
+    assert.throws(() => resolveWorkflowStepKindPolicy("  ", { [SETTING]: "default=agent" }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
+    assert.ok(resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "default=script" }).modes.default.has("script"));
 });
 
 test("create: an agent step in a Run-as-me session is refused, naming the kind and the mode, before anything is written", async () => {
@@ -104,7 +108,7 @@ test("create: an agent step in a Run-as-me session is refused, naming the kind a
 
 test("regular sessions and an unset policy are not affected", async () => {
     for (const host of [
-        { catalog: identityCatalog("managed"), store: untouchable("store"), duroxideClient: untouchable("duroxide"), stepKinds: parse(POLICY_TEXT) },
+        { catalog: identityCatalog("default"), store: untouchable("store"), duroxideClient: untouchable("duroxide"), stepKinds: parse(POLICY_TEXT) },
         { catalog: identityCatalog("user"), store: untouchable("store"), duroxideClient: untouchable("duroxide") },
         { catalog: identityCatalog("user"), store: untouchable("store"), duroxideClient: untouchable("duroxide"), stepKinds: null },
     ]) {
@@ -140,7 +144,7 @@ test("validate: an error when the session's mode is known, a warning when it is 
     assert.ok(known.errors.some(item => item.code === CODE), JSON.stringify(known.errors));
     const unknown = await validateWorkflowYaml(AGENT_YAML, { stepKinds: { policy, mode: null } });
     assert.ok(unknown.warnings.some(item => item.code === CODE), JSON.stringify(unknown.warnings));
-    const managed = await validateWorkflowYaml(AGENT_YAML, { stepKinds: { policy, mode: "managed" } });
+    const managed = await validateWorkflowYaml(AGENT_YAML, { stepKinds: { policy, mode: "default" } });
     assert.ok(![...managed.errors, ...managed.warnings].some(item => item.code === CODE));
 });
 
@@ -196,7 +200,7 @@ test("run time: an agent step of a Run-as-me Workflow is refused before it start
 
 test("run time: regular sessions, scripts in Run-as-me sessions and an unset policy are not refused", async () => {
     for (const [yaml, mode, policy] of [
-        [AGENT_YAML, "managed", parse(POLICY_TEXT)],
+        [AGENT_YAML, "default", parse(POLICY_TEXT)],
         [SCRIPT_YAML, "user", parse(POLICY_TEXT)],
         [AGENT_YAML, "user", undefined],
         [AGENT_YAML, "user", null],
@@ -222,7 +226,7 @@ test("parse: an unset variable leaves regular sessions unrestricted; Run-as-me f
             [parseUserSessionSettings({}), ["agent", "script"]]]) {
             const policy = sdk.workflowStepKindsOptionFromEnv(env, settings).workflowStepKinds;
             for (const kind of ["agent", "script", "decision", "spawn"]) {
-                assert.equal(workflowStepKindAllowed(policy, "managed", kind), true, `managed ${kind}`);
+                assert.equal(workflowStepKindAllowed(policy, "default", kind), true, `managed ${kind}`);
                 assert.equal(workflowStepKindAllowed(policy, "user", kind), userKinds.includes(kind), `user ${kind} under ${[...settings.stepKinds]}`);
             }
         }
@@ -334,7 +338,7 @@ test("admitted agent, decision and spawn steps are refused under user=script and
 });
 
 test("an admitted step its mode still allows, or with no policy, goes on to its effect", async () => {
-    for (const [mode, policy] of [["managed", parse(POLICY_TEXT)], ["user", undefined], ["user", null]]) {
+    for (const [mode, policy] of [["default", parse(POLICY_TEXT)], ["user", undefined], ["user", null]]) {
         const { reached } = await runAdmittedEffect(DECISION_YAML, "runDecision", mode, policy);
         assert.ok(reached.length > 0, `${mode} ${String(policy)}: the decision effect was not reached`);
         const spawned = await runAdmittedEffect(AGENT_YAML, "spawnAgent", mode, policy);
@@ -344,14 +348,14 @@ test("an admitted step its mode still allows, or with no policy, goes on to its 
 });
 
 test("Run-as-me scripts: an admitted script step is refused after a restart under a policy that no longer allows scripts; a policy with user=agent,script still runs it", async () => {
-    const refusedRun = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("managed=agent,script,decision,spawn;user=agent"));
+    const refusedRun = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("default=agent,script,decision,spawn;user=agent"));
     assert.equal(refusedRun.error, null, refusedRun.error?.stack);
     assert.deepEqual(refusedRun.reached, [], `runScript reached ${refusedRun.reached.join(", ")}`);
     assert.equal(refusedRun.value?.kind, "result", JSON.stringify(refusedRun.value));
     const refused = refusalEnvelope(refusedRun.value.result);
     assert.ok(refused, JSON.stringify(refusedRun.value.result));
     assert.deepEqual({ kind: refused.details.kind, mode: refused.details.mode }, { kind: "script", mode: "user" });
-    const allowed = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("managed=agent,script,decision,spawn;user=agent,script"));
+    const allowed = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("default=agent,script,decision,spawn;user=agent,script"));
     assert.equal(allowed.value?.kind === "result" && refusalEnvelope(allowed.value.result) !== null, false,
         `user=agent,script must not refuse a script: ${JSON.stringify(allowed.value)}`);
 });

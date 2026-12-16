@@ -30,7 +30,7 @@ function runtimeWith() {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => (sessionId === "child"
@@ -107,7 +107,7 @@ function inputRuntimeWith() {
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "default", rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => { policyReads.push(sessionId); return sessionId === "child" ? SECRET_DENIED : SECRET_OPEN; },

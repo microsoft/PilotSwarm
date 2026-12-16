@@ -14,6 +14,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const loadAudit = () => import("../../dist/identity-tool-audit.js");
 const loadTool = () => import("../../dist/identity-user-fetch.js");
@@ -215,7 +218,7 @@ test("AUD-08 a malformed value fails startup with a clear error naming the setti
             PILOTSWARM_IDENTITY_SESSIONS: "1",
             [SETTING]: bad,
         }), expect, JSON.stringify(bad));
-        assert.equal(worker.resolveIdentityToolAudit(undefined, { [SETTING]: bad }), "off",
+        assert.equal(withIdentityRegistry(false, () => worker.resolveIdentityToolAudit(undefined, { [SETTING]: bad })), "off",
             "ordinary deployments do not parse identity-only audit settings");
         // Read first, even with identity sessions off: a malformed value never starts quietly.
         assert.throws(() => tool.createIdentityUserDelegation({ catalog: null, env: { [SETTING]: bad } }), expect, JSON.stringify(bad));

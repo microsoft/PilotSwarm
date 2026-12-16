@@ -36,6 +36,7 @@ import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audi
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -47,10 +48,10 @@ const ALICE = { provider: "test", subject: "alice" };
 const ROOT = "st-root";
 const WF = "st-wf";
 const USER = (root = ROOT, who = ALICE) => ({ mode: "user", provider: who.provider, subject: who.subject, rootSessionId: root });
-const MANAGED = { mode: "managed", provider: null, subject: null, rootSessionId: "managed-root" };
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "managed-root" };
 const IR = "ir-sha-1";
 
-process.env[FLAG] = "1";
+useRunAsMeRegistry();
 // The refusal cases below run with canvas KV, canvas apps and facts set off; the unconfigured defaults are on.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
@@ -600,16 +601,15 @@ test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent
 
 test("SCRIPT-01 a script runs only on a trusted identity answer for its session, whatever this process's identity setting", async () => {
     const { classifyScriptIdentity } = await import("../../dist/workflow/script-sandbox.js");
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     const noLookup = { getSession: async () => null, getSessionEvents: async () => [] };
     // A store without the identity columns still answers through its lookup (the real catalog then reports managed);
     // the schema flag alone proves nothing about a session.
     const schemaOnly = { ...noLookup, identitySchemaAvailable: () => false };
     const unreadable = Object.defineProperty({ ...noLookup }, "getSessionIdentity", { get() { throw new Error("skewed"); } });
     try {
-        for (const flag of [undefined, "0", "1"]) {
-            if (flag === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = flag;
-            const label = `flag ${flag ?? "unset"}`;
+        for (const runAsMe of [false, true]) {
+            useRunAsMeRegistry(runAsMe);
+            const label = runAsMe ? "registry {default, user}" : "registry {default}";
             for (const catalog of [null, {}, noLookup, schemaOnly, unreadable, { getSessionIdentity: async () => null },
                 { ...schemaOnly, getSessionIdentity: async () => null }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
                 const result = await classifyScriptIdentity(catalog, WF);
@@ -618,13 +618,21 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
             }
             // Controls: a proven-managed session runs as always (also on a store without the identity columns); a
             // user-bound one runs isolated.
-            assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, WF)).kind, "managed", label);
-            assert.equal((await classifyScriptIdentity({ ...schemaOnly, getSessionIdentity: async () => MANAGED }, WF)).kind, "managed", label);
+            assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, WF)).kind, "default", label);
+            assert.equal((await classifyScriptIdentity({ ...schemaOnly, getSessionIdentity: async () => MANAGED }, WF)).kind, "default", label);
             assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => USER() }, WF)).kind, "user", label);
 
             // The run: refused before its tool grant is read, its entry is stored or any process starts.
+            if (!runAsMe) {
+                // Without Run-as-me the worker builds no owner delegation at all.
+                assert.equal(userFetchModule.createIdentityUserDelegation({ catalog: catalogOf({}), env: ENV, toolAudit: "off",
+                    broker: { async getToken() { throw new Error("no token"); }, async assertCurrent() {} }, log: () => {} }), null, label);
+            }
             for (const catalog of [noLookup, schemaOnly]) {
+                // The fixture's owner delegate needs Run-as-me registered; the run reads the registry of this pass.
+                useRunAsMeRegistry(true);
                 const { runScript, reached, calls } = scriptActivity({ source: "await setResult('done', {});", identities: {}, catalog });
+                useRunAsMeRegistry(runAsMe);
                 const answer = await runScript();
                 assert.equal(answer?.result?.resultKind, "runtime_error", `${label}: ${JSON.stringify(answer)}`);
                 assert.match(answer.result.valueText ?? JSON.stringify(answer), /IDENTITY_LOOKUP_FAILED/, label);
@@ -633,7 +641,7 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
             }
         }
     } finally {
-        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+        useRunAsMeRegistry();
     }
 });
 

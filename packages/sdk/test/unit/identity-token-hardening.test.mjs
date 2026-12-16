@@ -20,6 +20,9 @@ const brokerMod = () => import("../../dist/identity-token-broker.js");
 const userFetchMod = () => import("../../dist/identity-user-fetch.js");
 const resourcesMod = () => import("../../dist/identity-token-resources.js");
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, FIXTURE_VAULT_ACCESS, FIXTURE_VAULT_HOST, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCES_JSON, identityTokenHandoffBinding, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const TOKEN_ENV = Object.freeze({ ...fixtureKeyProviderEnv() });
 
@@ -123,8 +126,8 @@ test("H-03 installIdentityRedaction scrubs stdout, stderr and Error stacks; it i
 
 test("H-03b maybeInstallIdentityRedaction installs only when identity sessions are on", async () => {
     const { maybeInstallIdentityRedaction } = await redaction();
-    assert.equal(maybeInstallIdentityRedaction({}), null);
-    assert.equal(maybeInstallIdentityRedaction({ PILOTSWARM_IDENTITY_SESSIONS: "0" }), null);
+    assert.equal(withIdentityRegistry(false, () => maybeInstallIdentityRedaction({})), null);
+    assert.equal(withIdentityRegistry(false, () => maybeInstallIdentityRedaction({ PILOTSWARM_IDENTITY_SESSIONS: "0" })), null);
     const un = maybeInstallIdentityRedaction({ PILOTSWARM_IDENTITY_SESSIONS: "1" });
     try {
         assert.equal(typeof un, "function");

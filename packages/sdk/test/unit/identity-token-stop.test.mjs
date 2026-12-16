@@ -33,6 +33,9 @@ import {
     fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL,
     fixtureVault, resetFixtureVault,
 } from "../support/identity-token-fixture.mjs";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const loadStop = () => import("../../dist/identity-token-stop.js");
 const loadUserFetch = () => import("../../dist/identity-user-fetch.js");

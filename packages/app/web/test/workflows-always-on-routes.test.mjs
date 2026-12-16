@@ -43,7 +43,7 @@ async function harness() {
     runtime.transport = {
         getWorkflowCapabilities: (...args) => NodeSdkTransport.prototype.getWorkflowCapabilities.apply({ mgmt }, [...args]),
         getSessionIdentities: async () => new Map(),
-        getSessionAccess: async (sessionId, viewer) => ({ identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+        getSessionAccess: async (sessionId, viewer) => ({ identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null }),
         recordAuthzAudit: async () => {},
         readWorkflow: (sessionId, options) => PilotSwarmManagementClient.prototype.readWorkflow.call(mgmt, sessionId, options),

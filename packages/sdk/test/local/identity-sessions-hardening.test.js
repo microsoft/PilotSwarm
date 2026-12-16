@@ -15,9 +15,15 @@ import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import { resetSessionMessageRateLimitsForTests } from "../../src/session-messages.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
+import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+
+// The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
+// helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+useRunAsMeRegistry();
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -30,8 +36,8 @@ const ROWS = {
     "ida-child": { parent: "ida-root", root: "ida-root", mode: "user", owner: ALICE },
     "ida2-root": { parent: null, root: "ida2-root", mode: "user", owner: ALICE },
     "idb-root": { parent: null, root: "idb-root", mode: "user", owner: BOB },
-    "m-alice": { parent: null, root: "m-alice", mode: "managed", owner: ALICE },
-    "m-carol": { parent: null, root: "m-carol", mode: "managed", owner: CAROL },
+    "m-alice": { parent: null, root: "m-alice", mode: "default", owner: ALICE },
+    "m-carol": { parent: null, root: "m-carol", mode: "default", owner: CAROL },
 };
 
 const identityOf = (id) => {

@@ -18,6 +18,7 @@ import path from "node:path";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
@@ -31,14 +32,12 @@ function plugin(name, { mcp, agents }) {
 }
 
 function withIdentity(t) {
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-    t.after(() => { if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before; });
+    identityRegistryFor(t, true);
 }
 
 function workerWithPackage() {
     const base = plugin("app", {
-        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"], identityContexts: ["cluster", "me"] } },
+        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"], identityContexts: ["default", "user"] } },
         agents: [["reader.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reader\nmcpServers: [wiki, gone]"]],
     });
     const pkg = plugin("pkgx", {
@@ -182,7 +181,7 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     });
     const worker = new PilotSwarmWorker({
         sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), pluginDirs: [], workerNodeId: "test-raw",
-        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["me"] } },
+        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["user"] } },
     });
     const install = () => {
         worker._packageDirOwners = new Map([[path.resolve(pkg), { packageId: "pkg-y", scope: "shared", owner: null }]]);
@@ -194,8 +193,8 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined, "the package definition is dropped");
     assert.equal(worker.agentMcpServers[packageAgentKey("pkg-y", "pkg-user")]?.shared?.url, "https://shared.example.com/mcp",
         "the agent gets the deployment server");
-    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["me"]);
+    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["user"]);
     install();
-    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["me"], "a reload does not lose the inline identity contexts");
+    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["user"], "a reload does not lose the inline identity contexts");
     assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined);
 });

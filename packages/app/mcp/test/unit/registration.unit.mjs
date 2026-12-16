@@ -29,7 +29,7 @@ function baseMgmt() {
     return {
         async listSessions() { return []; },
         // An ordinary (managed) session for any id: the identity guard answers a missing id itself.
-        async getSession(id) { return id ? { sessionId: id, identityMode: "managed" } : null; },
+        async getSession(id) { return id ? { sessionId: id, identityMode: "default" } : null; },
         async getDefaultModel() { return "mock:model"; },
     };
 }

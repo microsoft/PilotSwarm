@@ -5,7 +5,7 @@
  * Run: node --test test/unit/user-session-settings.test.mjs
  */
 
-import { resetIdentityRegistryForTests } from "../../dist/identity-registry.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -32,9 +32,9 @@ const ROWS = {
     "ua-root": { parent: null, root: "ua-root", mode: "user", provider: "dev", subject: "alice" },
     "ua-child": { parent: "ua-root", root: "ua-root", mode: "user", provider: "dev", subject: "alice" },
     "ub-root": { parent: null, root: "ub-root", mode: "user", provider: "dev", subject: "bob" },
-    "m-root": { parent: null, root: "m-root", mode: "managed", provider: null, subject: null },
-    "m-child": { parent: "m-root", root: "m-root", mode: "managed", provider: null, subject: null },
-    "m-alice": { parent: null, root: "m-alice", mode: "managed", provider: "dev", subject: "alice" },
+    "m-root": { parent: null, root: "m-root", mode: "default", provider: null, subject: null },
+    "m-child": { parent: "m-root", root: "m-root", mode: "default", provider: null, subject: null },
+    "m-alice": { parent: null, root: "m-alice", mode: "default", provider: "dev", subject: "alice" },
 };
 const identityOf = (id) => {
     const r = ROWS[id];
@@ -95,9 +95,9 @@ const OPEN = parseUserSessionSettings({});
 /** Run fn with this process's settings set to `settings`, then go back to unconfigured. */
 async function withSettings(settings, fn) {
     // The identity registry seals the interaction setting; a test that changes it seals again (startup order).
-    resetIdentityRegistryForTests();
+    useRunAsMeRegistry();
     configureUserSessionSettings(settings);
-    try { return await fn(); } finally { resetUserSessionSettingsForTests(); resetIdentityRegistryForTests(); }
+    try { return await fn(); } finally { resetUserSessionSettingsForTests(); useRunAsMeRegistry(); }
 }
 
 // The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.
@@ -170,7 +170,7 @@ test("U04 with no setting the process is open; a malformed env fails the first r
         process.env.PILOTSWARM_USER_SESSION_INTERACTION = "sometimes";
         resetUserSessionSettingsForTests();
         assert.equal(userSessionSettings().interaction, "open", "identity-off apps ignore identity-only settings");
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        useRunAsMeRegistry();
         resetUserSessionSettingsForTests();
         assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
         assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
@@ -181,6 +181,7 @@ test("U04 with no setting the process is open; a malformed env fails the first r
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
         Object.assign(process.env, saved);
         resetUserSessionSettingsForTests();
+        useRunAsMeRegistry(false);
     }
 });
 

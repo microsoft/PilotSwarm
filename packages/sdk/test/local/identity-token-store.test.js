@@ -23,10 +23,10 @@ import fs from "node:fs";
 import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { runMigrations } from "../../dist/pg-migrator.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidtok_${Date.now().toString(36)}`;
-const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJ2c28uY29kZSB2c28ud29yayJ9.CANARY-s2-store-canary-sig";
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const OTHER = Object.freeze({ provider: "entra", subject: "oid-bob" });
@@ -40,7 +40,7 @@ async function caught(promise) {
 }
 
 describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
-    let catalog, pool, store, keyProvider, savedGate;
+    let catalog, pool, store, keyProvider;
     let tree, child, managed;
     const S = `"${SCHEMA}"`;
     const q = (text, values = []) => pool.query(text, values);
@@ -82,8 +82,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
     }
 
     beforeAll(async () => {
-        savedGate = process.env[GATE];
-        process.env[GATE] = "1";
+        useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
         const { default: pg } = await import("pg");
@@ -102,7 +101,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
     });
 
     afterAll(async () => {
-        if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
+        useRunAsMeRegistry(false);
         try {
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
             await pool?.end();

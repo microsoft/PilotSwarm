@@ -99,7 +99,7 @@ async function show(page, html, { mode }) {
 
 async function settle(page) { await page.waitForTimeout(600); }
 
-for (const mode of ["managed", "user"]) {
+for (const mode of ["default", "user"]) {
     test(`control: a ${mode} session's document renders in the scripted sandbox and does reach the network`, { skip }, async () => {
         const { context, page, requests } = await harness();
         try {

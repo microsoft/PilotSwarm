@@ -20,7 +20,7 @@ test("set and retry workspace clamp the caller's wait", async () => {
     runtime.start = async () => {};
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
-        getSessionAccess: async () => ({ identityMode: "managed", canManage: true, canWrite: true, canRead: true }),
+        getSessionAccess: async () => ({ identityMode: "default", canManage: true, canWrite: true, canRead: true }),
         setSessionWorkspace: async (sessionId, input, options) => { calls.push(["set", sessionId, input, options]); return { status: "unchanged" }; },
         retrySessionWorkspace: async (sessionId, options) => { calls.push(["retry", sessionId, options]); return { retried: false }; },
     };
@@ -43,7 +43,7 @@ test("workspace files and canvas-ws: the session's owner only, admins included, 
     runtime.transport = {
         getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            identityMode: "managed", rootSessionId: sessionId,
+            identityMode: "default", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_write" : "private",
             owner: { ...owner, displayName: "Alice" },

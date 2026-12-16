@@ -47,7 +47,7 @@ function makeController({ withList = true, rows = [ROW], fails = null } = {}) {
     store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     store.dispatch({ type: "sessions/loaded", sessions: [
         { sessionId: "ida", title: "Mine", status: "idle", owner: ALICE, identityMode: "user" },
-        { sessionId: "m1", title: "Managed", status: "idle", owner: ALICE, identityMode: "managed" },
+        { sessionId: "m1", title: "Managed", status: "idle", owner: ALICE, identityMode: "default" },
     ] });
     const controller = new PilotSwarmUiController({ store, transport });
     return { controller, store, transport, asked };
@@ -101,14 +101,14 @@ test("AY-03 the pane's text", () => {
 test("AY-04 the tab is offered only for a Run as me session, and only when the transport reads the calls", () => {
     const transport = { listIdentityToolCalls: async () => ({ calls: [] }) };
     assert.equal(identityToolCallsTabVisible({ identityMode: "user" }, transport), true);
-    for (const session of [{ identityMode: "managed" }, { identityMode: null }, { identityMode: "USER" }, {}, null, undefined, { identityMode: "user", isGroup: true }]) {
+    for (const session of [{ identityMode: "default" }, { identityMode: null }, { identityMode: "USER" }, {}, null, undefined, { identityMode: "user", isGroup: true }]) {
         assert.equal(identityToolCallsTabVisible(session, transport), false, JSON.stringify(session));
     }
     for (const t of [{}, null, undefined, { listIdentityToolCalls: "yes" }]) {
         assert.equal(identityToolCallsTabVisible({ identityMode: "user" }, t), false);
     }
     assert.deepEqual(inspectorTabsForSession(INSPECTOR_TABS, { identityMode: "user" }, transport), [...INSPECTOR_TABS, IDENTITY_TOOL_CALLS_TAB]);
-    assert.deepEqual(inspectorTabsForSession(INSPECTOR_TABS, { identityMode: "managed" }, transport), [...INSPECTOR_TABS]);
+    assert.deepEqual(inspectorTabsForSession(INSPECTOR_TABS, { identityMode: "default" }, transport), [...INSPECTOR_TABS]);
     assert.deepEqual(inspectorTabsForSession(INSPECTOR_TABS, { identityMode: "user" }, {}), [...INSPECTOR_TABS]);
 });
 

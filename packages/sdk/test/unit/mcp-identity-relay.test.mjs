@@ -18,6 +18,9 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+useRunAsMeRegistry();
 
 const loadRelay = () => import("../../dist/identity-mcp-relay.js");
 const loadAudit = () => import("../../dist/identity-tool-audit.js");
@@ -135,10 +138,10 @@ test("a credential target names its hosts; a bad host list is refused", () => {
 });
 
 test("credentialTarget needs a valid name and the me context", () => {
-    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["cluster", "me"])), "icm");
-    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["cluster"])), undefined);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["cluster"])), /credentialTarget/);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["me"])), /credentialTarget/);
+    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default", "user"])), "icm");
+    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["default"])), undefined);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default"])), /credentialTarget/);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["user"])), /credentialTarget/);
 });
 
 // The relay serves an owner-only (0600) Unix socket in a 0700 folder. Windows cannot give a socket those
@@ -277,12 +280,10 @@ test("the relay gives each request a sign-in deadline counted from its arrival",
 // ─── Sessions ────────────────────────────────────────────────────
 
 const { SessionManager } = await import("../../dist/session-manager.js");
-const ROWS = { "id-root": "user", "m-root": "managed" };
+const ROWS = { "id-root": "user", "m-root": "default" };
 const CRED = { type: "stdio", command: "node", args: ["./proxy.mjs"], tools: ["get_incident"] };
 
 function managerFixture(t, relay) {
-    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-home-"));
     const configs = [];
     const opened = [];
@@ -294,7 +295,7 @@ function managerFixture(t, relay) {
     };
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { cred: CRED },
-        mcpIdentityContexts: new Map([["cred", new Set(["cluster", "me"])]]),
+        mcpIdentityContexts: new Map([["cred", new Set(["default", "user"])]]),
         mcpCredentialTargets: new Map([["cred", "example-api"]]),
         identityMcpRelay: () => fakeRelay,
     }, home);
@@ -313,7 +314,6 @@ function managerFixture(t, relay) {
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
-        if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before;
     });
     return { manager, configs, opened };
 }
@@ -366,7 +366,7 @@ test("after a turn-0 restart of a warm session, the recreated session's credenti
 for (const [name, refresh, kept] of [
     ["its credential target vanished", (d) => d.mcpCredentialTargets.delete("cred"), false],
     ["its credential target changed", (d) => d.mcpCredentialTargets.set("cred", "other-api"), false],
-    ["it no longer serves the me context", (d) => d.mcpIdentityContexts.set("cred", new Set(["cluster"])), false],
+    ["it no longer serves the me context", (d) => d.mcpIdentityContexts.set("cred", new Set(["default"])), false],
     ["its definition changed", (d) => { d.baseMcpServers.cred = { ...CRED, args: ["./other-proxy.mjs"] }; }, false],
     ["its definition was removed", (d) => { delete d.baseMcpServers.cred; }, false],
     ["nothing changed (positive control)", () => {}, true],
@@ -474,7 +474,7 @@ test("the relay marks a session whose request answered sign-in pending, once", {
 test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
     // The worker loaded workiq (user-only), but this session's map does not attach it.
-    manager.workerDefaults.mcpIdentityContexts.set("workiq", new Set(["me"]));
+    manager.workerDefaults.mcpIdentityContexts.set("workiq", new Set(["user"]));
     manager.workerDefaults.mcpCredentialTargets.set("workiq", "workiq");
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
     assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "workiq"), false);
@@ -532,14 +532,14 @@ test("a user-only server limited to a named agent reaches a Run-as-me tree only 
     const { manager, configs, opened } = managerFixture(t);
     const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
     const d = manager.workerDefaults;
-    d.mcpIdentityContexts.set("userapi", new Set(["me"]));
+    d.mcpIdentityContexts.set("userapi", new Set(["user"]));
     d.mcpCredentialTargets.set("userapi", "userapi");
     d.agentMcpServers = { assistant: { userapi: USER_API } };
     d.agentPromptLookup = { assistant: { prompt: "assistant", kind: "app-agent", toolNames: [], descriptor: { name: "assistant" } } };
     manager.sessionCatalog.recordEvents = async () => {};
     d.runAsMeAgentEligibility = () => ({ eligible: true, blockers: [], warnings: [] });
     ROWS["id-child"] = "user";
-    ROWS["m-child"] = "managed";
+    ROWS["m-child"] = "default";
     t.after(() => { delete ROWS["id-child"]; delete ROWS["m-child"]; });
 
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });

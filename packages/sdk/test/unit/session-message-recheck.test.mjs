@@ -24,7 +24,7 @@ import {
 
 const A = "11111111-1111-1111-1111-111111111111";
 const B = "22222222-2222-2222-2222-222222222222";
-const managed = id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id, identity: "default" });
+const managed = id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default" });
 
 /** One configuration whose pair rule reads `policy.allow` each time it is applied. */
 function configure(t, policy, version = "msg-1") {

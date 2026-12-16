@@ -7,8 +7,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     registerIdentity, registerInteractionPolicy, declareNoInteractionPolicy, sealIdentityRegistry, identityRegistry,
-    resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
-    LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
+    resetIdentityRegistryForTests, registerUserIdentity, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
+    LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
     declareToolIdentityScopes, toolIdentityScope, AMBIENT_DIRECT_TOOLS,
 } from "../../dist/identity-registry.js";
 import { filterIdentityVisibleSessions, SESSION_IDENTITY_ROW } from "../../dist/identity-sessions.js";
@@ -46,8 +46,8 @@ test("a deployment that registers nothing (flag off): the implicit ambient defau
     assert.equal(reg.defaultIdentity().id, "default");
     assert.equal(reg.defaultIdentity().providerKind, "ambient");
     assert.equal(reg.defaultIdentity().sharing, "allowed");
-    // Existing Run-as-me rows keep resolving with the flag off; nobody can bind a new root to it.
-    assert.deepEqual(reg.ids(), ["default", "user"]);
+    // PilotSwarm registers no user itself: the registry is exactly { default }; nobody can bind a new root to user.
+    assert.deepEqual(reg.ids(), ["default"]);
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default"]);
     assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)).code, "IDENTITY_NOT_BINDABLE");
     assert.equal(reg.interactionMode, "transitional");
@@ -55,7 +55,7 @@ test("a deployment that registers nothing (flag off): the implicit ambient defau
 
 test("with the identity flag on and nothing registered, the transitional owner-bound user is added, private", () => {
     fresh();
-    const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" }, settings: { interaction: "isolated" } });
+    registerUserIdentity(); const reg = sealIdentityRegistry({ env: {}, settings: { interaction: "isolated" } });
     assert.deepEqual(reg.ids(), ["default", "user"]);
     const user = reg.get("user");
     assert.equal(user.ownerBound, true);
@@ -63,7 +63,7 @@ test("with the identity flag on and nothing registered, the transitional owner-b
     assert.equal(user.providerKind, "owner-token-broker");
     assert.equal(reg.interactionMode, "transitional");
     assert.equal(reg.projectedMode("user"), "user");
-    assert.equal(reg.projectedMode("default"), "managed");
+    assert.equal(reg.projectedMode("default"), "default");
 });
 
 test("registry sealed before plugins and requests: a late registration or rule throws and changes nothing", () => {
@@ -122,7 +122,7 @@ test("ambient is recognised only by the genuine object, never by id, name or duc
     declareNoInteractionPolicy();
     const reg = sealIdentityRegistry({ env: {} });
     assert.equal(reg.get("default").providerKind, "custom");
-    assert.equal(reg.legacyCandidate(LEGACY_MANAGED_IDENTITY), null, "a look-alike never takes legacy managed rows");
+    assert.equal(reg.legacyCandidate(LEGACY_DEFAULT_IDENTITY), null, "a look-alike never takes legacy managed rows");
 });
 
 test("the fingerprint changes with the configuration, including the callables, and a mismatch refuses delivery", () => {
@@ -238,8 +238,8 @@ test("create: unknown, unauthorized and denied-default ids get the identical 403
     assert.deepEqual(unknown, unauthorized);
     assert.deepEqual(unknown, { code: "IDENTITY_NOT_BINDABLE", status: 403, message: "This identity is not available for binding.", fix: undefined });
     // Mixed with a visible conflicting legacy selector: still the identical 403, never a conflict.
-    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "nope", identityMode: "managed" }, ANDREW, REST)), unknown);
-    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "user", identityMode: "managed" }, ANDREW, REST)), unknown);
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "nope", identityMode: "default" }, ANDREW, REST)), unknown);
+    assert.deepEqual(code(() => reg.resolveCreate({ identityId: "user", identityMode: "default" }, ANDREW, REST)), unknown);
 });
 
 test("create: syntax errors are 400 SELECTOR_INVALID without catalog metadata; no coercion", () => {
@@ -259,7 +259,7 @@ test("create: a conflict is disclosed only when every candidate is visible; agre
 
 test("create: legacy identityMode maps only through the designated compatible binding or the CMS pin, never a moving default", () => {
     fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
-    assert.equal(reg.resolveCreate({ identityMode: "managed" }, ANDREW, REST).id, "cluster");
+    assert.equal(reg.resolveCreate({ identityMode: "default" }, ANDREW, REST).id, "cluster");
     assert.equal(reg.resolveCreate({ identityMode: "user" }, ANDREW, REST).id, "user");
     // A pin to an identity that is gone refuses; it never rebinds.
     assert.equal(code(() => reg.resolveCreate({ identityMode: "user" }, ANDREW, REST, { legacyPins: { [LEGACY_USER_IDENTITY]: "gone" } })).code, "IDENTITY_NOT_BINDABLE");
@@ -286,7 +286,7 @@ test("canBind permission changed between GET bindable and POST create: the same 
 
 test("the transitional user's canBind keeps today's rule: identity flag on and a signed-in principal", () => {
     fresh();
-    const env = { PILOTSWARM_IDENTITY_SESSIONS: "1" };
+    registerUserIdentity(); const env = {};
     const reg = sealIdentityRegistry({ env, settings: { interaction: "isolated" } });
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default", "user"]);
     assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"]);
@@ -355,7 +355,7 @@ test("deny-all is observable at every kind; allow-all still refuses F2 and F3; p
 test("equivalence: the transitional user keeps today's sessionInteractionPermits results, minus the insecure drive", () => {
     for (const setting of ["isolated", "open"]) {
         fresh();
-        const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" }, settings: { interaction: setting } });
+        registerUserIdentity(); const reg = sealIdentityRegistry({ env: {}, settings: { interaction: setting } });
         const managed = party("default", "m1", null);
         const otherManaged = party("default", "m2", null);
         const userTree = party("user", "u1", ANDREW);
@@ -436,7 +436,7 @@ test("Workflow messaging is judged in its real direction and kind: an asymmetric
     twoAmbient((caller, target, kind) => caller.identity === "alpha" && target.identity === "beta" && (kind === "send" || kind === "request")
         ? "allow" : { refuse: "EXAMPLE_REFUSED" });
     const session = (identityId, parent = null) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
-        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "managed", identityId, identity: null, rootSessionId: `${identityId}-root` });
+        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: `${identityId}-root` });
     const workflow = session("alpha", "beta-1");
     const other = session("beta");
     const decide = (direction) => decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1", direction });
@@ -450,10 +450,10 @@ test("Workflow messaging is judged in its real direction and kind: an asymmetric
 
 test("listing decides from each row's stored identity: opposite see rules for two identities of one provider kind; unknown names are excluded", () => {
     twoAmbient((caller, target, kind) => kind === "see" && caller.identity !== target.identity ? { refuse: "EXAMPLE_REFUSED" } : "allow");
-    const row = (sessionId, identityId) => Object.defineProperty({ sessionId, rootSessionId: sessionId, identityMode: "managed" },
+    const row = (sessionId, identityId) => Object.defineProperty({ sessionId, rootSessionId: sessionId, identityMode: "default" },
         SESSION_IDENTITY_ROW, { value: { identityId, identity: null }, enumerable: false });
     const rows = [row("a1", "alpha"), row("b1", "beta"), row("x1", "gone"), row("o1", "@legacy-unbound-orphan")];
-    const as = (identity) => filterIdentityVisibleSessions(rows, { mode: "managed", provider: null, subject: null, rootSessionId: `${identity}-r`, identity })
+    const as = (identity) => filterIdentityVisibleSessions(rows, { mode: "default", provider: null, subject: null, rootSessionId: `${identity}-r`, identity })
         .map((r) => r.sessionId);
     assert.deepEqual(as("alpha"), ["a1"]);
     assert.deepEqual(as("beta"), ["b1"]);
@@ -466,7 +466,7 @@ test("IDR-SEAL-1 a registry sealed from the process settings refuses once the li
     fresh();
     t.after(() => { resetUserSessionSettingsForTests(); fresh(); });
     configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
-    const reg = sealIdentityRegistry({ env: { PILOTSWARM_IDENTITY_SESSIONS: "1" } });
+    registerUserIdentity(); const reg = sealIdentityRegistry({ env: {} });
     const managed = party("default", "m1", null);
     const userTree = party("user", "u1", ANDREW);
     assert.equal(reg.interaction(managed, userTree, "see").allow, true, "sealed open: allowed");

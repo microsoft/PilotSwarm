@@ -7,6 +7,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { identityRegistryFor } from "../../../sdk/test/helpers/identity-registry.mjs";
 import { parseUserSessionSettings } from "pilotswarm-sdk";
 import { PortalRuntime } from "../runtime.js";
 
@@ -24,7 +25,7 @@ const same = (a, b) => Boolean(a && b && a.provider === b.provider && a.subject 
 const identityOf = (id) => {
     const s = SESSIONS[id];
     if (!s) return null;
-    return s.identity ? { mode: "user", ...s.identity, rootSessionId: s.root } : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+    return s.identity ? { mode: "user", ...s.identity, rootSessionId: s.root } : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
 };
 const FACTS = [{ key: "fa", value: 1, sessionId: "ida", shared: false, scopeKey: "session:ida:fa", tags: [] }];
 
@@ -59,7 +60,7 @@ function fixture(settings = {}) {
             return {
                 rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: "private",
                 viewerIsOwner: same(s.owner, viewer), owner: { ...s.owner }, viewerShareAccess: null,
-                identityMode: s.identity ? "user" : "managed", identityOwner: s.identity ? { ...s.identity } : null,
+                identityMode: s.identity ? "user" : "default", identityOwner: s.identity ? { ...s.identity } : null,
                 viewerIsIdentityOwner: same(s.identity, viewer),
             };
         },
@@ -98,7 +99,8 @@ const FACT_OPS = [
 ];
 
 test("PS-01 the portal parses the three settings at start: defaults on, values from env, a bad value stops it", (t) => {
-    withEnv(t, { PILOTSWARM_IDENTITY_SESSIONS: "1", PILOTSWARM_USER_SESSION_CANVAS_KV: undefined, PILOTSWARM_USER_SESSION_CANVAS_APPS: undefined,
+    identityRegistryFor(t, true);
+    withEnv(t, { PILOTSWARM_USER_SESSION_CANVAS_KV: undefined, PILOTSWARM_USER_SESSION_CANVAS_APPS: undefined,
         PILOTSWARM_USER_SESSION_FACTS: undefined });
     const plain = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     assert.deepEqual([plain.userSessions.canvasKv, plain.userSessions.canvasApps, plain.userSessions.facts], [true, true, "on"]);
@@ -109,15 +111,15 @@ test("PS-01 the portal parses the three settings at start: defaults on, values f
     assert.deepEqual([off.userSessions.canvasKv, off.userSessions.canvasApps, off.userSessions.facts], [false, false, "off"]);
     process.env.PILOTSWARM_USER_SESSION_FACTS = "true";
     assert.throws(() => new PortalRuntime({ store: "sqlite::memory:", mode: "local" }), /USER_SESSION_SETTINGS_INVALID/);
-    // Identity sessions off: the settings are not read (as for the other five); the defaults apply.
+    // A registry without Run-as-me: the settings are not read (as for the other five); the defaults apply.
     process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "";
+    identityRegistryFor(t, false);
     const unread = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     assert.deepEqual([unread.userSessions.canvasKv, unread.userSessions.canvasApps, unread.userSessions.facts], [true, true, "on"]);
 });
 
 test("PS-02 bootstrap userSessions carries the three settings next to canvasScripts", async (t) => {
-    withEnv(t, { PILOTSWARM_IDENTITY_SESSIONS: "1" });
+    identityRegistryFor(t, true);
     const { runtime } = fixture();
     assert.deepEqual((await runtime.getBootstrap()).userSessions, { canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" });
     runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false",

@@ -11,10 +11,10 @@ import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
 registerDelegatedTool("example_rest_as_user");
 const FLAGS = { canvas: false, facts: false, canvasKv: false, canvasApps: false, workflows: false, delegatedApp: true, relay: true };
 const CATALOG = {
-    userapi: { identityContexts: ["me"], allowedAgents: ["assistant", "userapi-reader"], credentialTarget: "userapi" },
-    wiki: { identityContexts: ["cluster", "me"] },
+    userapi: { identityContexts: ["user"], allowedAgents: ["assistant", "userapi-reader"], credentialTarget: "userapi" },
+    wiki: { identityContexts: ["default", "user"] },
     clusterOnly: { allowedAgents: ["assistant"] },
-    defaultUser: { identityContexts: ["me"], default: true },
+    defaultUser: { identityContexts: ["user"], default: true },
 };
 const opts = (over = {}) => ({ catalog: CATALOG, flags: FLAGS, ...over });
 

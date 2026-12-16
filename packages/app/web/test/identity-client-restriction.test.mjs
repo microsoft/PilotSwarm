@@ -12,15 +12,19 @@ import assert from "node:assert/strict";
 import { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoInteractionPolicy } from "pilotswarm-sdk";
 import { normalizeEntraPrincipal } from "../auth/normalize/entra.js";
 import { assertClientRestrictionConfigured, isRestrictedClient, RESTRICTED_CLIENT_IDS_SETTING, stampClientRestriction } from "../auth/client-restriction.js";
+import { withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 
 const PORTAL_CLIENT = "11111111-1111-1111-1111-111111111111";
 const MCP_CLIENT = "22222222-2222-2222-2222-222222222222";
 const ENV = { [RESTRICTED_CLIENT_IDS_SETTING]: `${MCP_CLIENT}, 33333333-3333-3333-3333-333333333333` };
 
 // One deployment for this process: the owner-bound identity is the default, so an omitted selector resolves to it.
-registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), default: true, policy: { ownerBound: true, sharing: "private" } });
-registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), policy: { sharing: "allowed" } });
-declareNoInteractionPolicy();
+function registerDeployment() {
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), default: true, policy: { ownerBound: true, sharing: "private" } });
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    declareNoInteractionPolicy();
+}
+registerDeployment();
 const { PortalRuntime } = await import("../runtime.js");
 
 /** An auth context built the way the Entra provider builds it after the token verified. */
@@ -107,15 +111,19 @@ test("RC-5 a portal token still binds and creates an owner-bound identity, defau
     }
 });
 
-test("RC-6 startup: identity sessions on with Entra sign-in and no restricted client list refuse to start, naming the setting; off, nothing changes", () => {
+test("RC-6 startup: Run-as-me registered with Entra sign-in and no restricted client list refuse to start, naming the setting; a registry without Run-as-me, nothing changes", () => {
     for (const value of [undefined, "", " , "]) {
-        const env = { PILOTSWARM_IDENTITY_SESSIONS: "1", ...(value === undefined ? {} : { [RESTRICTED_CLIENT_IDS_SETTING]: value }) };
+        const env = { ...(value === undefined ? {} : { [RESTRICTED_CLIENT_IDS_SETTING]: value }) };
         assert.throws(() => assertClientRestrictionConfigured(env, "entra"), (err) => err.message.includes(RESTRICTED_CLIENT_IDS_SETTING)
             && err.code === "PORTAL_CONFIG_INVALID", String(value));
     }
-    assert.doesNotThrow(() => assertClientRestrictionConfigured({ PILOTSWARM_IDENTITY_SESSIONS: "1", ...ENV }, "entra"));
-    assert.doesNotThrow(() => assertClientRestrictionConfigured({}, "entra"), "identity sessions off: as main");
-    assert.doesNotThrow(() => assertClientRestrictionConfigured({ PILOTSWARM_IDENTITY_SESSIONS: "0" }, "entra"));
+    assert.doesNotThrow(() => assertClientRestrictionConfigured({ ...ENV }, "entra"));
+    withIdentityRegistry(false, () => {
+        assert.doesNotThrow(() => assertClientRestrictionConfigured({}, "entra"), "identity sessions off: as main");
+        assert.doesNotThrow(() => assertClientRestrictionConfigured({ PILOTSWARM_IDENTITY_SESSIONS: "0" }, "entra"));
+    });
+    // withIdentityRegistry restored an empty registry; this file's own deployment comes back for the tests after.
+    registerDeployment();
 });
 
 test("RC-7 client ids compare as GUIDs: either casing matches, a non-GUID claim is unestablished, and a malformed list restricts everyone and stops startup", () => {
@@ -126,7 +134,7 @@ test("RC-7 client ids compare as GUIDs: either casing matches, a non-GUID claim 
     assert.equal(stamped({ appid: ` ${MCP_CLIENT.toUpperCase()} ` }, ENV), true, "padded appid");
     assert.equal(stamped({ azp: PORTAL_CLIENT.toUpperCase() }, ENV), false, "the portal client in any casing is not restricted");
     assert.equal(stamped({ azp: "mcp-client" }, ENV), true, "a client that is not a GUID is unestablished");
-    const malformed = { PILOTSWARM_IDENTITY_SESSIONS: "1", [RESTRICTED_CLIENT_IDS_SETTING]: `${MCP_CLIENT},not-a-guid` };
+    const malformed = { [RESTRICTED_CLIENT_IDS_SETTING]: `${MCP_CLIENT},not-a-guid` };
     assert.equal(stamped({ azp: PORTAL_CLIENT }, malformed), true, "a malformed list restricts every caller");
     assert.throws(() => assertClientRestrictionConfigured(malformed, "entra"),
         (err) => err.code === "PORTAL_CONFIG_INVALID" && err.message.includes(RESTRICTED_CLIENT_IDS_SETTING) && !err.message.includes("not-a-guid"));

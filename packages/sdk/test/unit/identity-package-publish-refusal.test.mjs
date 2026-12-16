@@ -28,6 +28,7 @@ import * as policy from "../../dist/identity-tool-policy.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "../../dist/reserved-tool-names.js";
 import { NATIVE_SUBAGENT_TOOLS } from "../../dist/native-subagents.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 // The canvas-app case covers PILOTSWARM_USER_SESSION_CANVAS_APPS=false; the unconfigured default is true.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_APPS: "false" }));
@@ -38,19 +39,13 @@ const ME = "ida-root";
 const MANAGED = "m-alice";
 const IDENTITIES = {
     [ME]: { mode: "user", provider: "test", subject: "alice", rootSessionId: ME },
-    [MANAGED]: { mode: "managed", provider: null, subject: null, rootSessionId: MANAGED },
+    [MANAGED]: { mode: "default", provider: null, subject: null, rootSessionId: MANAGED },
 };
 const VIEWER = { provider: "test", subject: "alice", isAdmin: false, isSystemPrincipal: false };
 const text = (value) => JSON.stringify(value ?? null);
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    if (value === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 /** A store that records every call (read or write) as `label.method` and answers null. `own` methods are not recorded. */
@@ -129,7 +124,7 @@ test("M5-04 a failed identity lookup refuses the package tools when identity ses
         assert.deepEqual(world.calls, [], `${name}: nothing was read or written`);
         assert.deepEqual(world.policyReads, [], `${name}: no import fetch`);
     }
-    delete process.env[FLAG];
+    withFlag(t, undefined);
     const world = packageWorld(MANAGED, { lookup: broken });
     const result = await world.byName.get("set_agent_package_enabled").handler({ package: "p", enabled: true }, { sessionId: MANAGED });
     assert.notEqual(result?.code, NOT_SUPPORTED, text(result));

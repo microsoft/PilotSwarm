@@ -25,7 +25,7 @@ function rowsOf(plan) {
         return {
             sessionId, rootSessionId: sessionId, parentSessionId: null, state: "idle",
             owner: identity ? { ...ALICE } : { ...BOB }, visibility: identity ? "private" : "shared_write", isSystem: false,
-            identityMode: identity ? "user" : "managed", identity, identityOwner: identity ? { ...identity } : null,
+            identityMode: identity ? "user" : "default", identity, identityOwner: identity ? { ...identity } : null,
             updatedAt: (t -= 1000),
         };
     });

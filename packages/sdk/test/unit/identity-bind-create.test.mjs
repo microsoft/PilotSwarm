@@ -11,14 +11,13 @@ import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
     ambientProvider, ownerTokenBrokerProvider, identityRegistry,
 } from "../../dist/identity-registry.js";
+import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 
 function withFlag(t) {
-    const saved = process.env[FLAG];
-    process.env[FLAG] = "1";
-    t.after(() => { if (saved === undefined) delete process.env[FLAG]; else process.env[FLAG] = saved; });
+    identityRegistryFor(t, true);
 }
 
 /** A two-identity deployment whose bind rules the test can flip between list and create. */
@@ -44,7 +43,7 @@ function recordingCatalog(rows = {}) {
         identityTokenStore() { throw new Error("binding must not read the token store"); },
         async createSession(id, opts) {
             writes.push({ id, opts });
-            records.set(id, { sessionId: id, ...opts, identity: opts.identityId ?? null, mode: opts.identityMode ?? "managed" });
+            records.set(id, { sessionId: id, ...opts, identity: opts.identityId ?? null, mode: opts.identityMode ?? "default" });
         },
         async getSession(id) {
             const r = records.get(id);
@@ -137,7 +136,7 @@ test("MCP never binds an owner-bound identity; a Workflow root never runs as one
 test("a child inherits: an identityId there is only an equality assertion; a mismatch is IDENTITY_BINDING_IMMUTABLE, nothing written", async (t) => {
     withFlag(t);
     deployment(t);
-    const catalog = recordingCatalog({ root: { owner: null, identity: "cluster", mode: "managed" } });
+    const catalog = recordingCatalog({ root: { owner: null, identity: "cluster", mode: "default" } });
     const c = client(catalog);
     const mismatch = await refusal(() => c.createSession({ parentSessionId: "root", identityId: "user" }));
     assert.deepEqual(mismatch, { code: "IDENTITY_BINDING_IMMUTABLE", status: 409, message: "A session's identity cannot change." });
@@ -156,11 +155,8 @@ test("a throwing bind rule at create is the fixed 503 and writes nothing", async
     assert.equal(catalog.writes.length, 0);
 });
 
-test("legacy identityMode keeps its existing refusals first (flag off), then binds only through the designated identity", async (t) => {
-    const saved = process.env[FLAG];
-    delete process.env[FLAG];
-    t.after(() => { if (saved !== undefined) process.env[FLAG] = saved; });
-    deployment(t);
+test("legacy identityMode keeps its existing refusals first (no Run-as-me registered), then binds only through the designated identity", async (t) => {
+    identityRegistryFor(t, false);
     const catalog = recordingCatalog();
     const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityMode: "user" }));
     assert.equal(off.code, "IDENTITY_SESSIONS_DISABLED");
@@ -258,7 +254,7 @@ test("IDR-MA-1 a managed named-agent create binds the ambient default with no Ru
     catalog.getIdentityGrant = async () => { reads.grants += 1; throw new Error("a managed create must not read a grant"); };
     const c = new PilotSwarmClient({ allowedAgentNames: ["analyst"] });
     c._catalog = catalog;
-    for (const [label, selector] of [["omitted selector", {}], ["legacy managed selector", { identityMode: "managed" }], ["explicit ambient id", { identityId: "cluster" }]]) {
+    for (const [label, selector] of [["omitted selector", {}], ["legacy managed selector", { identityMode: "default" }], ["explicit ambient id", { identityId: "cluster" }]]) {
         binds.user = 0;
         binds.cluster = 0;
         const before = catalog.writes.length;

@@ -160,7 +160,7 @@ test("RR07 the description is the row's helper line when the API gives one, and 
 
 test("RR03 the session list renders the Run as me badge only for identity sessions; sharing is hidden for them", async () => {
     const { sessionAllowsSharing } = await import("../src/index.js");
-    for (const identityMode of ["user", "managed"]) {
+    for (const identityMode of ["user", "default"]) {
         const controller = makeController();
         controller.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "id-1", title: "Mine", status: "idle", createdAt: 1, updatedAt: 1, identityMode, owner: ALICE }] });
         controller.dispatch({ type: "sessions/selected", sessionId: "id-1" });

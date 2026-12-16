@@ -3,7 +3,7 @@
  * (getSessionIdentity mode "user"; children inherit it), but they never get the cluster managed identity or any worker
  * credential. Admission (start, test, resume, recover) is not refused for an identity tree; every script run is classified
  * by the runScript activity, which every start, resume, wake and recovery reaches:
- *   - no identity, or "managed": runs as always (loopback TCP endpoint, no namespace);
+ *   - no identity, or "default": runs as always (loopback TCP endpoint, no namespace);
  *   - "user": runs credential-scrubbed: an allowlisted environment (PATH, LANG, LC_ALL, TZ, its folder as HOME/TMP and
  *     the run's four PILOTSWARM_WORKFLOW_* variables), file access only to its fresh folder, a private network namespace
  *     (unshare --net --map-root-user: no route to 169.254.169.254 or loopback) and the endpoint on an inherited pipe (fd 4);
@@ -48,7 +48,7 @@ assert.equal(COMPILED.valid, true, JSON.stringify(COMPILED.diagnostics));
 
 const ACTOR = { kind: "system", name: "identity-workflows-idtest7" };
 const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user" };
-const MANAGED = { mode: "managed", provider: null, subject: null, rootSessionId: "chat-managed" };
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed" };
 
 const SANDBOX_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE:/;
 const NETWORK_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: cannot guarantee the script has no route to credential endpoints \(network namespace isolation unavailable\)/;
@@ -452,7 +452,7 @@ test("env denylist: a crafted scrubbed environment carrying a credential is refu
 
 test("helpers: identity classification, credential-like tool names and the permission flags", async () => {
     const { classifyScriptIdentity, looksLikeCredentialTool, scrubbedPermissionProblem } = await sandboxModule();
-    assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, "s")).kind, "managed");
+    assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, "s")).kind, "default");
     assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => USER }, "s")).kind, "user");
     for (const catalog of [{}, null, { getSessionIdentity: async () => null }, { getSessionIdentity: async () => { throw new Error("down"); } }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
         const result = await classifyScriptIdentity(catalog, "s");

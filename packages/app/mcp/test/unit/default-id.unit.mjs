@@ -107,8 +107,8 @@ for (const transport of ["stdio", "http"]) {
         assert.equal(refused.isError, true, "managed is refused");
         assert.equal(JSON.parse(refused.content[0].text).code, "IDENTITY_SELECTOR_INVALID");
         assert.deepEqual(calls, [], "nothing created, queued or dispatched");
-        const enumValues = tools.get("create_session").spec.inputSchema.shape?.identity_mode?._def?.innerType?._def?.values
-            ?? tools.get("create_session").spec.inputSchema.identity_mode?._def?.innerType?._def?.values;
+        const enumValues = tools.get("create_session").spec.inputSchema.shape?.identity_mode?._def?.innerType?.options
+            ?? tools.get("create_session").spec.inputSchema.identity_mode?._def?.innerType?.options;
         assert.deepEqual(enumValues, ["default", "user"], "the schema enum is default | user");
         for (const args of [{ model: "m" }, { model: "m", identity_mode: "default" }]) {
             calls.length = 0;

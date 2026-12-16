@@ -19,7 +19,7 @@ test("MCP get_session_events documents 0 vs omitted and forwards cursors through
     const ctx = {
         client: {},
         mgmt: {
-            getSession: async () => ({ sessionId: SID, identityMode: "managed" }),
+            getSession: async () => ({ sessionId: SID, identityMode: "default" }),
             getSessionEvents: async (sessionId, afterSeq, limit, eventTypes) => {
                 recorded.push({ sessionId, afterSeq, limit, eventTypes });
                 const cap = limit ?? 50;

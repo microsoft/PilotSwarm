@@ -14,10 +14,10 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsec8_${Date.now().toString(36)}`;
-const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 
 const persona = (id) => ({ provider: "dev", subject: id, email: `${id}@dev.local`, displayName: id });
 const ALICE = persona("alice");
@@ -27,7 +27,7 @@ let seq = 0;
 const sid = (tag) => `idsdisc-${tag}-${Date.now().toString(36)}-${++seq}`;
 
 describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session groups (migration 0112)", () => {
-    let catalog, pool, savedGate;
+    let catalog, pool;
     let idRoot, idChild, mAlice, mBob;
     let gDirect, gBob, gAlice;
     const S = `"${SCHEMA}"`;
@@ -35,8 +35,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
     const userId = async (p) => (await q(`SELECT user_id FROM ${S}.users WHERE provider = $1 AND subject = $2`, [p.provider, p.subject])).rows[0].user_id;
 
     beforeAll(async () => {
-        savedGate = process.env[GATE];
-        process.env[GATE] = "1";
+        useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
         const { default: pg } = await import("pg");
@@ -60,7 +59,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
     });
 
     afterAll(async () => {
-        if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
+        useRunAsMeRegistry(false);
         try {
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
             await pool?.end();

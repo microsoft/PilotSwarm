@@ -1,12 +1,13 @@
 /**
- * Finding 4 startup rule through the real startServer: with PILOTSWARM_IDENTITY_SESSIONS on and Entra sign-in, a portal
- * without PORTAL_AUTH_RESTRICTED_CLIENT_IDS does not start, and the error names the setting. With identity sessions off
+ * Finding 4 startup rule through the real startServer: with Run-as-me registered and Entra sign-in, a portal without
+ * PORTAL_AUTH_RESTRICTED_CLIENT_IDS does not start, and the error names the setting. With a registry without Run-as-me
  * the same configuration starts, as on main.
  *
  * Run: node --test test/identity-client-restriction-startup.test.mjs
  */
 import test, { before, mock } from "node:test";
 import assert from "node:assert/strict";
+import { withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 
 const web = new URL("../", import.meta.url);
 let startServer;
@@ -25,17 +26,17 @@ before(async () => {
     ({ startServer } = await import(new URL("server.js", web)));
 });
 
-test("RC-S1 identity sessions off: the Entra portal starts without the restricted client list (unchanged)", async () => {
-    delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    const server = await startServer({ port: 0, host: "127.0.0.1" });
-    assert.ok(server.address().port > 0);
-    await new Promise((resolve) => server.close(resolve));
+test("RC-S1 a registry without Run-as-me: the Entra portal starts without the restricted client list (unchanged)", async () => {
+    await withIdentityRegistry(false, async () => {
+        const server = await startServer({ port: 0, host: "127.0.0.1" });
+        assert.ok(server.address().port > 0);
+        await new Promise((resolve) => server.close(resolve));
+    });
 });
 
-test("RC-S2 identity sessions on and the list unset: startServer refuses before it listens, naming the setting", async () => {
-    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-    try {
-        await assert.rejects(startServer({ port: 0, host: "127.0.0.1" }),
+test("RC-S2 Run-as-me registered and the list unset: startServer refuses before it listens, naming the setting", async () => {
+    await withIdentityRegistry(true, async () => {
+        await assert.rejects(startServer({ port: 0, host: "127.0.0.1" }).then((server) => new Promise((resolve) => server.close(resolve))),
             (err) => /PORTAL_AUTH_RESTRICTED_CLIENT_IDS is not set/.test(err.message) && err.code === "PORTAL_CONFIG_INVALID");
-    } finally { delete process.env.PILOTSWARM_IDENTITY_SESSIONS; }
+    });
 });

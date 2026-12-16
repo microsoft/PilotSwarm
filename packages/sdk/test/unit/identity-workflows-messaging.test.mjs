@@ -10,6 +10,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { decideRequestAuthority, decideTypedInputAuthority, typedInputAuthority } from "../../dist/workflow/authority.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+
+// The deployment registers user: these pairs are Run-as-me sessions.
+useRunAsMeRegistry();
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -18,7 +22,7 @@ const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
 
 function managed(owner = ALICE, extra = {}) {
-    return { deleted: false, isSystem: false, sessionKind: null, parentSessionId: null, owner, identityMode: "managed",
+    return { deleted: false, isSystem: false, sessionKind: null, parentSessionId: null, owner, identityMode: "default",
         identity: null, rootSessionId: null, ...extra };
 }
 function user(principal, root, extra = {}) {
@@ -87,7 +91,7 @@ test("the catalog pre-check applies the same rule to catalog rows", async () => 
         wf: row("wf", { sessionKind: "workflow", parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identity: ALICE }),
         same: row("same", { parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identity: ALICE }),
         other: row("other", { rootSessionId: "other", identityMode: "user", identity: ALICE }),
-        managedAlice: row("managedAlice", { identityMode: "managed", identity: null }),
+        managedAlice: row("managedAlice", { identityMode: "default", identity: null }),
     };
     const catalog = { getSession: async id => rows[id] ?? null };
     const store = { readDefinition: async () => ({ parentSessionId: "r1" }) };

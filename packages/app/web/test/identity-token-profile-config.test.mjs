@@ -10,6 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { useRunAsMeRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 import * as jose from "jose";
 import { PortalRuntime } from "../runtime.js";
 import { identityTokenTargetBinding } from "pilotswarm-sdk";
@@ -26,7 +27,8 @@ import {
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
 
 Object.assign(process.env, fixtureProfileEnv());
-process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 const TENANT = FIXTURE_TENANT_ID;
 const KEY = FIXTURE_RESOURCE_KEY;

@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { PortalRuntime } from "../runtime.js";
 import { parseUserSessionSettings } from "pilotswarm-sdk";
 import { stampTrustedInteractiveClient } from "../auth/client-restriction.js";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 
 const ALICE = { provider: "dev", subject: "alice" };
 const BOB = { provider: "dev", subject: "bob" };
@@ -22,6 +23,9 @@ const as = (principal, role = "user") => ({ principal: stampTrustedInteractiveCl
 const alice = as(ALICE);
 const bob = as(BOB);
 const admin = as(CAROL, "admin");
+
+// The deployment registers user (Run-as-me).
+useRunAsMeRegistry();
 
 // ida/ida-child: alice's identity tree. idb: bob's identity root. m1: managed, shared_write.
 const SESSIONS = {
@@ -36,14 +40,14 @@ const identityOf = (id) => {
     if (!s) return null;
     return s.identity
         ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
-        : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+        : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
 };
 const rowOf = (id) => {
     const s = SESSIONS[id];
     return {
         sessionId: id, rootSessionId: s.root, parentSessionId: id === "ida-child" ? "ida" : null, state: "idle",
         owner: { ...s.owner }, visibility: s.visibility, isSystem: false,
-        identityMode: s.identity ? "user" : "managed",
+        identityMode: s.identity ? "user" : "default",
         identity: s.identity ? { ...s.identity } : null,
         identityOwner: s.identity ? { ...s.identity } : null,
     };
@@ -68,7 +72,7 @@ function fixture() {
             return {
                 rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: s.visibility,
                 viewerIsOwner: same(s.owner, viewer), owner: { ...s.owner }, viewerShareAccess: null,
-                identityMode: s.identity ? "user" : "managed",
+                identityMode: s.identity ? "user" : "default",
                 identityOwner: s.identity ? { ...s.identity } : null,
                 viewerIsIdentityOwner: same(s.identity, viewer),
             };
@@ -526,18 +530,12 @@ test("P23: managed-session facts REST is unchanged", async () => {
     assert.equal(called("readFacts").length, 1);
 });
 
-test("P24: bootstrap advertises the Run as me capability from the deployment flag", async () => {
+test("P24: bootstrap advertises the Run as me capability from the identity registry", async () => {
     const { runtime } = fixture();
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    try {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-        assert.equal((await runtime.getBootstrap()).identitySessions, "available");
-        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    assert.equal((await runtime.getBootstrap()).identitySessions, "available");
+    await withIdentityRegistry(false, async () => {
         assert.equal((await runtime.getBootstrap()).identitySessions, undefined);
-    } finally {
-        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
-    }
+    });
 });
 
 const SNAPSHOT = { schema: 2, catalogHash: "h", workerVersion: "t", computedAt: "t", agents: {
@@ -599,24 +597,22 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not known for this agent/));
     assert.equal(agentCalls.length, 1);
 
-    await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "managed" }, alice);
+    await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "default" }, alice);
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, alice);
     assert.equal(agentCalls.length, 2);
     // The selectors reach the writer exactly as sent (it resolves them again); a managed create runs no Run-as-me path.
-    assert.equal(agentCalls[1][1].identityMode, "managed", "a managed agent create forwards its selector unchanged");
+    assert.equal(agentCalls[1][1].identityMode, "default", "a managed agent create forwards its selector unchanged");
     assert.equal(agentCalls[1][1].identityId, undefined, "no identityId is added to what the caller sent");
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
 
-test("P25b: with identity sessions on, each creatable agent row says whether its own copy can run as you, and why not", async () => {
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    try {
+test("P25b: with Run-as-me registered, each creatable agent row says whether its own copy can run as you, and why not", async () => {
+    {
         const { runtime } = eligibilityFixture();
         runtime.transport.listCreatableAgents = async (owner) => [{ name: "reader", source: "builtin" }, { name: "alpha", source: "builtin" },
             { name: "legacy", source: "builtin" },
             ...(owner?.subject === "alice" ? [{ name: "helper", source: "package", packageId: "pa", scope: "user" }] : []),
             ...(owner?.subject === "bob" ? [{ name: "helper", source: "package", packageId: "pb", scope: "user" }] : [])];
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
         const rows = await runtime.call("listCreatableAgents", {}, alice);
         const by = Object.fromEntries(rows.map((r) => [r.name, r.runAsMe]));
         assert.deepEqual(by.reader, { eligible: true, reason: null });
@@ -626,12 +622,10 @@ test("P25b: with identity sessions on, each creatable agent row says whether its
         const bobRows = await runtime.call("listCreatableAgents", {}, bob);
         assert.deepEqual(bobRows.find((r) => r.name === "helper").runAsMe, { eligible: true, reason: null }, "Bob sees only his own copy's status");
         assert.ok(!JSON.stringify(bobRows).includes("alice-private-db"), "no other owner's dependency names");
-        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        const plain = await runtime.call("listCreatableAgents", {}, alice);
-        assert.ok(plain.every((r) => r.runAsMe === undefined), "no Run as me field when identity sessions are off");
-    } finally {
-        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+        await withIdentityRegistry(false, async () => {
+            const plain = await runtime.call("listCreatableAgents", {}, alice);
+            assert.ok(plain.every((r) => r.runAsMe === undefined), "no Run as me field when identity sessions are off");
+        });
     }
 });
 
@@ -650,9 +644,7 @@ test("P25c: two owners with same-named copies each get their own answer; a name 
 });
 
 test("P25d: while a worker without the Run-as-me check serves, no Run-as-me session starts, Generic or named", async () => {
-    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
-    try {
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+    {
         const { runtime, called, agentCalls } = eligibilityFixture();
         runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: ["old-1"] });
         await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/cannot check Run as me is still serving/));
@@ -665,11 +657,8 @@ test("P25d: while a worker without the Run-as-me check serves, no Run-as-me sess
         assert.ok(!JSON.stringify(rows).includes("old-1"), "worker ids stay out of the answer");
         delete runtime.transport.runAsMeWorkerFence;
         await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/./), "a transport with no fence refuses named agents");
-        await runtime.call("createSession", { identityMode: "managed" }, alice);
+        await runtime.call("createSession", { identityMode: "default" }, alice);
         assert.equal(called("createSession").length, before + 1, "managed creates are not fenced");
-    } finally {
-        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
     }
 });
 

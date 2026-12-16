@@ -8,7 +8,7 @@
  *    shares, groups, placements and deletions; timestamps are then set to the same values so rows compare exactly.
  * 2. Empty: after migration and ordinary managed-session activity through the catalog with the flag off, every identity
  *    table exists and holds nothing (the emergency-stop table holds only its seeded "not stopped" row), the token tables
- *    keep forced row security, and every session reads identity_mode 'managed' with no identity provider or subject.
+ *    keep forced row security, and every session reads identity_mode 'default' with no identity provider or subject.
  * 3. Timing (logs only, never asserts a duration): the listing functions on a few thousand managed sessions, base
  *    against full schema; their results are compared as in 1.
  *
@@ -226,7 +226,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         expect(listedBase[`members:${ids.g("d")}:carol`].rows.length).toBeGreaterThan(0);
         // Every session of the full schema is managed, with no identity.
         const { rows } = await pool.query(`SELECT DISTINCT identity_mode, identity_provider, identity_subject FROM "${full}".sessions`);
-        expect(rows).toEqual([{ identity_mode: "managed", identity_provider: null, identity_subject: null }]);
+        expect(rows).toEqual([{ identity_mode: "default", identity_provider: null, identity_subject: null }]);
     });
 
     it("empty: with the flag off the identity tables exist and stay empty through managed-session activity", { timeout: 300_000 }, async () => {
@@ -259,11 +259,11 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             await catalog.createSessionGroup({ groupId: group, title: "G", owner: alice });
             expect((await catalog.placeSessionsInGroup({ ...alice, isAdmin: false }, [root, other], group)).map((r) => r.placed)).toEqual([true, true]);
             expect((await catalog.listGroupSessions(group, alice)).map((r) => [r.sessionId, r.identityMode, r.identity])).toEqual(
-                expect.arrayContaining([[root, "managed", null], [child, "managed", null], [other, "managed", null]]));
+                expect.arrayContaining([[root, "default", null], [child, "default", null], [other, "default", null]]));
             expect((await catalog.listSessionGroups({ ...alice, isAdmin: false })).find((g) => g.groupId === group)?.memberCount).toBe(2);
-            expect(await catalog.getSessionIdentity(child)).toMatchObject({ mode: "managed", provider: null, subject: null, rootSessionId: root });
-            expect((await catalog.getSessionAccess(root, bob))?.identityMode).toBe("managed");
-            expect((await catalog.getSession(root))?.identityMode).toBe("managed");
+            expect(await catalog.getSessionIdentity(child)).toMatchObject({ mode: "default", provider: null, subject: null, rootSessionId: root });
+            expect((await catalog.getSessionAccess(root, bob))?.identityMode).toBe("default");
+            expect((await catalog.getSession(root))?.identityMode).toBe("default");
             await catalog.softDeleteSession(other);
             expect(await catalog.getSessionIdentity(other)).toBeNull();
 
@@ -285,7 +285,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
                 ["identity_token_handoffs", true, true], ["identity_token_requests", true, true],
                 ["identity_token_waiting", true, true], ["identity_tokens", true, true]]);
             const { rows: modes } = await pool.query(`SELECT DISTINCT identity_mode, identity_provider, identity_subject FROM ${S}.sessions`);
-            expect(modes).toEqual([{ identity_mode: "managed", identity_provider: null, identity_subject: null }]);
+            expect(modes).toEqual([{ identity_mode: "default", identity_provider: null, identity_subject: null }]);
         } finally {
             await catalog.close();
         }

@@ -14,7 +14,7 @@ function keysetSource(plan) {
     let t = 1_700_000_100_000;
     const rows = plan.map((kind, i) => {
         const id = `${kind === "u" ? "hidden" : "visible"}-${String(i).padStart(2, "0")}`;
-        return { sessionId: id, updatedAt: (t -= 1000), identityMode: kind === "u" ? "user" : "managed", title: id, status: "idle", createdAt: 0 };
+        return { sessionId: id, updatedAt: (t -= 1000), identityMode: kind === "u" ? "user" : "default", title: id, status: "idle", createdAt: 0 };
     });
     const reads = [];
     const after = (c) => (r) => r.updatedAt < c.updatedAt || (r.updatedAt === c.updatedAt && r.sessionId < c.sessionId);

@@ -20,13 +20,13 @@ import {
     checkSessionInteraction,
 } from "../../dist/identity-sessions.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tids_${Date.now().toString(36)}`;
-const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 
 const persona = (id) => ({ provider: "dev", subject: id, email: `${id}@dev.local`, displayName: id });
 const ALICE = persona("alice");
@@ -55,14 +55,13 @@ async function expectIdentityRefusal(promise) {
 }
 
 describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
-    let catalog, pool, savedGate;
+    let catalog, pool;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;
     const q = (text, values = []) => pool.query(text, values);
 
     beforeAll(async () => {
-        savedGate = process.env[GATE];
-        process.env[GATE] = "1";
+        useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
         const { default: pg } = await import("pg");
@@ -79,7 +78,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
     });
 
     afterAll(async () => {
-        if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
+        useRunAsMeRegistry(false);
         try {
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
             await pool?.end();
@@ -88,7 +87,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
         }
     });
 
-    it("T01 create identity root (gate on) binds the owner's identity; forced private", async () => {
+    it("T01 create identity root (user registered) binds the owner's identity; forced private", async () => {
         expect(await catalog.getSessionIdentity(root)).toMatchObject({
             mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: root,
         });
@@ -97,25 +96,21 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
         expect(row.owner.subject).toBe(ALICE.subject);
 
         const m = await catalog.getSessionIdentity(managed);
-        expect(m.mode).toBe("managed");
+        expect(m.mode).toBe("default");
         expect(m.provider).toBeNull();
         expect(m.subject).toBeNull();
         expect(await catalog.getSessionIdentity("ids-missing")).toBeNull();
 
         const map = await catalog.getSessionIdentities([root, managed, "ids-missing"]);
         expect(map.get(root)?.mode).toBe("user");
-        expect(map.get(managed)?.mode).toBe("managed");
+        expect(map.get(managed)?.mode).toBe("default");
         expect(map.has("ids-missing")).toBe(false);
     });
 
-    it("T02 gate off refuses identity creation; malformed identity requests refused", async () => {
+    it("T02 no Run-as-me registered refuses identity creation; malformed identity requests refused", async () => {
         const off = sid("gate-off");
-        delete process.env[GATE];
-        try {
-            await expectCode(catalog.createSession(off, { model: "m", owner: ALICE, identityMode: "user" }), IDENTITY_SESSIONS_DISABLED);
-        } finally {
-            process.env[GATE] = "1";
-        }
+        await withIdentityRegistry(false, () =>
+            expectCode(catalog.createSession(off, { model: "m", owner: ALICE, identityMode: "user" }), IDENTITY_SESSIONS_DISABLED));
         expect(await catalog.getSession(off)).toBeNull();
 
         for (const opts of [
@@ -133,7 +128,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
 
     it("T03 identity, lineage and visibility are immutable under raw SQL", async () => {
         const updates = [
-            [`UPDATE ${S}.sessions SET identity_mode='managed', identity_provider=NULL, identity_subject=NULL WHERE session_id=$1`, [root]],
+            [`UPDATE ${S}.sessions SET identity_mode='default', identity_provider=NULL, identity_subject=NULL WHERE session_id=$1`, [root]],
             [`UPDATE ${S}.sessions SET identity_subject='mallory' WHERE session_id=$1`, [root]],
             [`UPDATE ${S}.sessions SET identity_provider='other' WHERE session_id=$1`, [child]],
             [`UPDATE ${S}.sessions SET parent_session_id=$2 WHERE session_id=$1`, [child, managed]],
@@ -161,7 +156,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
         }
         expect(await catalog.getSessionIdentity(root)).toMatchObject({ mode: "user", subject: ALICE.subject });
         expect((await catalog.getSession(child)).parentSessionId).toBe(root);
-        expect((await catalog.getSessionIdentity(managedOther)).mode).toBe("managed");
+        expect((await catalog.getSessionIdentity(managedOther)).mode).toBe("default");
 
         // Ordinary updates still work on identity sessions.
         await catalog.updateSession(root, { title: "renamed" });
@@ -181,7 +176,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
         expect(await catalog.getSession(foreign)).toBeNull();
 
         const raw = sid("raw");
-        await q(`INSERT INTO ${S}.sessions (session_id, parent_session_id, identity_mode) VALUES ($1, $2, 'managed')`, [raw, root]);
+        await q(`INSERT INTO ${S}.sessions (session_id, parent_session_id, identity_mode) VALUES ($1, $2, 'default')`, [raw, root]);
         expect(await catalog.getSessionIdentity(raw)).toMatchObject({ mode: "user", provider: ALICE.provider, subject: ALICE.subject });
 
         // A user-mode child under a managed parent is refused.
@@ -263,7 +258,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
         expect(b.viewerIsIdentityOwner).toBe(false);
 
         const m = await catalog.getSessionAccess(managed, viewer(ALICE));
-        expect(m.identityMode).toBe("managed");
+        expect(m.identityMode).toBe("default");
         expect(m.viewerIsIdentityOwner).toBe(false);
     });
 
@@ -277,10 +272,10 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
             const m = byId(rows);
             expect(m.get(root)?.identityMode).toBe("user");
             expect(m.get(child)?.identityMode).toBe("user");
-            expect(m.get(managed)?.identityMode).toBe("managed");
+            expect(m.get(managed)?.identityMode).toBe("default");
         }
         expect((await catalog.getSession(root)).identityMode).toBe("user");
-        expect((await catalog.getSession(managed)).identityMode).toBe("managed");
+        expect((await catalog.getSession(managed)).identityMode).toBe("default");
     });
 
     it("T11 every session has its own immutable incarnation", async () => {

@@ -25,7 +25,7 @@ function makeController({ acquire, submit, sessions: seed, pending, waiting, rem
     const sessions = seed ?? [
         { sessionId: "ida", title: "Mine", status: "running", identityMode: "user", rootSessionId: "ida" },
         { sessionId: "idc", title: "Child", status: "running", identityMode: "user", rootSessionId: "ida", parentSessionId: "ida" },
-        { sessionId: "m1", title: "Managed", status: "running", identityMode: "managed", rootSessionId: "m1" },
+        { sessionId: "m1", title: "Managed", status: "running", identityMode: "default", rootSessionId: "m1" },
     ];
     const transport = {
         listSessions: async () => sessions,

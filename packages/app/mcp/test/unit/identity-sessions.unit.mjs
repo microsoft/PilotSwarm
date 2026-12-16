@@ -23,7 +23,7 @@ function fakeContext({ transport = "http", identityCaller = false, notFound = "t
     const views = {
         [IDS]: { sessionId: IDS, identityMode: "user", title: "alice private", status: "idle" },
         [IDS_OWNER]: { sessionId: IDS_OWNER, identityMode: "user", title: "own", status: "idle" },
-        [MANAGED]: { sessionId: MANAGED, identityMode: "managed", title: "shared work", status: "idle" },
+        [MANAGED]: { sessionId: MANAGED, identityMode: "default", title: "shared work", status: "idle" },
     };
     const getSession = async (id) => {
         lookups.push(id);
@@ -140,7 +140,7 @@ for (const [label, opts] of [
         assert.deepEqual(calls, [], "classification only; no downstream operation");
         const listed = (await call("list_sessions", {})).content[0].text;
         assert.ok(listed.includes(MANAGED) && !listed.includes(IDS) && !listed.includes(IDS_OWNER));
-        assert.notEqual((await call("create_session", { model: "m", identity_mode: "managed" })).isError, true);
+        assert.notEqual((await call("create_session", { model: "m", identity_mode: "default" })).isError, true);
         assert.equal(calls.filter(([_, op]) => op === "createSession").length, 1);
         assert.notEqual((await call("send_message", { session_id: MANAGED, message: "hello" })).isError, true);
         assert.equal(calls.filter(([_, op, args]) => op === "send" && args[0] === MANAGED && args[1] === "hello").length, 1);

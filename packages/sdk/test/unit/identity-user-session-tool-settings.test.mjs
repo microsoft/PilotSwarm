@@ -23,6 +23,7 @@ import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { runAsMeEligibility } from "../../dist/identity-eligibility.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
 const FACTS_OFF = "IDENTITY_FACTS_DISABLED";
@@ -48,13 +49,7 @@ async function withSettings(env, fn) {
 }
 
 function withFlag(t, value) {
-    const before = process.env[FLAG];
-    if (value === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = value;
-    t.after(() => {
-        if (before === undefined) delete process.env[FLAG];
-        else process.env[FLAG] = before;
-    });
+    identityRegistryFor(t, value === "1" || value === "true");
 }
 
 // ── Settings ─────────────────────────────────────────────────
@@ -99,20 +94,20 @@ test("SET-04 the settings are read only when identity sessions are on, like the 
     const saved = { ...process.env };
     try {
         for (const k of Object.keys(process.env)) if (k.startsWith("PILOTSWARM_USER_SESSION_")) delete process.env[k];
-        delete process.env[FLAG];
+        useRunAsMeRegistry(false);
         process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
         process.env.PILOTSWARM_USER_SESSION_CANVAS_KV = "false";
         resetUserSessionSettingsForTests();
         assert.equal(userSessionSettings().facts, "on", "identity sessions off: the env is not read (the defaults)");
         assert.equal(userSessionSettings().canvasKv, true);
-        process.env[FLAG] = "1";
+        useRunAsMeRegistry(true);
         resetUserSessionSettingsForTests();
         assert.equal(userSessionSettings().facts, "off");
         assert.equal(userSessionSettings().canvasKv, false);
         process.env.PILOTSWARM_USER_SESSION_FACTS = "maybe";
         resetUserSessionSettingsForTests();
         assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
-        delete process.env[FLAG];
+        useRunAsMeRegistry(false);
         resetUserSessionSettingsForTests();
         assert.equal(userSessionSettings().facts, "on", "identity sessions off: a bad value is ignored too");
     } finally {
@@ -318,7 +313,7 @@ const IDENTITIES = {
     "ida-root": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
     "ida-x": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
     "idb-root": { mode: "user", provider: "test", subject: "bob", rootSessionId: "idb-root" },
-    "m-alice": { mode: "managed", provider: null, subject: null, rootSessionId: "m-alice" },
+    "m-alice": { mode: "default", provider: null, subject: null, rootSessionId: "m-alice" },
 };
 const PARENTS = { "ida-x": "idb-root" };
 
