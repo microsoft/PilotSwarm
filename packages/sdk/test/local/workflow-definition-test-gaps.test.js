@@ -100,7 +100,7 @@ async function harness(env) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
     });
     await runtime.start();
     const host = { catalog, store, duroxideClient: client, scripts: true };

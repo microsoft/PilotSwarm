@@ -123,6 +123,7 @@ import {
 } from "./parallel.js";
 import { intakeEnvelopeSha256, type IntakeEnvelope } from "./intake.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../activity-routing.js";
+import { SESSION_MESSAGE_CHECKED_MIN_VERSION } from "../session-message-admission.js";
 import { faultPoint } from "../fault-injection.js";
 import { RESPOND_SESSION_REQUEST_TOOL } from "./request-service.js";
 import {
@@ -539,15 +540,35 @@ function intakeVersionNumbers(value: string): number[] | null {
     return match && match.index === 0 && match[0] === value ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-/** Whether an observed session orchestration version has the durable intake; a missing, malformed or oversized one has not (fail closed). */
-export function intakeCapableVersion(version: string | null | undefined): boolean {
+/** Whether an observed version is at least `minimumVersion`; a missing, malformed or oversized one is not (fail closed). */
+function versionAtLeast(version: string | null | undefined, minimumVersion: string): boolean {
     const observed = typeof version === "string" ? intakeVersionNumbers(version) : null;
-    const minimum = intakeVersionNumbers(WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION)!;
+    const minimum = intakeVersionNumbers(minimumVersion)!;
     if (observed === null) return false;
     for (let index = 0; index < 3; index += 1) {
         if (observed[index] !== minimum[index]) return observed[index] > minimum[index];
     }
     return true;
+}
+
+/** Whether an observed session orchestration version has the durable intake; a missing, malformed or oversized one has not (fail closed). */
+export function intakeCapableVersion(version: string | null | undefined): boolean {
+    return versionAtLeast(version, WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION);
+}
+
+/**
+ * The first session orchestration version that rechecks a queued Workflow message (a send's message outside the
+ * durable intake, a request state's request) at its release (1.0.89; identity model step A, Security round 6).
+ */
+export const WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION = SESSION_MESSAGE_CHECKED_MIN_VERSION;
+
+/**
+ * Whether an observed session orchestration version rechecks a queued Workflow message at its release. Readable text is
+ * queued only for such a recipient; a missing, malformed or older one gets nothing (fail closed).
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+ */
+export function releaseCheckedVersion(version: string | null | undefined): boolean {
+    return versionAtLeast(version, WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION);
 }
 
 /** What a person reads when a request's responder still runs a session orchestration before the intake version. */
@@ -560,11 +581,21 @@ export const WORKFLOW_PREVIOUS_VERSION_RESPONDER_WORDS = "This session still run
  * gets the requirement.
  */
 export function unsupportedResponderMessage(responder: string, version: string | null | undefined): string {
-    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !intakeCapableVersion(version)) {
+    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !releaseCheckedVersion(version)) {
         return `Session ${responder} cannot answer a request yet. ${WORKFLOW_PREVIOUS_VERSION_RESPONDER_WORDS}`;
     }
     return `Session ${responder} cannot answer a request: it needs the ${RESPOND_SESSION_REQUEST_TOOL} tool and a session orchestration `
-        + `at ${WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION} or later.`;
+        + `at ${WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION} or later.`;
+}
+
+/** What a send reports when its agent recipient does not recheck queued Workflow messages (no durable intake for it). */
+export function unsupportedSendRecipientMessage(recipient: string, version: string | null | undefined): string {
+    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !releaseCheckedVersion(version)) {
+        return `Session ${recipient} cannot receive a Workflow message yet. This session still runs the previous version and moves to `
+            + "the new one after its next turn: send it a message, then start the Workflow again.";
+    }
+    return `Session ${recipient} cannot receive a Workflow message: it needs a session orchestration at `
+        + `${WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION} or later.`;
 }
 
 /** The intake envelope of a durable exchange's copies (design section 3): the message's immutable fields and their hash. */
@@ -3887,8 +3918,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // is on): an agent recipient whose live session orchestration was observed at 1.0.83 or later. Read before the
         // transaction, for a live session only: an observation, not a fence; the count decides the mode once, under the
         // outbox lock. A failed read fails this attempt before its count, with nothing enqueued.
+        // Round 6: the version is read for every live agent recipient, also without the durable intake: readable text is
+        // queued outside the intake only for a recipient that rechecks it at its release (releaseCheckedVersion).
+        const version = message.recipientKind === "agent" && !ended ? await queue.version?.(recipient) ?? null : null;
         const durable = message.recipientKind === "agent" && !ended && deps.workflowIntake?.() === true
-            && intakeCapableVersion(await queue.version?.(recipient) ?? null);
+            && intakeCapableVersion(version);
         const begun = await store.beginDelivery(input.nodeExecutionId, {
             refused: {
                 unavailable: atDelivery(recipientRefusalResult("unavailable", recipient)),
@@ -3903,6 +3937,12 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const clientMessageId = workflowSendClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
             // A durable exchange's every copy carries the intake envelope (its count made it durable); a legacy one's none.
             const workflowIntake = begun.durable === true ? workflowSendIntakeEnvelope(begun.message) : null;
+            // Outside the durable intake (which rechecks at its own release), the recipient must recheck the queued
+            // message at its release: an older or unknown one gets no queue event. TLA+: QueuedSessionMessage.tla WfSend
+            if (workflowIntake === null && !releaseCheckedVersion(version)) {
+                return fail(runtimeError("unsupported_contract", unsupportedSendRecipientMessage(recipient, version),
+                    { capability: "queued_message_recheck", sessionId: recipient }), "refused");
+            }
             // Rechecked immediately before the payload is released to the recipient's queue: a policy or
             // configuration change since the attempt began releases nothing.
             const releaseRefusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
@@ -4735,9 +4775,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
      * One delivery attempt of a request (design 4.4, 8.3): the responder's
      * session orchestration and version are read before the transaction (an
      * observation, not a fence); an ended responder, or one without the
-     * response capability (an agent session at the intake version or later,
-     * WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION, and, when the worker can tell,
-     * with the response tool), fails the request in the attempt's transaction
+     * response capability (an agent session at the version that rechecks a
+     * queued Workflow message at its release or later,
+     * WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION, and, when the worker can
+     * tell, with the response tool), fails the request in the attempt's transaction
      * (store.beginRequestDelivery). Otherwise the request is queued for its
      * responder with its stable client message id, and the delivery is
      * recorded; the request then waits for its response.
@@ -4760,7 +4801,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const status = await queue.status(responder);
         const ended = ENDED_SESSION_STATUSES.includes(status);
         const version = ended ? null : await queue.version?.(responder) ?? null;
-        const capable = ended ? true : intakeCapableVersion(version)
+        // Round 6: a request's text is queued only for a responder that rechecks it at its release (1.0.89).
+        // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+        const capable = ended ? true : releaseCheckedVersion(version)
             && (deps.respondToolAvailable ? await deps.respondToolAvailable(responder) : true);
         const begun = await store.beginRequestDelivery(input.nodeExecutionId, {
             refused: refusals.refused,

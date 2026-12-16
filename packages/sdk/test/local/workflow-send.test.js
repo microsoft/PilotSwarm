@@ -254,7 +254,7 @@ function testQueue() {
  * state delivers through that test queue; without it, through the runtime's default (its activity's durable client).
  * With `wrapStore`, the runtime's store is the one it returns for that store.
  */
-async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true } = {}) {
+async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true, recipientVersion = "1.0.89" } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -275,7 +275,9 @@ async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 5
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async (sessionId) => catalog.softDeleteSession(sessionId),
         wakeBackstopMs,
-        ...(queue ? { sessionQueue: queue.wrap(sessionQueueTransport(client)) } : {}),
+        // The recipient test double stands for a session at `recipientVersion` (round 6: readable text is queued only for
+        // a recipient that rechecks it at its release, 1.0.89 or later).
+        sessionQueue: { ...(queue ? queue.wrap(sessionQueueTransport(client)) : sessionQueueTransport(client)), version: async () => recipientVersion },
     });
     await runtime.start();
     const host = { catalog, store, duroxideClient: client };
@@ -1240,4 +1242,26 @@ describe("workflow messaging send", () => {
             expect(await otherInbox.messages()).toHaveLength(1);
         } finally { resetIdentityRegistryForTests(); await h.stop(); }
     });
+
+    // Identity model step A, Security round 6 (finding 2): outside the durable intake a send's readable text is queued
+    // only for a recipient that rechecks it at its release (1.0.89). An older or unknown recipient gets no queue event.
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+    for (const [label, recipientVersion] of [["1.0.88", "1.0.88"], ["unknown", null]]) {
+        it(`R6-WFSEND fails a send unsupported_contract for a recipient at ${label}: no queue event reaches it`, { timeout: TIMEOUT }, async () => {
+            const queue = testQueue();
+            const h = await harness(getEnv(), { queue, recipientVersion });
+            try {
+                const alice = { provider: "test", subject: `alice-${randomUUID()}` };
+                const parent = await sessionOf(h, alice);
+                const peer = await sessionOf(h, alice);
+                const peerInbox = await inboxOf(h, peer.sessionId, 1);
+                const run = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: peer.sessionId } });
+                expect(await finished(h.store, run.runId)).toMatchObject({ status: "failed", terminalOutput: { code: "unsupported_contract" } });
+                expect(await tellOf(h.store, run.runId)).toMatchObject({ outcome: "unsupported_contract", winner: "delivery" });
+                expect(queue.calls.enqueue).toEqual([]);
+                // The recipient test double read nothing: it still waits for its one message.
+                expect((await h.client.getStatus(peerInbox.instanceId)).status).toBe("Running");
+            } finally { await h.stop(); }
+        });
+    }
 });
