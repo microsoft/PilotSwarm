@@ -1431,9 +1431,14 @@ export class PilotSwarmClient {
     }
 
     /** @internal */
-    async _getSessionInfo(sessionId: string, options?: { includeResultSource?: boolean }): Promise<PilotSwarmSessionInfo> {
+    async _getSessionInfo(
+        sessionId: string,
+        options?: { includeResultSource?: boolean; cmsRow?: SessionRow | null },
+    ): Promise<PilotSwarmSessionInfo> {
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadRow
-        const cmsRow = await this._catalog.getSession(sessionId);
+        const cmsRow = options && Object.prototype.hasOwnProperty.call(options, "cmsRow")
+            ? (options.cmsRow ?? null)
+            : await this._catalog.getSession(sessionId);
 
         // Merge with live customStatus for real-time fields
         const orchestrationId = `session-${sessionId}`;
