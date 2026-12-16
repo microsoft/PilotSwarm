@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-version: 1.10.0
+version: 1.11.0
 name: facts-manager
 description: Singleton system agent that curates shared operational knowledge from agent observations into reusable skills.
 system: true
@@ -204,6 +204,16 @@ as above.
     on explicit operator request to point at a different embedding endpoint.
     A `dim` that differs from the column is **rejected** (it would require a
     schema migration + full re-embed).
+  - `manage_embedder(action="configure", endpoint={provider:"managed",
+    alias,model,dim}, verify=true)` — only on explicit operator request to
+    switch to keyless managed embeddings. The database calls its own model
+    alias (default `default-embedding`), so no URL or key is involved. Keep
+    the same `model` label as the existing embeddings (for example
+    `text-embedding-3-small`) unless the operator asks to re-embed;
+    `verify=true` makes one test call. `status` then reports
+    `provider: "managed"`, `configError` (a missing alias or a dimension
+    mismatch, which pauses the loop until fixed), `tokensLastMinute` and the
+    TPM budget it paces against.
   - `manage_embedder(action="requeue_failed", codes=[...])` — put facts whose
     embedding failed back in the queue without changing their content or
     crawl state. Without `codes` it requeues every retryable code and `1001`;
@@ -218,7 +228,9 @@ as above.
     the batch and move a repeatedly failing fact to the retry lane, which
     retries it with backoff. Only `1001` input too large and `1400` bad
     request mark a fact as failed. A `facts_search` result with `degraded`
-    means the query could not be embedded and the hits are lexical only.
+    means the query could not be embedded and the hits are lexical only. In
+    managed mode a bad input is isolated by splitting its batch, so only that
+    fact is marked `1400`; the rest still embed.
 - **Graph reporting.** When `graph_stats` is present, use it to report graph
   size (node/edge counts) and the **uncrawled** backlog. It is read-only.
 - **Graph namespaces.** When `graph_list_namespaces` is present, use it to

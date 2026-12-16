@@ -10,9 +10,10 @@
 //      this exact shape.
 //
 // It calls an OpenAI/Azure-OpenAI-compatible embeddings endpoint over HTTP using
-// the global fetch (Node ≥ 18).
+// the global fetch (Node ≥ 18). The managed provider has no HTTP endpoint; it
+// embeds queries in the database (facts_search_semantic_text).
 
-import type { EmbeddingEndpointConfig } from "./config.js";
+import type { HttpEmbeddingEndpointConfig } from "./types.js";
 
 /** A non-2xx response from the embedding endpoint. */
 export class EmbeddingEndpointError extends Error {
@@ -31,7 +32,7 @@ export function isEmbeddingInputRejection(err: unknown): boolean {
 }
 
 export class EmbeddingClient {
-    constructor(private readonly cfg: EmbeddingEndpointConfig) {
+    constructor(private readonly cfg: HttpEmbeddingEndpointConfig) {
         if (!cfg?.url) throw new Error("EmbeddingClient requires an endpoint url.");
         if (!cfg.dim || cfg.dim < 1) throw new Error("EmbeddingClient requires a positive dim.");
     }

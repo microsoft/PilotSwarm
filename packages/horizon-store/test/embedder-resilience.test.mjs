@@ -1,6 +1,8 @@
-// DB-less unit tests for the #408 embedder changes: lexical fallback when the
-// query cannot be embedded, the query-embed cooldown, the boot-time reconcile
-// keyed on the workflow fingerprint, and requeue argument validation.
+// DB-less unit tests for the embedder: lexical fallback when the query cannot
+// be embedded, the query-embed cooldown, the boot-time reconcile keyed on the
+// workflow fingerprint, requeue argument validation (#408), and managed mode
+// (ai.embed in the database: config vars, the alias check, in-SQL query
+// embedding and its fallback).
 //
 // A fake pool stands in for HorizonDB and records every statement, so these
 // tests pin the provider's decisions (which procs it calls, with what), not
@@ -17,6 +19,9 @@ const URL = "postgresql://u:p@localhost:5432/db";
 const DIM = 1536;
 const EMBED = { url: "https://embed.example/v1/embeddings", model: "text-embedding-3-small", dim: DIM };
 const STORED_VARS = { url: EMBED.url, model: EMBED.model, dim: String(DIM) };
+const MANAGED = { provider: "managed", alias: "default-embedding", model: "text-embedding-3-small", dim: DIM };
+const MANAGED_VARS = { provider: "managed", alias: MANAGED.alias, model: MANAGED.model, dim: String(DIM) };
+const CHECK_OK = { ok: true, aiEmbed: true, aliasRegistered: true, columnDim: DIM, relabelRows: 0, verified: null, errors: [] };
 
 function factRow(key, extra = {}) {
     return {
@@ -38,8 +43,11 @@ function fakeDb(seed = {}) {
         state: seed.state ?? null,
         lexicalRows: seed.lexicalRows ?? [],
         semanticRows: seed.semanticRows ?? [],
+        managedRows: seed.managedRows ?? [],
+        check: seed.check ?? CHECK_OK,
         failOn: seed.failOn ?? {},
         calls: [],
+        released: 0,
         seq: 0,
     };
     db.count = (fragment) => db.calls.filter((c) => c.sql.includes(fragment)).length;
@@ -50,6 +58,7 @@ function fakeDb(seed = {}) {
             if (sql.includes(fragment)) throw error;
         }
         if (sql.includes("pg_advisory")) return { rows: [] };
+        if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql) || sql.startsWith("SET LOCAL")) return { rows: [] };
         if (sql.includes("df.getvar")) {
             return { rows: params[1].map((suffix) => ({ suffix, value: db.vars[suffix] ?? null })) };
         }
@@ -86,13 +95,15 @@ function fakeDb(seed = {}) {
         }
         if (sql.includes("embedder_state_read")) return { rows: [{ state: db.state }] };
         if (sql.includes("facts_requeue_embed_failures")) return { rows: [{ n: 4 }] };
+        if (sql.includes("embedder_managed_check")) return { rows: [{ result: db.check }] };
         if (sql.includes("facts_search_lexical")) return { rows: db.lexicalRows };
+        if (sql.includes("facts_search_semantic_text")) return { rows: db.managedRows };
         if (sql.includes("facts_search_semantic")) return { rows: db.semanticRows };
         throw new Error(`fakeDb: unexpected statement: ${sql}`);
     };
     db.pool = {
         query,
-        connect: async () => ({ query, release() {} }),
+        connect: async () => ({ query, release() { db.released += 1; } }),
         end: async () => {},
     };
     return db;
@@ -572,4 +583,227 @@ test("embedderStatus reports the workflow generation of running loops only", asy
     assert.equal("continueOnFailure" in st, false);
     assert.deepEqual(db.callsOf("embedder_state_read")[0].params, [EMBED.model],
         "stopped loops count pending against the model the next start would use");
+});
+
+// ─── managed mode (ai.embed in the database) ─────────────────────────────────
+
+test("configuring managed mode stores the alias, clears the HTTP vars, and attaches the check", async () => {
+    const db = fakeDb({ vars: { ...STORED_VARS, provider: "http", key: "old-secret", keyhdr: "api-key", bearer: "true" } });
+    const store = await storeWith(db);
+
+    const st = await store.configureEmbedder({ ...MANAGED, alias: "  team-embedding  ", tpmBudget: 30_000 }, { verify: true });
+
+    assert.equal(db.count("df.start"), 0, "a stopped embedder only records the config");
+    assert.equal(db.vars.provider, "managed");
+    assert.equal(db.vars.alias, "team-embedding", "the alias is trimmed");
+    assert.equal(db.vars.model, MANAGED.model);
+    assert.equal(db.vars.dim, String(DIM));
+    assert.equal(db.vars.tpm, "30000");
+    for (const name of ["url", "key", "keyhdr", "bearer", "inputfield", "timeout"]) {
+        assert.equal(db.vars[name], "", `the HTTP var ${name} is cleared`);
+    }
+    assert.deepEqual(db.callsOf("embedder_managed_check")[0].params, ["team-embedding", MANAGED.model, DIM, true]);
+    assert.equal(st.provider, "managed");
+    assert.deepEqual(st.check, CHECK_OK);
+    assert.equal(st.configError, null);
+
+    await store.configureEmbedder(MANAGED);
+    assert.equal(db.vars.tpm, "60000", "the TPM budget defaults to 60k");
+    assert.equal(db.callsOf("embedder_managed_check")[1].params[3], false, "no live call without verify");
+});
+
+test("managed configuration is validated before touching the database", async () => {
+    const db = fakeDb();
+    const store = await storeWith(db);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, alias: "  " }), /requires \{ provider: 'managed', alias, model, dim \}/);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, model: "" }), /requires \{ provider: 'managed'/);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, dim: 3072 }), /vector\(1536\) column/);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, tpmBudget: 0 }), /tpmBudget must be a positive integer/);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, tpmBudget: 1.5 }), /tpmBudget must be a positive integer/);
+    await assert.rejects(() => store.configureEmbedder({ ...EMBED, provider: "openai" }), /unknown provider "openai"/);
+    assert.equal(db.calls.length, 0);
+});
+
+test("switching between HTTP and managed restarts the loops; a matching managed pair is left alone", async () => {
+    const db = fakeDb();
+    const store = await storeWith(db, { embedding: EMBED });
+    await store.reconcileEmbedder(EMBED);
+    const httpFingerprint = db.fingerprint;
+    const restartedWith = async (endpoint) => {
+        db.calls.length = 0;
+        const status = await store.reconcileEmbedder(endpoint);
+        return { status, restarted: db.count("df.start") === 2 && db.count("embedder_state_reset") === 1 };
+    };
+
+    const toManaged = await restartedWith(MANAGED);
+    assert.ok(toManaged.restarted, "HTTP → managed restarts both loops");
+    assert.notEqual(db.fingerprint, httpFingerprint);
+    assert.equal(db.vars.provider, "managed");
+    assert.equal(db.vars.url, "");
+    assert.equal(db.count("embedder_managed_check"), 1, "a restart into managed mode checks the alias");
+    assert.equal(toManaged.status.provider, "managed");
+
+    const same = await restartedWith(MANAGED);
+    assert.ok(!same.restarted, "the same managed config is a match");
+    assert.equal(db.count("df.setvar"), 0);
+    assert.equal(db.count("embedder_managed_check"), 0, "no check without a restart");
+
+    assert.ok((await restartedWith({ ...MANAGED, alias: "other-alias" })).restarted, "a changed alias restarts");
+    assert.ok((await restartedWith({ ...MANAGED, alias: "other-alias", tpmBudget: 20_000 })).restarted,
+        "a changed TPM budget restarts");
+
+    const toHttp = await restartedWith(EMBED);
+    assert.ok(toHttp.restarted, "managed → HTTP restarts");
+    assert.equal(db.vars.provider, "http");
+    assert.equal(db.vars.alias, "");
+    assert.equal(db.vars.tpm, "");
+    assert.equal(db.vars.url, EMBED.url);
+    assert.equal(db.count("embedder_managed_check"), 0, "HTTP mode runs no managed check");
+    assert.equal(toHttp.status.check, undefined);
+    assert.equal(db.fingerprint, httpFingerprint, "the same HTTP config has the same fingerprint");
+});
+
+test("managed semantic search embeds the query in SQL under a statement timeout", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, managedRows: [factRow("m", { sim: 0.7 })] });
+    const store = await storeWith(db);
+    stubFetch(() => { throw new Error("managed mode must not call an HTTP endpoint"); });
+
+    const result = await store.searchFacts("deploy rollback", { mode: "semantic", minSemanticScore: 0.2 });
+
+    assert.equal(result.degraded, undefined);
+    assert.deepEqual(result.facts.map((f) => f.key), ["m"]);
+    assert.equal(fetchCalls, 0);
+    assert.equal(db.count("facts_search_semantic($1::vector"), 0, "no client-side vector search");
+    const [call] = db.callsOf("facts_search_semantic_text");
+    assert.deepEqual(call.params.slice(0, 4), ["deploy rollback", MANAGED.alias, DIM, MANAGED.model],
+        "the alias and model come from the stored vars");
+    assert.equal(call.params[10], 0.2);
+    const sqls = db.calls.map((c) => c.sql);
+    const begin = sqls.indexOf("BEGIN");
+    assert.ok(begin >= 0, "the search runs in a transaction");
+    assert.equal(sqls[begin + 1], "SET LOCAL statement_timeout = 10000", "the timeout is scoped to that transaction");
+    assert.ok(sqls.indexOf("COMMIT") > sqls.indexOf(call.sql));
+    assert.equal(db.released, 1, "the connection is released");
+
+    const hybrid = await store.searchFacts("deploy rollback", { mode: "hybrid" });
+    assert.equal(hybrid.degraded, undefined);
+    assert.equal(db.count("facts_search_semantic_text"), 2, "hybrid uses the managed signal too");
+});
+
+test("a failed managed query embed (HZE01 or the statement timeout) serves lexical hits and cools down", async () => {
+    for (const [code, message] of [
+        ["HZE01", "query embedding failed: RateLimitReached"],
+        ["57014", "canceling statement due to statement timeout"],
+    ]) {
+        const db = fakeDb({
+            vars: MANAGED_VARS,
+            lexicalRows: [factRow("a", { rank: 0.9 })],
+            failOn: { facts_search_semantic_text: Object.assign(new Error(message), { code }) },
+        });
+        const store = await storeWith(db);
+
+        const result = await store.searchFacts("q", { mode: "semantic" });
+        assert.deepEqual(result.degraded, { reason: "embedding_failed", effectiveMode: "lexical" }, code);
+        assert.deepEqual(result.facts.map((f) => f.key), ["a"]);
+        assert.equal(db.count("facts_search_semantic_text"), 1, `${code} is not retried`);
+        assert.ok(db.calls.some((c) => c.sql === "ROLLBACK"), "the failed transaction is rolled back");
+        assert.equal(db.released, 1);
+
+        await store.searchFacts("q2", { mode: "hybrid" });
+        assert.equal(db.count("facts_search_semantic_text"), 1, "the cooldown skips the managed embed");
+
+        store.queryEmbedFailedAt = Date.now() - 31_000;
+        delete db.failOn.facts_search_semantic_text;
+        const healed = await store.searchFacts("q3", { mode: "semantic" });
+        assert.equal(healed.degraded, undefined, `${code}: the managed embed is tried again after the cooldown`);
+        assert.equal(store.queryEmbedFailedAt, undefined);
+    }
+});
+
+test("other managed search errors throw and do not start the cooldown", async () => {
+    const boom = Object.assign(new Error("permission denied for function facts_search_semantic_text"), { code: "42501" });
+    const db = fakeDb({ vars: MANAGED_VARS, failOn: { facts_search_semantic_text: boom } });
+    const store = await storeWith(db);
+    await assert.rejects(() => store.searchFacts("q", { mode: "semantic" }), /permission denied/);
+    assert.equal(store.queryEmbedFailedAt, undefined);
+    assert.equal(db.released, 1);
+});
+
+test("incomplete managed vars or an unknown stored provider mean no embedder", async () => {
+    for (const vars of [{ provider: "managed", model: MANAGED.model, dim: String(DIM) }, { ...STORED_VARS, provider: "bogus" }]) {
+        const db = fakeDb({ vars, lexicalRows: [factRow("a", { rank: 0.5 })] });
+        const store = await storeWith(db);
+        await assert.rejects(() => store.searchFacts("q", { mode: "semantic" }), /requires a configured embedding endpoint/);
+        const hybrid = await store.searchFacts("q", { mode: "hybrid" });
+        assert.equal(hybrid.degraded, undefined);
+        assert.equal(db.count("facts_search_semantic"), 0);
+    }
+});
+
+test("startEmbedder restarts a managed embedder from its stored alias and budget", async () => {
+    const db = fakeDb({ vars: { ...MANAGED_VARS, tpm: "30000" } });
+    const store = await storeWith(db);
+
+    const st = await store.startEmbedder({ intervalSeconds: 20, batch: 50 });
+
+    assert.equal(st.running, true);
+    assert.equal(st.provider, "managed");
+    assert.deepEqual(db.callsOf("df.start").map((c) => c.params.slice(0, 3)), [["batch", 20, 50], ["retry", 20, 1]]);
+    assert.equal(db.vars.alias, MANAGED.alias);
+    assert.equal(db.vars.tpm, "30000", "the stored TPM budget is kept");
+    assert.equal(db.vars.url, "");
+    assert.equal(db.count("embedder_managed_check"), 1);
+
+    const missingAlias = fakeDb({ vars: { provider: "managed", model: MANAGED.model, dim: String(DIM) } });
+    await assert.rejects(async () => (await storeWith(missingAlias)).startEmbedder(), /managed embedder not configured/);
+    const unknown = fakeDb({ vars: { ...STORED_VARS, provider: "bogus" } });
+    await assert.rejects(async () => (await storeWith(unknown)).startEmbedder(), /provider "bogus" is not supported/);
+    assert.equal(missingAlias.count("df.start") + unknown.count("df.start"), 0);
+});
+
+test("a failed managed check is reported and stored, not fatal", async () => {
+    const db = fakeDb({
+        check: {
+            ok: false, aiEmbed: true, aliasRegistered: false, columnDim: DIM, relabelRows: 12, verified: null,
+            errors: ['model alias "default-embedding" is not registered'],
+        },
+    });
+    const store = await storeWith(db);
+    const warnings = [];
+    console.warn = (msg) => warnings.push(String(msg));
+
+    const st = await store.reconcileEmbedder(MANAGED);
+    assert.equal(st.running, true, "the loops still start; a successful tick clears the error");
+    assert.equal(st.check.ok, false);
+    assert.equal(st.check.aliasRegistered, false);
+    assert.equal(st.check.relabelRows, 12);
+    assert.equal(st.configError, 'model alias "default-embedding" is not registered');
+    assert.ok(warnings.some((w) => /12 embedded facts .* will be re-embedded/.test(w)));
+    assert.ok(warnings.some((w) => /managed embedder check failed: model alias/.test(w)));
+
+    db.failOn.embedder_managed_check = new Error("function embedder_managed_check does not exist");
+    const again = await store.configureEmbedder({ ...MANAGED, alias: "other-alias" });
+    assert.equal(again.running, true, "a check that cannot run does not block the configuration");
+    assert.equal(again.check.ok, false);
+    assert.match(again.check.errors[0], /check failed: function embedder_managed_check does not exist/);
+});
+
+test("embedderStatus reports the provider, the managed config error and the token use", async () => {
+    const state = { consecutiveFailures: 0, pending: 0, retryQueued: 0, failed: {}, configError: "alias missing", tokensLastMinute: "1234" };
+    const db = fakeDb({ vars: MANAGED_VARS, state });
+    const store = await storeWith(db);
+
+    const managed = await store.embedderStatus();
+    assert.equal(managed.provider, "managed");
+    assert.equal(managed.configError, "alias missing");
+    assert.equal(managed.tokensLastMinute, 1234);
+    assert.equal(managed.tpmBudget, 60000, "the default budget when none is stored");
+    db.vars = { ...MANAGED_VARS, tpm: "25000" };
+    assert.equal((await store.embedderStatus()).tpmBudget, 25000);
+
+    db.vars = { ...STORED_VARS };
+    const http = await store.embedderStatus();
+    assert.equal(http.provider, "http");
+    assert.equal(http.configError, null, "a stale managed error does not apply to HTTP");
+    assert.equal(http.tpmBudget, undefined);
 });

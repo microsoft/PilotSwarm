@@ -130,6 +130,40 @@ WHERE f.id = selected.id
 
 `updated_at` is not an embedding-state column. It just prevents an old HTTP response from writing onto a row edited after selection.
 
+## Managed Mode (migration 0016)
+
+With `provider: "managed"` the loops call HorizonDB AI model management, `ai.embed(text[], model => alias, retry_attempts => 1)`, instead of `df.http`. No endpoint URL or key is stored; the schema variables hold the provider, alias, model label, dimension and token budget. `embedder_workflow` dispatches on the provider variable, so the http loop body is unchanged.
+
+Each pass is one `df.sql` step that calls `embed_managed_tick(lane, …)`, which runs in one transaction:
+
+```text
+try the lane's advisory lock (skip when another tick holds it)
+if the previous tick never finished (its sequence value was not recorded):
+  record 1599 — it was cancelled (57014, which plpgsql cannot catch) or crashed
+if paused, or the 60 s token budget is spent: skip
+select the window (batch limit ≤ 100 rows; retry lane: 1 row)
+mark empty (1400) and > 8000 char (1001) rows without a call
+take rows in id order up to min(16000, budget left) estimated tokens (ceil(chars / 3))
+BEGIN ai.embed(...) EXCEPTION WHEN OTHERS: map SQLSTATE + message to a code
+store vectors joined back WITH ORDINALITY, or record the failure (0015 classes)
+```
+
+Catching inside the step matters: an uncaught error fails the step, the step is not retried, and the eternal loop ends. Error mapping (every service error is `XX000`, so the message decides):
+
+| Error | Code |
+|---|---|
+| `42704`/`42883`/`3F000` (alias or `ai.embed` missing), dimension mismatch | `1404` |
+| `42501` | `1403` |
+| `RateLimitReached`, rate limit, 429 | `1429` |
+| `invalid_request_error` or an input-shape error | `1001` when it mentions a length or token limit, else `1400` |
+| `error sending request`, timeout, connection | `1599` |
+| unauthorized / forbidden / 5xx | `1401` / `1403` / `1500` |
+| anything else | `9999` |
+
+`1401`, `1403` and `1404` are configuration problems, so the tick also stores the error text as `config_error` (cleared by the next stored batch). A batch that fails with a row code is halved like an ambiguous failure, so only the invalid input is marked once it is embedded alone. Token usage is recorded per call in `embedder_token_usage` and summed over the last 60 seconds against the shared budget (default 60000, under the 100k TPM of the default deployment); status reports `tokensLastMinute`, `tpmBudget` and `configError`.
+
+Query embedding also runs in the database: `facts_search_semantic_text` embeds the query with the same alias and raises `HZE01` when the call fails, and the provider falls back to lexical results (as for a statement timeout, `57014`). The model label stays `text-embedding-3-small`, so switching an http deployment of that model to managed keeps every existing vector.
+
 ## Search Text
 
 Lexical search uses the same broad content source as embeddings:

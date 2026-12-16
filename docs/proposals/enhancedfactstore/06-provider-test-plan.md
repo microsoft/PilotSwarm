@@ -54,6 +54,7 @@ Concretely:
   |-----|---------|---------|
   | `HORIZON_DATABASE_URL` | all suites | the real HorizonDB (vector, age, pg_textsearch, pg_durable) |
   | `HORIZON_EMBED_URL` / `HORIZON_EMBED_KEY` (+model/dim) | embedder + semantic-pipeline suites | a real AOAI/OpenAI embeddings deployment **reachable from the HorizonDB** (df.http runs in-database) |
+  | `HORIZON_EMBED_PROVIDER=managed` (+`HORIZON_EMBED_ALIAS`) | managed live suite (`test/managed-live/`, opt-in) | a HorizonDB with AI model management enabled and the alias registered (`ai.embed` runs in-database; no URL or key) |
   | `PLAIN_DATABASE_URL` | preconditions suite | any real vanilla PostgreSQL (no Horizon extensions) for fail-fast negatives |
   | `GITHUB_TOKEN` (+`EVAL_MODEL`) | scenario tier | Copilot SDK agent runs |
 - **Unit-test style on a live DB** means: each test creates exactly the state
@@ -204,6 +205,20 @@ exported interface so a future method can't ship untested): the 9 base
 embeddings deployment reachable *from HorizonDB* (`HORIZON_EMBED_URL`). There
 is no stub and no "skip if unset is OK" posture: an embedder suite that
 skipped means the validation run is incomplete (§1).
+
+The keyless managed mode (`ai.embed` through a model-registry alias) is
+covered separately by `npm run test:managed-live` (`test/managed-live/`), which
+fails fast when the cluster lacks AI model management or the alias.
+`managed-tick` drives `embed_managed_tick` one call at a time: the error
+classifier against the errors `ai.embed` actually raises (unknown alias, empty
+and NULL items, an empty array, input over the token limit), one batched call
+with per-row ordering, the 8000-character guard and splitting out a row the
+model rejects, a missing alias (pause, `configError`, facts left pending), the
+token budget, and in-database query embedding with lexical fallback.
+`managed-loops` runs the real loop pair to an empty queue and switches between
+http and managed (loop restart, cleared vars, stable fingerprint, no
+re-embedding). The empty-input guard cannot be reached from real facts (key and
+value are NOT NULL), so it is covered only through the classifier.
 
 **Suite 15 — lifecycle (real endpoint configured throughout):**
 E1–E3 (status/start/double-start → single instance), E6 (df state while

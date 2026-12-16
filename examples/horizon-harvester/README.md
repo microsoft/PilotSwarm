@@ -42,7 +42,7 @@ credentials authorize the database, not access to the source or packages.
 | `GITHUB_TOKEN` | GitHub Copilot API token |
 | `HORIZON_DATABASE_URL` | HorizonDB enhanced facts store (`pgvector` + `pg_textsearch` + `pg_durable`) |
 | `HORIZON_GRAPH_DATABASE_URL` | Knowledge graph target (Apache AGE) — may reuse the facts URL with a distinct graph schema |
-| `HORIZON_EMBED_*` | **Optional** durable embedder. Omit ⇒ search runs lexical-only (semantic returns nothing for un-embedded facts; hybrid degrades to lexical). When set but the endpoint fails, facts stay queued and searches return lexical hits flagged `degraded` |
+| `HORIZON_EMBED_*` | **Optional** durable embedder. Omit ⇒ search runs lexical-only (semantic returns nothing for un-embedded facts; hybrid degrades to lexical). When set but the endpoint fails, facts stay queued and searches return lexical hits flagged `degraded`. `HORIZON_EMBED_PROVIDER=managed` embeds keylessly through HorizonDB `ai.embed` and a model-registry alias (`HORIZON_EMBED_ALIAS`, default `default-embedding`) instead of an endpoint URL and key |
 
 See the `HORIZON_*` block in the repo-root [`.env.example`](../../.env.example) for the
 full list and the HorizonDB setup notes. Without a HorizonDB cluster this sample

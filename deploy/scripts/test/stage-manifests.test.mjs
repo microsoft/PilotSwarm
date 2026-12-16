@@ -477,3 +477,24 @@ test("stageManifests(worker): telemetry is omitted when unset and configured onl
     assert.ok(!allFileText(root).includes("secret-example-not-for-configmaps"));
   }
 });
+
+test("stageManifests: embedding provider settings reach the worker and portal overlays", t => {
+  for (const [service, overlay, edge] of [["worker", "default", {}], ["portal", "afd-akv", { EDGE_MODE: "afd", TLS_SOURCE: "akv" }]]) {
+    for (const [extra, provider, alias] of [
+      [{}, "http", "__PS_UNSET__"],
+      [{ HORIZON_EMBED_PROVIDER: "managed", HORIZON_EMBED_ALIAS: "default-embedding", HORIZON_EMBED_TPM_BUDGET: "30000" }, "managed", "default-embedding"],
+    ]) {
+      const stagingDir = mkdtempSync(join(tmpdir(), "ps-stage-embed-"));
+      t.after(() => rmSync(stagingDir, { recursive: true, force: true }));
+      const env = makePortalEnv({
+        AZURE_STORAGE_CONTAINER: "copilot-sessions", PILOTSWARM_TURN_TIMEOUT_MS: "1", PILOTSWARM_LIVE_TURN: "0",
+        ...edge, ...extra,
+      });
+      const root = stageManifests({ service, envName: "testenv", env, stagingDir });
+      const text = readFileSync(join(root, "overlays", overlay, ".env"), "utf8");
+      assert.match(text, new RegExp(`^HORIZON_EMBED_PROVIDER=${provider}$`, "m"), `${service} provider`);
+      assert.match(text, new RegExp(`^HORIZON_EMBED_ALIAS=${alias}$`, "m"), `${service} alias`);
+      assert.match(text, new RegExp(`^HORIZON_EMBED_TPM_BUDGET=${extra.HORIZON_EMBED_TPM_BUDGET ?? "__PS_UNSET__"}$`, "m"));
+    }
+  }
+});

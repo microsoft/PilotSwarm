@@ -104,6 +104,12 @@ harmlessly ignored).
 > lexical hits and carries `degraded: { reason: "embedding_failed" }`; teach reader
 > agents to treat that as lower recall, not an error.
 
+> **Keyless embeddings.** `HORIZON_EMBED_PROVIDER=managed` makes HorizonDB embed
+> through `ai.embed()` and a model-registry alias (`HORIZON_EMBED_ALIAS`, default
+> `default-embedding`; AI model management must be enabled on the cluster), so no
+> embedding URL or key is stored. Keep `HORIZON_EMBED_MODEL` equal to the model
+> behind the alias so facts already embedded with that model are not re-embedded.
+
 ## Three Roles
 
 | Role | `crawler` frontmatter | Gets | Responsibility |

@@ -50,6 +50,37 @@ the child takes its own default. The orchestration's spawn path follows the
 same rule. Sessions that an earlier delete left waiting stay as they are:
 switch them, or create a provider with the old name.
 
+### Keyless managed embeddings for HorizonDB
+
+`pilotswarm-horizon-store` migration 0016 adds a `managed` embedder mode. The
+durable loops call HorizonDB AI model management, `ai.embed(text[], model =>
+alias)`, instead of `df.http`, so no embedding URL or API key is stored. Set
+`HORIZON_EMBED_PROVIDER=managed` (or `PILOTSWARM_EMBED_PROVIDER`), and
+optionally `HORIZON_EMBED_ALIAS` (default `default-embedding`) and
+`HORIZON_EMBED_TPM_BUDGET` (default 60000). URL and key vars are ignored in this
+mode. `HORIZON_EMBED_MODEL` and `_DIM` default to `text-embedding-3-small` and
+1536 for the default alias and are required for any other alias. Keep the model
+label equal to the model behind the alias: facts embedded in http mode keep
+their vectors when you switch. The cluster must have AI model management
+enabled with the alias registered.
+
+Each call is batched to about 16k estimated tokens and at most 100 facts, and
+the loops share the per-minute token budget. Empty and oversized facts are
+marked without a call. Database errors map to the 0015 failure classes: a
+missing alias or wrong dimension pauses as 1404, rate limits are 1429, network
+errors 1599, and an invalid input splits its batch until only that fact is
+marked 1400. Errors are caught inside the step, so the loops keep running.
+Searches embed the query inside the database with the same alias and fall
+back to lexical results when that call fails or times out.
+
+`horizonEmbed` / `EmbeddingEndpointConfig` accepts `{ provider: "managed",
+alias, model, dim, tpmBudget? }`, and `manage_embedder` `configure` accepts the
+same with an optional `verify`. Embedder status adds `provider`,
+`configError`, `tokensLastMinute` and `tpmBudget`. Azure stamps accept
+`HORIZON_EMBED_PROVIDER=managed` without Foundry. The http mode is unchanged,
+apart from the new status fields; the workflow version changes, so running
+loops restart once on upgrade. The Facts Manager agent is 1.11.0.
+
 ### HorizonDB embedder keeps facts it could not embed (#408)
 
 `pilotswarm-horizon-store` migration 0015 stops a throttled, unauthorized or

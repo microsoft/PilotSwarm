@@ -335,6 +335,9 @@ export function stageManifests({ service, envName, env, stagingDir }) {
     dstPath: overlayDst,
     envMap: {
       ...DATABASE_ENV_DEFAULTS,
+      HORIZON_EMBED_PROVIDER: "http",
+      HORIZON_EMBED_ALIAS: "__PS_UNSET__",
+      HORIZON_EMBED_TPM_BUDGET: "__PS_UNSET__",
       HORIZON_EMBED_URL: "__PS_UNSET__",
       HORIZON_EMBED_MODEL: "text-embedding-3-small",
       HORIZON_EMBED_DIM: "1536",

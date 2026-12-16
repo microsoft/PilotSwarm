@@ -340,6 +340,36 @@ export interface EmbedderStatus {
      * pass. False on a pg_durable without `df.loop(..., continue_on_failure)`.
      */
     continueOnFailure?: boolean;
+    /** Which embedder the stored configuration selects. */
+    provider?: "http" | "managed";
+    /**
+     * Managed mode: why the database cannot embed with the configured alias
+     * (missing `ai.embed`, unregistered alias, dimension mismatch). Search
+     * falls back to lexical while it is set; null when the check passed.
+     */
+    configError?: string | null;
+    /** Managed mode: tokens charged against the budget in the last 60 seconds. */
+    tokensLastMinute?: number;
+    /** Managed mode: the tokens-per-minute budget the loop paces against. */
+    tpmBudget?: number;
+    /** Managed mode: the catalog check that `configureEmbedder` ran. */
+    check?: EmbedderConfigCheck;
+}
+
+/** Result of the managed embedder's configure-time check. */
+export interface EmbedderConfigCheck {
+    ok: boolean;
+    /** The database has `ai.embed(text[])`. */
+    aiEmbed: boolean;
+    /** The alias is in the model registry; null when the registry cannot be read. */
+    aliasRegistered: boolean | null;
+    /** Dimension of the embedding column. */
+    columnDim: number | null;
+    /** Embedded facts whose model label differs and will therefore be re-embedded. */
+    relabelRows: number;
+    /** Outcome of the optional live call; null when it was not requested. */
+    verified: boolean | null;
+    errors: string[];
 }
 
 export interface EmbedderLastError {
@@ -357,8 +387,10 @@ export interface EmbedderLoopStatus {
     status?: string;
 }
 
-/** OpenAI/Azure-OpenAI-compatible embeddings endpoint (database-agnostic). */
-export interface EmbeddingEndpointConfig {
+/** OpenAI/Azure-OpenAI-compatible embeddings endpoint called over HTTP (database-agnostic). */
+export interface HttpEmbeddingEndpointConfig {
+    /** Omitted or "http". */
+    provider?: "http";
     url: string;
     model: string;
     dim: number;
@@ -368,6 +400,32 @@ export interface EmbeddingEndpointConfig {
     inputField?: string;
     headers?: Record<string, string>;
     timeoutMs?: number;
+}
+
+/**
+ * Keyless embeddings computed inside the database through a managed model
+ * alias (HorizonDB AI model management, `ai.embed`). The database holds the
+ * model credentials, so there is no URL or key.
+ */
+export interface ManagedEmbeddingEndpointConfig {
+    provider: "managed";
+    /** Model-registry alias, for example "default-embedding". */
+    alias: string;
+    /** Model label stored with each vector. Facts embedded under another label are re-embedded. */
+    model: string;
+    /** Vector dimension; must match the embedding column. */
+    dim: number;
+    /** Tokens per minute the embed loops may spend (default 60000). */
+    tpmBudget?: number;
+}
+
+export type EmbeddingEndpointConfig = HttpEmbeddingEndpointConfig | ManagedEmbeddingEndpointConfig;
+
+/** Does this endpoint select the keyless in-database (managed) embedder? */
+export function isManagedEmbeddingConfig(
+    config: EmbeddingEndpointConfig | null | undefined,
+): config is ManagedEmbeddingEndpointConfig {
+    return config?.provider === "managed";
 }
 
 /** Capability descriptor advertised by an EnhancedFactStore. Graph is NOT here
@@ -393,8 +451,11 @@ export interface EnhancedFactStore extends FactStore {
      * existing-but-inaccessible anchor returns empty (≡ unknown key). */
     similarFacts(scopeKey: string, opts?: SimilarOpts, access?: AccessContext): Promise<SearchResult>;
 
-    /** Record/replace the embedding endpoint; restarts a running loop. */
-    configureEmbedder(endpoint: EmbeddingEndpointConfig, opts?: { restartIfRunning?: boolean }): Promise<EmbedderStatus>;
+    /**
+     * Record/replace the embedding endpoint; restarts a running loop. In
+     * managed mode `verify` adds one live embedding call to the catalog check.
+     */
+    configureEmbedder(endpoint: EmbeddingEndpointConfig, opts?: { restartIfRunning?: boolean; verify?: boolean }): Promise<EmbedderStatus>;
     /** Start the durable batch and single-row retry loops. Idempotent. */
     startEmbedder(opts?: { intervalSeconds?: number; batch?: number }): Promise<EmbedderStatus>;
     /** Cancel the durable batch/retry loops. No-op if already stopped. */

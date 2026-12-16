@@ -48,6 +48,12 @@ const TRANSIENT_DB_ERROR =
  * re-run on a fresh connection. */
 const TRANSIENT_PG_CODE = new Set(["08006", "08003", "08000", "08001", "08004", "57P01", "57P02", "57P03"]);
 
+/** Errors raised by the database itself that may quote a provider's network
+ * error ("error sending request … connection …"): XX000 is how ai.embed reports
+ * a failed model call and HZE01 is the managed query-embedding failure. The
+ * connection was fine, so these are never retried as transient. */
+const NEVER_TRANSIENT_PG_CODE = new Set(["XX000", "HZE01"]);
+
 /** System-catalog unique indexes touched when a label-table creation races
  * itself: pg_class (relname,relnamespace), pg_type (typname,typnamespace),
  * pg_namespace. A 23505 on one of these in the graph layer = the AGE
@@ -55,6 +61,7 @@ const TRANSIENT_PG_CODE = new Set(["08006", "08003", "08000", "08001", "08004", 
 const CATALOG_RACE_CONSTRAINT = /pg_(class|type|namespace)_/i;
 
 export function isTransientDbError(err: any): boolean {
+    if (err?.code && NEVER_TRANSIENT_PG_CODE.has(String(err.code))) return false;
     if (err?.code && TRANSIENT_PG_CODE.has(String(err.code))) return true;
     const s = `${err?.code ?? ""} ${err?.message ?? ""}`;
     return TRANSIENT_DB_ERROR.test(s);

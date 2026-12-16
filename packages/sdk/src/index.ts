@@ -106,7 +106,7 @@ export { TurnEventBatcher } from "./session-proxy.js";
 export type { TurnEventBatcherOptions } from "./session-proxy.js";
 export { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 export { FilesystemSessionStore, FilesystemArtifactStore } from "./session-store.js";
-export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
+export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, isManagedEmbeddingConfig, EnhancedFactsUnsupportedError } from "./facts-store.js";
 // Convenience: map HORIZON_* env vars to worker enhanced-facts/graph config.
 export { horizonConfigFromEnv } from "./horizon-env.js";
 // Workflow test mode, hidden unless PILOTSWARM_WORKFLOW_TEST_MODE=on (Workflow Simplified, spec 16).
@@ -167,7 +167,10 @@ export type {
     EmbedderStatus,
     EmbedderLastError,
     EmbedderLoopStatus,
+    EmbedderConfigCheck,
     EmbeddingEndpointConfig,
+    HttpEmbeddingEndpointConfig,
+    ManagedEmbeddingEndpointConfig,
 } from "./facts-store.js";
 // Graph store contract (optional, separately injected — enhancedfactstore 07 D2)
 export { isGraphStore, scopeKeyAccessible, DEFAULT_GRAPH_NAMESPACE } from "./graph-store.js";

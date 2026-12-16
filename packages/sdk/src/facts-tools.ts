@@ -1,7 +1,8 @@
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import { createHash } from "node:crypto";
-import type { EnhancedFactStore, FactStore } from "./facts-store.js";
+import type { EmbeddingEndpointConfig, EnhancedFactStore, FactStore } from "./facts-store.js";
+import { DEFAULT_MANAGED_EMBED_ALIAS } from "./embedding-env.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
@@ -1170,7 +1171,9 @@ export function createFactTools(opts: {
                 "'requeue_failed' (put facts whose embedding failed back in the queue; by default every retryable " +
                 "code and 1001, while 1400 and the retry lane -1 need `codes`; it does not end a pause), " +
                 "'configure' (replace the embedding endpoint; rejects a model whose vector dimension differs from the " +
-                "column, since that needs a schema migration + full re-embed). Prefer 'status' first; only 'stop' when " +
+                "column, since that needs a schema migration + full re-embed; `endpoint.provider: 'managed'` selects " +
+                "keyless in-database embeddings through a model-registry alias, and `verify: true` adds one live " +
+                "embedding call to its check). Prefer 'status' first; only 'stop' when " +
                 "an operator explicitly asks, because new and updated facts stop getting embeddings while it is stopped.",
             parameters: {
                 type: "object" as const,
@@ -1202,17 +1205,29 @@ export function createFactTools(opts: {
                     endpoint: {
                         type: "object",
                         description:
-                            "configure only: OpenAI/Azure-compatible embeddings endpoint. `dim` MUST match the " +
-                            "column dimension fixed at migration time.",
+                            "configure only: an OpenAI/Azure-compatible embeddings endpoint (`url`, `model`, `dim`), " +
+                            "or `provider: 'managed'` with `alias`, `model`, `dim` for keyless in-database embeddings. " +
+                            "`dim` MUST match the column dimension fixed at migration time.",
                         properties: {
-                            url: { type: "string", description: "Embeddings endpoint URL." },
-                            model: { type: "string", description: "Model / deployment name." },
+                            provider: {
+                                type: "string",
+                                enum: ["http", "managed"],
+                                description: "'http' (default) calls `url`; 'managed' embeds inside the database through `alias`.",
+                            },
+                            url: { type: "string", description: "http only: embeddings endpoint URL." },
+                            model: { type: "string", description: "Model / deployment name; the label stored with each vector." },
                             dim: { type: "number", description: "Vector dimension (must match the column)." },
-                            apiKey: { type: "string", description: "API key (optional)." },
-                            apiKeyHeader: { type: "string", description: "Auth header name (default 'api-key')." },
-                            bearer: { type: "boolean", description: "Send the key as 'Bearer <key>' (default false)." },
+                            apiKey: { type: "string", description: "http only: API key (optional)." },
+                            apiKeyHeader: { type: "string", description: "http only: auth header name (default 'api-key')." },
+                            bearer: { type: "boolean", description: "http only: send the key as 'Bearer <key>' (default false)." },
+                            alias: { type: "string", description: "managed only: model-registry alias (default 'default-embedding')." },
+                            tpmBudget: { type: "number", description: "managed only: tokens per minute the loops may spend (default 60000)." },
                         },
-                        required: ["url", "model", "dim"] as const,
+                        required: ["model", "dim"] as const,
+                    },
+                    verify: {
+                        type: "boolean",
+                        description: "configure only, managed: also make one live embedding call to prove the alias works.",
                     },
                 },
                 required: ["action"] as const,
@@ -1223,7 +1238,12 @@ export function createFactTools(opts: {
                 batch?: number;
                 reason?: string;
                 codes?: number[];
-                endpoint?: { url: string; model: string; dim: number; apiKey?: string; apiKeyHeader?: string; bearer?: boolean };
+                endpoint?: {
+                    provider?: "http" | "managed";
+                    url?: string; model: string; dim: number; apiKey?: string; apiKeyHeader?: string; bearer?: boolean;
+                    alias?: string; tpmBudget?: number;
+                };
+                verify?: boolean;
             }) => {
                 try {
                     switch (a.action) {
@@ -1249,12 +1269,32 @@ export function createFactTools(opts: {
                             };
                         }
                         case "configure": {
-                            if (!a.endpoint) {
-                                return { error: "configure requires an 'endpoint' object with url, model, and dim." };
+                            const e = a.endpoint;
+                            if (!e) {
+                                return {
+                                    error: "configure requires an 'endpoint' object: {url, model, dim} for http, " +
+                                        "or {provider: 'managed', alias, model, dim}.",
+                                };
+                            }
+                            let endpoint: EmbeddingEndpointConfig;
+                            if (e.provider === "managed") {
+                                endpoint = {
+                                    provider: "managed",
+                                    alias: e.alias ?? DEFAULT_MANAGED_EMBED_ALIAS,
+                                    model: e.model,
+                                    dim: e.dim,
+                                    ...(e.tpmBudget !== undefined ? { tpmBudget: e.tpmBudget } : {}),
+                                };
+                            } else {
+                                if (!e.url) return { error: "an http endpoint requires url, model, and dim." };
+                                endpoint = e as EmbeddingEndpointConfig;
                             }
                             return {
                                 action: "configure",
-                                ...(await enhancedFactStore.configureEmbedder(a.endpoint, { restartIfRunning: true })),
+                                ...(await enhancedFactStore.configureEmbedder(endpoint, {
+                                    restartIfRunning: true,
+                                    ...(a.verify ? { verify: true } : {}),
+                                })),
                             };
                         }
                         default:

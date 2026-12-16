@@ -479,7 +479,7 @@ together. Logic/SQL errors are never retried.
 |---|---|
 | `HORIZON_DATABASE_URL` | HorizonDB connection (auto-normalized to append `uselibpqcompat=true`) |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Copilot SDK auth (also read from repo `.env` / `gh` keyring) |
-| `HORIZON_EMBED_URL` / `_API_KEY` / `_MODEL` / `_DIM` | real embeddings → enables the gate + hybrid search |
+| `HORIZON_EMBED_URL` / `_API_KEY` / `_MODEL` / `_DIM` | real embeddings → enables the gate + hybrid search (the eval scripts call the http endpoint; they do not use `HORIZON_EMBED_PROVIDER=managed`) |
 | `EVAL_MODEL`, `JUDGE_MODEL`, `GEN_MODEL` | model selection (default `claude-haiku-4.5`) |
 | `HARVEST_SCHEMA` / `HARVEST_GRAPH` | persistent names (resume into an existing build) |
 | `HARVEST_CORPUS` | corpus file (default `pgsql-hackers-real.json`) |

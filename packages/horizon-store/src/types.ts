@@ -38,7 +38,10 @@ export type {
     EmbedderStatus,
     EmbedderLastError,
     EmbedderLoopStatus,
+    EmbedderConfigCheck,
     EmbeddingEndpointConfig,
+    HttpEmbeddingEndpointConfig,
+    ManagedEmbeddingEndpointConfig,
     // graph
     GraphStore,
     GraphNodeInput,
@@ -65,7 +68,15 @@ export type {
 // (pilotswarm-sdk/index) pulls in the worker/client/duroxide/pg module graph, and
 // a runtime re-export would drag all of that into this provider's runtime (whose
 // only runtime dep is `pg`). Type-only imports above are erased and cost nothing.
-import type { AccessContext } from "pilotswarm-sdk";
+import type { AccessContext, EmbeddingEndpointConfig, ManagedEmbeddingEndpointConfig } from "pilotswarm-sdk";
+
+/** Does this endpoint select the keyless in-database (managed) embedder?
+ *  (Mirror of the SDK guard, kept local for the reason given above.) */
+export function isManagedEmbeddingConfig(
+    config: EmbeddingEndpointConfig | null | undefined,
+): config is ManagedEmbeddingEndpointConfig {
+    return config?.provider === "managed";
+}
 
 /**
  * Whether a fact scope_key is readable under the given access context, decided

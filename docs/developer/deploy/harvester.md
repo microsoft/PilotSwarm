@@ -138,6 +138,12 @@ HORIZON_EMBED_URL=https://…/embeddings
 HORIZON_EMBED_MODEL=text-embedding-3-small
 HORIZON_EMBED_DIM=1536
 HORIZON_EMBED_API_KEY=…
+
+# …or keyless: HorizonDB embeds through ai.embed() and a model-registry alias.
+# URL/key are ignored; MODEL/DIM default to text-embedding-3-small/1536.
+# HORIZON_EMBED_PROVIDER=managed
+# HORIZON_EMBED_ALIAS=default-embedding
+# HORIZON_EMBED_TPM_BUDGET=60000
 ```
 
 > **Schema-collision guard.** When the graph reuses the facts database URL, the graph
@@ -245,11 +251,12 @@ linux/amd64` for AMD64 AKS nodes — see the
   across the whole fleet**. Any worker configured with `HORIZON_EMBED_*` + the enhanced
   store reconciles them on boot: a running pair started with the same workflow version
   and endpoint is left alone, while an upgrade that replaces the workflow, or a changed
-  endpoint or key, restarts both. Worker shutdown intentionally does **not** stop them
+  endpoint, key, provider or alias, restarts both. Worker shutdown intentionally does **not** stop them
   (they are a shared durable resource). You do not pick "who runs it" — just configure
   the same endpoint everywhere.
 - **Query-path embedder** — worker-side, per request, on whichever deployment runs the
-  search (see the reader gotcha above).
+  search (see the reader gotcha above). In managed mode the query is embedded inside
+  HorizonDB with the same alias, so readers need no key either.
 
 **Lexical-only fallback is always safe.** Omit `HORIZON_EMBED_*` to run search in
 lexical (BM25) mode. Semantic returns nothing for un-embedded facts and hybrid degrades
@@ -273,6 +280,21 @@ pending, retry and failed counts. `manage_embedder` with `action="requeue_failed
 `codes` it requeues every retryable code and 1001, and 1400 or the retry loop
 (-1) only when you name them. It does not end a pause: requeued facts wait
 until `pausedUntil` passes.
+
+**Keyless managed embeddings.** With `HORIZON_EMBED_PROVIDER=managed` the loops
+call HorizonDB's `ai.embed(text[], model => alias)` instead of an HTTP endpoint,
+so no embedding URL or API key is stored anywhere. AI model management must be
+enabled on the cluster and the alias (default `default-embedding`) registered.
+The same failure classes apply, mapped from the database error: a missing alias
+or a wrong dimension pauses as 1404 and is reported as `configError` in the
+status; rate limits are 1429; network errors are 1599; an invalid input splits
+its batch until only that fact is marked 1400 (1001 when it is too long). Calls
+are batched by estimated tokens (about 16k tokens and at most 100 facts each)
+and paced under `HORIZON_EMBED_TPM_BUDGET` tokens per minute (default 60000,
+shared by both loops; status reports `tokensLastMinute`). Keep `HORIZON_EMBED_MODEL`
+equal to the model behind the alias: rows embedded in http mode keep that label
+and are not re-embedded when you switch. Search embeds the query inside the
+database in this mode and falls back to lexical when that call fails.
 
 **Watch crawl-backlog health.** `graph_stats` reports graph size and the uncrawled
 backlog. A backlog that only grows means the harvester is not keeping up — increase its

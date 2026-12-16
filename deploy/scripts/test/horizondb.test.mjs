@@ -58,9 +58,27 @@ test("HorizonDB stamp fails closed on a mismatched database or unbounded public 
     { DATABASE_URL_SECRET_NAME: "other-url" },
     { FOUNDRY_ENABLED: "false" },
     { DATABASE_URL: "postgresql://user:private@host.invalid/postgres" },
+    { HORIZON_EMBED_PROVIDER: "openai" },
   ]) {
     assert.throws(() => validateHorizonDbConfig(horizonEnv(change)));
   }
+});
+
+test("managed embeddings need no Foundry endpoint and derive no embedding URL", () => {
+  const env = horizonEnv({ HORIZON_EMBED_PROVIDER: "managed", FOUNDRY_ENABLED: "false" });
+  assert.doesNotThrow(() => validateHorizonDbConfig(env));
+  composeDerivedEnv(env);
+  assert.equal(env.HORIZON_EMBED_URL, "__PS_UNSET__", "managed mode never calls the Foundry endpoint");
+  assert.equal(env.HORIZON_EMBED_ALIAS, "default-embedding");
+  assert.equal(env.HORIZON_EMBED_TPM_BUDGET, "__PS_UNSET__");
+  assert.equal(env.HORIZON_EMBED_MODEL, "text-embedding-3-small", "the label of existing embeddings is kept");
+
+  const http = horizonEnv();
+  composeDerivedEnv(http);
+  assert.equal(http.HORIZON_EMBED_PROVIDER, "http");
+  assert.equal(http.HORIZON_EMBED_URL, "https://stamp.cognitiveservices.azure.com/openai/v1/embeddings");
+  // The provider is checked even when this stamp provisions no HorizonDB.
+  assert.throws(() => composeDerivedEnv({ HORIZON_EMBED_PROVIDER: "bogus" }), /must be "http" or "managed"/);
 });
 
 const stampGroupId = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/stamp-rg/providers/Microsoft.HorizonDb/parameterGroups/stamp-extensions";

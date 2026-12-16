@@ -26,7 +26,8 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { SessionManager } from "../../src/session-manager.ts";
-import { createInspectTools, isEnhancedFactStore, PilotSwarmManagementClient } from "../../src/index.ts";
+import { createFactTools } from "../../src/facts-tools.ts";
+import { createInspectTools, isEnhancedFactStore, isManagedEmbeddingConfig, PilotSwarmManagementClient } from "../../src/index.ts";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
 
@@ -463,6 +464,53 @@ describe("embedder status and requeue surfaces", () => {
         let error;
         try { await mgmtWith(storeWith()).requeueEmbedFailures(); } catch (err) { error = err; }
         assert(/Requeueing embed failures is not supported/.test(error?.message ?? ""), "operation-specific message");
+    });
+});
+
+// ─── manage_embedder configure: http and keyless managed endpoints ───────────
+describe("manage_embedder configure (http and managed)", () => {
+    function configureTool() {
+        const calls = [];
+        const store = {
+            ...fakeEnhancedStore({ search: true, embedder: true }),
+            async configureEmbedder(endpoint, opts) {
+                calls.push({ endpoint, opts });
+                return { running: true, provider: endpoint.provider ?? "http" };
+            },
+        };
+        const tool = createFactTools({ factStore: store, enhancedFactStore: store, agentIdentity: "facts-manager" })
+            .find((t) => t.name === "manage_embedder");
+        assert(tool, "manage_embedder is registered for the facts-manager");
+        return { tool, calls };
+    }
+
+    it("passes a managed endpoint through, defaulting the alias, and forwards verify", async () => {
+        const { tool, calls } = configureTool();
+        const result = await tool.handler({
+            action: "configure",
+            endpoint: { provider: "managed", model: "text-embedding-3-small", dim: 1536, tpmBudget: 30000 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assertEqual(result.action, "configure");
+        assertEqual(result.provider, "managed");
+        assertEqual(JSON.stringify(calls[0].endpoint), JSON.stringify({
+            provider: "managed", alias: "default-embedding", model: "text-embedding-3-small", dim: 1536, tpmBudget: 30000,
+        }));
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true, verify: true }));
+        assert(isManagedEmbeddingConfig(calls[0].endpoint), "the store sees a managed endpoint");
+    });
+
+    it("keeps the http path: url is required and the endpoint is passed unchanged", async () => {
+        const { tool, calls } = configureTool();
+        const missing = await tool.handler({ action: "configure", endpoint: { model: "m", dim: 1536 } }, { sessionId: "fm" });
+        assert(/requires url, model, and dim/.test(missing.error), "an http endpoint without url is refused");
+        assertEqual(calls.length, 0);
+
+        const endpoint = { url: "https://embed.example/v1/embeddings", model: "m", dim: 1536, apiKey: "k" };
+        await tool.handler({ action: "configure", endpoint }, { sessionId: "fm" });
+        assertEqual(calls[0].endpoint, endpoint);
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true }));
+        assert(!isManagedEmbeddingConfig(endpoint), "an endpoint without provider is http");
     });
 });
 

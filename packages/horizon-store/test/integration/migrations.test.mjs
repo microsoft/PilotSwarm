@@ -62,11 +62,21 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
                          "embed_error_class", "embed_retry_after_seconds", "embed_backoff_seconds",
                          "embed_http_prepare", "embed_http_apply", "embed_record_failure", "embed_record_success",
                          "embedder_workflow_version", "embedder_state_fingerprint", "embedder_state_reset",
-                         "embedder_state_read", "facts_requeue_embed_failures"]) {
+                         "embedder_state_read", "facts_requeue_embed_failures",
+                         "embed_managed_error_code", "embed_managed_tick", "embedder_managed_workflow",
+                         "facts_search_semantic_text", "embedder_managed_check"]) {
             assert.ok(procSet.has(p), `proc ${p} exists`);
         }
         const { rows: stateRows } = await pool.query(`SELECT id FROM "${names.schema}".embedder_state`);
         assert.deepEqual(stateRows.map((r) => r.id), [1], "embedder_state is a seeded singleton");
+        const { rows: stateCols } = await pool.query(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'embedder_state'`,
+            [names.schema]);
+        assert.ok(stateCols.some((r) => r.column_name === "config_error"), "embedder_state records a managed config error");
+        const { rows: ledger } = await pool.query(
+            `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'embedder_token_usage'`,
+            [names.schema]);
+        assert.equal(ledger.length, 1, "the managed token ledger exists");
         assert.ok(!procSet.has("facts_embedding_failures"), "embedding failure state is internal, not a public proc");
         assert.ok(!procSet.has("facts_store_batch"), "batch mode is part of facts_store, not a separate proc");
         assert.ok(!procSet.has("facts_delete_pattern"), "pattern mode is part of facts_delete, not a separate proc");
@@ -87,6 +97,7 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
         assert.ok(idx.some((r) => r.indexname === "idx_facts_embedding"), "ANN index exists");
         assert.ok(idx.some((r) => r.indexname === "idx_facts_lexical"), "BM25 index exists");
         assert.ok(idx.some((r) => r.indexname === "idx_facts_embed_retry"), "retry-lane index exists");
+        assert.ok(idx.some((r) => r.indexname === "idx_embedder_token_usage_at"), "token-ledger index exists");
     });
 
     it("MG2 idempotent re-run is a no-op", async () => {

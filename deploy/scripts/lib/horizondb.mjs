@@ -37,7 +37,17 @@ export function horizonDbEnabled(env) {
   return String(env.HORIZONDB_ENABLED ?? "false").toLowerCase() === "true";
 }
 
+// "http" (the keyed Foundry endpoint, the default) or "managed" (the
+// database's own ai.embed model alias). Blank and the unset sentinel are http.
+export function horizonEmbedProvider(env) {
+  const raw = String(env.HORIZON_EMBED_PROVIDER ?? "").trim().toLowerCase();
+  if (raw === "" || raw === "__ps_unset__" || raw === "http") return "http";
+  if (raw === "managed") return "managed";
+  throw new Error(`HORIZON_EMBED_PROVIDER must be "http" or "managed", got "${env.HORIZON_EMBED_PROVIDER}".`);
+}
+
 export function validateHorizonDbConfig(env) {
+  const embedProvider = horizonEmbedProvider(env);
   if (!horizonDbEnabled(env)) return;
   const urlSecret = env.HORIZONDB_URL_SECRET_NAME || "horizondb-url";
   if (String(env.EDGE_MODE).toLowerCase() !== "public") {
@@ -55,8 +65,8 @@ export function validateHorizonDbConfig(env) {
   if (env.DATABASE_URL || env.PILOTSWARM_CMS_FACTS_DATABASE_URL) {
     throw new Error("HorizonDB deployment uses only Key Vault URL references; remove raw database URLs from the env file.");
   }
-  if (String(env.FOUNDRY_ENABLED).toLowerCase() !== "true") {
-    throw new Error("HorizonDB enhanced facts requires FOUNDRY_ENABLED=true for its embedding deployment.");
+  if (embedProvider === "http" && String(env.FOUNDRY_ENABLED).toLowerCase() !== "true") {
+    throw new Error("HorizonDB enhanced facts requires FOUNDRY_ENABLED=true for its embedding deployment, or HORIZON_EMBED_PROVIDER=managed.");
   }
 }
 
