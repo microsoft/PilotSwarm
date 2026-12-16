@@ -671,7 +671,7 @@ export interface ManagementOps {
     getDefaults(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Durable embedder status. [enhanced]
+     * Durable embedder status; lastError.detail is admin-only. [enhanced]
      * @remarks `GET /facts/embedder` — access: `authed`
      */
     getEmbedderStatus(params?: Record<string, never>): Promise<any>;
