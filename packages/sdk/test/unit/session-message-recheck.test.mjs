@@ -226,3 +226,49 @@ test("round 5: the activity quarantines carryover with no trusted origin, record
     assert.deepEqual(forged, { allow: false, reason: R.ADMISSION_INVALID });
     assert.deepEqual(cat.events, []);
 });
+
+// Identity model step A, Security round 7 (finding 2): the release activity holds no allow across another item's
+// refusal report. Reporting reads and writes the sending session; a permission that ends during that report refuses
+// the item it covers, and unrelated authorized work in the same batch is still released.
+// TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReportRefusal, Redecide
+test("R7-MIXED: a permission that ends during another item's refusal report refuses the protected item; unrelated work is released", async (t) => {
+    const C = "44444444-4444-4444-4444-444444444444";
+    const D = "55555555-5555-5555-5555-555555555555";
+    const denied = new Set([C]);
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(caller => (denied.has(caller.rootSessionId) ? { refuse: "EXAMPLE_REFUSED" } : "allow"),
+        { refusalCodes: ["EXAMPLE_REFUSED"], version: "msg-r7" });
+    sealIdentityRegistry();
+    t.after(resetIdentityRegistryForTests);
+    const cat = catalog({ [A]: managed(A), [B]: managed(B), [C]: managed(C), [D]: managed(D) });
+    const log = [];
+    const read = cat.getSessionIdentity;
+    cat.getSessionIdentity = async id => { log.push(`read:${id}`); return read(id); };
+    cat.recordEvents = async (sessionId, list) => {
+        log.push(`record:${sessionId}`);
+        cat.events.push({ sessionId, events: list });
+        // A's permission ends while C's refusal is being reported.
+        if (sessionId === C) denied.add(A);
+    };
+    const handlers = {};
+    registerActivities({ registerActivity: (name, fn) => { handlers[name] = fn; } }, {}, null, undefined, cat);
+    const ctx = { traceInfo() {}, traceWarn() {} };
+    const item = (origin, text) => ({ clientMessageIds: [sessionMessageAdmissionId("send", origin)], sender: { kind: "agent", sessionId: origin },
+        prompt: `[SESSION_MESSAGE request_id=${B} from=${origin} subject=x]\nRequest body:\n${text}`, provenOlder: false });
+    const answer = await handlers.releaseSessionMessages(ctx, { recipientSessionId: B,
+        items: [item(C, "REFUSED-TEXT"), item(A, "PROTECTED-TEXT"), item(D, "UNRELATED-TEXT")] });
+    assert.deepEqual(answer, { decisions: [
+        { allow: false, reason: R.REFUSED },
+        { allow: false, reason: R.REFUSED },
+        { allow: true },
+    ] }, "the protected item is not released; the unrelated one is");
+    assert.deepEqual(cat.events.map(entry => entry.sessionId), [C, A], "each refusal reported once, on its sender only");
+    assert.equal(JSON.stringify(cat.events).includes("TEXT"), false);
+    // The release returned on a decision made after the last report, and nothing waited between it and the return.
+    const lastRecord = log.lastIndexOf(`record:${A}`);
+    const after = log.slice(lastRecord + 1);
+    assert.ok(after.includes(`read:${B}`) && after.includes(`read:${D}`), `decided again after the last report (${log.join(",")})`);
+    assert.equal(after.some(entry => entry.startsWith("record:")), false);
+    assert.equal(after[after.length - 1].startsWith("read:"), true);
+});

@@ -8175,19 +8175,20 @@ export function registerActivities(
     // decision for one item. A refusal returns a fixed reason, and records that reason (nothing else) on the SENDING
     // session when one is known from trusted data and live: the recipient's model and transcript get nothing.
     // Quarantined carryover (no trusted origin) is refused and traced on the worker only. A failure refuses.
+    // 1.0.89 (Security round 7, finding 2): no allow is held across a wait. Reporting a refusal reads and writes the
+    // sending session, so after any report the still-allowed items are decided again; only a decision that refuses
+    // nothing new is returned, and nothing waits between it and the return.
     // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch, ReleaseStash (Allowed; a
-    // no-origin item never passes: TrustNoOrigin)
+    // no-origin item never passes: TrustNoOrigin), ReportRefusal (a report reopens the decision: Redecide)
     const releaseQueued = async (activityCtx: any, recipientSessionId: string, stage: "arrival" | "release", items: QueuedReleaseItem[]) => {
-        let decided: Array<{ reason: SessionMessageRefusal | null; origin: string | null }>;
-        try {
-            decided = await decideQueuedRelease(catalog, catalog?.workflowStore ? catalog.workflowStore() : null, recipientSessionId, items);
-        } catch {
-            decided = items.map(() => ({ reason: SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE, origin: null }));
-        }
-        const answers: Array<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> = [];
-        for (const { reason, origin } of decided) {
-            if (reason === null) { answers.push({ allow: true }); continue; }
-            answers.push({ allow: false, reason });
+        const decide = async (subset: QueuedReleaseItem[]): Promise<Array<{ reason: SessionMessageRefusal | null; origin: string | null }>> => {
+            try {
+                return await decideQueuedRelease(catalog, catalog?.workflowStore ? catalog.workflowStore() : null, recipientSessionId, subset);
+            } catch {
+                return subset.map(() => ({ reason: SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE, origin: null }));
+            }
+        };
+        const report = async (reason: SessionMessageRefusal, origin: string | null) => {
             (reason === SESSION_MESSAGE_REFUSALS.QUARANTINED ? activityCtx.traceWarn ?? activityCtx.traceInfo : activityCtx.traceInfo)
                 .call(activityCtx, `[recheckSessionMessage] ${stage}: refused (${reason})`);
             if (catalog && origin && origin !== recipientSessionId) {
@@ -8198,6 +8199,32 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg));
                 }
             }
+        };
+        const answers: Array<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> = items.map(() => ({
+            allow: false, reason: SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE,
+        }));
+        // Each round decides the items still open; a round that refuses something reports it, then decides the rest
+        // again. The open set only shrinks, so this ends after at most items.length + 1 decisions.
+        let open = items.map((_, index) => index);
+        while (open.length > 0) {
+            const decided = await decide(open.map((index) => items[index]));
+            const refused: Array<{ reason: SessionMessageRefusal; origin: string | null }> = [];
+            const allowed: number[] = [];
+            open.forEach((index, position) => {
+                const entry = decided[position];
+                if (entry?.reason === null) allowed.push(index);
+                else {
+                    const reason = entry?.reason ?? SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+                    answers[index] = { allow: false, reason };
+                    refused.push({ reason, origin: entry?.origin ?? null });
+                }
+            });
+            if (refused.length === 0) {
+                for (const index of allowed) answers[index] = { allow: true };
+                break;
+            }
+            for (const { reason, origin } of refused) await report(reason, origin);
+            open = allowed;
         }
         return answers;
     };

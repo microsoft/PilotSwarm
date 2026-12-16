@@ -7,38 +7,40 @@ JAR=${TLA2TOOLS:-tla2tools.jar}
 SAFE="TypeOK NoUnauthorizedExposure NoFreshLegacy NoRecipientTrace NoLostWake NoOlderCompositeRelease"
 # Constants, in order: CheckArrival CheckRelease ReuseAllow RecheckRetry TrustFreshLegacy LegacyCarried FinalCheck
 # RecheckStash CheckWorkflow TrustNoOrigin NoOriginCarried KeepWake DedupFirst WindowOnRefusal OldRecipient FenceWorkflow
-# KeepDerivedNote SplitDecision OlderComposite TrustOlderComposite OlderWake.
-# case | 21 constants (T/F) | invariants | expected
+# KeepDerivedNote SplitDecision OlderComposite TrustOlderComposite OlderWake HoldAllowAcrossReport.
+# case | 22 constants (T/F) | invariants | expected
 CASES="
-main|T T F T F F T T T F F T F F F T F F F F T|$SAFE|PASS
-main_legacy|T T F T F T T T T F T T F F F T F F T F T|$SAFE|PASS
-main_old_recipient|T T F T F F T T T F F T F F T T F F F F T|$SAFE|PASS
-arrival_only|T F F T F F F T T F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-v1088_nocheck|F F F F F T F F F F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-reuse_allow|T T T T F F T T T F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-retry_unchecked|T T F F F F T T T F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-trust_fresh_legacy|T T F T T F T T T F F T F F F T F F F F T|NoFreshLegacy|VIOLATED
-final_unchecked|T T F T F F F T T F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-stash_unchecked|T T F T F F T F T F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-workflow_enqueue_only|T T F T F F T T F F F T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-trust_no_origin|T T F T F F T T T T T T F F F T F F F F T|NoUnauthorizedExposure|VIOLATED
-drop_wake|T T F T F F T T T F F F F F F T F F F F T|NoLostWake|VIOLATED
-dedup_first|T T F T F F T T T F F T T F F T F F F F T|NoRecipientTrace|VIOLATED
-window_on_refusal|T T F T F F T T T F F T F T F T F F F F T|NoRecipientTrace|VIOLATED
-workflow_no_fence|T T F T F F T T T F F T F F T F F F F F T|NoUnauthorizedExposure|VIOLATED
-keep_derived_note|T T F T F F T T T F F T F F F T T F F F T|NoUnauthorizedExposure|VIOLATED
-split_decision|T T F T F F T T T F F T F F F T F T F F T|NoUnauthorizedExposure|VIOLATED
-trust_older_composite|T T F T F T T T T F T T F F F T F F T T T|NoOlderCompositeRelease|VIOLATED
-no_older_wake|T T F T F T T T T F T T F F F T F F T F F|NoLostWake|VIOLATED
-witness_NoExposure|T T F T F T T T T F T T F F F T F F T F T|NoExposure|VIOLATED
-witness_NoDropAfterChange|T T F T F T T T T F T T F F F T F F T F T|NoDropAfterChange|VIOLATED
-witness_NoLegacyReleased|T T F T F T T T T F T T F F F T F F T F T|NoLegacyReleased|VIOLATED
-witness_NoRetryReleased|T T F T F T T T T F T T F F F T F F T F T|NoRetryReleased|VIOLATED
-witness_NoStashReleased|T T F T F T T T T F T T F F F T F F T F T|NoStashReleased|VIOLATED
-witness_NoWorkflowReleased|T T F T F T T T T F T T F F F T F F T F T|NoWorkflowReleased|VIOLATED
-witness_NoWakeDelivered|T T F T F T T T T F T T F F F T F F T F T|NoWakeDelivered|VIOLATED
+main|T T F T F F T T T F F T F F F T F F F F T F|$SAFE|PASS
+main_legacy|T T F T F T T T T F T T F F F T F F T F T F|$SAFE|PASS
+main_old_recipient|T T F T F F T T T F F T F F T T F F F F T F|$SAFE|PASS
+arrival_only|T F F T F F F T T F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+v1088_nocheck|F F F F F T F F F F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+reuse_allow|T T T T F F T T T F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+retry_unchecked|T T F F F F T T T F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+trust_fresh_legacy|T T F T T F T T T F F T F F F T F F F F T F|NoFreshLegacy|VIOLATED
+final_unchecked|T T F T F F F T T F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+stash_unchecked|T T F T F F T F T F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+workflow_enqueue_only|T T F T F F T T F F F T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+trust_no_origin|T T F T F F T T T T T T F F F T F F F F T F|NoUnauthorizedExposure|VIOLATED
+drop_wake|T T F T F F T T T F F F F F F T F F F F T F|NoLostWake|VIOLATED
+dedup_first|T T F T F F T T T F F T T F F T F F F F T F|NoRecipientTrace|VIOLATED
+window_on_refusal|T T F T F F T T T F F T F T F T F F F F T F|NoRecipientTrace|VIOLATED
+workflow_no_fence|T T F T F F T T T F F T F F T F F F F F T F|NoUnauthorizedExposure|VIOLATED
+keep_derived_note|T T F T F F T T T F F T F F F T T F F F T F|NoUnauthorizedExposure|VIOLATED
+split_decision|T T F T F F T T T F F T F F F T F T F F T F|NoUnauthorizedExposure|VIOLATED
+hold_allow_across_report|T T F T F F T T T F F T F F F T F F F F T T|NoUnauthorizedExposure|VIOLATED
+trust_older_composite|T T F T F T T T T F T T F F F T F F T T T F|NoOlderCompositeRelease|VIOLATED
+no_older_wake|T T F T F T T T T F T T F F F T F F T F F F|NoLostWake|VIOLATED
+witness_NoExposure|T T F T F T T T T F T T F F F T F F T F T F|NoExposure|VIOLATED
+witness_NoDropAfterChange|T T F T F T T T T F T T F F F T F F T F T F|NoDropAfterChange|VIOLATED
+witness_NoLegacyReleased|T T F T F T T T T F T T F F F T F F T F T F|NoLegacyReleased|VIOLATED
+witness_NoRetryReleased|T T F T F T T T T F T T F F F T F F T F T F|NoRetryReleased|VIOLATED
+witness_NoStashReleased|T T F T F T T T T F T T F F F T F F T F T F|NoStashReleased|VIOLATED
+witness_NoWorkflowReleased|T T F T F T T T T F T T F F F T F F T F T F|NoWorkflowReleased|VIOLATED
+witness_NoWakeDelivered|T T F T F T T T T F T T F F F T F F T F T F|NoWakeDelivered|VIOLATED
+witness_NoReportRound|T T F T F T T T T F T T F F F T F F T F T F|NoReportRound|VIOLATED
 "
-NAMES="CheckArrival CheckRelease ReuseAllow RecheckRetry TrustFreshLegacy LegacyCarried FinalCheck RecheckStash CheckWorkflow TrustNoOrigin NoOriginCarried KeepWake DedupFirst WindowOnRefusal OldRecipient FenceWorkflow KeepDerivedNote SplitDecision OlderComposite TrustOlderComposite OlderWake"
+NAMES="CheckArrival CheckRelease ReuseAllow RecheckRetry TrustFreshLegacy LegacyCarried FinalCheck RecheckStash CheckWorkflow TrustNoOrigin NoOriginCarried KeepWake DedupFirst WindowOnRefusal OldRecipient FenceWorkflow KeepDerivedNote SplitDecision OlderComposite TrustOlderComposite OlderWake HoldAllowAcrossReport"
 fails=0
 while IFS='|' read -r n flags inv want; do
   [ -n "$n" ] || continue

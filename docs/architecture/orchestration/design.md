@@ -350,7 +350,10 @@ activity, each time a fresh call, so an earlier allow is never reused:
   `decideQueuedRelease`), each with its own allow or deny: every party is read in
   one statement before and after the Workflow messages' outbox checks, a change in
   between decides again, and the decisions are then made synchronously on that
-  read, so no allow waits on another item's check.
+  read, so no allow waits on another item's check. Reporting a refusal to its
+  sender reads and writes that session, so after any report the items still
+  allowed are decided again; the release returns only on a decision that refused
+  nothing new, and nothing waits between that decision and the return.
 
 The check reads the catalog then: both sessions live, the configuration the
 same as the admitting one, and the interaction rule for the message's
