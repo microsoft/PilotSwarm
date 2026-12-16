@@ -6,7 +6,7 @@
 
 ## Summary
 
-This test plan covers two new regression test files, the SDK unit suite, and seven existing targeted suites. Every new regression test fails against `origin/main` before the fix and passes after the fix. No existing test file is edited. The full PostgreSQL local suite (Factory Gate F1) runs at publish on the merged head.
+This test plan covers two new regression test files, the SDK unit suite, and seven existing targeted suites. Every new cost and catalog test fails on `origin/main` and passes after the fix. The outcome-order guard preserves `origin/main` behavior and passes on both. No existing test file is edited. The full PostgreSQL local suite (Factory Gate F1) runs at publish on the merged head.
 
 ## New Regression Tests (Must Fail Before Fix)
 
