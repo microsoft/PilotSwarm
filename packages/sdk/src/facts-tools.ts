@@ -1160,6 +1160,23 @@ export function createFactTools(opts: {
         enhancedFactStore.capabilities.embedder &&
         agentIdentity === FACTS_MANAGER_AGENT_ID
     ) {
+        // Managed mode is offered only by stores that advertise it; any other
+        // store sees the http-only schema and a managed configure is refused.
+        const managedEmbedder = enhancedFactStore.capabilities.managedEmbedder === true;
+        const managedEndpointProps = managedEmbedder ? {
+            alias: { type: "string", description: "managed only: model-registry alias (default 'default-embedding')." },
+            tpmBudget: {
+                type: "number",
+                maximum: 2_147_483_647,
+                description: "managed only: tokens per minute the loops may spend (default 60000).",
+            },
+        } : {};
+        const managedToolProps = managedEmbedder ? {
+            verify: {
+                type: "boolean",
+                description: "configure only, managed: also make one live embedding call to prove the alias works.",
+            },
+        } : {};
         enhancedTools.push(defineTool("manage_embedder", {
             description:
                 "Inspect and control the durable embedding loop that powers semantic/hybrid facts_search and " +
@@ -1171,9 +1188,12 @@ export function createFactTools(opts: {
                 "'requeue_failed' (put facts whose embedding failed back in the queue; by default every retryable " +
                 "code and 1001, while 1400 and the retry lane -1 need `codes`; it does not end a pause), " +
                 "'configure' (replace the embedding endpoint; rejects a model whose vector dimension differs from the " +
-                "column, since that needs a schema migration + full re-embed; `endpoint.provider: 'managed'` selects " +
-                "keyless in-database embeddings through a model-registry alias, and `verify: true` adds one live " +
-                "embedding call to its check). Prefer 'status' first; only 'stop' when " +
+                "column, since that needs a schema migration + full re-embed" +
+                (managedEmbedder
+                    ? "; `endpoint.provider: 'managed'` selects keyless in-database embeddings through a " +
+                      "model-registry alias, and `verify: true` adds one live embedding call to its check). "
+                    : "). ") +
+                "Prefer 'status' first; only 'stop' when " +
                 "an operator explicitly asks, because new and updated facts stop getting embeddings while it is stopped.",
             parameters: {
                 type: "object" as const,
@@ -1205,14 +1225,18 @@ export function createFactTools(opts: {
                     endpoint: {
                         type: "object",
                         description:
-                            "configure only: an OpenAI/Azure-compatible embeddings endpoint (`url`, `model`, `dim`), " +
-                            "or `provider: 'managed'` with `alias`, `model`, `dim` for keyless in-database embeddings. " +
+                            "configure only: an OpenAI/Azure-compatible embeddings endpoint (`url`, `model`, `dim`)" +
+                            (managedEmbedder
+                                ? ", or `provider: 'managed'` with `alias`, `model`, `dim` for keyless in-database embeddings. "
+                                : ". ") +
                             "`dim` MUST match the column dimension fixed at migration time.",
                         properties: {
                             provider: {
                                 type: "string",
-                                enum: ["http", "managed"],
-                                description: "'http' (default) calls `url`; 'managed' embeds inside the database through `alias`.",
+                                enum: managedEmbedder ? ["http", "managed"] : ["http"],
+                                description: managedEmbedder
+                                    ? "'http' (default) calls `url`; 'managed' embeds inside the database through `alias`."
+                                    : "'http' (default) calls `url`.",
                             },
                             url: { type: "string", description: "http only: embeddings endpoint URL." },
                             model: { type: "string", description: "Model / deployment name; the label stored with each vector." },
@@ -1220,15 +1244,11 @@ export function createFactTools(opts: {
                             apiKey: { type: "string", description: "http only: API key (optional)." },
                             apiKeyHeader: { type: "string", description: "http only: auth header name (default 'api-key')." },
                             bearer: { type: "boolean", description: "http only: send the key as 'Bearer <key>' (default false)." },
-                            alias: { type: "string", description: "managed only: model-registry alias (default 'default-embedding')." },
-                            tpmBudget: { type: "number", description: "managed only: tokens per minute the loops may spend (default 60000)." },
+                            ...managedEndpointProps,
                         },
                         required: ["model", "dim"] as const,
                     },
-                    verify: {
-                        type: "boolean",
-                        description: "configure only, managed: also make one live embedding call to prove the alias works.",
-                    },
+                    ...managedToolProps,
                 },
                 required: ["action"] as const,
             },
@@ -1272,9 +1292,12 @@ export function createFactTools(opts: {
                             const e = a.endpoint;
                             if (!e) {
                                 return {
-                                    error: "configure requires an 'endpoint' object: {url, model, dim} for http, " +
-                                        "or {provider: 'managed', alias, model, dim}.",
+                                    error: "configure requires an 'endpoint' object: {url, model, dim} for http" +
+                                        (managedEmbedder ? ", or {provider: 'managed', alias, model, dim}." : "."),
                                 };
+                            }
+                            if (e.provider === "managed" && !managedEmbedder) {
+                                return { error: "this fact store does not support the managed embedder; configure an http endpoint." };
                             }
                             let endpoint: EmbeddingEndpointConfig;
                             if (e.provider === "managed") {
@@ -1293,7 +1316,7 @@ export function createFactTools(opts: {
                                 action: "configure",
                                 ...(await enhancedFactStore.configureEmbedder(endpoint, {
                                     restartIfRunning: true,
-                                    ...(a.verify ? { verify: true } : {}),
+                                    ...(managedEmbedder && a.verify ? { verify: true } : {}),
                                 })),
                             };
                         }

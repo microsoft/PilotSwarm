@@ -87,18 +87,33 @@ describe("managed embedder loops (0016, live ai.embed under pg_durable)", () => 
         assert.equal(status.running, true, "a rejected input does not end either loop");
     });
 
-    it("switching http → managed → http restarts the loops and clears the other mode's vars", async () => {
+    it("switching managed → http → managed → http restarts the loops, clears the other mode's vars and keeps every vector", async () => {
+        // xmin changes whenever a row is rewritten, so an unchanged xmin shows
+        // a switch neither dropped nor re-embedded a vector.
+        const facts = async () => (await pool.query(
+            `SELECT key, xmin::text AS xmin, embedding IS NOT NULL AS embedded, embedding_model, last_embed_error
+               FROM ${S}.facts ORDER BY key`)).rows;
+        const switchRows = async () => (await facts()).filter((r) => r.key.startsWith("switch/"));
+        const unchanged = (now, then) => {
+            const was = new Map(then.map((r) => [r.key, r]));
+            for (const r of now) if (was.has(r.key)) assert.deepEqual(r, was.get(r.key), `${r.key} was not rewritten`);
+        };
+        const LATE = "switch/after-http";
+
         await store.configureEmbedder(managedEmbedding());
         const managedStart = await store.startEmbedder({ intervalSeconds: 2, batch: 100 });
-        await store.storeFact(SUBJECTS.slice(0, 3).map((subject, i) => ({
-            key: `switch/${i}`, value: { text: `Switch-test fact about ${subject}.` }, shared: true,
+        const KEYS = SUBJECTS.slice(0, 3).map((_, i) => `switch/${i}`);
+        await store.storeFact(KEYS.map((key, i) => ({
+            key, value: { text: `Switch-test fact about ${SUBJECTS[i]}.` }, shared: true,
         })));
-        await pollUntil(async () => (await store.embedderStatus()).pending === 0,
+        await pollUntil(async () => (await switchRows()).every((r) => r.embedded),
             { timeoutMs: 120_000, everyMs: 2_000, label: "the managed loops to embed the switch-test facts" });
+        assert.deepEqual((await switchRows()).map((r) => [r.key, r.embedding_model]), KEYS.map((k) => [k, MODEL]));
+        const snapshot = await facts();
         const managedFp = await fingerprint();
         const embedded = await embeddedWithModel();
-        assert.ok(embedded >= 3);
 
+        const { rows: [{ at: switchedAt }] } = await pool.query(`SELECT clock_timestamp()::text AS at`);
         const http = await store.configureEmbedder(httpEndpoint());
         assert.equal(http.running, true);
         assert.notEqual(batchId(http), batchId(managedStart), "the managed loops were replaced");
@@ -114,6 +129,21 @@ describe("managed embedder loops (0016, live ai.embed under pg_durable)", () => 
         assert.equal(httpStatus.provider, "http");
         assert.equal(httpStatus.configError, null);
 
+        // The http loops run: the unreachable host fails as a fresh transport
+        // error and pauses them, and a fact written now waits. Switch back only
+        // well inside a pause: df.cancel does not stop a call already in flight.
+        await store.storeFact({ key: LATE, value: { text: "Written while the http endpoint is unreachable." }, shared: true });
+        const failed = await pollUntil(async () => (await pool.query(
+            `SELECT consecutive_failures FROM ${S}.embedder_state
+              WHERE id = 1 AND last_error_code = 1599 AND last_error_at > $1::timestamptz
+                AND paused_until > last_error_at AND paused_until > clock_timestamp() + interval '3 seconds'`,
+            [switchedAt])).rows[0], { timeoutMs: 420_000, everyMs: 1_000, label: "a fresh http transport failure, mid-pause" });
+        assert.ok(failed.consecutive_failures >= 1);
+        const late = (await switchRows()).find((r) => r.key === LATE);
+        assert.deepEqual([late.embedded, late.last_embed_error], [false, null], "the fact waits: not embedded, not failed");
+        assert.equal((await store.embedderStatus()).running, true, "a transport failure does not end the http loops");
+        unchanged(await facts(), snapshot);
+
         const managed = await store.configureEmbedder(managedEmbedding());
         assert.notEqual(batchId(managed), batchId(http));
         assert.equal(managed.provider, "managed");
@@ -123,6 +153,14 @@ describe("managed embedder loops (0016, live ai.embed under pg_durable)", () => 
         v = await vars();
         assert.deepEqual(v, { provider: "managed", url: "", key: "", alias: ALIAS, tpm: "60000" });
         assert.equal((await store.embedderStatus()).pausedUntil, null, "a pause from the http host does not carry over");
+        const { rows: [carried] } = await pool.query(`SELECT consecutive_failures FROM ${S}.embedder_state WHERE id = 1`);
+        assert.equal(carried.consecutive_failures, 0, "nor do its failures");
+        await pollUntil(async () => (await switchRows()).find((r) => r.key === LATE)?.embedded,
+            { timeoutMs: 180_000, everyMs: 2_000, label: "the managed loops to embed the fact written under http" });
+        assert.deepEqual((await switchRows()).map((r) => [r.key, r.embedding_model]),
+            [...KEYS, LATE].map((k) => [k, MODEL]));
+        unchanged(await facts(), snapshot);
+        const recovered = await facts();
 
         const back = await store.configureEmbedder(httpEndpoint());
         assert.notEqual(batchId(back), batchId(managed));
@@ -133,7 +171,8 @@ describe("managed embedder loops (0016, live ai.embed under pg_durable)", () => 
         assert.equal(v.alias, "");
         assert.equal(v.tpm, "");
 
-        assert.equal(await embeddedWithModel(), embedded, "no vector was dropped or re-embedded by the switches");
+        assert.equal(await embeddedWithModel(), embedded + 1, "only the fact written under http was embedded");
+        unchanged(await facts(), recovered);
         await store.stopEmbedder("managed-live switch test done");
-    });
+    }, 900_000);
 });

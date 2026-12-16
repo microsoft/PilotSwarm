@@ -17,33 +17,48 @@
 --                      EXCEPTION WHEN OTHERS does not catch) or crashed.
 --   table            + embedder_token_usage: estimated tokens per call, read
 --                      as a rolling 60 s budget shared by both lanes.
---   new procs        embed_managed_error_code, embed_managed_tick,
---                    embedder_managed_workflow, facts_search_semantic_text,
+--   new procs        embed_managed_error_code, embed_scrub_detail,
+--                    embedder_column_dim, embed_managed_mark_bad,
+--                    embed_managed_tick, embedder_managed_workflow,
+--                    facts_search_semantic_text, embed_registry_alias,
 --                    embedder_managed_check
---   embedder_state_reset  also clears config_error and syncs the tick counters
---   embedder_state_read   + configError, tokensLastMinute
---   embedder_workflow_version  '0016' (running loops restart once on upgrade)
+--   embedder_state_reset  same signature; also clears config_error and syncs
+--                    the tick counters
+--   embedder_state_read   same signature; + configError, tokensLastMinute
+--   embedder_workflow_version  '0016:cof' / '0016:nocof'. Running loops
+--                    restart once on upgrade, which resets the pause and
+--                    batch-limit state.
 --   embedder_workflow  same signature; dispatches on the provider variable.
 --
 -- Managed tick (one df.sql step, one transaction):
---   lane lock (try) -> cancelled-tick check -> pause check -> token budget ->
---   select the window (AIMD batch limit, <= 100 rows; retry lane: 1 row) ->
---   mark empty (1400) / > 8000 char (1001) rows without a call -> take rows in
---   id order up to min(16000, budget left) estimated tokens (ceil(chars / 3)) ->
+--   try-lock (one tick at a time across both lanes) -> prune the token ledger
+--   (batch lane) -> cancelled-tick check -> pause check -> column dimension
+--   check -> token budget -> select the window (AIMD batch limit, <= 100 rows;
+--   retry lane: 1 row) -> take rows in id order up to min(16000, budget left)
+--   estimated tokens, skipping empty and > 8000 char rows ->
 --   ai.embed(..., retry_attempts => 1) inside EXCEPTION WHEN OTHERS -> store
---   vectors or record the failure with the 0015 classes. An uncaught error
---   would fail the step and, without continue_on_failure, end the loop.
+--   vectors or record the failure with the 0015 classes -> mark the empty
+--   (1400) and > 8000 char (1001) rows. They are marked after the call, so no
+--   row lock is held while it runs. An uncaught error would fail the step
+--   and, without continue_on_failure, end the loop.
 --
 -- Error mapping (embed_managed_error_code; every service error is XX000, so
 -- the message decides):
---   42704 / 42883 / 3F000, "must be less than or equal to"   1404 config
+--   42704 / 42883 / 3F000                                     1404 config
 --   42501                                                     1403 config
 --   RateLimitReached / rate limit / 429                       1429
---   invalid_request_error and input-shape errors               1001 when a
---       length pattern matches, else 1400 (split the batch, then terminal)
---   error sending request / timeout / connection               1599
---   unauthorized / forbidden / 5xx                             1401 / 1403 / 1500
---   anything else                                              9999
+--   "must be less than or equal to" (not about tokens or input),
+--   OperationNotSupported, "does not work with",
+--   "not an embedding"                                        1404 config
+--   invalid_request_error and input-shape errors              1001 when a
+--       length pattern matches, 1404 for a dimension error, else 1400
+--       (split the batch, then terminal)
+--   error sending request / timeout / connection              1599
+--   unauthorized / forbidden / 5xx                            1401 / 1403 / 1500
+--   anything else                                             9999
+--
+-- Error text is stored and returned through embed_scrub_detail, which
+-- replaces URLs, host names, the Azure region and the pricing tier.
 --
 -- Tokens: {{SCHEMA}}.
 
@@ -66,7 +81,11 @@ LANGUAGE sql IMMUTABLE AS $$
         WHEN p_sqlstate IN ('42704', '42883', '3F000') THEN 1404
         WHEN p_sqlstate = '42501' THEN 1403
         WHEN m ILIKE '%RateLimitReached%' OR m ILIKE '%rate limit%' OR m ~ '\m429\M' THEN 1429
-        WHEN m ILIKE '%must be less than or equal to%' THEN 1404
+        WHEN m ILIKE '%must be less than or equal to%'
+         AND NOT (m ILIKE '%token%' OR m ILIKE '%input%') THEN 1404
+        WHEN m ILIKE '%OperationNotSupported%'
+          OR m ILIKE '%does not work with%'
+          OR m ILIKE '%not an embedding%' THEN 1404
         WHEN m ILIKE '%invalid_request_error%'
           OR m ILIKE '%cannot be an empty string%'
           OR m ILIKE '%must not be null%'
@@ -79,7 +98,9 @@ LANGUAGE sql IMMUTABLE AS $$
                    OR m ILIKE '%token%limit%'
                    OR m ILIKE '%exceed%token%'
                    OR m ILIKE '%requested%token%'
-                 THEN 1001 ELSE 1400 END
+                 THEN 1001
+                 WHEN m ILIKE '%dimension%' THEN 1404
+                 ELSE 1400 END
         WHEN m ILIKE '%error sending request%'
           OR m ILIKE '%timed out%'
           OR m ILIKE '%timeout%'
@@ -94,6 +115,58 @@ LANGUAGE sql IMMUTABLE AS $$
         ELSE 9999
     END
     FROM (SELECT coalesce(p_message, '') AS m) x;
+$$;
+
+-- Model service errors quote the endpoint URL, its host, the Azure region and
+-- the pricing tier. Replace them before the text is stored or returned.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_scrub_detail(p_text TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT regexp_replace(
+             regexp_replace(
+               regexp_replace(
+                 regexp_replace(p_text, 'https?://[^\s"''<>)]+', '<url>', 'gi'),
+                 '\m([a-z0-9-]+\.){2,}[a-z]{2,}\M', '<host>', 'gi'),
+               '\min ([A-Za-z0-9]+ ){1,4}have exceeded', 'in <region> have exceeded', 'gi'),
+             '\m[A-Za-z0-9_-]+ [A-Za-z0-9]+ pricing tier', '<tier> pricing tier', 'gi');
+$$;
+
+-- The dimension of the facts.embedding column, or NULL when it has none. The
+-- configured dimension is only a label; the column decides what can be stored.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_column_dim() RETURNS INT
+LANGUAGE sql STABLE AS $$
+    SELECT NULLIF(a.atttypmod, -1)
+      FROM pg_attribute a
+     WHERE a.attrelid = to_regclass('"{{SCHEMA}}".facts')
+       AND a.attname = 'embedding'
+       AND NOT a.attisdropped;
+$$;
+
+-- ai.embed fails the whole array for one bad item, so rows that can never
+-- embed are marked without a call: empty input (1400) and > 8000 chars (1001,
+-- the 8192-token limit). A row edited since it was selected is left alone.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_mark_bad(
+    p_ids         BIGINT[],
+    p_updated_ats TIMESTAMPTZ[],
+    p_txt         TEXT[]
+) RETURNS INT
+LANGUAGE sql AS $$
+    WITH win AS (
+        SELECT u.id, u.updated_at,
+               btrim(u.txt, E' \t\r\n') = '' AS is_empty
+        FROM unnest(p_ids, p_updated_ats, p_txt) AS u(id, updated_at, txt)
+        WHERE btrim(u.txt, E' \t\r\n') = '' OR char_length(u.txt) > 8000
+    ), bad AS (
+        UPDATE "{{SCHEMA}}".facts f
+           SET last_embed_error = CASE WHEN win.is_empty THEN 1400 ELSE 1001 END,
+               embedding = NULL,
+               embedding_model = NULL,
+               embed_retry_after = NULL
+          FROM win
+         WHERE f.id = win.id
+           AND f.updated_at IS NOT DISTINCT FROM win.updated_at
+        RETURNING 1
+    )
+    SELECT count(*)::int FROM bad;
 $$;
 
 -- One managed embedding call for a lane. Returns what it did, for df.sql's
@@ -115,6 +188,7 @@ DECLARE
     st          "{{SCHEMA}}".embedder_state%ROWTYPE;
     v_now       TIMESTAMPTZ := clock_timestamp();
     v_items     INT := LEAST(GREATEST(coalesce(p_max_items, 1), 1), 100);
+    v_col_dim   INT;
     v_seq_last  BIGINT;
     v_done      BIGINT;
     v_seq       BIGINT;
@@ -149,9 +223,17 @@ BEGIN
         RAISE EXCEPTION 'embed_managed_tick requires a positive dimension';
     END IF;
 
-    -- One tick per lane at a time (duplicate loops during a restart skip).
-    IF NOT pg_try_advisory_xact_lock(hashtext('hz-embed-managed:' || p_lane), hashtext('{{SCHEMA}}')) THEN
+    -- One tick at a time across both lanes, so the token budget is read and
+    -- charged by one call at a time and a pause recorded by one lane is seen
+    -- by the other before it calls. Duplicate loops during a restart skip too.
+    IF NOT pg_try_advisory_xact_lock(hashtext('hz-embed-managed'), hashtext('{{SCHEMA}}')) THEN
         RETURN jsonb_build_object('lane', p_lane, 'skipped', 'locked');
+    END IF;
+
+    -- Only the batch lane prunes the ledger. It prunes before any early
+    -- return, so an idle batch lane still keeps the ledger small.
+    IF p_lane = 'batch' THEN
+        DELETE FROM "{{SCHEMA}}".embedder_token_usage WHERE at < v_now - interval '2 minutes';
     END IF;
 
     INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
@@ -180,6 +262,19 @@ BEGIN
 
     IF st.paused_until IS NOT NULL AND st.paused_until > v_now THEN
         RETURN jsonb_build_object('lane', p_lane, 'skipped', 'paused');
+    END IF;
+
+    -- A dimension the column cannot store is a configuration error: pause
+    -- like any other endpoint error, without a call and without touching rows.
+    v_col_dim := "{{SCHEMA}}".embedder_column_dim();
+    IF v_col_dim IS DISTINCT FROM p_dim THEN
+        v_detail := format('dimension %s does not match the facts.embedding column (vector(%s))',
+                           p_dim, coalesce(v_col_dim::text, '?'));
+        PERFORM "{{SCHEMA}}".embed_record_failure(p_lane, NULL, NULL, 1404, NULL, p_model, v_items, v_detail);
+        UPDATE "{{SCHEMA}}".embedder_state
+           SET config_error = left(v_detail, 500)
+         WHERE id = 1;
+        RETURN jsonb_build_object('lane', p_lane, 'skipped', 'config', 'code', 1404);
     END IF;
 
     SELECT coalesce(sum(u.tokens), 0) INTO v_used
@@ -228,30 +323,10 @@ BEGIN
         RETURN jsonb_build_object('lane', p_lane, 'skipped', 'idle');
     END IF;
 
-    -- ai.embed fails the whole array for one bad item, so rows that can
-    -- never embed are marked here: empty input (1400) and > 8000 chars (1001,
-    -- the 8192-token limit).
-    WITH win AS (
-        SELECT u.id, u.updated_at,
-               btrim(u.txt, E' \t\r\n') = '' AS is_empty
-        FROM unnest(v_win_ids, v_win_ats, v_win_txt) AS u(id, updated_at, txt)
-        WHERE btrim(u.txt, E' \t\r\n') = '' OR char_length(u.txt) > 8000
-    ), bad AS (
-        UPDATE "{{SCHEMA}}".facts f
-           SET last_embed_error = CASE WHEN win.is_empty THEN 1400 ELSE 1001 END,
-               embedding = NULL,
-               embedding_model = NULL,
-               embed_retry_after = NULL
-          FROM win
-         WHERE f.id = win.id
-           AND f.updated_at IS NOT DISTINCT FROM win.updated_at
-        RETURNING 1
-    )
-    SELECT count(*)::int INTO v_marked FROM bad;
-
     -- Take rows in order while the estimate fits; with nothing used in the
     -- last minute the first row is always taken, so a budget smaller than
-    -- one row still makes progress.
+    -- one row still makes progress. The estimate is 3 characters per token
+    -- for ASCII text and 2 bytes per token otherwise.
     SELECT array_agg(p.id ORDER BY p.ord), array_agg(p.updated_at ORDER BY p.ord),
            array_agg(p.txt ORDER BY p.ord), coalesce(sum(p.tok), 0)::int, count(*)::int
       INTO v_ids, v_ats, v_txt, v_tokens, v_n
@@ -260,7 +335,9 @@ BEGIN
                sum(e.tok) OVER (ORDER BY e.ord) AS cum
         FROM (
             SELECT u.id, u.updated_at, u.txt, u.ord,
-                   ceil(char_length(u.txt) / 3.0)::int AS tok
+                   CASE WHEN octet_length(u.txt) = char_length(u.txt)
+                        THEN ceil(char_length(u.txt) / 3.0)
+                        ELSE ceil(octet_length(u.txt) / 2.0) END::int AS tok
             FROM unnest(v_win_ids, v_win_ats, v_win_txt) WITH ORDINALITY AS u(id, updated_at, txt, ord)
             WHERE btrim(u.txt, E' \t\r\n') <> '' AND char_length(u.txt) <= 8000
         ) e
@@ -268,6 +345,7 @@ BEGIN
      WHERE p.cum <= v_cap OR (p.cum = p.tok AND v_used = 0);
 
     IF v_ids IS NULL THEN
+        v_marked := "{{SCHEMA}}".embed_managed_mark_bad(v_win_ids, v_win_ats, v_win_txt);
         SELECT count(*)::int INTO v_eligible
           FROM unnest(v_win_txt) AS u(txt)
          WHERE btrim(u.txt, E' \t\r\n') <> '' AND char_length(u.txt) <= 8000;
@@ -283,6 +361,8 @@ BEGIN
         v_seq := nextval('"{{SCHEMA}}".embed_managed_retry_seq');
     END IF;
 
+    -- dimensions is omitted at 1536, the native width of text-embedding-3-small
+    -- (the default-embedding alias); some models reject the parameter.
     BEGIN
         SELECT array_agg(e.embedding::vector::text ORDER BY e.ord),
                count(*)::int,
@@ -298,11 +378,14 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
         GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT;
         v_code := "{{SCHEMA}}".embed_managed_error_code(v_state, v_msg);
-        v_detail := format('ai.embed %s: %s', v_state, v_msg);
+        v_detail := "{{SCHEMA}}".embed_scrub_detail(format('ai.embed %s: %s', v_state, v_msg));
     END;
 
-    -- Requests count against the model's rate limit even when they fail.
-    INSERT INTO "{{SCHEMA}}".embedder_token_usage (at, tokens) VALUES (clock_timestamp(), v_tokens);
+    -- Requests count against the model's rate limit even when they fail. A
+    -- single row the model rejected as too long is charged the model's input
+    -- limit, since the estimate undercounted it.
+    INSERT INTO "{{SCHEMA}}".embedder_token_usage (at, tokens)
+    VALUES (clock_timestamp(), CASE WHEN v_code = 1001 AND v_n = 1 THEN GREATEST(v_tokens, 8192) ELSE v_tokens END);
 
     IF v_code IS NULL THEN
         IF v_count IS DISTINCT FROM v_n OR v_nonnull IS DISTINCT FROM v_n THEN
@@ -321,7 +404,7 @@ BEGIN
                  WHERE id = 1 AND config_error IS NOT NULL;
             EXCEPTION WHEN OTHERS THEN
                 v_code := 1901;
-                v_detail := 'could not store embeddings: ' || SQLERRM;
+                v_detail := "{{SCHEMA}}".embed_scrub_detail('could not store embeddings: ' || SQLERRM);
                 v_stored := 0;
             END;
         END IF;
@@ -339,17 +422,14 @@ BEGIN
         END IF;
     END IF;
 
+    -- Marked after the call, so no row lock is held while it runs.
+    v_marked := "{{SCHEMA}}".embed_managed_mark_bad(v_win_ids, v_win_ats, v_win_txt);
+
     UPDATE "{{SCHEMA}}".embedder_state
        SET managed_batch_ticks = CASE WHEN p_lane = 'batch' THEN v_seq ELSE managed_batch_ticks END,
            managed_retry_ticks = CASE WHEN p_lane = 'retry' THEN v_seq ELSE managed_retry_ticks END,
            updated_at = clock_timestamp()
      WHERE id = 1;
-
-    -- Only the batch lane prunes, so the lanes never wait on each other's
-    -- deleted ledger rows.
-    IF p_lane = 'batch' THEN
-        DELETE FROM "{{SCHEMA}}".embedder_token_usage WHERE at < clock_timestamp() - interval '2 minutes';
-    END IF;
 
     RETURN jsonb_build_object(
         'lane', p_lane,
@@ -360,9 +440,11 @@ BEGIN
         'tokens', v_tokens);
 END $$;
 
--- Managed loop body for one lane: sleep, then one tick (retry) or three
+-- Managed loop body for one lane: sleep, then one tick (retry) or up to three
 -- (batch; the token budget, not the tick count, bounds throughput). The
--- sleep stays first so a failed step cannot hot-loop under continue_on_failure.
+-- second and third batch ticks run only while the previous one took or marked
+-- rows. The sleep stays first so a failed step cannot hot-loop under
+-- continue_on_failure.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_managed_workflow(p_mode text, p_interval int, p_batch int)
 RETURNS text
 LANGUAGE plpgsql AS $fn$
@@ -372,7 +454,9 @@ DECLARE
     v_dim     int;
     v_tpm     int;
     v_items   int;
+    v_call    text;
     v_tick    text;
+    v_gated   text;
     v_body    text;
 BEGIN
     IF p_mode NOT IN ('batch', 'retry') THEN
@@ -382,21 +466,32 @@ BEGIN
     v_alias := coalesce(nullif(df.getvar('hz_{{SCHEMA}}_alias'), ''), 'default-embedding');
     v_model := nullif(df.getvar('hz_{{SCHEMA}}_model'), '');
     v_dim   := nullif(df.getvar('hz_{{SCHEMA}}_dim'), '')::int;
-    v_tpm   := coalesce(nullif(df.getvar('hz_{{SCHEMA}}_tpm'), ''), '60000')::int;
+    v_tpm   := LEAST(coalesce(nullif(df.getvar('hz_{{SCHEMA}}_tpm'), ''), '60000')::bigint, 2147483647)::int;
 
     IF v_model IS NULL OR v_dim IS NULL THEN
         RAISE EXCEPTION 'managed embedder not configured: call configureEmbedder first';
     END IF;
 
     v_items := CASE WHEN p_mode = 'batch' THEN LEAST(GREATEST(p_batch, 1), 100) ELSE 1 END;
-    v_tick := format(
-        $q$SELECT "{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s)$q$,
+    v_call := format(
+        $q$"{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s)$q$,
         p_mode, v_alias, v_model, v_dim, 16000, v_items, GREATEST(v_tpm, 1));
+    v_tick := 'SELECT ' || v_call;
+    -- Returns a row only when the tick took or marked rows.
+    v_gated := format(
+        $q$WITH t AS MATERIALIZED (SELECT %s AS r) SELECT r FROM t WHERE coalesce((r->>'picked')::int, 0) > 0 OR coalesce((r->>'marked')::int, 0) > 0$q$,
+        v_call);
 
     IF p_mode = 'batch' THEN
         v_body := df.seq(
             df.sleep(greatest(p_interval, 1)::bigint),
-            df.seq(df.sql(v_tick), df.seq(df.sql(v_tick), df.sql(v_tick))));
+            df.seq(
+                df.as(df.sql(v_gated), 'tick1'),
+                df.if_rows('tick1',
+                    df.seq(
+                        df.as(df.sql(v_gated), 'tick2'),
+                        df.if_rows('tick2', df.sql(v_tick), df.sql('SELECT 1'))),
+                    df.sql('SELECT 1'))));
     ELSE
         v_body := df.seq(df.sleep(greatest(p_interval, 1)::bigint), df.sql(v_tick));
     END IF;
@@ -489,8 +584,11 @@ BEGIN
 END $fn$;
 
 -- Semantic candidates for a query string, embedded in the database with the
--- managed alias. Any embedding failure is re-raised as SQLSTATE HZE01 so the
--- caller can serve lexical results; retrieval errors keep their own code.
+-- managed alias. A rejected query (empty, too long) is re-raised as SQLSTATE
+-- HZE02 and any other embedding failure as HZE01, so the caller can serve
+-- lexical results; retrieval errors keep their own code. A statement timeout
+-- (57014) is not caught by WHEN OTHERS, whether it fires in the embed or in
+-- the retrieval; the store treats it like HZE01.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".facts_search_semantic_text(
     p_query        TEXT,
     p_alias        TEXT,
@@ -509,20 +607,34 @@ CREATE OR REPLACE FUNCTION "{{SCHEMA}}".facts_search_semantic_text(
                 sim DOUBLE PRECISION)
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_emb   REAL[];
-    v_state TEXT;
-    v_msg   TEXT;
+    v_emb     REAL[];
+    v_vec     vector;
+    v_col_dim INT;
+    v_state   TEXT;
+    v_msg     TEXT;
 BEGIN
+    v_col_dim := "{{SCHEMA}}".embedder_column_dim();
+    IF v_col_dim IS DISTINCT FROM p_dim THEN
+        RAISE EXCEPTION USING ERRCODE = 'HZE01',
+            MESSAGE = format('dimension %s does not match the facts.embedding column (vector(%s))',
+                             p_dim, coalesce(v_col_dim::text, '?'));
+    END IF;
+
     BEGIN
         v_emb := ai.embed(
             p_query,
             model => p_alias,
             dimensions => CASE WHEN p_dim = 1536 THEN NULL ELSE p_dim END,
             retry_attempts => 1);
+        v_vec := v_emb::vector;
     EXCEPTION WHEN OTHERS THEN
         GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT;
+        IF "{{SCHEMA}}".embed_managed_error_code(v_state, v_msg) IN (1001, 1400) THEN
+            RAISE EXCEPTION USING ERRCODE = 'HZE02',
+                MESSAGE = "{{SCHEMA}}".embed_scrub_detail(format('query text rejected (%s): %s', v_state, v_msg));
+        END IF;
         RAISE EXCEPTION USING ERRCODE = 'HZE01',
-            MESSAGE = format('query embedding failed (%s): %s', v_state, v_msg);
+            MESSAGE = "{{SCHEMA}}".embed_scrub_detail(format('query embedding failed (%s): %s', v_state, v_msg));
     END;
     IF v_emb IS NULL OR coalesce(array_length(v_emb, 1), 0) <> p_dim THEN
         RAISE EXCEPTION USING ERRCODE = 'HZE01',
@@ -531,15 +643,31 @@ BEGIN
 
     RETURN QUERY
         SELECT * FROM "{{SCHEMA}}".facts_search_semantic(
-            v_emb::vector, p_model, p_reader, p_granted, p_unrestricted,
+            v_vec, p_model, p_reader, p_granted, p_unrestricted,
             p_scope, p_ns_prefix, p_tags, p_min, p_pool);
 END $$;
 
+-- The model registry's columns are not a documented contract, so the alias is
+-- compared exactly and only against columns whose name contains "alias".
+-- p_rows is the registry as a JSON array of row objects. Returns
+-- {hasAliasColumn, entry}: entry is the first row whose alias column equals
+-- p_alias, or null.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_registry_alias(p_rows JSONB, p_alias TEXT) RETURNS JSONB
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT jsonb_build_object(
+        'hasAliasColumn', coalesce(bool_or(kv.key ILIKE '%alias%'), false),
+        'entry', (array_agg(r.elem ORDER BY r.ord) FILTER (WHERE kv.key ILIKE '%alias%' AND kv.value = p_alias))[1])
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_rows) = 'array' THEN p_rows ELSE '[]'::jsonb END)
+               WITH ORDINALITY AS r(elem, ord)
+     CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(r.elem) = 'object' THEN r.elem ELSE '{}'::jsonb END) AS kv;
+$$;
+
 -- Catalog check for a managed configuration: ai.embed installed, the alias
--- registered (when model_registry is readable), the vector column dimension,
--- and how many embedded rows carry a different model label (those would be
--- re-embedded). p_verify also makes one live call. The result's errors are
--- stored as config_error, or config_error is cleared when there are none.
+-- registered (when model_registry is readable and has an alias column), the
+-- vector column dimension, and how many embedded rows carry a different model
+-- label (those would be re-embedded). p_verify also makes one live call. The
+-- result's errors are stored as config_error, or config_error is cleared when
+-- there are none.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_managed_check(
     p_alias  TEXT,
     p_model  TEXT,
@@ -548,16 +676,16 @@ CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_managed_check(
 ) RETURNS JSONB
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_errors    TEXT[] := ARRAY[]::text[];
-    v_ai        BOOLEAN;
-    v_alias_ok  BOOLEAN;
-    v_entry     JSONB;
-    v_col_dim   INT;
-    v_relabel   BIGINT;
-    v_verified  BOOLEAN;
-    v_emb       REAL[];
-    v_state     TEXT;
-    v_msg       TEXT;
+    v_errors     TEXT[] := ARRAY[]::text[];
+    v_ai         BOOLEAN;
+    v_reg        JSONB;
+    v_alias_ok   BOOLEAN;
+    v_col_dim    INT;
+    v_relabel    BIGINT;
+    v_verified   BOOLEAN;
+    v_emb        REAL[];
+    v_state      TEXT;
+    v_msg        TEXT;
 BEGIN
     SELECT EXISTS (
         SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -568,28 +696,29 @@ BEGIN
         v_errors := v_errors || 'ai.embed(text[]) is not installed: enable AI model management on the cluster'::text;
     END IF;
 
+    -- Without a registry column whose name contains "alias" the result is
+    -- unknown (null), not an error.
     IF to_regprocedure('model_registry.model_list_all()') IS NOT NULL THEN
         BEGIN
-            EXECUTE $q$SELECT to_jsonb(m) FROM model_registry.model_list_all() m
-                       WHERE position(to_jsonb($1::text)::text IN to_jsonb(m)::text) > 0
-                       LIMIT 1$q$
-               INTO v_entry USING p_alias;
-            v_alias_ok := v_entry IS NOT NULL;
-            IF NOT v_alias_ok THEN
-                v_errors := v_errors || format('model alias %s is not registered (model_registry.model_list_all())', p_alias);
+            EXECUTE $q$
+                SELECT "{{SCHEMA}}".embed_registry_alias(coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb), $1)
+                  FROM model_registry.model_list_all() m
+            $q$ INTO v_reg USING p_alias;
+            IF coalesce((v_reg->>'hasAliasColumn')::boolean, false) THEN
+                v_alias_ok := jsonb_typeof(v_reg->'entry') = 'object';
+                IF NOT v_alias_ok THEN
+                    v_errors := v_errors || format('model alias %s is not registered (model_registry.model_list_all())', p_alias);
+                END IF;
             END IF;
         EXCEPTION WHEN OTHERS THEN
-            v_errors := v_errors || ('could not read the model registry: ' || SQLERRM);
+            v_errors := v_errors || "{{SCHEMA}}".embed_scrub_detail('could not read the model registry: ' || SQLERRM);
         END;
     END IF;
 
-    SELECT a.atttypmod INTO v_col_dim
-      FROM pg_attribute a
-     WHERE a.attrelid = '"{{SCHEMA}}".facts'::regclass
-       AND a.attname = 'embedding'
-       AND NOT a.attisdropped;
+    v_col_dim := "{{SCHEMA}}".embedder_column_dim();
     IF v_col_dim IS DISTINCT FROM p_dim THEN
-        v_errors := v_errors || format('dimension %s does not match the vector(%s) column', p_dim, v_col_dim);
+        v_errors := v_errors || format('dimension %s does not match the facts.embedding column (vector(%s))',
+                                       p_dim, coalesce(v_col_dim::text, '?'));
     END IF;
 
     SELECT count(*) INTO v_relabel
@@ -613,7 +742,7 @@ BEGIN
         EXCEPTION WHEN OTHERS THEN
             GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT;
             v_verified := false;
-            v_errors := v_errors || format('ai.embed %s: %s', v_state, v_msg);
+            v_errors := v_errors || "{{SCHEMA}}".embed_scrub_detail(format('ai.embed %s: %s', v_state, v_msg));
         END;
     END IF;
 
@@ -626,21 +755,26 @@ BEGIN
 
     RETURN jsonb_build_object(
         'ok', cardinality(v_errors) = 0,
-        'aiEmbed', v_ai,
+        'managedEmbedAvailable', v_ai,
         'aliasRegistered', v_alias_ok,
-        'registryEntry', v_entry,
         'columnDim', v_col_dim,
         'relabelRows', v_relabel,
         'verified', v_verified,
         'errors', to_jsonb(v_errors));
 END $$;
 
+-- Includes whether this pg_durable supports continue_on_failure, so an
+-- extension upgrade changes the version and the loops are restarted with it.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_workflow_version() RETURNS TEXT
-LANGUAGE sql IMMUTABLE AS $$
-    SELECT '0016'::text;
+LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN to_regprocedure('df.loop(text,text,boolean)') IS NOT NULL
+                THEN '0016:cof' ELSE '0016:nocof' END;
 $$;
 
-CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_reset(p_fingerprint TEXT) RETURNS VOID
+-- As in 0015, and also clears config_error and moves the managed tick
+-- counters up to the sequences, so a tick cancelled under the old loops is
+-- not counted against the new ones.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_reset(p_fingerprint TEXT, p_model TEXT DEFAULT NULL) RETURNS VOID
 LANGUAGE sql AS $$
     INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     UPDATE "{{SCHEMA}}".embedder_state
@@ -657,11 +791,14 @@ LANGUAGE sql AS $$
            managed_retry_ticks = (SELECT CASE WHEN is_called THEN last_value ELSE 0 END
                                     FROM "{{SCHEMA}}".embed_managed_retry_seq),
            workflow_fingerprint = p_fingerprint,
+           workflow_version = "{{SCHEMA}}".embedder_workflow_version(),
+           workflow_model = p_model,
            updated_at = clock_timestamp()
      WHERE id = 1;
 $$;
 
-CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_read() RETURNS JSONB
+-- As in 0015, plus configError and tokensLastMinute.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_read(p_model TEXT DEFAULT NULL) RETURNS JSONB
 LANGUAGE sql STABLE AS $$
     SELECT jsonb_build_object(
         'pausedUntil', s.paused_until,
@@ -673,12 +810,17 @@ LANGUAGE sql STABLE AS $$
         'lastErrorAt', s.last_error_at,
         'lastErrorDetail', s.last_error_detail,
         'lastSuccessAt', s.last_success_at,
-        'workflowFingerprint', s.workflow_fingerprint,
+        'workflowVersion', s.workflow_version,
+        'currentWorkflowVersion', "{{SCHEMA}}".embedder_workflow_version(),
         'configError', s.config_error,
         'tokensLastMinute', (SELECT coalesce(sum(u.tokens), 0) FROM "{{SCHEMA}}".embedder_token_usage u
                               WHERE u.at > clock_timestamp() - interval '60 seconds'),
         'pending', (SELECT count(*) FROM "{{SCHEMA}}".facts f
-                     WHERE f.embedding IS NULL AND f.last_embed_error IS NULL AND f.deleted_at IS NULL),
+                     WHERE f.deleted_at IS NULL
+                       AND f.last_embed_error IS NULL
+                       AND (f.embedding IS NULL
+                            OR (coalesce(p_model, s.workflow_model) IS NOT NULL
+                                AND f.embedding_model IS DISTINCT FROM coalesce(p_model, s.workflow_model)))),
         'retryQueued', (SELECT count(*) FROM "{{SCHEMA}}".facts f
                          WHERE f.last_embed_error = -1 AND f.deleted_at IS NULL),
         'failed', (SELECT coalesce(jsonb_object_agg(x.code::text, x.n), '{}'::jsonb)

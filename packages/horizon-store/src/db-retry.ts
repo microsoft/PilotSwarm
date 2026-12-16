@@ -50,9 +50,10 @@ const TRANSIENT_PG_CODE = new Set(["08006", "08003", "08000", "08001", "08004", 
 
 /** Errors raised by the database itself that may quote a provider's network
  * error ("error sending request … connection …"): XX000 is how ai.embed reports
- * a failed model call and HZE01 is the managed query-embedding failure. The
- * connection was fine, so these are never retried as transient. */
-const NEVER_TRANSIENT_PG_CODE = new Set(["XX000", "HZE01"]);
+ * a failed model call, and HZE01 / HZE02 are the managed query-embedding
+ * failure and rejected query text. The connection was fine, so these are
+ * never retried as transient. */
+const NEVER_TRANSIENT_PG_CODE = new Set(["XX000", "HZE01", "HZE02"]);
 
 /** System-catalog unique indexes touched when a label-table creation races
  * itself: pg_class (relname,relnamespace), pg_type (typname,typnamespace),

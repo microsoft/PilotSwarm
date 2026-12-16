@@ -495,6 +495,9 @@ test("stageManifests: embedding provider settings reach the worker and portal ov
       assert.match(text, new RegExp(`^HORIZON_EMBED_PROVIDER=${provider}$`, "m"), `${service} provider`);
       assert.match(text, new RegExp(`^HORIZON_EMBED_ALIAS=${alias}$`, "m"), `${service} alias`);
       assert.match(text, new RegExp(`^HORIZON_EMBED_TPM_BUDGET=${extra.HORIZON_EMBED_TPM_BUDGET ?? "__PS_UNSET__"}$`, "m"));
+      // Staging never invents a model label: composeDerivedEnv owns those defaults.
+      assert.match(text, /^HORIZON_EMBED_MODEL=__PS_UNSET__$/m, `${service} model`);
+      assert.match(text, /^HORIZON_EMBED_DIM=__PS_UNSET__$/m, `${service} dim`);
     }
   }
 });

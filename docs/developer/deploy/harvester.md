@@ -293,8 +293,11 @@ are batched by estimated tokens (about 16k tokens and at most 100 facts each)
 and paced under `HORIZON_EMBED_TPM_BUDGET` tokens per minute (default 60000,
 shared by both loops; status reports `tokensLastMinute`). Keep `HORIZON_EMBED_MODEL`
 equal to the model behind the alias: rows embedded in http mode keep that label
-and are not re-embedded when you switch. Search embeds the query inside the
-database in this mode and falls back to lexical when that call fails.
+and are not re-embedded when you switch. A custom alias must also set
+`HORIZON_EMBED_MODEL` and `HORIZON_EMBED_DIM`. Search embeds the query inside the
+database in this mode and falls back to lexical when that call fails. After
+switching providers, restart the workers and the portal: other processes keep
+embedding search queries with the provider they loaded until they restart.
 
 **Watch crawl-backlog health.** `graph_stats` reports graph size and the uncrawled
 backlog. A backlog that only grows means the harvester is not keeping up — increase its

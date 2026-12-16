@@ -130,6 +130,9 @@ describe("horizonConfigFromEnv", () => {
         expect(() => horizonConfigFromEnv({ ...base, HORIZON_EMBED_ALIAS: "team-embed" }))
             .toThrow(/HORIZON_EMBED_ALIAS="team-embed" needs HORIZON_EMBED_MODEL and HORIZON_EMBED_DIM/);
         expect(() => horizonConfigFromEnv({ ...base, HORIZON_EMBED_TPM_BUDGET: "0" })).toThrow(/HORIZON_EMBED_TPM_BUDGET must be a positive integer/);
+        expect(() => horizonConfigFromEnv({ ...base, HORIZON_EMBED_TPM_BUDGET: "2147483648" }))
+            .toThrow(/HORIZON_EMBED_TPM_BUDGET must be a positive integer of at most 2147483647/);
+        expect(horizonConfigFromEnv({ ...base, HORIZON_EMBED_TPM_BUDGET: "2147483647" }).horizonEmbed?.tpmBudget).toBe(2147483647);
         expect(() => horizonConfigFromEnv({ ...base, HORIZON_EMBED_DIM: "15.5" })).toThrow(/HORIZON_EMBED_DIM must be a positive integer/);
         expect(() => horizonConfigFromEnv({ HORIZON_DATABASE_URL: "postgres://h/facts", HORIZON_EMBED_PROVIDER: "openai" }))
             .toThrow(/HORIZON_EMBED_PROVIDER must be "http" or "managed"/);

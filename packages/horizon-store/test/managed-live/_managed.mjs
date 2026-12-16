@@ -39,6 +39,14 @@ export const DENSE_TEXT = Array.from(
     (_, i) => String.fromCodePoint(0x13000 + ((i * 37) % 0x42f)),
 ).join("");
 
+// N'Ko letters: two UTF-8 bytes and about two tokens each. The tick estimates
+// two bytes per token, so this stays under the 8192-token limit by its
+// estimate (about 7900) while the model counts about 15800 and rejects it.
+export const UNDERCOUNTED_TEXT = Array.from(
+    { length: 7900 },
+    (_, i) => String.fromCodePoint(0x07ca + ((i * 7) % 33)),
+).join("");
+
 export async function preflight() {
     const problems = [];
     if (!DB_URL) problems.push("HORIZON_DATABASE_URL is not set");

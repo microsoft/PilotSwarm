@@ -64,8 +64,11 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
                          "embedder_workflow_version", "embedder_state_fingerprint", "embedder_state_reset",
                          "embedder_state_read", "facts_requeue_embed_failures",
                          "embed_managed_error_code", "embed_managed_tick", "embedder_managed_workflow",
-                         "facts_search_semantic_text", "embedder_managed_check"]) {
+                         "facts_search_semantic_text", "embed_registry_alias", "embedder_managed_check"]) {
             assert.ok(procSet.has(p), `proc ${p} exists`);
+        }
+        for (const p of ["embedder_state_reset", "embedder_state_read", "embedder_workflow"]) {
+            assert.equal(procs.filter((r) => r.proname === p).length, 1, `${p} is replaced in place: one signature`);
         }
         const { rows: stateRows } = await pool.query(`SELECT id FROM "${names.schema}".embedder_state`);
         assert.deepEqual(stateRows.map((r) => r.id), [1], "embedder_state is a seeded singleton");

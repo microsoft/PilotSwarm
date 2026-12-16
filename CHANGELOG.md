@@ -69,17 +69,45 @@ the loops share the per-minute token budget. Empty and oversized facts are
 marked without a call. Database errors map to the 0015 failure classes: a
 missing alias or wrong dimension pauses as 1404, rate limits are 1429, network
 errors 1599, and an invalid input splits its batch until only that fact is
-marked 1400. Errors are caught inside the step, so the loops keep running.
+marked 1001 (too large) or 1400 (bad request). Errors are caught inside the
+step, so the loops keep running.
 Searches embed the query inside the database with the same alias and fall
-back to lexical results when that call fails or times out.
+back to lexical results when that call fails or times out. As in http mode, a
+failed call skips the query embed for 30 seconds, and a query the model rejects
+as invalid serves lexical results for that search only. A statement timeout
+counts as a failed call, whether the embedding or the vector search was slow. Each worker uses at
+most half of its database pool for these calls; a search over that limit
+serves lexical results.
 
 `horizonEmbed` / `EmbeddingEndpointConfig` accepts `{ provider: "managed",
 alias, model, dim, tpmBudget? }`, and `manage_embedder` `configure` accepts the
-same with an optional `verify`. Embedder status adds `provider`,
-`configError`, `tokensLastMinute` and `tpmBudget`. Azure stamps accept
-`HORIZON_EMBED_PROVIDER=managed` without Foundry. The http mode is unchanged,
-apart from the new status fields; the workflow version changes, so running
-loops restart once on upgrade. The Facts Manager agent is 1.11.0.
+same with an optional `verify`; a fact store whose capabilities do not include
+`managedEmbedder` offers only http. Managed configuration, reconciliation and
+start are rejected before any change when the `embedding` column's dimension
+differs from `dim`. Embedder status adds `provider`, `configError`,
+`tokensLastMinute` and `tpmBudget`. Azure stamps with
+`HORIZON_EMBED_PROVIDER=managed` need no Foundry embedding deployment (chat
+still runs on Foundry), and a custom alias must set `HORIZON_EMBED_MODEL` and
+`HORIZON_EMBED_DIM`: the deploy scripts default them only for
+`default-embedding`. The http mode is unchanged, apart from the new status
+fields. The Facts Manager agent is 1.11.1.
+
+**Upgrade notes.** 0016 changes the embedder workflow version, so the first
+upgraded worker restarts both loops once and clears their backoff, pause and
+batch-limit state; a paused http embedder calls its endpoint again at once.
+The migration is forward-only: a build without 0016 refuses to start against a
+migrated schema. To leave managed mode, switch the embedder back to http on the
+0016 build (`HORIZON_EMBED_PROVIDER=http` with the URL and key, or
+`configureEmbedder`); facts keep their vectors because the model label does
+not change. After a provider switch, restart the workers and the portal: the
+loops switch at once, but other processes keep embedding search queries with
+the provider they loaded until they restart.
+
+**Tests.** When `.env.horizondb` sets `HORIZON_EMBED_PROVIDER=managed`,
+`scripts/run-tests.sh` also runs the horizon-store managed live suite
+(`test/managed-live`) in the HorizonDB phase; http configs never run it. The
+runners clear inherited `HORIZON_EMBED_*` and `PILOTSWARM_EMBED_*` variables
+before loading the standalone file, so the file alone decides the mode.
 
 ### HorizonDB embedder keeps facts it could not embed (#408)
 

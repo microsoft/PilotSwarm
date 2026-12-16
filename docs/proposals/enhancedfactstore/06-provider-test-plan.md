@@ -54,7 +54,7 @@ Concretely:
   |-----|---------|---------|
   | `HORIZON_DATABASE_URL` | all suites | the real HorizonDB (vector, age, pg_textsearch, pg_durable) |
   | `HORIZON_EMBED_URL` / `HORIZON_EMBED_KEY` (+model/dim) | embedder + semantic-pipeline suites | a real AOAI/OpenAI embeddings deployment **reachable from the HorizonDB** (df.http runs in-database) |
-  | `HORIZON_EMBED_PROVIDER=managed` (+`HORIZON_EMBED_ALIAS`) | managed live suite (`test/managed-live/`, opt-in) | a HorizonDB with AI model management enabled and the alias registered (`ai.embed` runs in-database; no URL or key) |
+  | `HORIZON_EMBED_PROVIDER=managed` (+`HORIZON_EMBED_ALIAS`) | managed live suite (`test/managed-live/`; the root runner runs it only for a managed config) | a HorizonDB with AI model management enabled and the alias registered (`ai.embed` runs in-database; no URL or key) |
   | `PLAIN_DATABASE_URL` | preconditions suite | any real vanilla PostgreSQL (no Horizon extensions) for fail-fast negatives |
   | `GITHUB_TOKEN` (+`EVAL_MODEL`) | scenario tier | Copilot SDK agent runs |
 - **Unit-test style on a live DB** means: each test creates exactly the state
@@ -208,7 +208,9 @@ skipped means the validation run is incomplete (§1).
 
 The keyless managed mode (`ai.embed` through a model-registry alias) is
 covered separately by `npm run test:managed-live` (`test/managed-live/`), which
-fails fast when the cluster lacks AI model management or the alias.
+fails fast when the cluster lacks AI model management or the alias. The root
+`scripts/run-tests.sh` runs it in the HorizonDB phase when the config sets
+`HORIZON_EMBED_PROVIDER=managed`, and never for an http config.
 `managed-tick` drives `embed_managed_tick` one call at a time: the error
 classifier against the errors `ai.embed` actually raises (unknown alias, empty
 and NULL items, an empty array, input over the token limit), one batched call

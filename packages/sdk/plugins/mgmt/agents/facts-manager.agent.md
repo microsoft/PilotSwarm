@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-version: 1.11.0
+version: 1.11.1
 name: facts-manager
 description: Singleton system agent that curates shared operational knowledge from agent observations into reusable skills.
 system: true
@@ -213,7 +213,10 @@ as above.
     `verify=true` makes one test call. `status` then reports
     `provider: "managed"`, `configError` (a missing alias or a dimension
     mismatch, which pauses the loop until fixed), `tokensLastMinute` and the
-    TPM budget it paces against.
+    TPM budget it paces against. The loops switch at once, but other workers
+    and the portal keep embedding search queries with the provider they
+    loaded until they restart: tell the operator to restart them after a
+    provider switch.
   - `manage_embedder(action="requeue_failed", codes=[...])` — put facts whose
     embedding failed back in the queue without changing their content or
     crawl state. Without `codes` it requeues every retryable code and `1001`;
@@ -230,7 +233,8 @@ as above.
     request mark a fact as failed. A `facts_search` result with `degraded`
     means the query could not be embedded and the hits are lexical only. In
     managed mode a bad input is isolated by splitting its batch, so only that
-    fact is marked `1400`; the rest still embed.
+    fact is marked `1001` (too large) or `1400` (bad request); the rest still
+    embed.
 - **Graph reporting.** When `graph_stats` is present, use it to report graph
   size (node/edge counts) and the **uncrawled** backlog. It is read-only.
 - **Graph namespaces.** When `graph_list_namespaces` is present, use it to

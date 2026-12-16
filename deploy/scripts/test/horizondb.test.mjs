@@ -81,6 +81,41 @@ test("managed embeddings need no Foundry endpoint and derive no embedding URL", 
   assert.throws(() => composeDerivedEnv({ HORIZON_EMBED_PROVIDER: "bogus" }), /must be "http" or "managed"/);
 });
 
+test("a custom managed alias needs its own model and dim; the default model is never assumed", () => {
+  const managed = (extra) => horizonEnv({ HORIZON_EMBED_PROVIDER: "managed", FOUNDRY_ENABLED: "false", ...extra });
+  for (const extra of [
+    { HORIZON_EMBED_ALIAS: "team-embedding" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_DIM: "3072" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "__PS_UNSET__", HORIZON_EMBED_DIM: "3072" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large", HORIZON_EMBED_DIM: "30.5" },
+  ]) {
+    assert.throws(() => validateHorizonDbConfig(managed(extra)), /HORIZON_EMBED_ALIAS=team-embedding needs HORIZON_EMBED_MODEL/);
+    assert.throws(() => composeDerivedEnv(managed(extra)), /needs HORIZON_EMBED_MODEL/, "composition validates before any default");
+  }
+
+  const custom = managed({ HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large", HORIZON_EMBED_DIM: "3072" });
+  composeDerivedEnv(custom);
+  composeDerivedEnv(custom);
+  assert.equal(custom.HORIZON_EMBED_MODEL, "text-embedding-3-large", "a second composition pass gives the same result");
+  assert.equal(custom.HORIZON_EMBED_DIM, "3072");
+
+  // Without HorizonDB the embedder settings reach no runtime, but a custom
+  // alias still gets no default model.
+  const off = { HORIZON_EMBED_PROVIDER: "managed", HORIZON_EMBED_ALIAS: "team-embedding" };
+  composeDerivedEnv(off);
+  assert.equal(off.HORIZON_EMBED_MODEL, "__PS_UNSET__");
+  assert.equal(off.HORIZON_EMBED_DIM, "__PS_UNSET__");
+
+  for (const alias of [undefined, "default-embedding", "__PS_UNSET__"]) {
+    const env = managed(alias === undefined ? {} : { HORIZON_EMBED_ALIAS: alias });
+    assert.doesNotThrow(() => validateHorizonDbConfig(env));
+    composeDerivedEnv(env);
+    assert.equal(env.HORIZON_EMBED_MODEL, "text-embedding-3-small", `${alias}: the default alias keeps its defaults`);
+    assert.equal(env.HORIZON_EMBED_DIM, "1536");
+  }
+});
+
 const stampGroupId = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/stamp-rg/providers/Microsoft.HorizonDb/parameterGroups/stamp-extensions";
 const builtInGroupId = "/subscriptions/00000000-0000-0000-0000-000000000003/providers/Microsoft.HorizonDb/locations/region/parameterGroups/default_pg17";
 const stampNames = {

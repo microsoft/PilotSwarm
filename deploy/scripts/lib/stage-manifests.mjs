@@ -339,8 +339,10 @@ export function stageManifests({ service, envName, env, stagingDir }) {
       HORIZON_EMBED_ALIAS: "__PS_UNSET__",
       HORIZON_EMBED_TPM_BUDGET: "__PS_UNSET__",
       HORIZON_EMBED_URL: "__PS_UNSET__",
-      HORIZON_EMBED_MODEL: "text-embedding-3-small",
-      HORIZON_EMBED_DIM: "1536",
+      // composeDerivedEnv sets the model and dim; unset here, the runtime
+      // uses its own defaults and guards (a custom managed alias needs both).
+      HORIZON_EMBED_MODEL: "__PS_UNSET__",
+      HORIZON_EMBED_DIM: "__PS_UNSET__",
       HORIZON_EMBED_API_KEY_HEADER: "api-key",
       // Preserve runtime defaults for older stamps that omit optional policy.
       AUTHZ_ENFORCE_OWNERSHIP: "__PS_UNSET__",

@@ -62,6 +62,14 @@ function maskConfig(config, log) {
     }
 }
 
+/**
+ * HorizonDB phases take their embedder settings only from HORIZONDB_TEST_ENV, as the public runner does with
+ * .env.horizondb: an inherited HORIZON_EMBED_* or PILOTSWARM_EMBED_* must not switch their embedder mode.
+ */
+function withoutInheritedEmbedEnv(env) {
+    return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:HORIZON|PILOTSWARM)_EMBED_/.test(key)));
+}
+
 /** The checks every gate shares. Returns whether the one-time sequential verification is on. */
 function requireGate(env) {
     if (env.GITHUB_ACTIONS !== "true" || !env.RUNNER_TEMP) throw new Error("This gate runs in GitHub Actions. Use scripts/run-tests.sh locally.");
@@ -118,7 +126,7 @@ function runProviderTests({ cwd = process.cwd(), env = process.env, run = spawnS
     const reportPath = join(env.RUNNER_TEMP, "pilotswarm-horizondb-preflight.json");
     // Eight concurrent files by default; callers may explicitly tune capacity.
     const workers = env.PS_TEST_MAX_WORKERS || "8";
-    const childEnv = { ...env, PS_TEST_MAX_WORKERS: workers, HORIZONDB_ENV_FILE: configPath };
+    const childEnv = { ...withoutInheritedEmbedEnv(env), PS_TEST_MAX_WORKERS: workers, HORIZONDB_ENV_FILE: configPath };
     log(`${diagnostic ? "Targeted HDB diagnostics" : "All-providers CI"} uses ${workers} parallel test files.`);
     delete childEnv.HORIZONDB_TEST_ENV;
     const execute = (command, args, options) => {

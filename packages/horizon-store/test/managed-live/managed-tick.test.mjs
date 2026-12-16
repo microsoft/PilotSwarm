@@ -7,7 +7,9 @@
 import { describe, it, beforeAll, afterAll, beforeEach } from "vitest";
 import assert from "node:assert/strict";
 import { makeStore, dropSchemaAndGraph, rawPool, aclOf } from "../integration/_db.mjs";
-import { ALIAS, MODEL, DIM, DIM_ARG, BAD_ALIAS, DENSE_TEXT, managedEmbedding, preflight } from "./_managed.mjs";
+import {
+    ALIAS, MODEL, DIM, DIM_ARG, BAD_ALIAS, DENSE_TEXT, UNDERCOUNTED_TEXT, managedEmbedding, preflight,
+} from "./_managed.mjs";
 
 const TOPICS = [
     ["topics/vacuum", "Tune autovacuum thresholds so the planner keeps fresh table statistics."],
@@ -158,6 +160,23 @@ describe("managed embedder tick (0016, live ai.embed)", () => {
         assert.equal((await state()).paused, false, "an input error does not pause the embedder");
     });
 
+    it("a fact the estimate undercounts is rejected alone, marked 1001 and charged the model's 8192-token limit", async () => {
+        await seed([["dense/undercounted", UNDERCOUNTED_TEXT]]);
+        const { rows: [est] } = await pool.query(
+            `SELECT char_length(t) AS chars, ceil(octet_length(t) / 2.0)::int AS tokens
+               FROM (SELECT key || E'\\n' || value::text AS t FROM ${S}.facts) x`);
+        assert.ok(est.chars <= 8000 && est.tokens < 8192, `the estimate ${JSON.stringify(est)} must pass both guards`);
+
+        const r = await tick();
+        console.log(`  tick: ${JSON.stringify(r)}`);
+        assert.deepEqual([r.picked, r.stored, r.code], [1, 0, 1001]);
+        assert.equal(r.tokens, est.tokens, "the tick reports its estimate");
+        const { rows: charged } = await pool.query(`SELECT tokens FROM ${S}.embedder_token_usage`);
+        assert.deepEqual(charged.map((x) => x.tokens), [8192], "the ledger is charged the model's input limit instead");
+        assert.equal((await rows())[0].last_embed_error, 1001);
+        assert.equal((await state()).paused, false);
+    });
+
     it("an unknown alias pauses the embedder as 1404, sets configError and leaves the facts pending", async () => {
         await seed(TOPICS.slice(0, 2));
         const configured = await store.configureEmbedder(managedEmbedding({ alias: BAD_ALIAS }));
@@ -208,13 +227,52 @@ describe("managed embedder tick (0016, live ai.embed)", () => {
         assert.equal((await store.embedderStatus()).tokensLastMinute, first.tokens);
     });
 
+    it("one call takes at most 100 facts, whatever the batch size asks for", async () => {
+        await seed(Array.from({ length: 101 }, (_, i) => [`tiny/${String(i).padStart(3, "0")}`, `Tiny fact ${i}.`]));
+        const first = await tick("batch", { items: 128 });
+        assert.deepEqual([first.picked, first.stored, first.code], [100, 100, null]);
+        const second = await tick("batch", { items: 128 });
+        assert.deepEqual([second.picked, second.stored, second.code], [1, 1, null]);
+        assert.equal((await rows()).filter((r) => r.embedded).length, 101);
+        const { rows: [ledger] } = await pool.query(
+            `SELECT count(*)::int AS n, sum(tokens)::int AS t FROM ${S}.embedder_token_usage`);
+        assert.deepEqual(ledger, { n: 2, t: first.tokens + second.tokens });
+    });
+
+    it("retry lane: a spent budget leaves the queue alone; the next tick embeds only the due fact and resets it", async () => {
+        await seed([["retry/due", TOPICS[0][1]], ["retry/later", TOPICS[1][1]]]);
+        await pool.query(
+            `UPDATE ${S}.facts SET last_embed_error = -1, embed_attempts = 2,
+                    embed_retry_after = CASE key WHEN 'retry/due' THEN clock_timestamp() - interval '1 second'
+                                                 ELSE clock_timestamp() + interval '1 hour' END`);
+        const queue = async () => (await pool.query(
+            `SELECT key, embedding IS NOT NULL AS embedded, embedding_model, last_embed_error, embed_attempts,
+                    embed_retry_after IS NULL AS no_retry_at, embed_retry_after > clock_timestamp() AS later
+               FROM ${S}.facts ORDER BY key`)).rows;
+        const before = await queue();
+        await pool.query(`INSERT INTO ${S}.embedder_token_usage (tokens) VALUES (60000)`);
+        assert.equal((await tick("retry")).skipped, "budget");
+        assert.deepEqual(await queue(), before, "a budget skip changes no fact");
+
+        await pool.query(`DELETE FROM ${S}.embedder_token_usage`);
+        const r = await tick("retry");
+        assert.deepEqual([r.picked, r.stored, r.code], [1, 1, null]);
+        const [due, later] = await queue();
+        assert.deepEqual(due, {
+            key: "retry/due", embedded: true, embedding_model: MODEL, last_embed_error: null,
+            embed_attempts: 0, no_retry_at: true, later: null,
+        });
+        assert.deepEqual(later, before[1], "the fact not yet due is untouched");
+        assert.equal((await tick("retry")).skipped, "idle");
+    });
+
     it("search: the database embeds the query; an unusable alias serves flagged lexical hits", async () => {
         await seed(TOPICS);
         await drain();
         const configured = await store.configureEmbedder(managedEmbedding(), { verify: true });
         assert.equal(configured.configError, null);
         assert.equal(configured.check.ok, true);
-        assert.equal(configured.check.aiEmbed, true);
+        assert.equal(configured.check.managedEmbedAvailable, true);
         assert.equal(configured.check.verified, true);
         assert.equal(configured.check.columnDim, DIM);
         assert.equal(configured.check.relabelRows, 0);

@@ -46,9 +46,34 @@ export function horizonEmbedProvider(env) {
   throw new Error(`HORIZON_EMBED_PROVIDER must be "http" or "managed", got "${env.HORIZON_EMBED_PROVIDER}".`);
 }
 
+const DEFAULT_MANAGED_EMBED_ALIAS = "default-embedding";
+
+function setting(value) {
+  const text = String(value ?? "").trim();
+  return text === "" || text === "__PS_UNSET__" ? undefined : text;
+}
+
+// A managed alias other than the default, or undefined. Only the default alias
+// has a known model label and dimension; any other alias must name both.
+export function horizonEmbedCustomAlias(env) {
+  if (horizonEmbedProvider(env) !== "managed") return undefined;
+  const alias = setting(env.HORIZON_EMBED_ALIAS);
+  return alias && alias !== DEFAULT_MANAGED_EMBED_ALIAS ? alias : undefined;
+}
+
 export function validateHorizonDbConfig(env) {
   const embedProvider = horizonEmbedProvider(env);
   if (!horizonDbEnabled(env)) return;
+  const customAlias = horizonEmbedCustomAlias(env);
+  if (customAlias) {
+    const dim = setting(env.HORIZON_EMBED_DIM);
+    if (!setting(env.HORIZON_EMBED_MODEL) || !dim || !/^[1-9][0-9]*$/.test(dim)) {
+      throw new Error(
+        `HORIZON_EMBED_ALIAS=${customAlias} needs HORIZON_EMBED_MODEL and a positive integer HORIZON_EMBED_DIM: ` +
+        `only the default alias "${DEFAULT_MANAGED_EMBED_ALIAS}" has known defaults.`,
+      );
+    }
+  }
   const urlSecret = env.HORIZONDB_URL_SECRET_NAME || "horizondb-url";
   if (String(env.EDGE_MODE).toLowerCase() !== "public") {
     throw new Error("HorizonDB deployment currently requires EDGE_MODE=public for the fixed AKS egress firewall rule.");

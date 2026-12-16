@@ -359,8 +359,8 @@ export interface EmbedderStatus {
 /** Result of the managed embedder's configure-time check. */
 export interface EmbedderConfigCheck {
     ok: boolean;
-    /** The database has `ai.embed(text[])`. */
-    aiEmbed: boolean;
+    /** The database has the managed embedding function (HorizonDB: `ai.embed(text[])`). */
+    managedEmbedAvailable: boolean;
     /** The alias is in the model registry; null when the registry cannot be read. */
     aliasRegistered: boolean | null;
     /** Dimension of the embedding column. */
@@ -433,6 +433,8 @@ export function isManagedEmbeddingConfig(
 export interface FactsCapabilities {
     search: boolean;
     embedder: boolean;
+    /** `configureEmbedder` accepts `provider: "managed"`. Absent means http only. */
+    managedEmbedder?: boolean;
 }
 
 /**

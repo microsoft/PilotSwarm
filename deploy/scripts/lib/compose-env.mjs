@@ -18,7 +18,7 @@
 
 import { log } from "./common.mjs";
 import { deploysPostgres } from "./database-env.mjs";
-import { horizonEmbedProvider, validateHorizonDbConfig } from "./horizondb.mjs";
+import { horizonEmbedCustomAlias, horizonEmbedProvider, validateHorizonDbConfig } from "./horizondb.mjs";
 
 export function composeDerivedEnv(env) {
   validateHorizonDbConfig(env);
@@ -34,8 +34,14 @@ export function composeDerivedEnv(env) {
   env.HORIZON_EMBED_ALIAS ||= "default-embedding";
   env.HORIZON_EMBED_TPM_BUDGET ||= "__PS_UNSET__";
   env.HORIZON_EMBED_URL ||= "__PS_UNSET__";
-  env.HORIZON_EMBED_MODEL ||= "text-embedding-3-small";
-  env.HORIZON_EMBED_DIM ||= "1536";
+  // A custom managed alias names its own model and dimension (validated
+  // above when HorizonDB is enabled); never label its vectors with the
+  // default model's.
+  const embedDefaults = horizonEmbedCustomAlias(env)
+    ? { model: "__PS_UNSET__", dim: "__PS_UNSET__" }
+    : { model: "text-embedding-3-small", dim: "1536" };
+  env.HORIZON_EMBED_MODEL ||= embedDefaults.model;
+  env.HORIZON_EMBED_DIM ||= embedDefaults.dim;
   env.HORIZON_EMBED_API_KEY_HEADER ||= "api-key";
   // Bring-your-own database: base-infra provisions no
   // server, so any POSTGRES_* value here is empty or a stale leftover that the

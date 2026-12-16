@@ -1,9 +1,12 @@
-// §4 Embedder failure handling (migration 0015, #408).
+// §4 Embedder failure handling (migration 0015, #408; managed mode, 0016).
 //
 // The first suite drives embed_http_prepare / embed_http_apply directly with
 // synthetic df.http results ({ ok, status, headers, body }), so every failure
 // class runs against the real SQL without a failing endpoint. The second suite
-// runs the real durable loops: an unreachable host and a loop pair left over
+// drives the managed tick (0016) with an alias that does not exist, so the
+// real ai.embed call fails as 1404 (or ai.embed is absent, also 1404) and the
+// lock, pause, budget and selection paths run without a working model. The
+// last suite runs the real durable loops: an unreachable host and a loop pair left over
 // from an older workflow version use a keyless synthetic endpoint; only the
 // recovery from a bad key to the right one needs the real endpoint.
 
@@ -520,7 +523,7 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         await pool.query(`SELECT ${S}.embedder_state_reset(NULL, $1)`, [MODEL]);
         const running = await read(null);
         assert.equal(running.pending, 1, "rows embedded by the running model are done");
-        assert.match(running.workflowVersion, /^0015:(no)?cof$/);
+        assert.match(running.workflowVersion, /^0016:(no)?cof$/);
         assert.equal(running.workflowVersion, running.currentWorkflowVersion);
         assert.equal((await read("model-b")).pending, 4, "a staged model re-embeds every row");
 
@@ -531,6 +534,336 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         const status = await store.embedderStatus();
         assert.equal(status.running, false);
         assert.equal(status.pending, 1, "stopped loops count against the staged model");
+    });
+});
+
+describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
+    const MODEL = "managed-sql-4";
+    // No alias by this name exists. Where ai.embed is installed the call fails
+    // with 42704; where it is not, with 42883. Both are 1404, an endpoint error.
+    const NO_ALIAS = `hz-no-such-alias-${Math.random().toString(36).slice(2, 8)}`;
+    let store, schema, graph, pool, S;
+
+    beforeAll(async () => {
+        ({ store, schema, graph } = await makeStore({ tag: "mfail", embeddingDim: 4 }));
+        pool = rawPool();
+        S = `"${schema}"`;
+    }, 120_000);
+    afterAll(async () => {
+        await store?.close();
+        await pool?.end();
+        if (schema) await dropSchemaAndGraph(schema, graph);
+    }, 120_000);
+
+    beforeEach(async () => {
+        await pool.query(`DELETE FROM ${S}.facts`);
+        await pool.query(`DELETE FROM ${S}.embedder_token_usage`);
+        await pool.query(`SELECT ${S}.embedder_state_reset(NULL)`);
+        await pool.query(
+            `UPDATE ${S}.embedder_state
+                SET last_error_code = NULL, last_error_at = NULL, last_error_detail = NULL, last_success_at = NULL
+              WHERE id = 1`);
+    });
+
+    const seed = (facts) => store.storeFact(facts.map(([key, text]) => ({ key, value: { text }, shared: true })));
+    const tick = async (lane = "batch", { client = pool, dim = 4, items = 100, budget = 60_000 } = {}) => (await client.query(
+        `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6) AS r`,
+        [lane, NO_ALIAS, MODEL, dim, items, budget])).rows[0].r;
+    const state = async () => (await pool.query(
+        `SELECT *, coalesce(paused_until > clock_timestamp(), false) AS paused
+           FROM ${S}.embedder_state WHERE id = 1`)).rows[0];
+    const unpause = () => pool.query(`UPDATE ${S}.embedder_state SET paused_until = NULL WHERE id = 1`);
+    const seqs = async () => (await pool.query(
+        `SELECT (SELECT last_value::text || ':' || is_called FROM ${S}.embed_managed_batch_seq) AS batch,
+                (SELECT last_value::text || ':' || is_called FROM ${S}.embed_managed_retry_seq) AS retry`)).rows[0];
+    const ledger = async () => (await pool.query(
+        `SELECT count(*)::int AS n, coalesce(sum(tokens), 0)::int AS tokens FROM ${S}.embedder_token_usage`)).rows[0];
+    const rows = async () => (await pool.query(
+        `SELECT key, embedding::text AS vec, embedding_model, last_embed_error FROM ${S}.facts ORDER BY key`)).rows;
+    const stateRead = async () => (await pool.query(`SELECT ${S}.embedder_state_read($1) AS s`, [MODEL])).rows[0].s;
+    // ASCII text whose embed input (key, newline, value) is 3 * tokens
+    // characters, so the tick estimates exactly `tokens`.
+    const sized = (key, tokens) => [key, "a".repeat(3 * tokens - key.length - 13)];
+
+    it("classifier: the SQLSTATE first, then the message text; every code keeps its 0015 class", async () => {
+        const RATE = "RateLimitReached: Requests to the Embeddings_Create Operation have exceeded call rate limit. "
+            + "Please retry after 37 seconds.";
+        const cases = [
+            ["42704", `model "${NO_ALIAS}" does not exist`, 1404, "endpoint"],
+            ["42883", "function ai.embed(text[]) does not exist", 1404, "endpoint"],
+            ["3F000", 'schema "ai" does not exist', 1404, "endpoint"],
+            ["42501", "permission denied for function embed", 1403, "endpoint"],
+            ["XX000", RATE, 1429, "endpoint"],
+            ["XX000", "error sending request for url (https://example.invalid/embeddings)", 1599, "endpoint"],
+            ["XX000", "connection reset by peer", 1599, "endpoint"],
+            ["XX000", "operation timed out", 1599, "endpoint"],
+            ["XX000", "Unauthorized: access denied due to an invalid subscription key", 1401, "endpoint"],
+            ["XX000", "Forbidden", 1403, "endpoint"],
+            ["XX000", "Must be less than or equal to 1536", 1404, "endpoint"],
+            ["XX000", "invalid_request_error: This model does not support specifying dimensions", 1404, "endpoint"],
+            ["XX000", "OperationNotSupported: The embeddings operation does not work with the specified model", 1404, "endpoint"],
+            ["XX000", "invalid_request_error: '$.input' is invalid", 1400, "row"],
+            ["XX000", "'$.input[0]' cannot be an empty string", 1400, "row"],
+            ["XX000", "invalid_request_error: This model's maximum input length is 8192 tokens, however you requested 15809 tokens", 1001, "row"],
+            ["XX000", "ServiceUnavailable: the service is temporarily unavailable", 1500, "ambiguous"],
+            ["XX000", "something nobody has seen before", 9999, "ambiguous"],
+        ];
+        for (const [sqlstate, message, code, cls] of cases) {
+            const { rows: r } = await pool.query(
+                `SELECT ${S}.embed_managed_error_code($1, $2) AS code,
+                        ${S}.embed_error_class(${S}.embed_managed_error_code($1, $2)) AS cls,
+                        ${S}.embed_error_retryable(${S}.embed_managed_error_code($1, $2)) AS retryable`,
+                [sqlstate, message]);
+            assert.equal(r[0].code, code, `${sqlstate} ${message}`);
+            assert.equal(r[0].cls, cls, `class of ${code}`);
+            assert.equal(r[0].retryable, cls !== "row", `retryable(${code})`);
+        }
+        const { rows: [hint] } = await pool.query(`SELECT ${S}.embed_retry_after_seconds(NULL, $1) AS s`, [RATE]);
+        assert.equal(hint.s, 37, "the rate-limit message carries the wait");
+    });
+
+    it("error text is scrubbed of URLs, host names, the region and the pricing tier", async () => {
+        const scrub = async (text) => (await pool.query(`SELECT ${S}.embed_scrub_detail($1) AS t`, [text])).rows[0].t;
+        const out = await scrub(
+            "error sending request for url (https://your-resource.openai.azure.com/openai/deployments/emb/embeddings?api-version=2024-02-01): "
+            + "host example-foundry.cognitiveservices.azure.com; Requests in East US 2 have exceeded the token rate limit "
+            + "of your current AIServices S0 pricing tier.");
+        console.log(`  scrubbed: ${out}`);
+        assert.doesNotMatch(out, /:\/\/|your-resource|example-foundry|azure\.com|East US|S0/);
+        assert.match(out, /\(<url>\)/);
+        assert.match(out, /host <host>;/);
+        assert.match(out, /in <region> have exceeded/);
+        assert.match(out, /current <tier> pricing tier/);
+        const plain = `ai.embed 42704: model "${NO_ALIAS}" does not exist`;
+        assert.equal(await scrub(plain), plain, "text without those parts is unchanged");
+    });
+
+    it("an alias that cannot embed: the call fails as 1404, is charged, pauses and records configError; the rows stay pending", async () => {
+        await seed([["m/a", "A fact the alias cannot embed."], ["m/oversized", "y".repeat(9000)], ["m/b", "Another fact."]]);
+        const before = await seqs();
+        const r = await tick();
+        console.log(`  tick: ${JSON.stringify(r)}`);
+        assert.equal(r.code, 1404);
+        assert.equal(r.picked, 2);
+        assert.equal(r.stored, 0);
+        assert.equal(r.marked, 1, "the oversized fact is marked after the call, whatever its outcome");
+        assert.ok(r.tokens > 0);
+        assert.deepEqual(await ledger(), { n: 1, tokens: r.tokens }, "a failed call is charged its estimate");
+        assert.notEqual((await seqs()).batch, before.batch, "the call took a sequence value");
+
+        const st = await state();
+        assert.equal(st.paused, true);
+        assert.equal(st.last_error_code, 1404);
+        assert.match(st.config_error ?? "", /^ai\.embed (42704|42883|3F000): /);
+        for (const text of [st.config_error, st.last_error_detail]) {
+            assert.match(text ?? "", /^ai\.embed /);
+            assert.doesNotMatch(text, /:\/\//);
+        }
+        const { rows: [synced] } = await pool.query(
+            `SELECT s.managed_batch_ticks = q.last_value AS ok FROM ${S}.embedder_state s, ${S}.embed_managed_batch_seq q`);
+        assert.equal(synced.ok, true, "the finished tick is recorded");
+
+        const byKey = Object.fromEntries((await rows()).map((x) => [x.key, x]));
+        for (const key of ["m/a", "m/b"]) {
+            assert.equal(byKey[key].last_embed_error, null, key);
+            assert.equal(byKey[key].vec, null, key);
+        }
+        assert.equal(byKey["m/oversized"].last_embed_error, 1001);
+        const read = await stateRead();
+        assert.equal(read.lastErrorCode, 1404);
+        assert.equal(read.configError, st.config_error);
+        assert.equal(Number(read.tokensLastMinute), r.tokens);
+        assert.equal(Number(read.pending), 2, "the facts stay pending, not failed");
+        assert.deepEqual(read.failed, { 1001: 1 });
+
+        assert.equal((await tick()).skipped, "paused");
+        assert.deepEqual(await ledger(), { n: 1, tokens: r.tokens }, "a paused lane is not charged");
+    });
+
+    it("one tick at a time across both lanes: while one is open the other skips, with no sequence value or charge", async () => {
+        const a = await pool.connect();
+        try {
+            await a.query("BEGIN");
+            assert.equal((await tick("batch", { client: a })).skipped, "idle");
+            const idleHeld = [await seqs(), await ledger()];
+            assert.equal((await tick("retry")).skipped, "locked");
+            assert.equal((await tick("batch")).skipped, "locked", "duplicate loops of one lane skip too");
+            assert.deepEqual([await seqs(), await ledger()], idleHeld);
+            await a.query("COMMIT");
+            assert.equal((await tick("retry")).skipped, "idle");
+
+            // A failing call holds the lock until its pause commits, so the
+            // other lane cannot call in between.
+            await seed([["lock/batch", "A fact for the batch lane."], ["lock/retry", "A fact for the retry lane."]]);
+            await pool.query(`UPDATE ${S}.facts SET last_embed_error = -1, embed_retry_after = NULL WHERE key = 'lock/retry'`);
+            await a.query("BEGIN");
+            assert.equal((await tick("batch", { client: a })).code, 1404);
+            const failHeld = [await seqs(), await ledger()];
+            assert.equal((await tick("retry")).skipped, "locked");
+            assert.deepEqual([await seqs(), await ledger()], failHeld);
+            await a.query("COMMIT");
+            assert.equal((await tick("retry")).skipped, "paused", "the retry lane sees the pause before it calls");
+            assert.equal((await ledger()).n, 1, "only the batch call was charged");
+        } finally {
+            await a.query("ROLLBACK").catch(() => {});
+            a.release();
+        }
+    });
+
+    it("a dimension the column cannot store is a configuration error: no call, no row touched; search raises HZE01", async () => {
+        await seed([["dim/embedded", "Already embedded."], ["dim/pending", "Waiting for a vector."]]);
+        await pool.query(
+            `UPDATE ${S}.facts SET embedding = '[1,0,0,0]', embedding_model = $1 WHERE key = 'dim/embedded'`, [MODEL]);
+        const beforeRows = await rows();
+        const before = await seqs();
+
+        assert.deepEqual(await tick("batch", { dim: 512 }), { lane: "batch", skipped: "config", code: 1404 });
+        const st = await state();
+        assert.equal(st.paused, true);
+        assert.equal(st.last_error_code, 1404);
+        assert.match(st.config_error ?? "", /dimension 512 does not match the facts\.embedding column \(vector\(4\)\)/);
+        assert.deepEqual(await seqs(), before, "no call was made");
+        assert.deepEqual(await ledger(), { n: 0, tokens: 0 });
+        assert.deepEqual(await rows(), beforeRows, "the stored vector and the pending fact are untouched");
+        assert.equal((await tick("batch", { dim: 512 })).skipped, "paused", "the pause holds");
+
+        const { rows: [{ c: check }] } = await pool.query(
+            `SELECT ${S}.embedder_managed_check($1, $2, 512) AS c`, [NO_ALIAS, MODEL]);
+        assert.equal(check.ok, false);
+        assert.equal(check.columnDim, 4);
+        assert.equal(Number(check.relabelRows), 0);
+        assert.ok(check.errors.some((e) => /dimension 512 does not match/.test(e)), JSON.stringify(check.errors));
+
+        const search = (dim) => pool.query(
+            `SELECT * FROM ${S}.facts_search_semantic_text($1, $2, $3, $4, 'reader', ARRAY[]::text[], true,
+                                                         NULL, NULL, NULL, 0, 10)`,
+            ["waiting", NO_ALIAS, dim, MODEL]);
+        await assert.rejects(search(512), (err) => err.code === "HZE01" && /dimension 512/.test(err.message));
+        await assert.rejects(search(4), (err) => err.code === "HZE01" && /query embedding failed/.test(err.message));
+    });
+
+    it("registry alias: an exact match on alias-named columns only; without one the answer is unknown", async () => {
+        const match = async (registry, alias) => (await pool.query(
+            `SELECT ${S}.embed_registry_alias($1::jsonb, $2) AS r`, [JSON.stringify(registry), alias])).rows[0].r;
+        const registry = [
+            { model_alias: "default-embedding", model_name: "text-embedding-3-small", status: "active", kind: "alias" },
+            { model_alias: "chat", model_name: "gpt-4o", status: "active", kind: "chat" },
+        ];
+        assert.deepEqual(await match(registry, "default-embedding"), { hasAliasColumn: true, entry: registry[0] });
+        for (const other of ["text-embedding-3-small", "active", "alias", "model_alias", "Default-Embedding", "default"]) {
+            assert.deepEqual(await match(registry, other), { hasAliasColumn: true, entry: null }, other);
+        }
+        assert.deepEqual(await match([{ name: "default-embedding", status: "active" }], "default-embedding"),
+            { hasAliasColumn: false, entry: null }, "no alias column");
+        for (const odd of [[], {}, [1, "default-embedding", null]]) {
+            assert.deepEqual(await match(odd, "default-embedding"), { hasAliasColumn: false, entry: null }, JSON.stringify(odd));
+        }
+
+        // embedder_managed_check reads model_registry.model_list_all(). Where
+        // the cluster has no registry, stub one inside a rolled-back transaction.
+        const c = await pool.connect();
+        try {
+            const { rows: [reg] } = await c.query(
+                `SELECT to_regprocedure('model_registry.model_list_all()') IS NOT NULL AS present`);
+            if (reg.present) {
+                console.log("  model_registry is installed: the stubbed registry check is not run here");
+                return;
+            }
+            const check = async (alias) => (await c.query(
+                `SELECT ${S}.embedder_managed_check($1, $2, 4) AS r`, [alias, MODEL])).rows[0].r;
+            await c.query("BEGIN");
+            await c.query("CREATE SCHEMA model_registry");
+            await c.query(
+                `CREATE FUNCTION model_registry.model_list_all() RETURNS TABLE(model_alias text, model_name text, status text)
+                 LANGUAGE sql AS $$ SELECT 'default-embedding'::text, 'text-embedding-3-small'::text, 'active'::text $$`);
+            assert.equal((await check("default-embedding")).aliasRegistered, true);
+            const missing = await check("text-embedding-3-small");
+            assert.equal(missing.aliasRegistered, false);
+            assert.ok(missing.errors.includes(
+                "model alias text-embedding-3-small is not registered (model_registry.model_list_all())"),
+                JSON.stringify(missing.errors));
+            await c.query("DROP FUNCTION model_registry.model_list_all()");
+            await c.query(
+                `CREATE FUNCTION model_registry.model_list_all() RETURNS TABLE(name text, status text)
+                 LANGUAGE sql AS $$ SELECT 'default-embedding'::text, 'active'::text $$`);
+            const unknown = await check("text-embedding-3-small");
+            assert.equal(unknown.aliasRegistered, null);
+            assert.ok(!unknown.errors.some((e) => /not registered/.test(e)), JSON.stringify(unknown.errors));
+        } finally {
+            await c.query("ROLLBACK").catch(() => {});
+            c.release();
+        }
+    });
+
+    it("token ledger: an idle batch tick prunes rows over two minutes old, the retry lane never prunes, the budget reads 60 s", async () => {
+        await seed([["ledger/retry", "A fact waiting in the retry lane."]]);
+        await pool.query(
+            `UPDATE ${S}.facts SET last_embed_error = -1, embed_attempts = 1,
+                    embed_retry_after = clock_timestamp() + interval '1 hour'`);
+        await pool.query(
+            `INSERT INTO ${S}.embedder_token_usage (at, tokens) VALUES
+                 (clock_timestamp() - interval '5 minutes', 60000),
+                 (clock_timestamp() - interval '61 seconds', 60000),
+                 (clock_timestamp(), 10)`);
+        const kept = async () => (await pool.query(
+            `SELECT tokens FROM ${S}.embedder_token_usage ORDER BY at`)).rows.map((x) => x.tokens);
+
+        assert.equal((await tick("retry")).skipped, "idle", "the retry fact is not due yet");
+        assert.deepEqual(await kept(), [60000, 60000, 10], "the retry lane does not prune");
+        assert.equal((await tick("batch")).skipped, "idle", "no fact waits for the batch lane");
+        assert.deepEqual(await kept(), [60000, 10], "the idle batch tick pruned the row over two minutes old");
+        assert.equal(Number((await stateRead()).tokensLastMinute), 10, "the budget counts the last 60 seconds");
+
+        await pool.query(`UPDATE ${S}.facts SET embed_retry_after = clock_timestamp() - interval '1 second'`);
+        const r = await tick("retry");
+        assert.equal(r.picked, 1, "60000 tokens spent 61 seconds ago no longer block a call");
+        assert.equal(r.code, 1404);
+    });
+
+    it("selection: facts in id order up to exactly the token cap, never past the budget left", async () => {
+        await seed(Array.from({ length: 9 }, (_, i) => sized(`cap/${i}`, 2000)));
+        const { rows: est } = await pool.query(
+            `SELECT ceil(char_length(key || E'\\n' || value::text) / 3.0)::int AS t FROM ${S}.facts ORDER BY id`);
+        assert.deepEqual(est.map((x) => x.t), Array(9).fill(2000), "each fact is estimated at 2000 tokens");
+
+        let r = await tick();
+        assert.deepEqual([r.picked, r.tokens], [8, 16_000], "eight facts fill the 16000-token cap exactly; the ninth waits");
+
+        const withUsed = async (used) => {
+            await unpause();
+            await pool.query(`DELETE FROM ${S}.embedder_token_usage`);
+            await pool.query(`INSERT INTO ${S}.embedder_token_usage (tokens) VALUES ($1)`, [used]);
+            return tick();
+        };
+        r = await withUsed(50_000);
+        assert.deepEqual([r.picked, r.tokens], [5, 10_000], "10000 tokens left: exactly five facts");
+        r = await withUsed(50_001);
+        assert.deepEqual([r.picked, r.tokens], [4, 8_000]);
+        r = await withUsed(59_000);
+        assert.equal(r.skipped, "budget", "with tokens used this minute, a first fact larger than what is left waits");
+        assert.equal(r.marked, 0);
+    });
+
+    it("a window of facts that can never embed is marked without a call, a sequence value or a charge", async () => {
+        await seed([["bad/oversized", "z".repeat(9000)]]);
+        const before = await seqs();
+        assert.deepEqual(await tick(), { lane: "batch", skipped: "idle", marked: 1 });
+        assert.deepEqual(await seqs(), before);
+        assert.deepEqual(await ledger(), { n: 0, tokens: 0 });
+        assert.equal((await rows())[0].last_embed_error, 1001);
+        assert.equal((await state()).paused, false);
+    });
+
+    it("a tick that took a sequence value and never finished counts once as a transport failure (1599)", async () => {
+        await pool.query(`SELECT nextval('${S}.embed_managed_batch_seq')`);
+        assert.equal((await tick()).skipped, "paused");
+        const st = await state();
+        assert.equal(st.last_error_code, 1599);
+        assert.match(st.last_error_detail ?? "", /did not complete/);
+        assert.equal(st.consecutive_failures, 1);
+        await unpause();
+        assert.equal((await tick()).skipped, "idle", "the missing tick is counted once");
+        assert.equal((await state()).consecutive_failures, 1);
     });
 });
 

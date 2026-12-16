@@ -157,6 +157,12 @@ const QUERY_EMBED_TIMEOUT_MS = 10_000;
 const QUERY_EMBED_COOLDOWN_MS = 30_000;
 /** facts_search_semantic_text raises this when the managed query embed fails. */
 const MANAGED_QUERY_EMBED_FAILED = "HZE01";
+/** facts_search_semantic_text raises this when the model rejects the query text. */
+const MANAGED_QUERY_INPUT_REJECTED = "HZE02";
+/** The managed tpm budget is passed to SQL as an int. */
+const MAX_MANAGED_TPM_BUDGET = 2_147_483_647;
+/** Pool size when none is configured (matches config.ts). */
+const DEFAULT_POOL_MAX = 16;
 /** query_canceled: the statement timeout fired, which plpgsql handlers cannot catch. */
 const QUERY_CANCELED = "57014";
 
@@ -169,6 +175,12 @@ function positiveInt(name: string, value: unknown): number {
         throw new Error(`${name} must be a positive integer, got ${value}`);
     }
     return value;
+}
+
+/** A stored managed tpm budget, or the default when it is unset or out of range. */
+function storedTpmBudget(value: unknown): number {
+    const tpm = Number(value);
+    return Number.isInteger(tpm) && tpm >= 1 && tpm <= MAX_MANAGED_TPM_BUDGET ? tpm : DEFAULT_MANAGED_TPM_BUDGET;
 }
 
 /** A batch size of at least 1; absent or non-numeric means the default. */
@@ -186,6 +198,8 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     private queryEmbedder?: EmbeddingClient;
     /** Time of the last failed query embedding (ms since epoch), for the cooldown. */
     private queryEmbedFailedAt?: number;
+    /** Managed searches currently holding a connection for the query embed. */
+    private managedQueryEmbedsInFlight = 0;
 
     /** Capability descriptor (enhancedfactstore 07 §1.4) — HorizonDB always
      * backs multi-signal search (lexical works with no endpoint). `embedder`
@@ -194,14 +208,14 @@ export class HorizonDBFactStore implements EnhancedFactStore {
      * semantic hits) when one is configured. A store created without
      * `embedding` reports `embedder:false` so the runtime can gate the embedder
      * lifecycle on real configuration rather than a hardcoded `true`. */
-    readonly capabilities: { search: boolean; embedder: boolean };
+    readonly capabilities: { search: boolean; embedder: boolean; managedEmbedder: boolean };
 
     private constructor(
         pool: any,
         private readonly cfg: Required<Pick<HorizonFactsConfig, "schema" | "graphName" | "embeddingDim">> & HorizonFactsConfig,
     ) {
         this.pool = pool;
-        this.capabilities = { search: true, embedder: !!cfg.embedding };
+        this.capabilities = { search: true, embedder: !!cfg.embedding, managedEmbedder: true };
     }
 
     static async create(config: Partial<HorizonFactsConfig> = {}): Promise<HorizonDBFactStore> {
@@ -495,9 +509,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         access: AccessContext,
         poolN: number,
     ): Promise<{ fact: any; score: number }[] | null> {
-        if (this.queryEmbedFailedAt !== undefined && Date.now() - this.queryEmbedFailedAt < QUERY_EMBED_COOLDOWN_MS) {
-            return null;
-        }
+        if (this.inQueryEmbedCooldown()) return null;
         const cfg = await this.resolveEmbedConfig();
         if (!cfg) {
             throw new Error("semantic search requires a configured embedding endpoint — call configureEmbedder(endpoint) first.");
@@ -507,11 +519,15 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         return queryVector ? this.semanticCandidates(queryVector, opts, access, poolN) : null;
     }
 
+    private inQueryEmbedCooldown(): boolean {
+        return this.queryEmbedFailedAt !== undefined && Date.now() - this.queryEmbedFailedAt < QUERY_EMBED_COOLDOWN_MS;
+    }
+
     private noteQueryEmbedFailure(err: any): void {
         const message = err?.message || String(err);
         // A rejected input says nothing about the endpoint, so only this
         // query falls back to lexical; other failures start the cooldown.
-        if (isEmbeddingInputRejection(err)) {
+        if (isEmbeddingInputRejection(err) || String(err?.code ?? "") === MANAGED_QUERY_INPUT_REJECTED) {
             console.warn(`[horizon-facts] query embedding rejected; serving lexical results for this query: ${message}`);
             return;
         }
@@ -560,9 +576,18 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     /**
      * Managed mode: the database embeds the query with the model alias and
      * runs the vector search in one statement, bounded by the same timeout as
-     * an HTTP query embed. HZE01 (the embed failed) and 57014 (the timeout
-     * fired, which plpgsql cannot catch) return null so the search serves
-     * lexical hits; any other error throws.
+     * an HTTP query embed. HZE01 (the embed failed), HZE02 (the model rejected
+     * the query text) and 57014 return null so the search serves lexical
+     * hits; any other error throws. 57014 means the statement timeout fired,
+     * which plpgsql cannot catch, so it cannot tell a slow embed from a slow
+     * retrieval: both start the cooldown, as a slow HTTP query embed does.
+     *
+     * The embed holds a pool connection for up to the timeout. So that slow
+     * embeds cannot take the whole pool from lexical searches and writes, at
+     * most half the pool is used for them; a search over that limit serves
+     * lexical hits without starting the cooldown. A failure starts the
+     * cooldown before its connection is released, and a search that waited
+     * for a connection checks the cooldown again before embedding.
      */
     private async managedSemanticCandidates(
         query: string,
@@ -571,20 +596,36 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         access: AccessContext,
         poolN: number,
     ): Promise<{ fact: any; score: number }[] | null> {
+        const limit = Math.max(1, Math.floor((this.cfg.poolMax ?? DEFAULT_POOL_MAX) / 2));
+        if (this.managedQueryEmbedsInFlight >= limit) return null;
+        this.managedQueryEmbedsInFlight++;
         try {
-            const rows = await withDbRetry<any[]>("facts_search_semantic_text", async () => {
+            return await withDbRetry<{ fact: any; score: number }[] | null>("facts_search_semantic_text", async () => {
                 const client = await this.pool.connect();
                 try {
+                    if (this.inQueryEmbedCooldown()) return null;
                     await client.query("BEGIN");
                     await client.query(`SET LOCAL statement_timeout = ${QUERY_EMBED_TIMEOUT_MS}`);
-                    const { rows } = await client.query(
-                        `SELECT * FROM ${this.s}.facts_search_semantic_text($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-                        [query, cfg.alias, cfg.dim, cfg.model, ...this.aclParams(access, opts.scope),
-                         namespacePrefix(opts.namespace), opts.tags?.length ? opts.tags : null,
-                         opts.minSemanticScore ?? 0, poolN],
-                    );
+                    let rows: any[];
+                    try {
+                        ({ rows } = await client.query(
+                            `SELECT * FROM ${this.s}.facts_search_semantic_text($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+                            [query, cfg.alias, cfg.dim, cfg.model, ...this.aclParams(access, opts.scope),
+                             namespacePrefix(opts.namespace), opts.tags?.length ? opts.tags : null,
+                             opts.minSemanticScore ?? 0, poolN],
+                        ));
+                    } catch (err: any) {
+                        const code = String(err?.code ?? "");
+                        if (code === MANAGED_QUERY_EMBED_FAILED || code === MANAGED_QUERY_INPUT_REJECTED || code === QUERY_CANCELED) {
+                            this.noteQueryEmbedFailure(err);
+                            await client.query("ROLLBACK").catch(() => {});
+                            return null;
+                        }
+                        throw err;
+                    }
                     await client.query("COMMIT");
-                    return rows;
+                    this.queryEmbedFailedAt = undefined;
+                    return rows.map((r: any) => ({ fact: r, score: Number(r.sim) }));
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
                     throw err;
@@ -592,13 +633,8 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                     client.release();
                 }
             });
-            this.queryEmbedFailedAt = undefined;
-            return rows.map((r: any) => ({ fact: r, score: Number(r.sim) }));
-        } catch (err: any) {
-            const code = String(err?.code ?? "");
-            if (code !== MANAGED_QUERY_EMBED_FAILED && code !== QUERY_CANCELED) throw err;
-            this.noteQueryEmbedFailure(err);
-            return null;
+        } finally {
+            this.managedQueryEmbedsInFlight--;
         }
     }
 
@@ -786,6 +822,9 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         }
         this.assertColumnDim(endpoint.dim);
         const tpmBudget = positiveInt("tpmBudget", endpoint.tpmBudget ?? DEFAULT_MANAGED_TPM_BUDGET);
+        if (tpmBudget > MAX_MANAGED_TPM_BUDGET) {
+            throw new Error(`tpmBudget must be at most ${MAX_MANAGED_TPM_BUDGET}, got ${tpmBudget}`);
+        }
         const dim = Math.trunc(endpoint.dim);
         return {
             vars: {
@@ -815,6 +854,25 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     }
 
     /**
+     * Managed mode compares the dimension with the column as it exists:
+     * embeddingDim only names the dimension the schema was created with, and
+     * a store reopened with a different one would otherwise start loops that
+     * can never store a vector.
+     */
+    private async assertPhysicalColumnDim(dim: number, exec: any = this.pool): Promise<void> {
+        const { rows } = await withDbRetry<{ rows: any[] }>("embedder_column_dim", () => exec.query(
+            `SELECT ${this.s}.embedder_column_dim() AS dim`,
+        ));
+        const columnDim = rows[0]?.dim == null ? null : Number(rows[0].dim);
+        if (columnDim !== Math.trunc(dim)) {
+            throw new Error(
+                `configureEmbedder: managed dim ${dim} != facts.embedding vector(${columnDim ?? "?"}) column. ` +
+                `A dimension change requires a column migration + full re-embed (01 §5.2).`,
+            );
+        }
+    }
+
+    /**
      * The endpoint the stored vars describe, or undefined when they are
      * incomplete. A store migrated from before the provider var is HTTP.
      */
@@ -822,13 +880,12 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         const provider = stored.provider ?? "http";
         if (provider === "managed") {
             if (!stored.alias || !stored.model || !stored.dim) return undefined;
-            const tpm = Number(stored.tpm);
             return {
                 provider: "managed",
                 alias: stored.alias,
                 model: stored.model,
                 dim: Number(stored.dim),
-                tpmBudget: Number.isInteger(tpm) && tpm >= 1 ? tpm : DEFAULT_MANAGED_TPM_BUDGET,
+                tpmBudget: storedTpmBudget(stored.tpm),
             };
         }
         if (provider !== "http" || !stored.url || !stored.model || !stored.dim) return undefined;
@@ -949,6 +1006,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
      */
     private async reconcileEmbedder(endpoint: EmbeddingEndpointConfig): Promise<EmbedderStatus> {
         const { vars: endpointVars, config } = this.endpointVars(endpoint);
+        if (isManagedEmbeddingConfig(config)) await this.assertPhysicalColumnDim(config.dim);
         this.setEmbedConfig(config);
         return this.withEmbedderLock(async (client) => {
             const vars: EmbedVars = { ...endpointVars, ...this.loopVars(await this.readEmbedVars(client)) };
@@ -972,6 +1030,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     ): Promise<EmbedderStatus> {
         const restartIfRunning = opts.restartIfRunning ?? true;
         const { vars: endpointVars, config } = this.endpointVars(endpoint);
+        if (isManagedEmbeddingConfig(config)) await this.assertPhysicalColumnDim(config.dim);
         this.setEmbedConfig(config);
         return this.withEmbedderLock(async (client) => {
             const st = await this.loopStatus(client);
@@ -1010,7 +1069,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             check = mapManagedCheck(rows[0]?.result ?? {});
         } catch (err: any) {
             check = {
-                ok: false, aiEmbed: false, aliasRegistered: null, columnDim: null, relabelRows: 0, verified: null,
+                ok: false, managedEmbedAvailable: false, aliasRegistered: null, columnDim: null, relabelRows: 0, verified: null,
                 errors: [`managed embedder check failed: ${err?.message || String(err)}`],
             };
         }
@@ -1053,6 +1112,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                     throw new Error("startEmbedder: managed embedder not configured — call configureEmbedder(endpoint) first.");
                 }
                 const { vars: endpointVars, config } = this.endpointVars(endpoint);
+                await this.assertPhysicalColumnDim(config.dim, client);
                 const restarted = await this.restartLoops(
                     { ...endpointVars, ...loop }, existing.running ? "workflow upgraded" : "restarted", client);
                 return this.withManagedCheck(restarted, config, false, client);
@@ -1138,8 +1198,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             const provider = vars.provider;
             if (provider === "managed") {
                 status.provider = "managed";
-                const tpm = Number(vars.tpm);
-                status.tpmBudget = Number.isInteger(tpm) && tpm >= 1 ? tpm : DEFAULT_MANAGED_TPM_BUDGET;
+                status.tpmBudget = storedTpmBudget(vars.tpm);
             } else if (provider === undefined || provider === "http") {
                 status.provider = "http";
                 // configError describes a managed alias; a stale one from an
@@ -1230,7 +1289,7 @@ function mapManagedCheck(raw: any): EmbedderConfigCheck {
     const optionalBool = (value: unknown) => (value == null ? null : value === true);
     return {
         ok: raw.ok === true,
-        aiEmbed: raw.aiEmbed === true,
+        managedEmbedAvailable: raw.managedEmbedAvailable === true,
         aliasRegistered: optionalBool(raw.aliasRegistered),
         columnDim: raw.columnDim == null ? null : Number(raw.columnDim),
         relabelRows: Number(raw.relabelRows ?? 0),

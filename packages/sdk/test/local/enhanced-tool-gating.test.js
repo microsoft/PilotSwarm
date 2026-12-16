@@ -469,10 +469,10 @@ describe("embedder status and requeue surfaces", () => {
 
 // ─── manage_embedder configure: http and keyless managed endpoints ───────────
 describe("manage_embedder configure (http and managed)", () => {
-    function configureTool() {
+    function configureTool(caps = { search: true, embedder: true, managedEmbedder: true }) {
         const calls = [];
         const store = {
-            ...fakeEnhancedStore({ search: true, embedder: true }),
+            ...fakeEnhancedStore(caps),
             async configureEmbedder(endpoint, opts) {
                 calls.push({ endpoint, opts });
                 return { running: true, provider: endpoint.provider ?? "http" };
@@ -507,10 +507,44 @@ describe("manage_embedder configure (http and managed)", () => {
         assertEqual(calls.length, 0);
 
         const endpoint = { url: "https://embed.example/v1/embeddings", model: "m", dim: 1536, apiKey: "k" };
-        await tool.handler({ action: "configure", endpoint }, { sessionId: "fm" });
-        assertEqual(calls[0].endpoint, endpoint);
+        const snapshot = JSON.stringify(endpoint);
+        await tool.handler({ action: "configure", endpoint: { ...endpoint } }, { sessionId: "fm" });
+        assertEqual(JSON.stringify(calls[0].endpoint), snapshot, "the http endpoint reaches the store field for field");
         assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true }));
-        assert(!isManagedEmbeddingConfig(endpoint), "an endpoint without provider is http");
+        assert(!isManagedEmbeddingConfig(calls[0].endpoint), "an endpoint without provider is http");
+    });
+
+    it("caps the managed TPM budget at the SQL int maximum in the schema", async () => {
+        const { tool } = configureTool();
+        const props = tool.parameters.properties.endpoint.properties;
+        assertEqual(props.tpmBudget.maximum, 2147483647);
+        assertEqual(JSON.stringify(props.provider.enum), JSON.stringify(["http", "managed"]));
+        assert(tool.parameters.properties.verify, "verify is offered with managed mode");
+    });
+
+    it("a store that does not advertise managedEmbedder gets the http-only tool and refuses managed", async () => {
+        const { tool, calls } = configureTool({ search: true, embedder: true });
+        const props = tool.parameters.properties;
+        assertEqual(JSON.stringify(props.endpoint.properties.provider.enum), JSON.stringify(["http"]));
+        assertEqual(props.endpoint.properties.alias, undefined);
+        assertEqual(props.endpoint.properties.tpmBudget, undefined);
+        assertEqual(props.verify, undefined);
+        assert(!/managed/.test(tool.description), "the description does not offer managed mode");
+
+        const out = await tool.handler({
+            action: "configure",
+            endpoint: { provider: "managed", model: "text-embedding-3-small", dim: 1536 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assert(/does not support the managed embedder/.test(out.error ?? ""), "a managed configure is refused");
+        assertEqual(calls.length, 0, "nothing reaches the store");
+
+        await tool.handler({
+            action: "configure",
+            endpoint: { url: "https://embed.example/v1/embeddings", model: "m", dim: 1536 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true }), "verify is not forwarded");
     });
 });
 

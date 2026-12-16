@@ -43,11 +43,11 @@ function setting(value: string | undefined): string | undefined {
     return t === UNSET_SENTINEL ? undefined : t;
 }
 
-function positiveInteger(raw: string | undefined, name: string): number | undefined {
+function positiveInteger(raw: string | undefined, name: string, max = Number.MAX_SAFE_INTEGER): number | undefined {
     if (raw === undefined) return undefined;
     const n = Number(raw);
-    if (!Number.isInteger(n) || n <= 0) {
-        throw new Error(`${name} must be a positive integer, got ${JSON.stringify(raw)}`);
+    if (!Number.isInteger(n) || n <= 0 || n > max) {
+        throw new Error(`${name} must be a positive integer of at most ${max}, got ${JSON.stringify(raw)}`);
     }
     return n;
 }
@@ -103,7 +103,8 @@ export function embeddingEndpointFromEnv(
             `only the default alias "${DEFAULT_MANAGED_EMBED_ALIAS}" has known defaults.`,
         );
     }
-    const tpmBudget = positiveInteger(setting(env[`${stem}_TPM_BUDGET`]), `${stem}_TPM_BUDGET`);
+    // The budget is passed to SQL as an int.
+    const tpmBudget = positiveInteger(setting(env[`${stem}_TPM_BUDGET`]), `${stem}_TPM_BUDGET`, 2_147_483_647);
     return {
         provider: "managed",
         alias,

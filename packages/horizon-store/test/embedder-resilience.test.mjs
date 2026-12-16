@@ -21,7 +21,7 @@ const EMBED = { url: "https://embed.example/v1/embeddings", model: "text-embeddi
 const STORED_VARS = { url: EMBED.url, model: EMBED.model, dim: String(DIM) };
 const MANAGED = { provider: "managed", alias: "default-embedding", model: "text-embedding-3-small", dim: DIM };
 const MANAGED_VARS = { provider: "managed", alias: MANAGED.alias, model: MANAGED.model, dim: String(DIM) };
-const CHECK_OK = { ok: true, aiEmbed: true, aliasRegistered: true, columnDim: DIM, relabelRows: 0, verified: null, errors: [] };
+const CHECK_OK = { ok: true, managedEmbedAvailable: true, aliasRegistered: true, columnDim: DIM, relabelRows: 0, verified: null, errors: [] };
 
 function factRow(key, extra = {}) {
     return {
@@ -37,7 +37,8 @@ function fakeDb(seed = {}) {
         vars: { ...(seed.vars ?? {}) },
         instances: [...(seed.instances ?? [])],
         fingerprint: seed.fingerprint ?? null,
-        workflowVersion: seed.workflowVersion ?? "0015:cof",
+        workflowVersion: seed.workflowVersion ?? "0016:cof",
+        columnDim: seed.columnDim ?? DIM,
         stateVersion: seed.stateVersion ?? null,
         stateModel: null,
         state: seed.state ?? null,
@@ -84,6 +85,7 @@ function fakeDb(seed = {}) {
                 .map((i) => ({ id: i.id, status: i.status }));
             return { rows: sql.includes("LIMIT 1") ? rows.slice(0, 1) : rows };
         }
+        if (sql.includes("embedder_column_dim")) return { rows: [{ dim: db.columnDim }] };
         if (sql.includes("embedder_workflow_stale")) return { rows: [{ stale: db.stateVersion !== db.workflowVersion }] };
         if (sql.includes("embedder_workflow_version")) return { rows: [{ v: db.workflowVersion }] };
         if (sql.includes("embedder_state_fingerprint")) return { rows: [{ fp: db.fingerprint }] };
@@ -97,7 +99,10 @@ function fakeDb(seed = {}) {
         if (sql.includes("facts_requeue_embed_failures")) return { rows: [{ n: 4 }] };
         if (sql.includes("embedder_managed_check")) return { rows: [{ result: db.check }] };
         if (sql.includes("facts_search_lexical")) return { rows: db.lexicalRows };
-        if (sql.includes("facts_search_semantic_text")) return { rows: db.managedRows };
+        if (sql.includes("facts_search_semantic_text")) {
+            if (db.gate) await db.gate;
+            return { rows: db.managedRows };
+        }
         if (sql.includes("facts_search_semantic")) return { rows: db.semanticRows };
         throw new Error(`fakeDb: unexpected statement: ${sql}`);
     };
@@ -408,7 +413,7 @@ test("reconcile restarts when a loop died, the workflow changed, or the config c
     assert.ok(await restarted(), "a pair with a dead retry loop is restarted whole");
 
     const fpBefore = db.fingerprint;
-    db.workflowVersion = "0016";
+    db.workflowVersion = "0017:cof";
     assert.ok(await restarted(), "a migration that replaces the workflow restarts the loops");
     assert.notEqual(db.fingerprint, fpBefore);
 
@@ -529,7 +534,7 @@ async function runningStore(stateVersion) {
 }
 
 test("startEmbedder restarts running loops started by an older or unknown workflow", async () => {
-    for (const stateVersion of [null, "0011", "0015:nocof"]) {
+    for (const stateVersion of [null, "0011", "0015:cof", "0016:nocof"]) {
         const { db, store } = await runningStore(stateVersion);
         const st = await store.startEmbedder();
         assert.equal(st.running, true);
@@ -541,7 +546,7 @@ test("startEmbedder restarts running loops started by an older or unknown workfl
 });
 
 test("startEmbedder leaves current loops alone, staged config included", async () => {
-    const { db, store } = await runningStore("0015:cof");
+    const { db, store } = await runningStore("0016:cof");
     const st = await store.startEmbedder();
     assert.equal(st.running, true);
     assert.equal(db.count("df.start"), 0);
@@ -556,16 +561,16 @@ test("startEmbedder leaves current loops alone, staged config included", async (
 });
 
 test("embedderStatus reports the workflow generation of running loops only", async () => {
-    const state = (workflowVersion) => ({ workflowVersion, currentWorkflowVersion: "0015:cof", pending: 0, failed: {} });
+    const state = (workflowVersion) => ({ workflowVersion, currentWorkflowVersion: "0016:cof", pending: 0, failed: {} });
 
-    const { db, store } = await runningStore("0015:cof");
-    db.state = state("0015:cof");
+    const { db, store } = await runningStore("0016:cof");
+    db.state = state("0016:cof");
     let st = await store.embedderStatus();
     assert.equal(st.workflowUpgradeRequired, false);
     assert.equal(st.continueOnFailure, true);
     assert.deepEqual(db.callsOf("embedder_state_read")[0].params, [null], "running loops count against their own model");
 
-    db.state = state("0015:nocof");
+    db.state = state("0016:nocof");
     st = await store.embedderStatus();
     assert.equal(st.workflowUpgradeRequired, true);
     assert.equal(st.continueOnFailure, false);
@@ -576,7 +581,7 @@ test("embedderStatus reports the workflow generation of running loops only", asy
     assert.equal("continueOnFailure" in st, false);
 
     await store.stopEmbedder();
-    db.state = state("0015:cof");
+    db.state = state("0016:cof");
     db.calls.length = 0;
     st = await store.embedderStatus();
     assert.equal("workflowUpgradeRequired" in st, false, "stopped loops have no generation to report");
@@ -609,6 +614,8 @@ test("configuring managed mode stores the alias, clears the HTTP vars, and attac
 
     await store.configureEmbedder(MANAGED);
     assert.equal(db.vars.tpm, "60000", "the TPM budget defaults to 60k");
+    await store.configureEmbedder({ ...MANAGED, tpmBudget: 2_147_483_647 });
+    assert.equal(db.vars.tpm, "2147483647", "the int maximum is accepted");
     assert.equal(db.callsOf("embedder_managed_check")[1].params[3], false, "no live call without verify");
 });
 
@@ -620,6 +627,8 @@ test("managed configuration is validated before touching the database", async ()
     await assert.rejects(() => store.configureEmbedder({ ...MANAGED, dim: 3072 }), /vector\(1536\) column/);
     await assert.rejects(() => store.configureEmbedder({ ...MANAGED, tpmBudget: 0 }), /tpmBudget must be a positive integer/);
     await assert.rejects(() => store.configureEmbedder({ ...MANAGED, tpmBudget: 1.5 }), /tpmBudget must be a positive integer/);
+    await assert.rejects(() => store.configureEmbedder({ ...MANAGED, tpmBudget: 2_147_483_648 }), /tpmBudget must be at most 2147483647/,
+        "the budget is passed to SQL as an int");
     await assert.rejects(() => store.configureEmbedder({ ...EMBED, provider: "openai" }), /unknown provider "openai"/);
     assert.equal(db.calls.length, 0);
 });
@@ -729,6 +738,89 @@ test("other managed search errors throw and do not start the cooldown", async ()
     assert.equal(db.released, 1);
 });
 
+test("a rejected managed query text (HZE02) serves lexical hits for that query only", async () => {
+    const db = fakeDb({
+        vars: MANAGED_VARS,
+        lexicalRows: [factRow("a", { rank: 0.9 })],
+        failOn: { facts_search_semantic_text: Object.assign(new Error("query text rejected: input too long"), { code: "HZE02" }) },
+    });
+    const store = await storeWith(db);
+
+    const result = await store.searchFacts("q", { mode: "semantic" });
+    assert.equal(result.degraded?.effectiveMode, "lexical");
+    assert.deepEqual(result.facts.map((f) => f.key), ["a"]);
+    assert.equal(store.queryEmbedFailedAt, undefined, "a rejected input does not start the cooldown");
+    assert.ok(db.calls.some((c) => c.sql === "ROLLBACK"));
+    assert.equal(db.released, 1);
+
+    delete db.failOn.facts_search_semantic_text;
+    db.managedRows = [factRow("m", { sim: 0.7 })];
+    const next = await store.searchFacts("q2", { mode: "semantic" });
+    assert.equal(next.degraded, undefined, "the next query embeds again");
+    assert.equal(db.count("facts_search_semantic_text"), 2);
+});
+
+test("managed query embeds hold at most half the pool; searches over the limit serve lexical hits", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, lexicalRows: [factRow("a", { rank: 0.9 })], managedRows: [factRow("m", { sim: 0.7 })] });
+    let open;
+    db.gate = new Promise((resolve) => { open = resolve; });
+    const store = await storeWith(db, { poolMax: 2 });
+
+    const first = store.searchFacts("q0", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(db.count("facts_search_semantic_text"), 1));
+    const rest = await Promise.all([1, 2, 3, 4].map((i) => store.searchFacts(`q${i}`, { mode: "semantic" })));
+
+    assert.equal(db.count("facts_search_semantic_text"), 1, "a two-connection pool allows one managed embed at a time");
+    for (const r of rest) {
+        assert.equal(r.degraded?.effectiveMode, "lexical");
+        assert.deepEqual(r.facts.map((f) => f.key), ["a"]);
+    }
+    assert.equal(store.queryEmbedFailedAt, undefined, "being over the limit is not a failure");
+
+    open();
+    const done = await first;
+    assert.equal(done.degraded, undefined);
+    assert.deepEqual(done.facts.map((f) => f.key), ["m"]);
+    db.gate = undefined;
+    const after = await store.searchFacts("q5", { mode: "semantic" });
+    assert.equal(after.degraded, undefined, "the slot is free again");
+    assert.equal(db.count("facts_search_semantic_text"), 2);
+});
+
+test("a managed search that waited for a connection skips the embed when a failure started the cooldown", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, lexicalRows: [factRow("a", { rank: 0.9 })] });
+    const store = await storeWith(db);
+    const connect = db.pool.connect;
+    db.pool.connect = async () => {
+        store.queryEmbedFailedAt = Date.now();
+        return connect();
+    };
+
+    const result = await store.searchFacts("q", { mode: "semantic" });
+    assert.equal(result.degraded?.effectiveMode, "lexical");
+    assert.equal(db.count("facts_search_semantic_text"), 0);
+    assert.equal(db.count("BEGIN"), 0, "no transaction is opened");
+    assert.equal(db.released, 1, "the connection is released");
+});
+
+test("managed mode checks the physical column dimension before it changes anything", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, columnDim: 512 });
+    const store = await storeWith(db);
+    const changes = () => db.count("df.setvar") + db.count("df.cancel") + db.count("df.start") + db.count("embedder_state_reset");
+
+    await assert.rejects(() => store.configureEmbedder(MANAGED), /managed dim 1536 != facts\.embedding vector\(512\)/);
+    await assert.rejects(() => store.reconcileEmbedder(MANAGED), /vector\(512\)/);
+    await assert.rejects(() => store.startEmbedder(), /vector\(512\)/);
+    assert.equal(changes(), 0);
+
+    db.columnDim = null;
+    await assert.rejects(() => store.configureEmbedder(MANAGED), /vector\(\?\)/, "an unreadable column is a mismatch");
+
+    const http = fakeDb({ columnDim: 512 });
+    await (await storeWith(http)).configureEmbedder(EMBED);
+    assert.equal(http.count("embedder_column_dim"), 0, "HTTP mode keeps its configured-dimension check");
+});
+
 test("incomplete managed vars or an unknown stored provider mean no embedder", async () => {
     for (const vars of [{ provider: "managed", model: MANAGED.model, dim: String(DIM) }, { ...STORED_VARS, provider: "bogus" }]) {
         const db = fakeDb({ vars, lexicalRows: [factRow("a", { rank: 0.5 })] });
@@ -764,7 +856,7 @@ test("startEmbedder restarts a managed embedder from its stored alias and budget
 test("a failed managed check is reported and stored, not fatal", async () => {
     const db = fakeDb({
         check: {
-            ok: false, aiEmbed: true, aliasRegistered: false, columnDim: DIM, relabelRows: 12, verified: null,
+            ok: false, managedEmbedAvailable: true, aliasRegistered: false, columnDim: DIM, relabelRows: 12, verified: null,
             errors: ['model alias "default-embedding" is not registered'],
         },
     });
@@ -800,6 +892,8 @@ test("embedderStatus reports the provider, the managed config error and the toke
     assert.equal(managed.tpmBudget, 60000, "the default budget when none is stored");
     db.vars = { ...MANAGED_VARS, tpm: "25000" };
     assert.equal((await store.embedderStatus()).tpmBudget, 25000);
+    db.vars = { ...MANAGED_VARS, tpm: "2147483648" };
+    assert.equal((await store.embedderStatus()).tpmBudget, 60000, "an out-of-range stored budget reads as the default");
 
     db.vars = { ...STORED_VARS };
     const http = await store.embedderStatus();
