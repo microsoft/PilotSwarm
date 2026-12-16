@@ -228,6 +228,21 @@ test("R04b an ordinary signed-in user (not an admin) is offered a non-default id
     assert.equal(calls.createSessionForAgent[0].options.identityId, "id-personal");
 });
 
+test("R04d an eligible agent offers only the default when the server lists only the default (signed out, or none on this deployment)", async () => {
+    const DEFAULT_ONLY = async () => ({ identities: [{ id: "id-base", label: "Base identity", default: true }] });
+    for (const [label, opts] of [["deployment without it", { capability: "unavailable" }], ["signed out", { principal: null }], ["list only", {}]]) {
+        const { controller, store, calls } = makeController({ listCreatableAgents: async () => AGENT_ROWS, listBindableIdentities: DEFAULT_ONLY, ...opts });
+        await controller.openSessionAgentPicker({});
+        select(store, indexOf(store, "reader"));
+        assert.deepEqual(picker(store).identity.options.map((o) => o.id), ["id-base"], label);
+        // An identity the server did not list cannot be chosen.
+        setIdentity(controller, "id-personal");
+        assert.equal(picker(store).identity.selectedId, "id-base", label);
+        await controller.confirmModal();
+        assert.equal(calls.createSessionForAgent.at(-1)?.options.identityId, "id-base", label);
+    }
+});
+
 test("R04c the keyboard moves between the identities a row may use", async () => {
     const { controller, store } = makeController({ listCreatableAgents: async () => AGENT_ROWS });
     await controller.openSessionAgentPicker({});
