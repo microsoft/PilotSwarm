@@ -50,7 +50,10 @@ import {
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
-import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
+import {
+    legacySessionMessageOf, parseSessionMessageAdmission, recheckQueuedSessionMessage, replyInternalSessionMessage, sendInternalSessionMessage,
+    SESSION_MESSAGE_REFUSALS, type SessionMessageRefusal,
+} from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
 import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
@@ -1728,6 +1731,14 @@ export function createSessionManagerProxy(
         /** Record CMS lifecycle events from the orchestration (waits, spawns, cron, commands). */
         recordSessionEvent(sessionId: string, events: { eventType: string; data: unknown }[]) {
             return ctx.scheduleActivity("recordSessionEvent", { sessionId, events });
+        },
+        /**
+         * 1.0.89: recheck one queued session message for this session now (arrival or release); a fresh call each time.
+         * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Release
+         */
+        recheckSessionMessage(input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[];
+            sender: unknown; prompt: string | null; provenOlder: boolean }) {
+            return ctx.scheduleActivity("recheckSessionMessage", input);
         },
         /** Compute the next wall-clock cron fire in an activity so tzdata-dependent results are recorded in history. */
         computeCronAtNextFire(schedule: CronAtSchedule, afterUtcMs: number, lastOccurrenceKey?: string) {
@@ -8146,6 +8157,48 @@ export function registerActivities(
             () => catalog!.recordEvents(input.sessionId, input.events, workerNodeId),
             (msg) => activityCtx.traceInfo(msg),
         );
+    });
+
+    // ── recheckSessionMessage (1.0.89) ──────────────────────
+    // A queued session message is released to this session's prompt only after this check, at its arrival and again at
+    // its release (each a fresh call). A refusal returns a fixed reason, and records that reason (nothing else) on the
+    // SENDING session when it is live: the recipient's model and transcript get nothing. A failure refuses.
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Release
+    runtime.registerActivity("recheckSessionMessage", async (
+        activityCtx: any,
+        input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[]; sender: unknown;
+            prompt: string | null; provenOlder: boolean },
+    ): Promise<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> => {
+        const recipientSessionId = String(input?.recipientSessionId || "");
+        const ids = Array.isArray(input?.clientMessageIds) ? input.clientMessageIds : [];
+        const admissions = ids.map(parseSessionMessageAdmission).filter((a) => a !== null);
+        const senderSessionId = input?.sender && typeof input.sender === "object" && (input.sender as any).kind === "agent"
+            && typeof (input.sender as any).sessionId === "string" ? (input.sender as any).sessionId as string : null;
+        const legacy = admissions.length === 0 ? legacySessionMessageOf(input?.prompt, input?.sender, recipientSessionId) : null;
+        let reason: SessionMessageRefusal | null;
+        try {
+            reason = admissions.length > 1
+                ? SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID
+                : await recheckQueuedSessionMessage(catalog, {
+                    recipientSessionId, senderSessionId, admission: admissions[0] ?? null,
+                    legacy: legacy ? { ...legacy, provenOlder: input?.provenOlder === true } : null,
+                });
+        } catch {
+            reason = SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+        }
+        if (reason === null) return { allow: true };
+        activityCtx.traceInfo(`[recheckSessionMessage] ${input?.stage === "release" ? "release" : "arrival"}: refused (${reason})`);
+        const origin = (admissions[0] && !("invalid" in admissions[0]) ? admissions[0].originSessionId : null) ?? legacy?.originSessionId ?? senderSessionId;
+        if (catalog && origin && origin !== recipientSessionId) {
+            const live = await catalog.getSessionIdentity?.(origin).catch(() => null);
+            if (live) {
+                await cmsRetryBestEffort(`recheckSessionMessage refusal session=${origin}`,
+                    () => catalog!.recordEvents(origin, [{ eventType: "session.message_undelivered",
+                        data: { reason, stage: input?.stage === "release" ? "release" : "arrival" } }], workerNodeId),
+                    (msg) => activityCtx.traceInfo(msg));
+            }
+        }
+        return { allow: false, reason };
     });
 
     // -- computeCronAtNextFire --------------------------------

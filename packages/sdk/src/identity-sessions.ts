@@ -214,7 +214,7 @@ function treeRoot(identity: SessionIdentity, sessionId: string): string {
     return identity.rootSessionId || sessionId;
 }
 
-function interactionParty(identity: SessionIdentity | null | undefined, sessionId: string): InteractionParty {
+export function interactionParty(identity: SessionIdentity | null | undefined, sessionId: string): InteractionParty {
     if (!identity) return { identityMode: null };
     return {
         identityMode: identity.mode,

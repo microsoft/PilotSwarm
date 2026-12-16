@@ -1,0 +1,134 @@
+/**
+ * Identity model step A, Security finding 2 (queued session messages; orchestration 1.0.89):
+ * - a session message carries its admission (operation, configuration fingerprint, sending session) and is sent only
+ *   to a recipient whose session version rechecks queued messages; an older or unknown one gets nothing;
+ * - the recheck refuses a changed configuration, a deleted or missing party, a refused pair, a malformed admission, a
+ *   sender that is not the admission's, and a message without an admission unless an older execution carried it;
+ * - a refusal records only its fixed reason, on the sending session, never on the recipient, never the text.
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla
+ *
+ * Run: node --test test/unit/session-message-recheck.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+    parseSessionMessageAdmission, recheckQueuedSessionMessage, replyInternalSessionMessage, resetSessionMessageRateLimitsForTests,
+    sendInternalSessionMessage, sessionMessageAdmissionId, SESSION_MESSAGE_REFUSALS as R,
+} from "../../dist/session-messages.js";
+import { registerActivities } from "../../dist/session-proxy.js";
+import {
+    ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry,
+} from "../../dist/identity-registry.js";
+
+const A = "11111111-1111-1111-1111-111111111111";
+const B = "22222222-2222-2222-2222-222222222222";
+const managed = id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id, identity: "default" });
+
+/** One configuration whose pair rule reads `policy.allow` each time it is applied. */
+function configure(t, policy, version = "msg-1") {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(() => (policy.allow ? "allow" : { refuse: "EXAMPLE_REFUSED" }), { refusalCodes: ["EXAMPLE_REFUSED"], version });
+    sealIdentityRegistry();
+    t.after(resetIdentityRegistryForTests);
+}
+
+function catalog(live = { [A]: managed(A), [B]: managed(B) }) {
+    const events = [];
+    return {
+        events, live,
+        getSessionIdentity: async id => live[id] ?? null,
+        getSession: async id => (live[id] ? { sessionId: id, title: id.slice(0, 4), state: "running", sessionKind: "agent" } : null),
+        recordEvents: async (sessionId, list) => { events.push({ sessionId, events: list }); },
+    };
+}
+
+test("the sender attaches the admission and refuses a recipient whose version does not recheck queued messages", async (t) => {
+    configure(t, { allow: true });
+    for (const [label, info] of [["1.0.88", { orchestrationVersion: "1.0.88" }], ["unknown", null], ["no lookup", undefined]]) {
+        resetSessionMessageRateLimitsForTests();
+        const enqueued = [];
+        const duroxideClient = {
+            getStatus: async () => ({ status: "Running" }),
+            ...(info === undefined ? {} : { getInstanceInfo: async () => info }),
+            enqueueEvent: async (...args) => { enqueued.push(args); },
+        };
+        await assert.rejects(sendInternalSessionMessage({ catalog: catalog(), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b" }),
+            /does not recheck queued messages/, label);
+        await assert.rejects(replyInternalSessionMessage({ catalog: catalog(), duroxideClient }, { requestId: "r", fromSessionId: A, toSessionId: B, body: "b" }),
+            /does not recheck queued messages/, label);
+        assert.deepEqual(enqueued, [], `${label}: nothing queued`);
+    }
+    resetSessionMessageRateLimitsForTests();
+    const enqueued = [];
+    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+        enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
+    await sendInternalSessionMessage({ catalog: catalog(), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b", expectsResponse: true });
+    await replyInternalSessionMessage({ catalog: catalog(), duroxideClient }, { requestId: "r", fromSessionId: B, toSessionId: A, body: "b" });
+    const [sent, replied] = enqueued.map(payload => parseSessionMessageAdmission(payload.clientMessageIds[0]));
+    assert.deepEqual([sent.kind, sent.originSessionId], ["request", A]);
+    assert.deepEqual([replied.kind, replied.originSessionId], ["response", B]);
+    assert.notEqual(enqueued[0].clientMessageIds[0], enqueued[1].clientMessageIds[0]);
+});
+
+test("the recheck decides from the admission and the catalog as they are now; nothing is reused", async (t) => {
+    const policy = { allow: true };
+    configure(t, policy);
+    const admitted = parseSessionMessageAdmission(sessionMessageAdmissionId("send", A));
+    const base = { recipientSessionId: B, senderSessionId: A, admission: admitted, legacy: null };
+    const cat = catalog();
+    assert.equal(await recheckQueuedSessionMessage(cat, base), null, "unchanged policy: released");
+    policy.allow = false;
+    assert.equal(await recheckQueuedSessionMessage(cat, base), R.REFUSED, "the policy changed since the send");
+    policy.allow = true;
+    assert.equal(await recheckQueuedSessionMessage(cat, base), null, "every call decides anew");
+    // Deleted or missing parties (the catalog answers null for both).
+    assert.equal(await recheckQueuedSessionMessage(catalog({ [B]: managed(B) }), base), R.PARTY_UNAVAILABLE);
+    assert.equal(await recheckQueuedSessionMessage(catalog({ [A]: managed(A) }), base), R.PARTY_UNAVAILABLE);
+    // The sender, the operation and the admission must be the trusted ones.
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, senderSessionId: B }), R.ADMISSION_INVALID, "another sender");
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, senderSessionId: null }), R.ADMISSION_INVALID, "no sender");
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: parseSessionMessageAdmission(`ps-session-message:v1:teleport:${"0".repeat(64)}:${A}:${B}`) }),
+        R.ADMISSION_INVALID, "an unknown operation");
+    // Another configuration than the one that admitted it.
+    configure(t, policy, "msg-2");
+    assert.equal(await recheckQueuedSessionMessage(cat, base), R.CONFIGURATION_CHANGED);
+    // Without an admission: refused, unless an older execution carried it; then its operation must be known.
+    const legacy = { originSessionId: A, kinds: ["send", "request"] };
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: null, legacy: { ...legacy, provenOlder: false } }), R.ADMISSION_MISSING);
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: null, legacy: { ...legacy, provenOlder: true } }), null);
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: null, legacy: { ...legacy, kinds: [], provenOlder: true } }), R.PARTY_UNAVAILABLE);
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: null, legacy: { ...legacy, originSessionId: "", provenOlder: true } }), R.PARTY_UNAVAILABLE);
+    assert.equal(await recheckQueuedSessionMessage(cat, { ...base, admission: null, legacy: null }), R.ADMISSION_MISSING);
+    assert.equal(await recheckQueuedSessionMessage(null, { ...base, admission: null, legacy: { ...legacy, provenOlder: true } }), R.CHECK_UNAVAILABLE);
+});
+
+test("the activity records only the fixed reason, on the sending session, never on the recipient or with the text", async (t) => {
+    const policy = { allow: false };
+    configure(t, policy);
+    const cat = catalog();
+    const handlers = {};
+    registerActivities({ registerActivity: (name, fn) => { handlers[name] = fn; } }, {}, null, undefined, cat);
+    const ctx = { traceInfo() {}, traceWarn() {} };
+    const prompt = `[SESSION_MESSAGE request_id=${B} from=${A} subject=x]\nRequest body:\nTOP-SECRET-TEXT`;
+    const input = { recipientSessionId: B, stage: "release", clientMessageIds: [sessionMessageAdmissionId("send", A)],
+        sender: { kind: "agent", sessionId: A }, prompt, provenOlder: false };
+    assert.deepEqual(await handlers.recheckSessionMessage(ctx, input), { allow: false, reason: R.REFUSED });
+    assert.deepEqual(cat.events, [{ sessionId: A, events: [{ eventType: "session.message_undelivered", data: { reason: R.REFUSED, stage: "release" } }] }]);
+    assert.equal(JSON.stringify(cat.events).includes("TOP-SECRET-TEXT"), false);
+    // A deleted sender gets nothing recorded; the recipient never does.
+    cat.events.length = 0;
+    delete cat.live[A];
+    assert.deepEqual(await handlers.recheckSessionMessage(ctx, input), { allow: false, reason: R.PARTY_UNAVAILABLE });
+    assert.deepEqual(cat.events, []);
+    // Allowed: released, nothing recorded.
+    cat.live[A] = managed(A);
+    policy.allow = true;
+    assert.deepEqual(await handlers.recheckSessionMessage(ctx, input), { allow: true });
+    assert.deepEqual(cat.events, []);
+    // A catalog failure refuses (fail closed) with its fixed reason, never the error's text.
+    cat.getSessionIdentity = async () => { throw new Error("lookup failed: CALLER-SUPPLIED-DETAIL"); };
+    const failed = await handlers.recheckSessionMessage(ctx, input);
+    assert.deepEqual(failed, { allow: false, reason: R.CHECK_UNAVAILABLE });
+    assert.equal(JSON.stringify([failed, cat.events]).includes("CALLER-SUPPLIED-DETAIL"), false);
+});

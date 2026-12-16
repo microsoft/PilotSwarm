@@ -206,7 +206,8 @@ test("U06 send_session_message and replies across trees: refused when isolated (
             const enqueued = [];
             const runtime = {
                 catalog: fakeCatalog(),
-                duroxideClient: { async getStatus() { return { status: "Running" }; }, async enqueueEvent(...args) { enqueued.push(args); } },
+                duroxideClient: { async getStatus() { return { status: "Running" }; }, async getInstanceInfo() { return { orchestrationVersion: "1.0.89" }; },
+                    async enqueueEvent(...args) { enqueued.push(args); } },
             };
             resetSessionMessageRateLimitsForTests();
             for (const [from, to] of CROSS) {

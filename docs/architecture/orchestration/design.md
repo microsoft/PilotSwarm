@@ -307,6 +307,34 @@ id is not marked as seen. The session keeps running. Items that fit take
 exactly the same path as before. Other KV values the orchestration writes (the
 latest response, command responses) are not covered by this cap.
 
+### Queued session messages are rechecked (1.0.89)
+
+A session message (`send_session_message`, `reply_session_message`) is checked
+when it is sent, and it carries its admission in a client message id: its
+operation (`send`, `request` or `response`), the identity configuration
+fingerprint that admitted it, and the sending session
+(`session-message-admission.ts`). It is sent only to a session whose
+orchestration is 1.0.89 or later; an older or unknown version gets nothing, so
+no worker drains it without the check. In 1.0.89 the recipient rechecks it in
+the `recheckSessionMessage` activity, each time a fresh call:
+
+- at its arrival (drain and the pre-dispatch sweep), before anything is taken
+  or attached for it;
+- at its release, immediately before its text enters a turn: the FIFO
+  dispatch, a carried pending prompt, and every owed retry.
+
+The check reads the catalog then: both sessions live, the configuration the
+same as the admitting one, and the interaction rule for the message's
+operation (for a pre-1.0.89 message without an admission, the operations it
+can be). A message without an admission that arrives at 1.0.89 is not proven
+older and is refused; one that an older execution left in the FIFO, the
+pending prompt or the owed retry is rechecked for its stored sender. A refused
+message is dropped alone (a session message never merges with another
+prompt): its ids enter the duplicate window, its carried work is given back,
+nothing is recorded on the recipient, and the sending session, when live, gets
+`session.message_undelivered` with only the fixed reason and stage. A failed
+check refuses. TLA+: `docs/formal/session-messaging/QueuedSessionMessage.tla`.
+
 ### Prompt timer-interrupt augmentation
 
 When a user prompt arrives while `activeTimer` is set, drain captures the

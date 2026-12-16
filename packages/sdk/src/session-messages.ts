@@ -2,7 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
-import { checkSessionInteraction } from "./identity-sessions.js";
+import { checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
+import { identityRegistry } from "./identity-registry.js";
+import { parseSessionOrchestrationPatch } from "./orchestration-version.js";
+import {
+    SESSION_MESSAGE_ADMISSION_PREFIX, SESSION_MESSAGE_CHECKED_MIN_VERSION, SESSION_MESSAGE_REFUSALS,
+    type QueuedSessionMessageKind, type SessionMessageRefusal, parseSessionMessageAdmission,
+} from "./session-message-admission.js";
+export * from "./session-message-admission.js";
 
 /** FU-9 (1.0.83): a session message is an agent's words, from the sending session. */
 function sessionMessageSender(fromSessionId: string, senderRow: SessionRow | null) {
@@ -22,6 +29,8 @@ export interface InternalSessionMessageRuntime {
     catalog: SessionCatalog;
     duroxideClient: {
         getStatus(orchestrationId: string): Promise<{ status?: string } | null | undefined>;
+        /** The instance's orchestration version; a client without it gets no session message delivered (fail closed). */
+        getInstanceInfo?(orchestrationId: string): Promise<{ orchestrationVersion?: string | null } | null | undefined>;
         enqueueEvent(orchestrationId: string, eventName: string, payload: string): Promise<unknown>;
     };
     /**
@@ -143,6 +152,82 @@ async function validateSessionMessageTarget(
     return targetRow;
 }
 
+// ── Queued-message admission (session orchestration 1.0.89) ────────────────────────────────────────────────────────
+// TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Release)
+
+/**
+ * The admission a session message carries in its client message id: its real operation, the identity configuration
+ * that admitted it, and its sending session. The recipient is the session whose queue holds it. A fresh id per message,
+ * so a repeat is suppressed as a duplicate and two replies never collide.
+ */
+export function sessionMessageAdmissionId(kind: QueuedSessionMessageKind, originSessionId: string): string {
+    return `${SESSION_MESSAGE_ADMISSION_PREFIX}${kind}:${identityRegistry().fingerprint}:${originSessionId}:${randomUUID()}`;
+}
+
+/**
+ * Recheck one queued session message for its recipient, now: the admitting configuration (fingerprint), both sessions
+ * live, and the interaction rule for each operation it can be. Never reuses an earlier answer. Returns the fixed refusal,
+ * or null to release it. A legacy (pre-1.0.89) message is rechecked only when proven older (carried by an older
+ * execution); a fresh one without an admission is refused.
+ */
+export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined, input: {
+    recipientSessionId: string;
+    senderSessionId: string | null;
+    admission: ReturnType<typeof parseSessionMessageAdmission>;
+    legacy: { originSessionId: string; kinds: QueuedSessionMessageKind[]; provenOlder: boolean } | null;
+}): Promise<SessionMessageRefusal | null> {
+    let origin: string;
+    let kinds: QueuedSessionMessageKind[];
+    if (input.admission) {
+        if ("invalid" in input.admission) return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+        if (!input.senderSessionId || input.admission.originSessionId !== input.senderSessionId) return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+        if (input.admission.fingerprint !== identityRegistry().fingerprint) return SESSION_MESSAGE_REFUSALS.CONFIGURATION_CHANGED;
+        origin = input.admission.originSessionId;
+        kinds = [input.admission.kind];
+    } else if (input.legacy) {
+        if (!input.legacy.provenOlder) return SESSION_MESSAGE_REFUSALS.ADMISSION_MISSING;
+        origin = input.legacy.originSessionId;
+        kinds = input.legacy.kinds;
+    } else {
+        return SESSION_MESSAGE_REFUSALS.ADMISSION_MISSING;
+    }
+    const recipient = input.recipientSessionId;
+    if (!origin || !recipient || origin === recipient || kinds.length === 0) return SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE;
+    if (typeof catalog?.getSessionIdentity !== "function") return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    let from: SessionIdentity | null;
+    let to: SessionIdentity | null;
+    try {
+        [from, to] = await Promise.all([catalog.getSessionIdentity(origin), catalog.getSessionIdentity(recipient)]);
+    } catch {
+        return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    // The catalog answers null for a missing or deleted session.
+    if (!from || !to) return SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE;
+    for (const kind of kinds) {
+        if (!interactionAllowed(interactionParty(from, origin), interactionParty(to, recipient), kind)) return SESSION_MESSAGE_REFUSALS.REFUSED;
+    }
+    return null;
+}
+
+/** A recipient whose session orchestration drains without the recheck never gets a session message (fail closed). */
+async function assertRecipientChecksQueuedMessages(
+    duroxideClient: InternalSessionMessageRuntime["duroxideClient"], orchestrationId: string, sessionId: string, operation: string,
+): Promise<void> {
+    let version: string | null = null;
+    try {
+        const info = typeof duroxideClient.getInstanceInfo === "function" ? await duroxideClient.getInstanceInfo(orchestrationId) : null;
+        version = typeof info?.orchestrationVersion === "string" && info.orchestrationVersion ? info.orchestrationVersion : null;
+    } catch {
+        version = null;
+    }
+    const patch = parseSessionOrchestrationPatch(version);
+    if (patch === null || patch < parseSessionOrchestrationPatch(SESSION_MESSAGE_CHECKED_MIN_VERSION)!) {
+        throw new Error(`Cannot ${operation} for session ${sessionId.slice(0, 8)}: it runs a session version that does not recheck `
+            + `queued messages (${version ?? "unknown"}; ${SESSION_MESSAGE_CHECKED_MIN_VERSION} or later needed). It moves to the new `
+            + "version after its next turn; send again then.");
+    }
+}
+
 export async function sendInternalSessionMessage(
     runtime: InternalSessionMessageRuntime,
     input: {
@@ -172,6 +257,7 @@ export async function sendInternalSessionMessage(
 
     const orchestrationId = `session-${toSessionId}`;
     await assertOrchestrationLive(runtime.duroxideClient, orchestrationId, toSessionId, "sendSessionMessage");
+    await assertRecipientChecksQueuedMessages(runtime.duroxideClient, orchestrationId, toSessionId, "sendSessionMessage");
     const requestId = randomUUID();
     const replyInstructions = input.expectsResponse
         ? `\nReceiver instructions:\n` +
@@ -193,7 +279,11 @@ export async function sendInternalSessionMessage(
     await runtime.duroxideClient.enqueueEvent(
         orchestrationId,
         "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        JSON.stringify({
+            prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
+            // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Send (the admission rides with the message)
+            clientMessageIds: [sessionMessageAdmissionId(input.expectsResponse === true ? "request" : "send", fromSessionId)],
+        }),
     );
     return { requestId };
 }
@@ -228,6 +318,7 @@ export async function replyInternalSessionMessage(
 
     const orchestrationId = `session-${toSessionId}`;
     await assertOrchestrationLive(runtime.duroxideClient, orchestrationId, toSessionId, "replySessionMessage");
+    await assertRecipientChecksQueuedMessages(runtime.duroxideClient, orchestrationId, toSessionId, "replySessionMessage");
     const verdict = input.verdict || "answered";
     const relationTag = crossOwner ? " relation=cross-owner" : "";
     const guidance = crossOwner
@@ -241,6 +332,9 @@ export async function replyInternalSessionMessage(
     await runtime.duroxideClient.enqueueEvent(
         orchestrationId,
         "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        JSON.stringify({
+            prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
+            clientMessageIds: [sessionMessageAdmissionId("response", fromSessionId)],
+        }),
     );
 }

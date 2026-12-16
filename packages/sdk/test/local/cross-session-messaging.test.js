@@ -28,6 +28,7 @@ function createRuntime(rows) {
         async getStatus(orchestrationId) {
             return { status: orchestrationId.startsWith("session-") ? "Running" : "NotFound" };
         },
+        async getInstanceInfo() { return { orchestrationVersion: "1.0.89" }; },
         async enqueueEvent(orchestrationId, eventName, payload) {
             enqueued.push({ orchestrationId, eventName, payload: JSON.parse(payload) });
         },

@@ -270,7 +270,7 @@ test("send_session_message from a script is one-way, and workflow sessions accep
     const enqueued = [];
     const duroxideClient = {
         async getStatus() { return { status: "Running" }; },
-        async getInstanceInfo() { return { status: "Running" }; },
+        async getInstanceInfo() { return { status: "Running", orchestrationVersion: "1.0.89" }; },
         async enqueueEvent(id, queue, data) { enqueued.push({ id, queue, data: JSON.parse(data) }); },
     };
     const tools = createScriptSessionTools({ sessionId: "wf", catalog: sessionCatalog(rows), duroxideClient });

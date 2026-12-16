@@ -50,6 +50,7 @@ const GOLDEN_SURFACE = [
     "runtime.manager.listModels",
     "runtime.manager.listSessions",
     "runtime.manager.loadKnowledgeIndex",
+    "runtime.manager.recheckSessionMessage",
     "runtime.manager.recordRegenerated",
     "runtime.manager.recordSessionEvent",
     // 1.0.83 (unreleased, changed in place): a Workflow agent session's failed turn is reported to its Workflow.
