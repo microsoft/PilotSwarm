@@ -1683,7 +1683,7 @@ export class PilotSwarmManagementClient {
 
     /**
      * The identities `principal` may bind a new session to, filtered by the sealed bind rule before anything else is
-     * evaluated: { identities: [{ id, label, default }] }, default first. Display only; every create checks again. A
+     * evaluated: { identities: [{ id, label, default, description? }] }, default first. Display only; every create checks again. A
      * registry or rule failure throws the fixed IDENTITY_BIND_CHECK_UNAVAILABLE (503), never a partial list.
      * `principal` must come from authenticated ingress, never from a request.
      */

@@ -1185,7 +1185,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * The identities the caller may bind a new session to: { identities: [{ id, label, default }] }, default first. A row adds available: false, unavailableReason and fix only when a bind-time prerequisite fails. Display only: create checks again.
+     * The identities the caller may bind a new session to: { identities: [{ id, label, default, description? }] }, default first; description only when the registration gives one. A row adds available: false, unavailableReason and fix only when a bind-time prerequisite fails. Display only: create checks again.
      * @remarks `GET /identities/bindable` — access: `session:create`
      */
     listBindableIdentities(params?: Record<string, never>): Promise<any>;

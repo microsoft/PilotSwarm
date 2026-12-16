@@ -4506,39 +4506,81 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   height: 19px;
 }
 
-/* The Identity picker in the agent picker footer: a select of the server's identities, or the list's error. */
-.ps-identity-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-right: auto;
-  min-width: 0;
+/* The Identity section of the agent picker: below the agent details, above Create. Native radio rows, each with
+   the identity's label and, when the API gives one, its description as a helper line. */
+.ps-identity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ps-modal-border);
   color: var(--ps-modal-muted);
   font-size: var(--ps-control-font-size, 0.92rem);
 }
 
-.ps-identity-select {
-  min-width: 0;
-  max-width: 22rem;
-  padding: 2px 6px;
-  border: 1px solid var(--ps-modal-border, currentColor);
-  border-radius: 6px;
-  background: var(--ps-modal-background, transparent);
+.ps-identity-title {
+  font-weight: 600;
   color: inherit;
-  font: inherit;
 }
 
-.ps-identity-select option:disabled {
-  color: var(--ps-modal-muted);
+.ps-identity-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.ps-identity-picker-reason {
-  color: var(--ps-modal-muted);
+.ps-identity-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ps-identity-row input {
+  margin: 3px 0 0;
+  cursor: pointer;
+  accent-color: var(--ps-modal-selected-background);
+}
+
+.ps-identity-row.is-disabled,
+.ps-identity-row.is-disabled input {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ps-identity-readonly {
+  cursor: default;
+}
+
+.ps-identity-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ps-identity-label {
+  color: var(--ps-modal-text, inherit);
+}
+
+.ps-identity-helper,
+.ps-identity-reason,
+.ps-identity-fix {
+  overflow-wrap: anywhere;
+}
+
+.ps-identity-reason,
+.ps-identity-fix {
   font-style: italic;
 }
 
-.ps-identity-picker.is-error .ps-identity-picker-error {
-  color: var(--ps-danger, #d9534f);
+.ps-identity-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ps-identity-message.is-error {
+  color: var(--ps-danger, #f87171);
 }
 
 .ps-identity-badge {

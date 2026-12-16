@@ -160,6 +160,8 @@ export interface IdentityPolicy {
 export interface IdentityRegistration {
     id: string;
     label: string;
+    /** Optional one-line display text for pickers (trimmed, 1-200 characters, no control characters). Display only. */
+    description?: string;
     provider: IdentityTokenProvider;
     default?: boolean;
     policy?: IdentityPolicy;
@@ -168,6 +170,8 @@ export interface IdentityRegistration {
 export interface RegisteredIdentity {
     readonly id: string;
     readonly label: string;
+    /** Present only when the registration gave one, trimmed. */
+    readonly description?: string;
     readonly default: boolean;
     readonly provider: IdentityTokenProvider;
     readonly providerKind: IdentityProviderKind;
@@ -205,8 +209,8 @@ export type InteractionRule = (caller: InteractionRuleParty, target: Interaction
 export type InteractionDecision = { allow: true } | { allow: false; code: string; fixed: string };
 
 export interface ListBindableIdentitiesResult {
-    identities: Array<{ id: string; label: string; default: boolean }
-        | { id: string; label: string; default: boolean; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
+    identities: Array<{ id: string; label: string; default: boolean; description?: string }
+        | { id: string; label: string; default: boolean; description?: string; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
 }
 
 /** Selectors a create request may carry. Only presence counts: an omitted field is not false. */
@@ -278,6 +282,13 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
     if (!reg || typeof reg !== "object") throw invalid("an identity registration must be an object.");
     if (typeof reg.id !== "string" || !IDENTITY_ID_PATTERN.test(reg.id)) throw invalid(`identity id ${JSON.stringify((reg as any).id)} must be 1-40 characters of [a-z0-9-].`);
     if (typeof reg.label !== "string" || !reg.label.trim() || reg.label.length > 80) throw invalid(`identity ${reg.id} needs a label of 1-80 characters.`);
+    if (reg.description !== undefined) {
+        const text = typeof reg.description === "string" ? reg.description.trim() : null;
+        // eslint-disable-next-line no-control-regex
+        if (text === null || text.length < 1 || text.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(text)) {
+            throw invalid(`identity ${reg.id}: description must be text of 1-200 characters without control characters.`);
+        }
+    }
     const provider = reg.provider as unknown;
     if (identityProviderKind(provider) === "custom") {
         const p = provider as Partial<IdentityTokenProvider> | null;
@@ -349,6 +360,7 @@ function freezeIdentity(reg: IdentityRegistration): RegisteredIdentity {
     return Object.freeze({
         id: reg.id,
         label: reg.label,
+        ...(typeof reg.description === "string" ? { description: reg.description.trim() } : {}),
         default: reg.default === true,
         provider: reg.provider,
         providerKind: identityProviderKind(reg.provider),
@@ -381,6 +393,8 @@ function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: I
         identities: identities.map((identity) => ({
             id: identity.id,
             label: identity.label,
+            // Display text, part of the configuration like the label; absent leaves an existing fingerprint unchanged.
+            ...(identity.description !== undefined ? { description: identity.description } : {}),
             default: identity.default,
             provider: identity.providerKind === "custom" ? ["custom", identity.provider.id, fnSource(identity.provider.getToken)] : [identity.providerKind],
             ownerBound: identity.ownerBound,
@@ -517,10 +531,13 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
             try {
                 // Filter the whole candidate set first; prerequisites run only on what the caller may see.
                 const visible = ordered().filter((identity) => !withheld(identity, ctx) && bindable(identity, principal, ctx));
-                const rows = visible.map((identity) => prerequisite(identity, principal, ctx)
-                    ? { id: identity.id, label: identity.label, default: identity.default }
-                    : { id: identity.id, label: identity.label, default: identity.default, available: false as const,
-                        unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX });
+                const rows = visible.map((identity) => {
+                    const shown = { id: identity.id, label: identity.label, default: identity.default,
+                        ...(identity.description !== undefined ? { description: identity.description } : {}) };
+                    return prerequisite(identity, principal, ctx)
+                        ? shown
+                        : { ...shown, available: false as const, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX };
+                });
                 return { identities: rows };
             } catch {
                 throw bindCheckFailed();

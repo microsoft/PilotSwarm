@@ -39,8 +39,8 @@ import {
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
 import { identityTokenApprovalDetails, identityTokenServiceLabel } from "./identity-token-prompt.js";
-import { IDENTITY_PICKER_LABEL, IDENTITY_PICKER_TOOLTIP, defaultBindableIdentityId, identityOptionsForSelection,
-    sessionBoundToNonDefaultIdentity, sessionIdentityLabel, LEGACY_MANAGED_IDENTITY_ID, LEGACY_USER_IDENTITY_ID } from "./identity-ui.js";
+import { defaultBindableIdentityId, identityPickerView, sessionBoundToNonDefaultIdentity, sessionIdentityLabel,
+    LEGACY_MANAGED_IDENTITY_ID, LEGACY_USER_IDENTITY_ID } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
@@ -8180,11 +8180,12 @@ export function workflowPickerDetailsLines(item, chosenModel = null) {
     ];
 }
 
-// The badge names the bound identity (its label, else the raw id); a legacy row, or one without an id, reads "Run as me".
+// The badge names the bound identity (the view's identityLabel, else the list's label, else the raw id); a legacy row
+// without a label, or one without an id, reads "Run as me".
 function identityBadgeRun(state, session) {
     const id = session?.identityId;
     const legacy = id === LEGACY_MANAGED_IDENTITY_ID || id === LEGACY_USER_IDENTITY_ID;
-    const label = !legacy ? sessionIdentityLabel(state, session) : null;
+    const label = (session?.identityLabel || !legacy) ? sessionIdentityLabel(state, session) : null;
     return { text: ` ${label || "Run as me"}`, color: "yellow", role: "identityBadge" };
 }
 
@@ -8340,26 +8341,16 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
     // The Identity line, and the yellow beta block when a non-default identity is chosen.
-    const identityView = modal.identity
-        ? {
-            label: IDENTITY_PICKER_LABEL,
-            tooltip: IDENTITY_PICKER_TOOLTIP,
-            options: identityOptionsForSelection(modal.identity, selectedItem),
-            selectedId: modal.identity.selectedId ?? null,
-            error: modal.identity.error ?? null,
-        }
-        : null;
+    const identityView = identityPickerView(modal.identity, selectedItem);
     const chosenIdentity = identityView?.options.find((row) => row.id === identityView.selectedId) || null;
     const nonDefaultChosen = Boolean(chosenIdentity && !chosenIdentity.default);
     const identityLines = [
-        [identityView?.error
-            ? { text: `Identity: ${identityView.error}`, color: "red" }
-            : {
-                text: chosenIdentity
-                    ? `Identity: ${chosenIdentity.label}${nonDefaultChosen ? " (private, no sharing)" : ""}`
-                    : identityView ? "Identity: none chosen" : "Identity: the deployment's default",
-                color: "gray",
-            }],
+        [{
+            text: chosenIdentity
+                ? `Identity: ${chosenIdentity.label}${nonDefaultChosen ? " (private, no sharing)" : ""}`
+                : identityView ? `Identity: ${identityView.message || "none chosen"}` : "Identity: the deployment's default",
+            color: identityView?.status === "error" ? "red" : "gray",
+        }],
         ...(nonDefaultChosen ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
     ];
     const detailsLines = selectedItem?.kind === "workflow"

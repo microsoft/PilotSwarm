@@ -49,7 +49,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         "list_bindable_identities",
         {
             title: "List Bindable Identities",
-            description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default }] }, default first. "
+            description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default, description? }] }, default first. "
                 + "Display only: create_session checks again. Owner-bound identities are not available over MCP.",
             inputSchema: {},
         },

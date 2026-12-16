@@ -339,6 +339,7 @@ import {
 registerIdentity({
     id: "service",                  // 1-40 characters of [a-z0-9-]
     label: "As Service",            // shown in the identity picker
+    description: "Tools use the deployment's own credentials.", // optional helper line under the label
     provider: ambientProvider(),    // the worker's own credentials, as tools use them today
     default: true,                  // exactly one identity is the default
     policy: { sharing: "allowed" }, // "private": created private, never shared or widened
@@ -353,6 +354,7 @@ const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 | Nothing registered | Today's behaviour: the implicit `default` identity on `ambientProvider()`, and the transitional owner-bound `user` identity that `PILOTSWARM_IDENTITY_SESSIONS` lets a signed-in person bind (`identityMode: "user"`), with today's `PILOTSWARM_USER_SESSION_INTERACTION` rule. |
 | Any identity registered | Exactly one default; the interaction rule must be named (`registerInteractionPolicy` or `declareNoInteractionPolicy`), otherwise the process does not start. A failed or inconsistent registration is a startup error, also when the caller caught it, never a fallback to the implicit identity. |
 | Configuration fingerprint | Each process seals a fingerprint of its identities, their policy data and callables, and the pair rule with its `version` (name the configuration the rule's code captures there). A Workflow message is delivered only by a process with the fingerprint that admitted it. |
+| `label`, `description` | `label` is required, 1-80 characters. `description` is optional display text for the picker's helper line: trimmed, 1-200 characters, no control characters. Anything else is a startup error (`IDENTITY_REGISTRY_INVALID`). PilotSwarm shows no helper line when it is absent. Both are part of the configuration fingerprint (an absent description leaves the fingerprint unchanged). |
 | `provider` | `ambientProvider()` (worker credentials, recognised only as that exact object) or `ownerTokenBrokerProvider()` (today's Run-as-me owner tokens; the identity must be `ownerBound` and `sharing: "private"`). An identity on any other provider is listed but not bindable in this version (`BIND_SETUP_REQUIRED`): credentials are never taken from another provider. |
 | `policy.canBind(principal, ctx)` | Optional. Who may bind a new root to the identity; `principal` is the verified caller. Must return a boolean; a throw or any other result refuses every create and discovery with `503 IDENTITY_BIND_CHECK_UNAVAILABLE`. |
 | `policy.bindPrerequisite(principal, ctx)` | Optional. A local check of something without which the binding cannot be stored: `{ ok: true }` or `{ ok: false, code: "BIND_SETUP_REQUIRED" }`. It never reads tokens or grant state. |
@@ -361,7 +363,9 @@ const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 | Tool scopes | Every PilotSwarm tool declares `identityScope` (`"none"`, `"inherit"` or a list of identity ids) through its defining module, or is listed in `AMBIENT_DIRECT_TOOLS`. In this version scopes are published metadata only: nothing dispatches or authorizes from them. |
 
 `GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the
-identities the caller may bind: `{ identities: [{ id, label, default }] }`. Create requests take `identityId`; an
+identities the caller may bind, default first: `{ identities: [{ id, label, default, description? }] }`. `description`
+is present only when the registration gave one. A row whose bind prerequisite fails adds `available: false`,
+`unavailableReason: "BIND_SETUP_REQUIRED"` and the fixed `fix` text. Create requests take `identityId`; an
 unknown or unauthorized id is the same `403 IDENTITY_NOT_BINDABLE`. Session views carry `identityId`, `identityLabel`
 and `identityImmutable: true`. Rows written before CMS migration 0116 keep a legacy name that maps, once, to the
 compatible registered identity (`identity_legacy_pins`); if that identity is later removed or changes provider, those

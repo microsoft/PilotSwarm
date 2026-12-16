@@ -1469,6 +1469,16 @@ function baseReducer(state, action) {
             };
         }
 
+        case "ui/modalIdentityState": {
+            // The Identity section's load: a start (open or Retry) takes a new sequence; a result lands only on the
+            // load it answers, so a late answer never overwrites a newer Retry or another picker.
+            const modal = state.ui.modal;
+            const next = action.identity;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.identity || !next) return state;
+            if (!action.start && next.seq !== modal.identity.seq) return state;
+            return { ...state, ui: { ...state.ui, modal: { ...modal, identity: next } } };
+        }
+
         case "identities/bindable":
             return {
                 ...state,

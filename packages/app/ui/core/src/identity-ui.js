@@ -54,6 +54,7 @@ export function normalizeBindableIdentities(response) {
         .map((row) => ({
             id: row.id,
             label: textOrNull(row.label) ?? row.id,
+            description: textOrNull(row.description),
             default: row.default === true,
             available: row.available !== false,
             unavailableReason: textOrNull(row.unavailableReason),
@@ -76,8 +77,53 @@ export function identityOptionsForSelection(identity, selectedItem) {
     const rowOff = runAsMeOffReason(selectedItem);
     return options.map((row) => {
         const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? rowOff : null);
-        return { id: row.id, label: row.label, default: row.default, enabled: reason === null, reason, fix: row.fix ?? null };
+        return { id: row.id, label: row.label, description: row.description ?? null, default: row.default, enabled: reason === null,
+            reason, fix: !row.available ? row.fix ?? null : null };
     });
+}
+
+export const IDENTITY_LOADING_TEXT = "Loading identities…";
+export const IDENTITY_LOAD_FAILED_TEXT = "Could not load identities.";
+export const IDENTITY_EMPTY_TEXT = "No identities are available.";
+
+/** The identity the picker preselects: the default, else the only identity; null when there is no single choice. */
+export function initialIdentityId(options) {
+    const list = Array.isArray(options) ? options : [];
+    return defaultIdentityIdOf(list) ?? (list.length === 1 ? list[0].id : null);
+}
+
+/**
+ * The picker's Identity section for the highlighted row: its state (loading, error, ready), the options with their
+ * row rules, the selection, the one message to show in place of the options, and whether Create may go ahead (with
+ * the reason when it may not).
+ */
+export function identityPickerView(identity, selectedItem) {
+    if (!identity) return null;
+    const status = identity.status ?? (identity.error ? "error" : "ready");
+    const options = status === "ready" ? identityOptionsForSelection(identity, selectedItem) : [];
+    const selectedId = status === "ready" ? identity.selectedId ?? null : null;
+    const chosen = options.find((row) => row.id === selectedId) || null;
+    const message = status === "loading" ? IDENTITY_LOADING_TEXT
+        : status === "error" ? IDENTITY_LOAD_FAILED_TEXT
+        : options.length === 0 ? IDENTITY_EMPTY_TEXT : null;
+    const refusal = status === "loading" ? "Identities are still loading."
+        : status === "error" ? IDENTITY_LOAD_FAILED_TEXT
+        : options.length === 0 ? IDENTITY_EMPTY_TEXT
+        : !chosen ? "Choose an identity."
+        : !chosen.enabled ? `${String(chosen.reason || "This identity cannot be used here").replace(/\.?\s*$/, "")}.` : null;
+    return {
+        label: IDENTITY_PICKER_LABEL,
+        tooltip: IDENTITY_PICKER_TOOLTIP,
+        status,
+        options,
+        selectedId,
+        error: status === "error" ? identity.error ?? null : null,
+        message,
+        canRetry: status === "error",
+        readOnly: status === "ready" && options.length === 1,
+        canCreate: refusal === null,
+        refusal,
+    };
 }
 
 /** Whether `identityId` may be chosen in the picker for the highlighted row. */
@@ -109,8 +155,13 @@ export function defaultBindableIdentityId(state) {
     return defaultIdentityIdOf(bindableIdentitiesOf(state));
 }
 
-/** A session's bound identity, read-only: its label from the last loaded identity list, else the raw id; null when unbound. */
+/**
+ * A session's bound identity, read-only: the session view's identityLabel when it carries one, else the label from
+ * the last loaded identity list, else the raw id; null when unbound.
+ */
 export function sessionIdentityLabel(state, session) {
+    const viewLabel = textOrNull(session?.identityLabel);
+    if (viewLabel) return viewLabel;
     const id = session?.identityId;
     if (typeof id !== "string" || id === "") return null;
     return bindableIdentitiesOf(state).find((row) => row.id === id)?.label ?? id;

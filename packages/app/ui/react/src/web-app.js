@@ -15639,37 +15639,58 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
-    // The Identity picker in the new-session footer: every identity the server lists, with its label; one the row
-    // may not use is disabled with its reason. A list that could not be read shows its error instead.
-    const renderIdentityPicker = (identity) => {
+    // The Identity section of the new-session picker, below the agent details and above Create: one native radio
+    // row per identity the server lists (its label, and its description as the helper line when it has one), or the
+    // one message for loading, failure (with Retry) or an empty list. A single identity is a read-only row.
+    const renderIdentitySection = (identity) => {
         if (!identity) return null;
-        if (identity.error) {
-            return React.createElement("span", { className: "ps-identity-picker is-error", role: "alert", title: identity.tooltip },
-                React.createElement("span", null, `${identity.label}: `),
-                React.createElement("span", { className: "ps-identity-picker-error" }, identity.error));
-        }
-        const chosen = identity.options.find((row) => row.id === identity.selectedId) || null;
-        return React.createElement("label", { className: "ps-identity-picker", title: identity.tooltip },
-            React.createElement("span", null, identity.label),
-            React.createElement("select", {
-                className: "ps-identity-select",
-                value: identity.selectedId ?? "",
-                "aria-label": identity.label,
-                onChange: (event) => controller.setSessionIdentity(event.target.value),
-            },
-                ...(identity.selectedId ? [] : [React.createElement("option", { key: "", value: "", disabled: true }, "—")]),
-                ...identity.options.map((row) => React.createElement("option", {
+        const rowText = (row) => React.createElement("span", { className: "ps-identity-text" },
+            React.createElement("span", { className: "ps-identity-label" }, row.label),
+            row.description ? React.createElement("span", { className: "ps-identity-helper" }, row.description) : null,
+            !row.enabled && row.reason ? React.createElement("span", { className: "ps-identity-reason" }, row.reason) : null,
+            !row.enabled && row.fix ? React.createElement("span", { className: "ps-identity-fix" }, row.fix) : null);
+        let body;
+        if (identity.message) {
+            body = React.createElement("div", { className: `ps-identity-message${identity.status === "error" ? " is-error" : ""}`,
+                role: identity.status === "error" ? "alert" : "status", title: identity.error || undefined },
+                React.createElement("span", null, identity.message),
+                identity.canRetry ? React.createElement("button", {
+                    type: "button",
+                    className: "ps-modal-button ps-identity-retry",
+                    onClick: () => controller.retrySessionIdentities().catch(() => {}),
+                }, "Retry") : null);
+        } else if (identity.readOnly) {
+            body = React.createElement("div", { className: `ps-identity-row ps-identity-readonly${identity.options[0].enabled ? "" : " is-disabled"}` },
+                rowText(identity.options[0]));
+        } else {
+            body = React.createElement("div", { className: "ps-identity-rows", role: "radiogroup", "aria-label": identity.label },
+                identity.options.map((row) => React.createElement("label", {
                     key: row.id,
-                    value: row.id,
-                    disabled: !row.enabled,
-                    title: row.fix || row.reason || undefined,
-                }, row.enabled || !row.reason ? row.label : `${row.label} — ${row.reason}`))),
-            chosen && !chosen.enabled && chosen.reason
-                ? React.createElement("span", { className: "ps-identity-picker-reason" }, chosen.reason)
-                : null);
+                    className: `ps-identity-row${row.enabled ? "" : " is-disabled"}${row.id === identity.selectedId ? " is-selected" : ""}`,
+                },
+                    React.createElement("input", {
+                        type: "radio",
+                        name: "ps-new-session-identity",
+                        value: row.id,
+                        checked: row.id === identity.selectedId,
+                        disabled: !row.enabled,
+                        onChange: () => controller.setSessionIdentity(row.id),
+                        // A focused radio is an input, so the page's Enter shortcut skips it: Enter submits from here.
+                        onKeyDown: (event) => {
+                            if (event.key !== "Enter") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {});
+                        },
+                    }),
+                    rowText(row))));
+        }
+        return React.createElement("section", { className: "ps-identity-section", "aria-label": identity.label, title: identity.tooltip },
+            React.createElement("div", { className: "ps-identity-title" }, identity.label),
+            body);
     };
 
-    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
+    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, { bodyExtras = null, confirmDisabled = false } = {}) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
         const usesHangingIndent = modal.type === "modelPicker" || modal.type === "reasoningEffortPicker" || modal.type === "contextTierPicker" || modal.type === "sessionAgentPicker";
@@ -15744,12 +15765,14 @@ export function ModalLayer({ controller }) {
                     normalizeLines(presentation.detailsLines || []).map((line, index) => React.createElement(Line, { key: `detail:${index}`, line, theme, className: "ps-modal-detail-line" })),
                 ),
             ),
+            bodyExtras,
             React.createElement("div", { className: "ps-modal-footer" },
                 footerExtras,
                 React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
                 React.createElement("button", {
                     type: "button",
                     className: "ps-modal-button is-primary",
+                    disabled: confirmDisabled || undefined,
                     onClick: () => controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {}),
                 }, confirmLabel)),
         ));
@@ -15894,7 +15917,11 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", renderIdentityPicker(modalState.sessionAgentPicker.identity), toolbar);
+        const identity = modalState.sessionAgentPicker.identity;
+        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar, {
+            bodyExtras: renderIdentitySection(identity),
+            confirmDisabled: Boolean(identity && !identity.canCreate),
+        });
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");

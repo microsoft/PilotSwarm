@@ -90,8 +90,8 @@ import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-r
 import { getTheme, listThemes } from "./themes/index.js";
 import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, sessionAllowsSharing,
     IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow,
-    normalizeBindableIdentities, defaultIdentityIdOf, identityOptionsForSelection, sessionBoundToNonDefaultIdentity,
-    bindableIdentitiesOf, defaultBindableIdentityId } from "./identity-ui.js";
+    normalizeBindableIdentities, identityOptionsForSelection, sessionBoundToNonDefaultIdentity,
+    bindableIdentitiesOf, defaultBindableIdentityId, identityPickerView, initialIdentityId } from "./identity-ui.js";
 
 /** The owner's approval queue is read on its own timer, never behind the session catalog read. */
 const IDENTITY_APPROVAL_POLL_MS = 4000;
@@ -10246,9 +10246,9 @@ export class PilotSwarmUiController {
             return;
         }
 
-        // The Identity picker: every identity the server lists, read again on every open, the default preselected.
-        // A list that cannot be read is shown as the error, and the picker then refuses to create.
-        const identity = await this._loadPickerIdentities();
+        // The Identity section: every identity the server lists, read again on every open, the default preselected.
+        // It opens loading; a list that cannot be read shows its error with Retry, and the picker refuses to create.
+        const identitySeq = typeof this.transport.listBindableIdentities === "function" ? this._nextPickerIdentitySeq() : null;
 
         // The CATALOG (every agent, section-agnostic). The visible row list is
         // derived from it by buildAgentPickerItems, which is re-run whenever a
@@ -10344,10 +10344,11 @@ export class PilotSwarmUiController {
                 selectedIndex: agentPickerInitialIndex(items),
                 previousFocus,
                 sessionOptions: options,
-                ...(identity ? { identity } : {}),
+                ...(identitySeq !== null ? { identity: { status: "loading", options: [], selectedId: null, error: null, seq: identitySeq } } : {}),
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
+        if (identitySeq !== null) await this._loadPickerIdentities(identitySeq);
     }
 
     /**
@@ -10366,15 +10367,30 @@ export class PilotSwarmUiController {
         }
     }
 
-    /** The picker's identity state for this open: the server's list and the default selected, or its error; null without a list. */
-    async _loadPickerIdentities() {
-        if (typeof this.transport.listBindableIdentities !== "function") return null;
+    _nextPickerIdentitySeq() {
+        this._pickerIdentitySeq = (this._pickerIdentitySeq || 0) + 1;
+        return this._pickerIdentitySeq;
+    }
+
+    /** Load the picker's Identity section for load `seq`: the server's list with the default selected, or its error. */
+    async _loadPickerIdentities(seq) {
+        let identity;
         try {
             const options = await this.refreshBindableIdentities();
-            return { options, selectedId: defaultIdentityIdOf(options), error: null };
+            identity = { status: "ready", options, selectedId: initialIdentityId(options), error: null, seq };
         } catch (error) {
-            return { options: [], selectedId: null, error: `Could not load identities: ${error?.message || error}` };
+            identity = { status: "error", options: [], selectedId: null, error: error?.message || String(error), seq };
         }
+        this.dispatch({ type: "ui/modalIdentityState", identity });
+    }
+
+    /** Retry in the Identity section: read the list again; nothing is created until a read succeeds. */
+    async retrySessionIdentities() {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker" || !modal.identity || typeof this.transport.listBindableIdentities !== "function") return;
+        const seq = this._nextPickerIdentitySeq();
+        this.dispatch({ type: "ui/modalIdentityState", start: true, identity: { status: "loading", options: [], selectedId: null, error: null, seq } });
+        await this._loadPickerIdentities(seq);
     }
 
     /** Settings "Connected sessions": someone is signed in, the transport lists tokens, and a non-default identity exists. */
@@ -12943,15 +12959,12 @@ export class PilotSwarmUiController {
             // read, or an identity the row may not use, creates nothing: no other identity is assumed.
             let identityOptions = {};
             if (modal.identity) {
-                const selectedId = modal.identity.selectedId;
-                const chosen = identityOptionsForSelection(modal.identity, item).find((row) => row.id === selectedId);
-                const refusal = modal.identity.error
-                    || (!selectedId ? "Choose an identity." : !chosen?.enabled ? `${chosen?.reason || "This identity cannot be used here"}.` : null);
-                if (refusal) {
-                    this.dispatch({ type: "ui/status", text: `${refusal.replace(/\.?\s*$/, ".")} The session was not created.` });
+                const view = identityPickerView(modal.identity, item);
+                if (!view.canCreate) {
+                    this.dispatch({ type: "ui/status", text: `${view.refusal} The session was not created.` });
                     return;
                 }
-                identityOptions = { identityId: selectedId };
+                identityOptions = { identityId: view.selectedId };
             }
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
