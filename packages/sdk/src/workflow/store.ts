@@ -7148,7 +7148,8 @@ export class WorkflowStore {
      * Immediately before an intake item's text is released (bound to an invocation, or admitted into a model request,
      * retries included): each message must have been admitted under this process's identity configuration (another
      * throws IDENTITY_REGISTRY_MISMATCH), and the Workflow that sent it and its recipient must still pass the
-     * interaction rule for a send, on their rows as they are now (a refusal throws IDENTITY_SESSION_DENIED). Either
+     * interaction rule for a send, on their live rows as they are now (a deleted party, or a refusal, throws
+     * IDENTITY_SESSION_DENIED). Either
      * refusal writes nothing and releases no text; the step may be retried. Rows are read in the caller's transaction.
      */
     private async assertIntakeRelease(client: PoolClient, exchangeIds: readonly string[], recipientSessionId: string): Promise<void> {
@@ -7176,7 +7177,7 @@ export class WorkflowStore {
         for (const exchangeId of exchangeIds) {
             const message = byExchange.get(exchangeId);
             const workflow = message ? found.get(str(message, "workflow_session_id")) ?? null : null;
-            if (!message || !workflow || !recipient || !interactionAllowed(workflow, recipient, "send")) {
+            if (!message || !workflow || !recipient || workflow.deleted || recipient.deleted || !interactionAllowed(workflow, recipient, "send")) {
                 throw new IdentitySessionError(`${IDENTITY_SESSION_DENIED}: the held message ${exchangeId} may no longer reach its recipient and was not released.`);
             }
         }

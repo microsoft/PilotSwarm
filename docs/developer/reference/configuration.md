@@ -202,9 +202,13 @@ the client claim tells them apart. A listed client, or a token with no `azp` or 
 never sees, binds or creates an owner-bound identity: discovery omits those identities
 without a trace, and bind and create, an omitted selector that resolves to an
 owner-bound default included, answer the same `403 IDENTITY_NOT_BINDABLE` as an unknown
-identity. A scope never matches the list and never lifts the restriction. With identity
-sessions on and the list unset or empty the portal does not start, and the error names
-the setting; with identity sessions off nothing changes.
+identity, also on the Workflow route before its own refusals. A scope never matches the
+list and never lifts the restriction. Client IDs compare as GUIDs, in any casing; a
+claim that is not a GUID counts as no client. A request from any other sign-in (proxy,
+none) carries no verified client and is restricted the same way; only the local `dev`
+provider's personas are treated as an interactive portal client. With identity sessions
+on and the list unset, empty or holding an entry that is not a GUID, the portal does not
+start, and the error names the setting; with identity sessions off nothing changes.
 
 ```bash
 PORTAL_AUTH_RESTRICTED_CLIENT_IDS=<mcp-client-id>,<cli-client-id>

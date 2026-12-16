@@ -4831,8 +4831,11 @@ export function registerActivities(
                     const includeChildren = effectiveArgs?.include_children === true;
                     const updatedSince = Date.parse(String(effectiveArgs?.updated_since || ""));
                     // Identity sessions: a managed caller sees no identity rows; a caller inside an identity tree
-                    // sees only its own tree. A failed identity lookup fails the listing (catch below).
+                    // sees only its own tree. A failed identity lookup fails the listing (catch below), and a caller
+                    // whose identity cannot be established (missing, deleted, no lookup) is refused before any row is
+                    // read: it never lists as the default identity.
                     const callerIdentity = (await catalog?.getSessionIdentity?.(input.sessionId)) ?? null;
+                    if (!callerIdentity) throw new Error("list_sessions refused: the calling session's identity could not be established.");
                     const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), callerIdentity).filter((session: any) => matchesSessionOwnerFilters(session, {
                         includeSystem: effectiveArgs?.include_system === true,
                         ownerQuery: effectiveArgs?.owner_query,

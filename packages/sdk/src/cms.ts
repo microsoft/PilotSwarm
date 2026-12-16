@@ -38,6 +38,7 @@ import {
     identitySessionsDisabledReason,
     isIdentitySessionRefusal,
     rethrowIdentityError,
+    resolveSessionIdentityId,
     type SessionIdentity,
     type SessionIdentityMode,
 } from "./identity-sessions.js";
@@ -3065,17 +3066,24 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async listSessionGroups(viewer?: PlacementViewer | null): Promise<SessionGroupRow[]> {
-        if (viewer) {
-            const { rows } = await this.pool.query(
-                `SELECT * FROM ${this.sql.fn.listSessionGroups}($1, $2, $3)`,
-                [viewer.provider, viewer.subject, viewer.isAdmin ?? false],
-            );
+        // Group counts apply each stored identity name's current registered visibility, as scoped pages do
+        // (management-client listSessionsPage): set transaction-locally for the listing function (migration 0115).
+        const client = await this.pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query(`SELECT set_config('pilotswarm.identity_visibility', $1, true)`, [JSON.stringify(identityListingVisibility())]);
+            const { rows } = viewer
+                ? await client.query(`SELECT * FROM ${this.sql.fn.listSessionGroups}($1, $2, $3)`,
+                    [viewer.provider, viewer.subject, viewer.isAdmin ?? false])
+                : await client.query(`SELECT * FROM ${this.sql.fn.listSessionGroups}()`);
+            await client.query("COMMIT");
             return rows.map(rowToSessionGroupRow);
+        } catch (error) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw error;
+        } finally {
+            client.release();
         }
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.listSessionGroups}()`,
-        );
-        return rows.map(rowToSessionGroupRow);
     }
 
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
@@ -4853,6 +4861,22 @@ function assertIdentityRootRequest(
         throw new IdentitySessionError("Create refused: an identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
     }
     return { provider, subject };
+}
+
+/**
+ * Each stored identity name (registered ids and legacy sentinels) by its current registered visibility: open (neither
+ * private nor owner-bound) or private. A name that maps to no registered identity is in neither list.
+ */
+function identityListingVisibility(): { open: string[]; private: string[] } {
+    const registry = identityRegistry();
+    const open: string[] = [];
+    const privateNames: string[] = [];
+    for (const name of [...registry.ids(), ...LEGACY_IDENTITY_SENTINELS]) {
+        const entry = registry.get(resolveSessionIdentityId(name, "managed"));
+        if (!entry) continue;
+        (!entry.ownerBound && entry.sharing !== "private" ? open : privateNames).push(name);
+    }
+    return { open, private: privateNames };
 }
 
 function rowToSessionIdentity(row: any): SessionIdentity | null {

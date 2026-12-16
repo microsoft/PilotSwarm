@@ -58,6 +58,13 @@ RETURNS TABLE (
     created_at                TIMESTAMPTZ,
     updated_at                TIMESTAMPTZ
 ) AS $$
+DECLARE
+    -- The current registered visibility of each stored identity name, from the caller (transaction-local
+    -- pilotswarm.identity_visibility = {"open": [...], "private": [...]}). A name in neither list is not counted. A caller
+    -- that sets nothing (a writer before this version) keeps the stored-name rule alone.
+    v_vis     JSONB  := NULLIF(current_setting('pilotswarm.identity_visibility', true), '')::jsonb;
+    v_open    TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'open', '[]'::jsonb)));
+    v_private TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'private', '[]'::jsonb)));
 BEGIN
     RETURN QUERY
     SELECT
@@ -98,6 +105,8 @@ BEGIN
                AND rr.identity_mode = 'managed'
                AND rr.identity = sess.identity
        )
+       -- no viewer: only an identity that is currently open (not private, not owner-bound) is counted.
+       AND (v_vis IS NULL OR sess.identity = ANY(v_open))
     GROUP BY g.group_id, g.title, g.description, u.user_id, u.provider, u.subject, u.email, u.display_name, g.metadata, g.created_at, g.updated_at
     ORDER BY MAX(sess.summary_updated_at) DESC NULLS LAST, g.updated_at DESC, g.group_id DESC;
 END;
@@ -127,6 +136,12 @@ CREATE OR REPLACE FUNCTION ${s}.cms_list_session_groups(
 ) AS $$
 DECLARE
     v_user BIGINT;
+    -- The current registered visibility of each stored identity name, from the caller (transaction-local
+    -- pilotswarm.identity_visibility = {"open": [...], "private": [...]}). A name in neither list is not counted. A caller
+    -- that sets nothing (a writer before this version) keeps the stored-name rule alone.
+    v_vis     JSONB  := NULLIF(current_setting('pilotswarm.identity_visibility', true), '')::jsonb;
+    v_open    TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'open', '[]'::jsonb)));
+    v_private TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'private', '[]'::jsonb)));
 BEGIN
     SELECT u.user_id INTO v_user
     FROM ${s}.users u
@@ -192,7 +207,12 @@ BEGIN
                AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
                AND rr.identity_mode = 'managed'
                AND rr.identity = sess.identity
-       ))
+       )
+            -- the identity's current registered visibility, as a scoped page applies it: open, or private and the
+            -- viewer's own row.
+            AND (v_vis IS NULL OR sess.identity = ANY(v_open)
+                 OR (sess.identity = ANY(v_private) AND EXISTS (
+                        SELECT 1 FROM ${s}.session_owners so3 WHERE so3.session_id = sess.session_id AND so3.user_id = v_user))))
             OR COALESCE(
                 sess.identity_mode = 'user'
                 AND sess.identity_provider = BTRIM(p_provider)

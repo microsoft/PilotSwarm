@@ -117,3 +117,30 @@ test("RC-6 startup: identity sessions on with Entra sign-in and no restricted cl
     assert.doesNotThrow(() => assertClientRestrictionConfigured({}, "entra"), "identity sessions off: as main");
     assert.doesNotThrow(() => assertClientRestrictionConfigured({ PILOTSWARM_IDENTITY_SESSIONS: "0" }, "entra"));
 });
+
+test("RC-7 client ids compare as GUIDs: either casing matches, a non-GUID claim is unestablished, and a malformed list restricts everyone and stops startup", () => {
+    const upperEnv = { [RESTRICTED_CLIENT_IDS_SETTING]: MCP_CLIENT.toUpperCase() };
+    const stamped = (claims, env) => isRestrictedClient({ principal: stampClientRestriction(normalizeEntraPrincipal({ oid: "o", ...claims }), claims, env) });
+    assert.equal(stamped({ azp: MCP_CLIENT }, upperEnv), true, "lowercase claim, uppercase list");
+    assert.equal(stamped({ azp: MCP_CLIENT.toUpperCase() }, ENV), true, "uppercase claim, lowercase list");
+    assert.equal(stamped({ appid: ` ${MCP_CLIENT.toUpperCase()} ` }, ENV), true, "padded appid");
+    assert.equal(stamped({ azp: PORTAL_CLIENT.toUpperCase() }, ENV), false, "the portal client in any casing is not restricted");
+    assert.equal(stamped({ azp: "mcp-client" }, ENV), true, "a client that is not a GUID is unestablished");
+    const malformed = { PILOTSWARM_IDENTITY_SESSIONS: "1", [RESTRICTED_CLIENT_IDS_SETTING]: `${MCP_CLIENT},not-a-guid` };
+    assert.equal(stamped({ azp: PORTAL_CLIENT }, malformed), true, "a malformed list restricts every caller");
+    assert.throws(() => assertClientRestrictionConfigured(malformed, "entra"),
+        (err) => err.code === "PORTAL_CONFIG_INVALID" && err.message.includes(RESTRICTED_CLIENT_IDS_SETTING) && !err.message.includes("not-a-guid"));
+});
+
+test("RC-8 a principal with no recorded client (another provider, a direct call) is restricted; only a recorded unrestricted client is not", async () => {
+    assert.equal(isRestrictedClient({ principal: { provider: "proxy", subject: "alice" } }), true);
+    assert.equal(isRestrictedClient(null), true);
+    const { runtime, writes } = fixture();
+    const plain = { principal: { provider: "proxy", subject: "alice-oid" }, authorization: { allowed: true, role: "user" } };
+    assert.deepEqual(await runtime.call("listBindableIdentities", {}, plain), { identities: [{ id: "cluster", label: "As Cluster", default: false }] });
+    const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, plain));
+    assert.deepEqual(await refusal(runtime.call("createSession", {}, plain)), unknown);
+    assert.deepEqual(await refusal(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, plain)), unknown,
+        "the Workflow route withholds before its own refusal");
+    assert.deepEqual(writes, []);
+});

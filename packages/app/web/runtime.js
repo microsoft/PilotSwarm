@@ -2232,9 +2232,11 @@ export class PortalRuntime {
                 return this.transport.listCreatableWorkflows(owner);
             case "createSessionForWorkflow": {
                 // A Workflow does not run as you: a Workflow create takes no identity mode, and no owner-bound identity,
-                // the default included.
+                // the default included. A restricted calling client is withheld first, so it gets the unknown-identity 403
+                // for any selector that names or defaults to an owner-bound identity, before any route-specific refusal.
+                const withheld = restrictedClient ? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction }) : null;
                 assertManagedOnlyCreate(safeParams.identityMode);
-                const prepared = this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction });
+                const prepared = withheld ?? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction });
                 assertManagedOnlyCreate(prepared.mode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {

@@ -177,3 +177,39 @@ describe("S04 activities: sendToSession and spawnChildSession", () => {
         expect(effects.createSession).not.toHaveBeenCalled();
     });
 });
+
+describe("S05 list adapters: a caller whose identity cannot be established lists nothing (never as the default)", () => {
+    // m-carol is a managed row the default (managed) identity would see; a missing or deleted caller (the real catalog's
+    // getSessionIdentity returns null for both) must not get it, nor any title or count.
+    const LISTED = [{ ...rowOf("m-carol"), title: "CAROL-PRIVATE-TITLE", status: "running" }];
+    const activities = () => {
+        const catalog = catalogFake();
+        const effects = { enqueueEvent: vi.fn(async () => {}), cancelInstance: vi.fn(async () => {}), catalog };
+        spyClients(effects, LISTED);
+        const h = makeRunTurnHarness({ catalogExtras: catalog });
+        registerActivities({ registerActivity: (name, fn) => { h.handlers[name] = fn; } },
+            h.sessionManager, null, undefined, h.catalog, undefined, "fixture://identity-hardening",
+            undefined, undefined, undefined, undefined, undefined, undefined, { storeFact: vi.fn(async () => {}) }, "worker-1");
+        const ctx = (caller) => ({ instanceId: `session-${caller}`, traceInfo: () => {}, traceWarn: () => {}, isCancelled: () => false });
+        return { handlers: h.handlers, ctx };
+    };
+
+    it("inline list_sessions: a missing caller is refused before any row is read", async () => {
+        const { result } = await callInTurn("ghost", (b) => b.listSessions({ include_children: true }), { children: LISTED });
+        expect(text(result)).toMatch(/list_sessions failed: list_sessions refused/);
+        expect(text(result)).not.toMatch(/CAROL-PRIVATE-TITLE|m-carol/);
+        expect(PilotSwarmClient.prototype.listSessions).not.toHaveBeenCalled();
+    });
+
+    it("inline list_sessions: an established managed caller still sees the managed row", async () => {
+        const { result } = await callInTurn("m-alice", (b) => b.listSessions({ include_children: true }), { children: LISTED });
+        expect(text(result)).toMatch(/m-carol/);
+    });
+
+    it("durable listSessions activity: a missing caller is refused before any row is read; an established one lists", async () => {
+        const { handlers, ctx } = activities();
+        await expect(handlers.listSessions(ctx("ghost"), {})).rejects.toThrow(/list_sessions refused/);
+        expect(PilotSwarmClient.prototype.listSessions).not.toHaveBeenCalled();
+        expect(text(await handlers.listSessions(ctx("m-alice"), {}))).toMatch(/m-carol/);
+    });
+});

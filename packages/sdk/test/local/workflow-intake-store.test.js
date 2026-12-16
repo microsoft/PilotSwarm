@@ -1544,8 +1544,8 @@ describe("workflow durable intake: the possible-exposure record and its fences (
         configure("dynamic-1");
         const h = await intakeHarness(getEnv());
         try {
-            const x = await exposureItems(h, 2);
-            const [a, b] = x.ids;
+            const x = await exposureItems(h, 3);
+            const [a, b, c] = x.ids;
             const heldA = await x.read(a);
             // The policy now refuses the pair: the bind releases nothing and writes nothing.
             decision = "deny";
@@ -1568,6 +1568,12 @@ describe("workflow durable intake: the possible-exposure record and its fences (
             configure("dynamic-1");
             expect(await x.read(b)).toEqual(heldB);
             expect(await x.bind("inv-2", [b])).toMatchObject({ bound: true });
+
+            // The sending Workflow is deleted after the claim (its row still exists): its held text is never released.
+            const heldC = await x.read(c);
+            await h.catalog.softDeleteSession((await h.store.readOutboxMessage(c)).workflowSessionId);
+            await expectCode(x.bind("inv-3", [c]), "IDENTITY_SESSION_DENIED");
+            expect(await x.read(c)).toEqual(heldC);
         } finally { await h.stop(); resetIdentityRegistryForTests(); }
     });
 });

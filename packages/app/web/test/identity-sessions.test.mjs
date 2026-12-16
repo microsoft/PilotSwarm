@@ -12,11 +12,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PortalRuntime } from "../runtime.js";
 import { parseUserSessionSettings } from "pilotswarm-sdk";
+import { stampTrustedInteractiveClient } from "../auth/client-restriction.js";
 
 const ALICE = { provider: "dev", subject: "alice" };
 const BOB = { provider: "dev", subject: "bob" };
 const CAROL = { provider: "dev", subject: "carol" };
-const as = (principal, role = "user") => ({ principal, authorization: { role } });
+// The portal's interactive callers, as the dev provider records them (an Entra caller records its verified client).
+const as = (principal, role = "user") => ({ principal: stampTrustedInteractiveClient({ ...principal }), authorization: { role } });
 const alice = as(ALICE);
 const bob = as(BOB);
 const admin = as(CAROL, "admin");

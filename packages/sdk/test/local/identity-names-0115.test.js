@@ -188,4 +188,31 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
         expect(outbox).toContain("admission_fingerprint");
         expect(S).toBeTruthy();
     });
+
+    it("IDR-GRP-1 group counts apply each identity's current registered visibility, as scoped pages do", { timeout: 120_000 }, async () => {
+        resetIdentityRegistryForTests();
+        registerIdentity({ id: "team", label: "Team", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+        registerIdentity({ id: "solo", label: "Solo", provider: ambientProvider(), policy: { sharing: "private" } });
+        declareNoInteractionPolicy();
+        sealIdentityRegistry({ env: {} });
+        const schema = newSchema();
+        const catalog = await PgSessionCatalog.create(getEnv().store, schema);
+        try {
+            await catalog.initialize();
+            const alice = { provider: "test", subject: `alice-${tag()}` };
+            const bob = { provider: "test", subject: `bob-${tag()}` };
+            // Both rows are ACL-readable (shared_read) and placed; only the private identity's row must not count for bob.
+            await catalog.createSession("t1", { owner: alice, identityId: "team", visibility: "shared_read" });
+            await catalog.createSession("s1", { owner: alice, identityId: "solo", visibility: "shared_read" });
+            const placeAndCount = async (who, groupId) => {
+                await catalog.createSessionGroup({ groupId, title: groupId, owner: who });
+                const viewer = { provider: who.provider, subject: who.subject, isAdmin: false };
+                await catalog.placeSessionsInGroup(viewer, ["t1", "s1"], groupId);
+                const group = (await catalog.listSessionGroups(viewer)).find((g) => g.groupId === groupId);
+                return group?.memberCount;
+            };
+            expect(await placeAndCount(bob, "g-bob")).toBe(1);
+            expect(await placeAndCount(alice, "g-alice")).toBe(2);
+        } finally { await catalog.close(); resetIdentityRegistryForTests(); }
+    });
 });
