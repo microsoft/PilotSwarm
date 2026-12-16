@@ -339,6 +339,39 @@ const pendingNode = (h, nodeExecutionId) => until(async () => {
 }, `node ${nodeExecutionId} to wait`);
 
 describe("workflow test runs: the controller", () => {
+    it("replays a legacy test admission without changing its request digest or fixture bytes; new tests pin numbering", { timeout: TIMEOUT }, async () => {
+        const h = await harness(getEnv());
+        try {
+            const doc = { ...head("test-admission-version"), initial: "read", states: {
+                read: { type: "script", source: 'await setResult("ok", await callTool("read_build", {}));',
+                    transition: { next: { ok: "done", failure: "failed" } } },
+                done: { type: "terminal", outcome: "succeeded", output: "${input}" },
+                failed: { type: "terminal", outcome: "failed" },
+            } };
+            const draft = await draftOf(h, doc);
+            const rawFixtures = [{ tool: "read_build", response: { kind: "success", value: "kept" } }];
+            const fixtures = parseTestFixtures(rawFixtures);
+            const fixturesText = canonicalJson(fixtures);
+            const runId = randomUUID();
+            await h.store.startTest({
+                workflowSessionId: draft.workflowId, expectedRevision: 1, definitionHash: draft.definitionHash, operationId: "legacy-test",
+                requestSha256: sha256Hex(canonicalJson({ kind: "test", expectedRevision: 1, definitionHash: draft.definitionHash,
+                    inputs: "{}", agentMode: "mocked", fixtures: fixturesText })),
+                start: { runId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(runId),
+                    inputsText: "{}", kvText: "{}", testAgentMode: "mocked", controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText },
+            });
+            expect(await draft.test("legacy-test", { fixtures: rawFixtures })).toBe(runId);
+            expect((await ended(h, runId)).status).toBe("completed");
+            expect(canonicalJson(await h.store.readTestFixtures(runId))).toBe(fixturesText);
+            const newId = await draft.test("new-test", { fixtures: rawFixtures });
+            expect(newId).not.toBe(runId);
+            expect((await ended(h, newId)).status).toBe("completed");
+            expect(await h.store.readTestFixtures(newId)).toEqual({ version: 2, fixtures });
+            expect(await draft.test("new-test", { fixtures: rawFixtures })).toBe(newId);
+            expect(h.opened).toHaveLength(0);
+        } finally { await h.stop(); }
+    });
+
     it("runs a draft's script normally with its tool calls intercepted, and its wait on the virtual clock", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {

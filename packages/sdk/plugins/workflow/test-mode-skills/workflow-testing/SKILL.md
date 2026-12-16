@@ -230,8 +230,8 @@ that output in a Decision fixture.
   n-th reach of a state in its branch/item or loop round. No match: the
   effect waits for you.
 - `call: n` means the script visit's n-th admitted tool call across all
-  tools, not its n-th matching call. Calls refused before interception do
-  not count. A new visit or parallel branch starts at 1; replay uses the
+  tools, not its n-th matching call. New tests exclude pre-interception refusals;
+  old tests keep their numbering. A new visit or parallel branch starts at 1; replay uses the
   same numbers. For `read_job`, `audit`, then an identical `read_job`,
   use `{ tool: read_job, state: prepare, call: 1,
   response: { kind: success, value: null } }` and `call: 3` with the later value.

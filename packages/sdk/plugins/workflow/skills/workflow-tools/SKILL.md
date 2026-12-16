@@ -117,9 +117,10 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
   With equally specific `arguments`, it wins over any-visit fixtures.
 - Script `tool.call` only: `state` names the script (1-256 characters);
   `call` (1-100) selects its n-th admitted call across all tools.
-  Pre-interception refusals do not count. Visits/branches start at 1;
+  New tests skip pre-entry refusals; old tests keep oversized-call gaps.
+  Visits/branches start at 1;
   replay keeps numbers. Omitted selectors (`call: null` too) match any.
-  Fixtures are reused, not consumed.
+  Fixtures are reusable.
 - Priority: exact arguments + visit, arguments, visit, neither. Within each
   tier: state, call, list order. Mismatched selectors never answer.
 - `receive`: put the message in `response.value` (no `arguments`; for a

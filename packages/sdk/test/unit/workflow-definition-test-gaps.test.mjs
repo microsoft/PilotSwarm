@@ -16,7 +16,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { matchTestFixture, parseTestFixtures, storedTestFixtures, testResultFor } from "../../dist/workflow/test-mode.js";
+import { matchTestFixture, parseTestFixtures, storedTestAdmission, storedTestFixtures, testFixturesAdmissionText, testResultFor } from "../../dist/workflow/test-mode.js";
 import { parse as parseYaml } from "yaml";
 import { workflowDefinitionFromTool, workflowDefinitionToolSpec } from "../../dist/workflow/definition-tool.js";
 import {
@@ -202,6 +202,81 @@ test("script selectors keep argument/visit priority, then prefer state, call and
     assert.equal(matchTestFixture(legacy, effect)?.response.value, "legacy");
 });
 
+test("stored test admission keeps legacy lists and validates the explicit new numbering version", () => {
+    const fixtures = parseTestFixtures([{ tool: "read_job", response: ok("success", "answer") }]);
+    const legacy = canonicalJson(fixtures);
+    assert.deepEqual(storedTestAdmission(JSON.parse(legacy)), { fixtures, callNumbering: "legacy" });
+    const admitted = JSON.parse(testFixturesAdmissionText(fixtures));
+    assert.deepEqual(storedTestAdmission(admitted), { fixtures, callNumbering: "admitted" });
+    assert.deepEqual(storedTestFixtures(admitted), fixtures, "agent, node and report readers see only fixtures");
+    assert.equal(canonicalJson(fixtures), legacy, "the public request/digest list is not mutated");
+    assert.deepEqual(storedTestAdmission(JSON.parse(testFixturesAdmissionText([]))), { fixtures: [], callNumbering: "admitted" });
+    for (const invalid of [null, {}, { fixtures }, { version: null, fixtures }, { version: "2", fixtures },
+        { version: 3, fixtures }, { version: 2 }, { version: 2, fixtures: null }, { version: 2, fixtures, extra: true }]) {
+        assert.throws(() => storedTestAdmission(invalid), { code: "WORKFLOW_STORE_CORRUPT" });
+    }
+});
+
+for (const generation of ["legacy", "admitted"]) for (const identical of [false, true]) {
+    test(`${generation} script redelivery preserves persisted answers after an oversized refusal (${identical ? "identical" : "different"} calls)`, async () => {
+        const firstCall = generation === "legacy" ? 2 : 1;
+        const secondTool = identical ? "read_job" : "audit";
+        const node = { id: "prepare", type: "script", outcomes: ["done"], timeoutSeconds: 10,
+            source: 'try { await callTool("read_job", { payload: "x".repeat(300 * 1024) }); }\n'
+                + 'catch (error) { if (!error.message.includes("the limit is 262144")) throw error; }\n'
+                + 'const first = await callTool("read_job", { id: 7 });\n'
+                + `const second = await callTool("${secondTool}", { id: 7 });\nawait setResult("done", { first, second });` };
+        // An earlier worker persisted these replies, then crashed before the script result was stored.
+        const records = new Map([["read_job", "X"], [secondTool, "Y"]].map(([tool, value], i) => [
+            `execution/call-${firstCall + i}`, { interceptionId: `execution/call-${firstCall + i}`, tool,
+                argumentsSha256: sha('{"id":7}'), state: "responded", response: ok("success", value) },
+        ]));
+        const calls = [];
+        let entries = 0, executorOpenings = 0, controllerVersion = "1.0.0";
+        let persisted = generation === "legacy" ? [] : JSON.parse(testFixturesAdmissionText([]));
+        const store = {
+            readNodeExecution: async () => ({ nodeExecutionId: "execution", nodeId: "prepare", ordinal: 1, scopeId: "root",
+                runId: "run", nodeType: "script", state: "pending", kvRevision: null, input: {} }),
+            readRun: async () => ({ runId: "run", workflowSessionId: "workflow", mode: "test", status: "running",
+                revision: 1, irSha256: "a".repeat(64), inputs: {}, controllerVersion }),
+            readRevisionIr: async () => ({ name: "test", version: "1", nodes: { prepare: node }, schemaDefs: {} }),
+            readTestFixtures: async () => structuredClone(persisted),
+            recordSessionEvents: async () => {}, isNodePending: async () => true,
+            enterScript: async (_id, start) => { entries++; start(entries); return { entered: true }; },
+            interceptToolCall: async input => {
+                calls.push(input.call);
+                const record = records.get(`${input.nodeExecutionId}/call-${input.call}`);
+                assert.ok(record, `must reuse the stored identity, not allocate call ${input.call}`);
+                return { record, inserted: false, mismatch: record.tool !== input.tool || record.argumentsSha256 !== sha(input.argumentsText) };
+            },
+        };
+        const worker = () => {
+            const activities = new Map();
+            registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
+                store, catalog: {}, enabled: () => true,
+                resolveToolBinding: async () => ({ tools: ["read_job", "audit"].map(name => ({ name, schemaHash: "h" })), excludedTools: [] }),
+                openToolExecutor: async () => { executorOpenings++; assert.fail("test opened a live tool executor"); },
+            });
+            return () => activities.get(WORKFLOW_ACTIVITIES.runScript)({ isCancelled: () => false, traceWarn: () => {} },
+                { runId: "run", nodeExecutionId: "execution", controllerInstanceId: "controller" });
+        };
+        for (const version of ["1.0.0", "1.3.0"]) {
+            controllerVersion = version;
+            const { result } = await worker()();
+            assert.equal(result.outcome, "done", JSON.stringify(result));
+            assert.deepEqual(JSON.parse(result.valueText), { first: "X", second: "Y" });
+        }
+        assert.deepEqual(calls, [firstCall, firstCall + 1, firstCall, firstCall + 1]);
+        assert.equal(records.size, 2);
+        assert.equal(executorOpenings, 0);
+        persisted = { version: 99, fixtures: [] };
+        await assert.rejects(worker()(), { code: "WORKFLOW_STORE_CORRUPT" });
+        store.readTestFixtures = async () => { throw new Error("admission unavailable"); };
+        await assert.rejects(worker()(), /admission unavailable/);
+        assert.equal(entries, 2, "unknown or unavailable admission must fail before script entry");
+    });
+}
+
 test("script runtime uses per-execution call identities for state/visit selection, replay and independent branches", async () => {
     const activities = new Map(), records = new Map(), selected = [];
     const nodes = Object.fromEntries(["prepare", "next"].map(id => [id, { id, type: "script", outcomes: ["done"], timeoutSeconds: 10,
@@ -225,7 +300,7 @@ test("script runtime uses per-execution call identities for state/visit selectio
         readRun: async () => ({ runId: "run", workflowSessionId: "workflow", mode: "test", status: "running", revision: 1, irSha256: "a".repeat(64), inputs: {} }),
         readRevisionIr: async () => ({ name: "test", version: "1", nodes, schemaDefs: {} }),
         readDefinition: async () => ({ parentSessionId: "parent" }),
-        readTestFixtures: async () => JSON.parse(canonicalJson(fixtures)),
+        readTestFixtures: async () => JSON.parse(testFixturesAdmissionText(fixtures)),
         recordSessionEvents: async () => {}, isNodePending: async () => true,
         enterScript: async (_id, start) => { start(1); return { entered: true }; },
         interceptToolCall: async input => {
@@ -286,7 +361,7 @@ test("a caught admitted fixture error consumes call 1; an identical retry needs 
                 revision: 1, irSha256: "a".repeat(64), inputs: {} }),
             readRevisionIr: async () => ({ name: "test", version: "1", nodes: { prepare: node }, schemaDefs: {} }),
             readDefinition: async () => ({ parentSessionId: "parent" }),
-            readTestFixtures: async () => JSON.parse(canonicalJson(fixtures)),
+            readTestFixtures: async () => JSON.parse(testFixturesAdmissionText(fixtures)),
             recordSessionEvents: async () => {}, isNodePending: async () => true,
             enterScript: async (_id, start) => { start(1); return { entered: true }; },
             interceptToolCall: async input => {

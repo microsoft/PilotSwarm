@@ -126,7 +126,7 @@ import {
     workflowAgentPreCutRecapLostSentence,
 } from "./agent-node-service.js";
 import {
-    matchTestFixture, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS, workflowTestAnsweredProjection,
+    matchTestFixture, storedTestAdmission, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS, workflowTestAnsweredProjection,
     workflowTestNoticePrompt, type WorkflowTestFixture,
 } from "./test-mode.js";
 import { randomUUID } from "node:crypto";
@@ -3420,7 +3420,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // its stable id (the script's n-th call) and answered by a fixture (its tool and the exact hash of its arguments) or
         // by the parent; the script waits for the answer, within its own timeout. The grant decides which tools a script may
         // call, as live, except that a fixture answers a call of a tool the grant lacks (G3; never a control tool).
-        const testFixtures = run.mode === "test" ? storedTestFixtures(await store.readTestFixtures(run.runId)) : null;
+        const testAdmission = run.mode === "test" ? storedTestAdmission(await store.readTestFixtures(run.runId)) : null;
+        const testFixtures = testAdmission?.fixtures ?? null;
         const test = { calls: 0, active: false };
         let scriptDone = false;
         const interceptedToolCall = async (granted: WorkflowToolBinding | null, call: ScriptToolCall, fixtures: readonly WorkflowTestFixture[]): Promise<unknown> => {
@@ -3451,10 +3452,14 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 if (!answered) throw notGranted;
             }
             validateWorkflowToolArguments(call.name, call.arguments);
-            const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`);
+            // Legacy admissions counted a granted oversized call even though no interception was stored. Retrying them
+            // must keep that gap, or later calls collide with (or silently reuse) a different call's stored response.
+            const admittedArguments = testAdmission?.callNumbering === "admitted"
+                ? boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`) : null;
             test.calls += 1;
             test.active = true;
             try {
+                const argumentsText = admittedArguments ?? boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls}`);
                 const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
                     visit: executed.ordinal, call: test.calls });
                 const recorded = await store.interceptToolCall({

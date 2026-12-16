@@ -188,8 +188,26 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
     return fixtures;
 }
 
-/** Read a test run's stored fixtures back (they were parsed when the run was admitted). */
+/** New admissions pin call numbering with their immutable fixtures, not with the executing worker. */
+export function testFixturesAdmissionText(fixtures: readonly WorkflowTestFixture[]): string {
+    return canonicalJson({ version: 2, fixtures });
+}
+
+export function storedTestAdmission(value: JsonValue): { fixtures: WorkflowTestFixture[]; callNumbering: "legacy" | "admitted" } {
+    if (Array.isArray(value)) return { fixtures: parseStoredTestFixtures(value), callNumbering: "legacy" };
+    if (!isJsonObject(value) || value.version !== 2 || !Array.isArray(value.fixtures)
+        || Object.keys(value).some(key => key !== "version" && key !== "fixtures")) {
+        throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Stored test fixture admission has an invalid or unsupported version.");
+    }
+    return { fixtures: parseStoredTestFixtures(value.fixtures), callNumbering: "admitted" };
+}
+
+/** Read either legacy fixtures or the versioned admission, without exposing metadata to fixture consumers. */
 export function storedTestFixtures(value: JsonValue): WorkflowTestFixture[] {
+    return storedTestAdmission(value).fixtures;
+}
+
+function parseStoredTestFixtures(value: JsonValue): WorkflowTestFixture[] {
     if (!Array.isArray(value)) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Stored test fixtures are not a list.");
     return value.map(item => {
         const visit = isJsonObject(item) && item.visit !== undefined ? item.visit : null;

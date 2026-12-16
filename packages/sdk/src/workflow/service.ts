@@ -34,7 +34,7 @@ import {
     workflowTestControllerInstanceId,
     type ControllerInput,
 } from "./runtime.js";
-import { testResultFor, workflowTestAnsweredProjection, type WorkflowTestFixture, type WorkflowTestResponse } from "./test-mode.js";
+import { testFixturesAdmissionText, testResultFor, workflowTestAnsweredProjection, type WorkflowTestFixture, type WorkflowTestResponse } from "./test-mode.js";
 import { readWorkflowInterfaceExport, workflowInterfaceMismatches } from "./package-interface.js";
 import type { PackageWorkflowSource } from "./session-packages.js";
 import { agentModelsDigestPart, mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels, readWorkflowDecisionCapability, requireAgentModelsForRevision,
@@ -1938,7 +1938,8 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
         start: {
             runId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(runId),
             ...workflowRunPayloadTexts(command.inputs, command.vars), testAgentMode: command.agentMode,
-            controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText, ...(command.scenario ? { testScenario: command.scenario } : {}),
+            controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText: testFixturesAdmissionText(command.fixtures),
+            ...(command.scenario ? { testScenario: command.scenario } : {}),
             ...(testAgentPinsText !== null ? { testAgentPinsText } : {}),
             ...(agentModelsText ? { agentModelsText } : {}),
         },
