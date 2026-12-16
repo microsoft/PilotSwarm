@@ -552,7 +552,9 @@ export async function intakeNativeFixture(env, script, options = {}) {
                 expect((await client.getInstanceInfo(instanceId)).orchestrationVersion).toBe(version);
                 const allowed = [variant.turnName, variant.epochTurnName];
                 const turns = calls.filter(call => /^runTurn(?:2|V\d+|EpochV\d+)?$/.test(call.name));
-                expect(turns.length).toBeGreaterThan(0);
+                // `options.noTurn`: the case's session must run no turn at all (a refused delivery), and so has no session config.
+                if (options.noTurn) expect(turns).toHaveLength(0);
+                else expect(turns.length).toBeGreaterThan(0);
                 for (const turn of turns) {
                     expect(allowed).toContain(turn.name);
                     expect(turn.tag).toBe(variant.turnTag);
@@ -564,7 +566,8 @@ export async function intakeNativeFixture(env, script, options = {}) {
                         if (name && /^runTurn(?:2|V\d+|EpochV\d+)?$/.test(name)) expect(allowed).toContain(name);
                     }
                 }
-                expect(sessionConfigs.length).toBeGreaterThan(0);
+                if (options.noTurn) expect(sessionConfigs).toHaveLength(0);
+                else expect(sessionConfigs.length).toBeGreaterThan(0);
                 for (const config of sessionConfigs) {
                     if (version === LIVE_VERSION) expect(config.toolCompositionTurn).toBe(true);
                     else expect(config.toolCompositionTurn).not.toBe(true);

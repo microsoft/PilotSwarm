@@ -99,7 +99,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("workflow durable intake: native $version 
             }));
             return { type: "completed", content: "approved", events: [] };
         };
-        await intakeNativeCase(getEnv(), "epoch request response and wake", script, { inlineClient: true, workflowController: true }, async h => {
+        await intakeNativeCase(getEnv(), "epoch request response and wake", script, { inlineClient: true, workflowController: true, noTurn: !releaseCheckedVersion(version) }, async h => {
             fixture = h;
             await h.start({ iteration: 1, transcriptEpoch: 1, epochStartPending: true, epochStartIteration: 1 });
             await h.until(waiting, "the epoch session waits for a request");
