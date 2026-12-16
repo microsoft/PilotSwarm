@@ -51,7 +51,8 @@ import {
 } from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
 import {
-    legacySessionMessageOf, parseSessionMessageAdmission, recheckQueuedSessionMessage, replyInternalSessionMessage, sendInternalSessionMessage,
+    parseSessionMessageAdmission, queuedMessageClassOf, recheckQueuedSessionMessage, recheckQueuedWorkflowMessage, replyInternalSessionMessage,
+    sendInternalSessionMessage,
     SESSION_MESSAGE_REFUSALS, type SessionMessageRefusal,
 } from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
@@ -1734,7 +1735,7 @@ export function createSessionManagerProxy(
         },
         /**
          * 1.0.89: recheck one queued session message for this session now (arrival or release); a fresh call each time.
-         * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Release
+         * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch
          */
         recheckSessionMessage(input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[];
             sender: unknown; prompt: string | null; provenOlder: boolean }) {
@@ -8160,41 +8161,56 @@ export function registerActivities(
     });
 
     // ── recheckSessionMessage (1.0.89) ──────────────────────
-    // A queued session message is released to this session's prompt only after this check, at its arrival and again at
-    // its release (each a fresh call). A refusal returns a fixed reason, and records that reason (nothing else) on the
-    // SENDING session when it is live: the recipient's model and transcript get nothing. A failure refuses.
-    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Release
+    // A queued session message or Workflow message is released to this session's prompt only after this check, at its
+    // arrival and again at each release (each a fresh call). The class comes from the stored item (its stamped sender and
+    // ids), never from a header alone. A refusal returns a fixed reason, and records that reason (nothing else) on the
+    // SENDING session when one is known from trusted data and live: the recipient's model and transcript get nothing.
+    // Quarantined carryover (no trusted origin) is refused and traced on the worker only. A failure refuses.
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch (Allowed; a no-origin item never passes: TrustNoOrigin)
     runtime.registerActivity("recheckSessionMessage", async (
         activityCtx: any,
         input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[]; sender: unknown;
             prompt: string | null; provenOlder: boolean },
     ): Promise<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> => {
         const recipientSessionId = String(input?.recipientSessionId || "");
+        const stage = input?.stage === "release" ? "release" : "arrival";
         const ids = Array.isArray(input?.clientMessageIds) ? input.clientMessageIds : [];
-        const admissions = ids.map(parseSessionMessageAdmission).filter((a) => a !== null);
+        const found = queuedMessageClassOf({ prompt: input?.prompt, sender: input?.sender, clientMessageIds: ids }, recipientSessionId);
         const senderSessionId = input?.sender && typeof input.sender === "object" && (input.sender as any).kind === "agent"
             && typeof (input.sender as any).sessionId === "string" ? (input.sender as any).sessionId as string : null;
-        const legacy = admissions.length === 0 ? legacySessionMessageOf(input?.prompt, input?.sender, recipientSessionId) : null;
+        const admission = found?.class === "admitted" ? ids.map(parseSessionMessageAdmission).find((a) => a !== null) ?? null : null;
         let reason: SessionMessageRefusal | null;
+        let origin: string | null = null;
         try {
-            reason = admissions.length > 1
-                ? SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID
-                : await recheckQueuedSessionMessage(catalog, {
-                    recipientSessionId, senderSessionId, admission: admissions[0] ?? null,
-                    legacy: legacy ? { ...legacy, provenOlder: input?.provenOlder === true } : null,
+            if (found === null || found.class === "quarantine") {
+                reason = SESSION_MESSAGE_REFUSALS.QUARANTINED;
+            } else if (found.class === "workflow") {
+                origin = found.workflowSessionId;
+                reason = await recheckQueuedWorkflowMessage(catalog?.workflowStore ? catalog.workflowStore() : null, {
+                    recipientSessionId, mode: found.mode, workflowSessionId: found.workflowSessionId, runId: found.runId,
+                    nodeExecutionId: found.nodeExecutionId,
                 });
+            } else {
+                origin = admission && !("invalid" in admission) ? admission.originSessionId : found.class === "legacy" ? found.originSessionId : null;
+                reason = await recheckQueuedSessionMessage(catalog, {
+                    recipientSessionId, senderSessionId, admission,
+                    legacy: found.class === "legacy"
+                        ? { originSessionId: found.originSessionId, kinds: found.kinds, provenOlder: input?.provenOlder === true } : null,
+                });
+            }
         } catch {
             reason = SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
         }
         if (reason === null) return { allow: true };
-        activityCtx.traceInfo(`[recheckSessionMessage] ${input?.stage === "release" ? "release" : "arrival"}: refused (${reason})`);
-        const origin = (admissions[0] && !("invalid" in admissions[0]) ? admissions[0].originSessionId : null) ?? legacy?.originSessionId ?? senderSessionId;
+        (reason === SESSION_MESSAGE_REFUSALS.QUARANTINED ? activityCtx.traceWarn ?? activityCtx.traceInfo : activityCtx.traceInfo)
+            .call(activityCtx, `[recheckSessionMessage] ${stage}: refused (${reason})`);
+        // An admission's origin must also be its stamped sender (else the admission is invalid and nobody is told).
+        if (origin && admission && origin !== senderSessionId) origin = null;
         if (catalog && origin && origin !== recipientSessionId) {
             const live = await catalog.getSessionIdentity?.(origin).catch(() => null);
             if (live) {
                 await cmsRetryBestEffort(`recheckSessionMessage refusal session=${origin}`,
-                    () => catalog!.recordEvents(origin, [{ eventType: "session.message_undelivered",
-                        data: { reason, stage: input?.stage === "release" ? "release" : "arrival" } }], workerNodeId),
+                    () => catalog!.recordEvents(origin!, [{ eventType: "session.message_undelivered", data: { reason, stage } }], workerNodeId),
                     (msg) => activityCtx.traceInfo(msg));
             }
         }

@@ -38,6 +38,7 @@ import {
     wrapWithResumeContext,
     writeCommandResponse,
     writeLatestResponse,
+    queueRuntimeWake,
 } from "./lifecycle.js";
 import { describeCronAt } from "../cron-at.js";
 import { shouldWakeParentForChildUpdate } from "../child-notifications.js";
@@ -72,6 +73,7 @@ import {
 } from "./utils.js";
 import { intakeBeforeAttempt, intakeResultEvent, intakeReusesThrownTurnKey, noteIntakeAttempt, noteIntakeResult, noteIntakeThrew } from "./intake-wiring.js";
 import { dropWorkflowTurnFailure, oweWorkflowTurnFailure, settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
+import { releaseQueuedMessage } from "./session-message-gate.js";
 
 // ─── runTurn error / retry handling ─────────────────────────
 
@@ -501,7 +503,7 @@ export function* processPrompt(
         turnSystemPrompt = mergePrompt(turnSystemPrompt, state.runtimeModelNotice);
         state.runtimeModelNotice = undefined;
     }
-    const systemOnlyTurn = !carriedOnlyTurn && !prompt && !!turnSystemPrompt;
+    let systemOnlyTurn = !carriedOnlyTurn && !prompt && !!turnSystemPrompt;
     if (systemOnlyTurn) {
         prompt = INTERNAL_SYSTEM_TURN_PROMPT;
         promptIsBootstrap = true;
@@ -581,6 +583,42 @@ export function* processPrompt(
         } catch (knErr: any) {
             ctx.traceInfo(`[orch] loadKnowledgeIndex failed (non-fatal): ${knErr.message || knErr}`);
         }
+    }
+
+    // 1.0.89 (Security round 5, finding 2 and residuals 3, 4): the final release, after the last wait of this turn's
+    // preparation and immediately before its dispatch. Every session or Workflow message this attempt would give the
+    // model is rechecked now, each with a fresh call: the turn's own prompt and each prompt the budget or workspace gate
+    // held (budgetStash). A refused held prompt leaves the stash; a refused own prompt is dropped, and the turn still
+    // runs for what is not that message's (its notes, a follow-up, the held prompts, the invocation it carries), never
+    // with the refused text. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash, ReleasePending, KeepWake
+    if (state.budgetStash && state.budgetStash.length > 0) {
+        const kept: typeof state.budgetStash = [];
+        for (const entry of state.budgetStash) {
+            if (yield* releaseQueuedMessage(runtime, entry)) kept.push(entry);
+        }
+        state.budgetStash = kept.length > 0 ? kept : null;
+    }
+    if (!carriedOnlyTurn && !systemOnlyTurn
+        && !(yield* releaseQueuedMessage(runtime, { prompt: promptText, sender, clientMessageIds }))) {
+        clientMessageIds = undefined;
+        sender = undefined;
+        attachments = undefined;
+        cycleOrigin = undefined;
+        promptRecorded = false;
+        requiredTool = state.budgetStash?.find((entry) => entry.requiredTool)?.requiredTool;
+        // The refused attempt's work is gone: its retry count and thrown-turn key go with it.
+        state.retryCount = 0;
+        state.thrownTurnKey = null;
+        const remains = !!turnSystemPrompt || !!intakePayload || (state.budgetStash?.length ?? 0) > 0 || state.carriedSteers.length > 0;
+        if (!remains) {
+            state.config.turnSystemPrompt = undefined;
+            ctx.traceInfo(`[turn ${state.iteration}] a queued message was refused at its release; no turn runs`);
+            return;
+        }
+        prompt = appendSystemContextBlock(INTERNAL_SYSTEM_TURN_PROMPT, turnSystemPrompt);
+        promptIsBootstrap = true;
+        systemOnlyTurn = true;
+        ctx.traceInfo(`[turn ${state.iteration}] a queued message was refused at its release; the turn runs without it`);
     }
 
     publishStatus(runtime, "running", { iteration: state.iteration + 1 });
@@ -1246,8 +1284,7 @@ function* applyAgentWorkspaceChange(runtime: DurableSessionRuntime, result: Turn
         eventType: "session.workspace_changed",
         data: { workspace: next, revision, path, ...(extraPaths && Object.keys(extraPaths).length > 0 ? { extraPaths } : {}), source: "agent" },
     }]);
-    state.pendingPrompt = mergePrompt(state.pendingPrompt, WORKSPACE_CHANGED_CONTINUE_PROMPT);
-    state.bootstrapPrompt = true;
+    queueRuntimeWake(runtime, WORKSPACE_CHANGED_CONTINUE_PROMPT);
     ctx.traceInfo(`[orch] agent ${next ? "set" : "cleared"} the workspace: revision ${revision}; continuing in the new folder`);
 }
 

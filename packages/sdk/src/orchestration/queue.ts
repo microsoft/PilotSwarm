@@ -50,41 +50,8 @@ import { handleTurnResult, processPrompt, processTimer } from "./turn.js";
 import { validClientMessageIds , noteMessageSender, applySenderAttribution, maybeQueueSharedPreamble } from "./utils.js";
 import { intakeDueAtMs } from "./intake-machine.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
-import { hasSessionMessageAdmission, SESSION_MESSAGE_REFUSALS, sessionMessageCheckNeeded } from "../session-message-admission.js";
-
-// ─── 1.0.89: queued session messages are rechecked before their text is used ──
-
-/**
- * Recheck one queued session message for this session, now (a fresh activity call: an earlier answer is never
- * reused). True releases it. A refusal or a failed check drops it: its ids enter the duplicate window and nothing is
- * recorded on this session (the activity records the fixed reason on the sender's). `provenOlder`: an item without
- * an admission that an older execution carried (in the FIFO, the pending prompt or the owed retry); every arrival
- * without one at this version is refused.
- * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Release
- */
-function* recheckQueuedSessionMessageItem(
-    runtime: DurableSessionRuntime,
-    item: { prompt?: unknown; sender?: unknown; clientMessageIds?: unknown },
-    stage: "arrival" | "release",
-    provenOlder: boolean,
-): Generator<any, boolean, any> {
-    const ids = validClientMessageIds(item.clientMessageIds);
-    let answer: any = null;
-    try {
-        answer = yield runtime.manager.recheckSessionMessage({
-            recipientSessionId: runtime.input.sessionId, stage, clientMessageIds: ids,
-            sender: item.sender && typeof item.sender === "object" ? item.sender : null,
-            prompt: typeof item.prompt === "string" ? item.prompt : null, provenOlder,
-        });
-    } catch {
-        answer = null;
-    }
-    if (answer?.allow === true) return true;
-    const reason = typeof answer?.reason === "string" ? answer.reason : SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
-    runtime.ctx.traceInfo(`[session-message] ${stage}: a queued session message was refused (${reason}) and dropped`);
-    touchRecentClientMessageIds(runtime.state, ids);
-    return false;
-}
+import { sessionMessageCheckNeeded } from "../session-message-admission.js";
+import { recheckQueuedSessionMessageItem, releaseQueuedMessage } from "./session-message-gate.js";
 
 // ─── KV FIFO bucket primitives ──────────────────────────────
 
@@ -1182,15 +1149,16 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 continue;
             }
 
+            // 1.0.89: a session or Workflow message is rechecked on arrival, before anything is taken or attached for it,
+            // and before duplicate suppression: a refused one (a redelivery too) leaves nothing on this session, not
+            // even its ids in the duplicate window. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive
+            if (sessionMessageCheckNeeded(msg, runtime.input.sessionId)
+                && !(yield* recheckQueuedSessionMessageItem(runtime, msg, "arrival", false))) {
+                continue;
+            }
             const duplicateIds = duplicateClientMessageIds(runtime, incomingClientMessageIds, pendingClientMessageIds);
             if (duplicateIds.length > 0) {
                 yield* recordDuplicatePrompt(runtime, incomingClientMessageIds, duplicateIds, "drain");
-                continue;
-            }
-            // 1.0.89: a session message is rechecked on arrival, before anything is taken or attached for it.
-            // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive
-            if (sessionMessageCheckNeeded(msg, runtime.input.sessionId)
-                && !(yield* recheckQueuedSessionMessageItem(runtime, msg, "arrival", false))) {
                 continue;
             }
 
@@ -1525,14 +1493,15 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
                 yield* dropCancelledPrompt(runtime, incomingClientMessageIds, "predispatch-incoming");
                 continue;
             }
+            // 1.0.89: the sweep's arrival recheck, as drain's (before duplicate suppression).
+            // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive
+            if (sessionMessageCheckNeeded(msg, runtime.input.sessionId)
+                && !(yield* recheckQueuedSessionMessageItem(runtime, msg, "arrival", false))) {
+                continue;
+            }
             const duplicateIds = duplicateClientMessageIds(runtime, incomingClientMessageIds, pendingClientMessageIds);
             if (duplicateIds.length > 0) {
                 yield* recordDuplicatePrompt(runtime, incomingClientMessageIds, duplicateIds, "predispatch");
-                continue;
-            }
-            // 1.0.89: the sweep's arrival recheck, as drain's. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive
-            if (sessionMessageCheckNeeded(msg, runtime.input.sessionId)
-                && !(yield* recheckQueuedSessionMessageItem(runtime, msg, "arrival", false))) {
                 continue;
             }
             const sweepAttachments = sanitizePromptAttachmentRefs(msg.attachments);
@@ -1713,10 +1682,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         // 1.0.89: every attempt of a session message is rechecked; a retry never reuses an earlier allow.
         // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Retry
         const retried = { prompt: ownedRetry.prompt, sender: ownedRetry.sender ?? undefined, clientMessageIds: ownedRetry.clientMessageIds };
-        if (sessionMessageCheckNeeded(retried, runtime.input.sessionId)
-            && !(yield* recheckQueuedSessionMessageItem(runtime, retried, "release", !hasSessionMessageAdmission(retried.clientMessageIds)))) {
-            return true;
-        }
+        if (!(yield* releaseQueuedMessage(runtime, retried))) return true;
         runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey };
         yield* processPrompt(
             runtime,
@@ -1750,12 +1716,10 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         state.pendingAttachments = undefined;
         state.pendingClientMessageIds = undefined;
         state.pendingSender = undefined;
-        // 1.0.89: a carried session message is rechecked before its turn. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Release
-        const carried = { prompt, sender: pendingSender, clientMessageIds: pendingClientMessageIds };
-        if (sessionMessageCheckNeeded(carried, runtime.input.sessionId)
-            && !(yield* recheckQueuedSessionMessageItem(runtime, carried, "release", !hasSessionMessageAdmission(pendingClientMessageIds)))) {
-            return true;
-        }
+        // 1.0.89: a carried session message is rechecked by processPrompt's final release, after its last wait. A follow-up
+        // queued behind it is kept apart (lifecycle queueFollowup: pendingSystemPrompt), so a refusal drops only the
+        // message's own text and the turn still runs for the follow-up.
+        // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleasePending, KeepWake
         yield* processPrompt(
             runtime,
             prompt,
@@ -1800,9 +1764,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                 }
                 // 1.0.89: rechecked again at its release, immediately before its text enters this session's prompt. An item
                 // without an admission in the FIFO was carried by an older execution (every arrival without one is
-                // refused at this version). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Release
-                if (sessionMessageCheckNeeded(item, runtime.input.sessionId)
-                    && !(yield* recheckQueuedSessionMessageItem(runtime, item, "release", !hasSessionMessageAdmission(item.clientMessageIds)))) {
+                // refused at this version). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Take
+                if (!(yield* releaseQueuedMessage(runtime, item))) {
                     giveBackDroppedPromptWork(runtime, item, "decide-session-message", queuedFifoItems(runtime));
                     return true;
                 }

@@ -3,7 +3,7 @@ import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
 import { checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
-import { identityRegistry } from "./identity-registry.js";
+import { IDENTITY_REGISTRY_MISMATCH, identityRegistry } from "./identity-registry.js";
 import { parseSessionOrchestrationPatch } from "./orchestration-version.js";
 import {
     SESSION_MESSAGE_ADMISSION_PREFIX, SESSION_MESSAGE_CHECKED_MIN_VERSION, SESSION_MESSAGE_REFUSALS,
@@ -153,7 +153,7 @@ async function validateSessionMessageTarget(
 }
 
 // ── Queued-message admission (session orchestration 1.0.89) ────────────────────────────────────────────────────────
-// TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Release)
+// TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Take, Dispatch)
 
 /**
  * The admission a session message carries in its client message id: its real operation, the identity configuration
@@ -207,6 +207,41 @@ export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?
         if (!interactionAllowed(interactionParty(from, origin), interactionParty(to, recipient), kind)) return SESSION_MESSAGE_REFUSALS.REFUSED;
     }
     return null;
+}
+
+/**
+ * A Workflow send's message or a request state's request, at the recipient (1.0.89; Security round 5, finding 2): its
+ * outbox row must name this run, this recipient and this mode, and the delivery must still be allowed now
+ * (store.deliveryReleaseRefusal: both sessions live, admitted under this configuration, the pair allowed). Every call
+ * decides anew. Null releases it.
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend, Take, Dispatch (a Workflow message: m.wf)
+ */
+export async function recheckQueuedWorkflowMessage(store: {
+    readOutboxMessage(nodeExecutionId: string): Promise<{ workflowSessionId: string; runId: string; mode: string; recipientSessionId: string } | null>;
+    deliveryReleaseRefusal(nodeExecutionId: string): Promise<string | null>;
+} | null | undefined, input: {
+    recipientSessionId: string; mode: "send" | "request"; workflowSessionId: string; runId: string; nodeExecutionId: string;
+}): Promise<SessionMessageRefusal | null> {
+    if (!store) return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    let message: Awaited<ReturnType<typeof store.readOutboxMessage>>;
+    try {
+        message = await store.readOutboxMessage(input.nodeExecutionId);
+    } catch {
+        return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    if (!message || message.workflowSessionId !== input.workflowSessionId || message.runId !== input.runId
+        || message.mode !== input.mode || message.recipientSessionId !== input.recipientSessionId) {
+        return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+    }
+    let refusal: string | null;
+    try {
+        refusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+    } catch (error: any) {
+        // A delivery admitted under another configuration is refused by the store as such (assertAdmittedUnderThisConfiguration).
+        return error?.code === IDENTITY_REGISTRY_MISMATCH ? SESSION_MESSAGE_REFUSALS.CONFIGURATION_CHANGED : SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    if (refusal === null) return null;
+    return refusal === "unavailable" ? SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE : SESSION_MESSAGE_REFUSALS.REFUSED;
 }
 
 /** A recipient whose session orchestration drains without the recheck never gets a session message (fail closed). */

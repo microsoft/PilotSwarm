@@ -315,25 +315,48 @@ operation (`send`, `request` or `response`), the identity configuration
 fingerprint that admitted it, and the sending session
 (`session-message-admission.ts`). It is sent only to a session whose
 orchestration is 1.0.89 or later; an older or unknown version gets nothing, so
-no worker drains it without the check. In 1.0.89 the recipient rechecks it in
-the `recheckSessionMessage` activity, each time a fresh call:
+no worker drains it without the check. A Workflow send state's message and a
+request state's request are checked when they are queued
+(`store.deliveryReleaseRefusal`); their outbox row is their admission.
+
+What a queued item is comes from the stored item only: its stamped sender (a
+client cannot claim an agent or system sender) and its ids, never from a header
+in its text (`queuedMessageClassOf`). An item is admitted (it carries an
+admission), a Workflow message (its Workflow id and the runtime's Workflow
+sender), legacy (no admission, one session-message header and the agent sender
+that header names), or quarantined: anything else that looks like a session or
+Workflow message without being a person's own words, such as a header with no
+sender or two messages merged into one item by an older execution. A
+quarantined item is never released and never treated as ordinary input.
+
+In 1.0.89 the recipient rechecks each such item in the `recheckSessionMessage`
+activity, each time a fresh call, so an earlier allow is never reused:
 
 - at its arrival (drain and the pre-dispatch sweep), before anything is taken
-  or attached for it;
-- at its release, immediately before its text enters a turn: the FIFO
-  dispatch, a carried pending prompt, and every owed retry.
+  or attached for it and before duplicate suppression;
+- at its release: the FIFO dispatch and every owed retry;
+- at the final release, in `processPrompt`, after the last wait of the turn's
+  preparation and immediately before the turn is dispatched. This covers the
+  turn's own prompt (also a carried pending prompt) and each prompt the budget or
+  workspace gate held (`budgetStash`), at every dispatch that would fold them in.
 
 The check reads the catalog then: both sessions live, the configuration the
 same as the admitting one, and the interaction rule for the message's
-operation (for a pre-1.0.89 message without an admission, the operations it
-can be). A message without an admission that arrives at 1.0.89 is not proven
-older and is refused; one that an older execution left in the FIFO, the
-pending prompt or the owed retry is rechecked for its stored sender. A refused
-message is dropped alone (a session message never merges with another
-prompt): its ids enter the duplicate window, its carried work is given back,
-nothing is recorded on the recipient, and the sending session, when live, gets
-`session.message_undelivered` with only the fixed reason and stage. A failed
-check refuses. TLA+: `docs/formal/session-messaging/QueuedSessionMessage.tla`.
+operation (for a legacy message, the operations it can be, and only when an
+older execution is proven to have carried it). A Workflow message is rechecked
+against its outbox row: the same run, recipient and mode, and
+`deliveryReleaseRefusal` now. A refused item is dropped alone (it never merges
+with another prompt): nothing enters the recipient's duplicate window, nothing
+is recorded on the recipient, its carried work is given back, and the sending
+session (a Workflow's own session for a Workflow message), when known from
+trusted data and live, gets `session.message_undelivered` with only the fixed
+reason and stage. A quarantined item has no trusted sender, so it is only
+traced on the worker. A follow-up queued behind a carried message
+(`queueFollowup`, a workspace wake) is kept as the next turn's note instead of
+being merged into the message, so a refusal at the final release drops only
+the message's text: the turn still runs once for the note, the held prompts and
+any invocation it carries, as a system-only turn. A failed check refuses. TLA+:
+`docs/formal/session-messaging/QueuedSessionMessage.tla`.
 
 ### Prompt timer-interrupt augmentation
 

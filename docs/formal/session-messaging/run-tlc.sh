@@ -4,26 +4,44 @@
 set -u
 cd "$(dirname "$0")"
 JAR=${TLA2TOOLS:-tla2tools.jar}
-SAFE="TypeOK NoUnauthorizedExposure NoFreshLegacy"
-# case | CheckArrival | CheckRelease | ReuseAllow | RecheckRetry | TrustFreshLegacy | LegacyCarried | invariants | expected
+SAFE="TypeOK NoUnauthorizedExposure NoFreshLegacy NoRecipientTrace NoLostWake"
+# Constants, in order: CheckArrival CheckRelease ReuseAllow RecheckRetry TrustFreshLegacy LegacyCarried FinalCheck
+# RecheckStash CheckWorkflow TrustNoOrigin NoOriginCarried KeepWake DedupFirst WindowOnRefusal.
+# case | 14 constants (T/F) | invariants | expected
 CASES="
-main|TRUE|TRUE|FALSE|TRUE|FALSE|FALSE|$SAFE|PASS
-main_legacy|TRUE|TRUE|FALSE|TRUE|FALSE|TRUE|$SAFE|PASS
-arrival_only|TRUE|FALSE|FALSE|TRUE|FALSE|FALSE|NoUnauthorizedExposure|VIOLATED
-v1088_nocheck|FALSE|FALSE|FALSE|FALSE|FALSE|TRUE|NoUnauthorizedExposure|VIOLATED
-reuse_allow|TRUE|TRUE|TRUE|TRUE|FALSE|FALSE|NoUnauthorizedExposure|VIOLATED
-retry_unchecked|TRUE|TRUE|FALSE|FALSE|FALSE|FALSE|NoUnauthorizedExposure|VIOLATED
-trust_fresh_legacy|TRUE|TRUE|FALSE|TRUE|TRUE|FALSE|NoFreshLegacy|VIOLATED
-witness_NoExposure|TRUE|TRUE|FALSE|TRUE|FALSE|TRUE|NoExposure|VIOLATED
-witness_NoDropAfterChange|TRUE|TRUE|FALSE|TRUE|FALSE|TRUE|NoDropAfterChange|VIOLATED
-witness_NoLegacyReleased|TRUE|TRUE|FALSE|TRUE|FALSE|TRUE|NoLegacyReleased|VIOLATED
-witness_NoRetryReleased|TRUE|TRUE|FALSE|TRUE|FALSE|TRUE|NoRetryReleased|VIOLATED
+main|T T F T F F T T T F F T F F|$SAFE|PASS
+main_legacy|T T F T F T T T T F T T F F|$SAFE|PASS
+arrival_only|T F F T F F F T T F F T F F|NoUnauthorizedExposure|VIOLATED
+v1088_nocheck|F F F F F T F F F F F T F F|NoUnauthorizedExposure|VIOLATED
+reuse_allow|T T T T F F T T T F F T F F|NoUnauthorizedExposure|VIOLATED
+retry_unchecked|T T F F F F T T T F F T F F|NoUnauthorizedExposure|VIOLATED
+trust_fresh_legacy|T T F T T F T T T F F T F F|NoFreshLegacy|VIOLATED
+final_unchecked|T T F T F F F T T F F T F F|NoUnauthorizedExposure|VIOLATED
+stash_unchecked|T T F T F F T F T F F T F F|NoUnauthorizedExposure|VIOLATED
+workflow_enqueue_only|T T F T F F T T F F F T F F|NoUnauthorizedExposure|VIOLATED
+trust_no_origin|T T F T F F T T T T T T F F|NoUnauthorizedExposure|VIOLATED
+drop_wake|T T F T F F T T T F F F F F|NoLostWake|VIOLATED
+dedup_first|T T F T F F T T T F F T T F|NoRecipientTrace|VIOLATED
+window_on_refusal|T T F T F F T T T F F T F T|NoRecipientTrace|VIOLATED
+witness_NoExposure|T T F T F T T T T F T T F F|NoExposure|VIOLATED
+witness_NoDropAfterChange|T T F T F T T T T F T T F F|NoDropAfterChange|VIOLATED
+witness_NoLegacyReleased|T T F T F T T T T F T T F F|NoLegacyReleased|VIOLATED
+witness_NoRetryReleased|T T F T F T T T T F T T F F|NoRetryReleased|VIOLATED
+witness_NoStashReleased|T T F T F T T T T F T T F F|NoStashReleased|VIOLATED
+witness_NoWorkflowReleased|T T F T F T T T T F T T F F|NoWorkflowReleased|VIOLATED
+witness_NoWakeDelivered|T T F T F T T T T F T T F F|NoWakeDelivered|VIOLATED
 "
+NAMES="CheckArrival CheckRelease ReuseAllow RecheckRetry TrustFreshLegacy LegacyCarried FinalCheck RecheckStash CheckWorkflow TrustNoOrigin NoOriginCarried KeepWake DedupFirst WindowOnRefusal"
 fails=0
-while IFS='|' read -r n ca cr ra rr tf lc inv want; do
+while IFS='|' read -r n flags inv want; do
   [ -n "$n" ] || continue
   cfg="QueuedSessionMessage_$n.cfg"
-  printf 'SPECIFICATION Spec\nCONSTANTS CheckArrival = %s\n          CheckRelease = %s\n          ReuseAllow = %s\n          RecheckRetry = %s\n          TrustFreshLegacy = %s\n          LegacyCarried = %s\n          MaxMsgs = 2\n          MaxChanges = 2\nINVARIANTS %s\n' "$ca" "$cr" "$ra" "$rr" "$tf" "$lc" "$inv" > "$cfg"
+  {
+    printf 'SPECIFICATION Spec\nCONSTANTS\n'
+    set -- $flags
+    for name in $NAMES; do v=$1; shift; [ "$v" = T ] && v=TRUE || v=FALSE; printf '  %s = %s\n' "$name" "$v"; done
+    printf '  MaxMsgs = %s\n  MaxChanges = %s\nINVARIANTS %s\n' "${MAX_MSGS:-2}" "${MAX_CHANGES:-2}" "$inv"
+  } > "$cfg"
   out=$(java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto -metadir "/tmp/tlc-qsm-$n" -config "$cfg" QueuedSessionMessage.tla 2>&1)
   if grep -q "No error has been found" <<<"$out"; then got=PASS
   elif grep -q "is violated" <<<"$out"; then got=VIOLATED
