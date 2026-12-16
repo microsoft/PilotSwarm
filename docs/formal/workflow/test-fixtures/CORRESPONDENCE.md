@@ -18,13 +18,13 @@ later documentation-only commit.
 | Model boundary | Code at the binding |
 |---|---|
 | Immutable `admitted` | `service.ts:1907-1914,1935-1946`: request digest still hashes the canonical public fixture list; only a new admission stores the versioned container. `store.ts:9483-9517` returns an existing operation receipt before insertion; `store.ts:2622-2627,2670-2678` inserts the fixture text in the run transaction. No fixture-update API exists. |
-| `Load` | `test-mode.ts:191-227` reads arrays as legacy and `{version:2,fixtures}` as admitted-call numbering. Invalid/unknown containers throw. `runtime.ts:3423-3424` reads this before script entry, on every activity delivery. |
+| `Load` | `test-mode.ts:191-227` reads arrays as legacy and `{version:2,fixtures}` as admitted-call numbering. Unsupported/malformed envelopes throw. `runtime.ts:3423-3424` reads this before script entry, on every activity delivery. The historical null normalization in `store.ts:9526` is outside this rejection claim (see below). |
 | `PreRefusal` | `runtime.ts:3428-3454`: concurrency, call limit, control/canvas restrictions, ungranted calls without matching fixtures, and argument validation precede both generations' counters. |
 | `Oversize` | `runtime.ts:3455-3463`: new admissions bound arguments before incrementing; legacy admissions increment, then bound arguments inside `try/finally`. An ungranted oversized call already failed the fixture/grant check and counts in neither generation. |
-| `Select`, `FirstBest` | `test-mode.ts:239-255`: arguments then visit then state then call then list order. `Score` encodes those nested loops; independent lexicographic `Better` is the intended precedence. Repeating selection does not consume an entry. |
-| `CommitCall` | `runtime.ts:3464-3478` and `store.ts:9549-9597`: key is node execution plus call number; a stored row wins, tool/argument mismatch refuses reuse, otherwise fixture insertion and reply are one transaction. |
+| `Select`, `FirstBest` | `test-mode.ts:239-255`: arguments then visit then state then call then list order. `Score` is compared with lexicographic `Better` for ordering; both share `Eligible`/`Matches`, so eligibility is assumed, not independently checked. Repeating selection does not consume an entry. |
+| `CommitCall` | `runtime.ts:3464-3478` and `store.ts:9549-9597`: key is node execution plus call number; the implementation returns an existing row before considering a new fixture, and refuses tool/argument mismatch. The model checks key alignment and shifted-row collisions, not independently discriminating stored-response precedence. |
 | `Ack` | `runtime.ts:3475-3493`: a persisted success or error is delivered after the transaction; an error is still an admitted call and consumes its number. |
-| `Crash` | `runScript` is an activity, not a frozen generator. A lost delivery restarts it and its local counter while interception rows survive. The next worker's default is not the admission gate. |
+| `Crash` | `runScript` is an activity, not a frozen generator. A lost delivery restarts it and its local counter. The model assumes interception rows survive; it does not independently establish that durability. The next worker's default is not the admission gate. |
 | `ScopeIsolation` | `store.ts:9549` calls `workflowTestInterceptionId` with the full node execution ID. `Execs` distinguish branches, states or visits; each owns its counter and durable namespace. |
 
 ## Compatibility decision
@@ -40,8 +40,10 @@ Legacy fixture list bytes remain untouched. New stored containers intentionally
 change format even when their fixture list is unscoped or empty. The request
 digest still hashes the original list, so an idempotent retry of an old Start
 returns the old run and its old container. A missing run/read failure does not
-become a new-mode default. The store's historical SQL-null fixture representation
-still means the legacy empty list; malformed envelopes do not.
+become a new-mode default. The unchanged `readTestFixtures` expression
+`jsonOrNull(...) ?? []` normalizes both SQL NULL and JSON literal `null` text
+to the legacy empty list before the admission parser sees them. Rejection of
+unsupported/malformed envelopes excludes this historical normalization.
 
 On upgrade, this worker can replay pending released legacy tests; cancelling
 them is not required for numbering compatibility. Older workers cannot read
@@ -57,13 +59,15 @@ admissions, not a migration of ambiguous pre-release test data.
 
 ## Abstractions and limits
 
-`Mode=selection` enumerates 16 specificity ceilings, 32 fixture entries
-(two distinguishable answers per tier), and matching, absent or different
-arguments/visit/call/state/tool values. It checks priority and reuse separately
-from the durable script protocol. The replay model uses symbolic answers
-distinguishing logical call and execution, representing fixtures or parent
-responses, and assumes the matcher contract established by the selection cases.
-It is a composition argument, not an end-to-end refinement.
+`Mode=selection` enumerates 16 specificity ceilings and 32 fixture entries
+(two distinguishable answers per tier). Query domains are `arg`, `visit`,
+`call` in `0..2` (absent, matching, different) and `state`, `tool` in `1..2`
+(matching, different; no absent state/tool query). Fixture specificity fields
+are 0/1, where 0 is wildcard. `Select` and `Oracle` share `Eligible`/`Matches`:
+the check independently compares ordering on an assumed eligible set and
+checks non-consumption, not matching eligibility itself. The TypeScript matcher
+tests in `workflow-definition-test-gaps.test.mjs` cover null/mismatched
+selectors. Selection and replay are separate checks, not end-to-end refinement.
 
 The replay model bounds one or two node executions, two recorded calls after
 one pre-entry refusal and one oversized attempt, and at most one crash at any
@@ -72,10 +76,30 @@ Both earlier persisted rows and initially empty stores are checked. A seeded
 legacy row's call 2 has answer X and call 3 answer Y: the pre-fix identical-call
 case must expose Y being replaced by X, not merely a mismatch.
 
-Different state/visit cases are namespace-isomorphic to branches, deliberately:
-the store relies on the complete node execution ID, not on a separate fixture
-consumption cursor. Scope labels are carried in rows. Selection fixtures may
-be reused independently across branches.
+Seeded rows, fresh rows and the expected value all use the same deterministic
+`Reply(e,p)`. Thus the replay check establishes call-number alignment and
+detects pre-fix shifted-row collisions; it does not distinguish an existing
+response from a freshly recomputed response at the correct key, nor establish
+row survival after a crash. Actual response precedence is covered by
+`workflow-test-mode.test.js` at `69f78ea67b26fcca20bcf4a9da113a7d4b294824`:
+PostgreSQL rows at calls 2/3 hold X/Y, while the current fixture would answer
+`kept`; replay returns X/Y and adds no call-1 row.
+
+State/visit cases are namespace-isomorphic to branches: their extra labels
+do not alter transitions or checked behavior. Error variants change a reply
+tag, not error handling; `missing` and `unknown` admissions take the same
+abstract refusal. These are correspondence anchors, not independent semantic
+proofs. The namespace check relies on the complete node execution identity,
+not a separate fixture-consumption cursor.
+
+Independent code evidence: 66 targeted unit tests passed at
+`e74744660d0934ad1d204d43e20f79f9d851b4e6`; 17 native tests and eight
+distinct guide-contract checks passed at `69f78ea67b26fcca20bcf4a9da113a7d4b294824`.
+The released SDK at `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` was compiled
+and its actual reader/activity invoked with a stubbed store returning a
+version-2 envelope: it refused before any script entry, interception or live
+executor opening. This checks that reader boundary, not a full old-worker
+deployment. Runtime source is identical at all these new-code pins.
 
 JSON serialization, hashing collisions, byte-size arithmetic, SQL transactions,
 script nondeterminism, process transport, concurrent calls in one script and

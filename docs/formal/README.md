@@ -80,18 +80,26 @@ second pass's code (Mode `pass2`) still fail.
 ### Workflow script test fixtures and admission compatibility (2026-12-16)
 
 [`workflow/test-fixtures/`](workflow/test-fixtures/README.md) binds code
-`c9304a390c33e4a7efff8e6836730557cbb79da4`: immutable legacy/new test
-admissions, refusal numbering, selector priority/reuse, persisted responses,
-crash/redelivery and branch/state/visit isolation. The executed packet is
+`c9304a390c33e4a7efff8e6836730557cbb79da4`: legacy/new admission call-number
+alignment through refusals and modeled crash/redelivery, execution namespaces,
+and selector ordering/reuse on assumed eligibility. The executed packet is
 `3e39a2bac9417d8563368dd892ed3792b7c0f80b` (same runtime). TLC 2.19 /
 TLA+ 1.7.4: 24 of 24 expectations matched, 14 complete safety passes and
 10 expected comparison/fault/witness violations, no partial/model-error
 results in the final run. Bounds: 16 selector tiers with two entries each,
 one or two node executions, two recorded calls after refusals, one crash;
 largest positive search 5,184 distinct states. Both the pre-fix mismatch and
-silent identical-call answer reuse are reproduced. The folder records exact
-code correspondence, bounds, counts, hashes, rollout limits and the corrected
-initial model error. This is a bounded model check, not an implementation proof.
+silent identical-call shifted-row collision are reproduced. Deterministic
+model replies do not independently check stored-response precedence or row
+survival; the actual PostgreSQL X/Y replay test supplies response-precedence
+evidence. Namespace/error-tag/invalid-admission variants include isomorphic
+anchors, not independent semantic proofs. The folder records exact query
+domains, the shared eligibility assumption, code correspondence, search depths,
+hashes, historical SQL NULL/JSON `null` normalization, rollout limits and the
+corrected initial model error. Code checks: 66 units at `e7474466`, 17 native
+tests plus eight distinct guide checks at `69f78ea6`; the compiled old `a8a2e2fc`
+reader/activity refuses version-2 fixtures from a stubbed store before entry.
+This is bounded evidence, not an implementation proof.
 
 ### Workflow custom-tool callback lifetime (2026-12-07)
 

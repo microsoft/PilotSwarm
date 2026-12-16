@@ -17,8 +17,8 @@ standard runners. `SHA256SUMS` binds executable packet inputs.
 
 | Group | Cases | Bound / property |
 |---|---:|---|
-| Selection | 1 positive, 2 faults | 16 specificity tiers, two entries each, 16 ceilings; exact/missing/mismatched selectors, argument/visit priority, state/call priority, list ties, reuse |
-| Replay safety | 13 positive | Old/new immutable admissions; empty/seeded rows; distinct/identical tools; caught first-call error; ungranted oversize; independent branches, states and visits; missing/unknown version |
+| Selection | 1 positive, 2 faults | 16 specificity tiers, two entries each, 16 ceilings; ordering and reuse on shared assumed eligibility |
+| Replay safety | 13 positive | Old/new admission call-number alignment; empty/seeded rows; distinct/identical tools; ungranted oversize; execution namespaces, error-tag and invalid-admission anchors |
 | Comparison/fault | 6 | Old pre-fix mismatch and silent wrong answer; worker-default gate; counted pre-entry refusal; shared namespace; invalid-mode default |
 | Witness | 2 | Crash after commit followed by redelivery completion; invalid admission refusal |
 
@@ -27,6 +27,22 @@ cases (two). Each has two admitted calls, one earlier refusal and an oversized
 attempt, and at most one crash. Selection has no crash. `CHECK_DEADLOCK TRUE`
 for positive safety cases; the explicit idle action permits terminal stuttering.
 No liveness result is claimed.
+
+The selection query uses `arg`, `visit`, `call` in `0..2` and `state`, `tool`
+in `1..2`: absent values are covered only for the first three. `Select` and
+`Oracle` share `Eligible`/`Matches`; the independent comparison checks ordering,
+not eligibility. TypeScript matcher tests cover null/mismatched selectors.
+
+The replay model uses the same deterministic `Reply(e,p)` for seeded rows,
+fresh rows and expected answers. It checks call-number alignment and pre-fix
+shifted-row collisions; it does not discriminate stored-response precedence
+or establish row survival after a crash. The PostgreSQL regression supplies
+that response-precedence evidence: stored X/Y override the current `kept`
+fixture. Branch/state/visit cases are namespace-isomorphic; error variants
+change only a reply tag and missing/unknown admissions share one refusal.
+These cases are correspondence anchors, not independent semantic proofs.
+See the correspondence for the unchanged SQL NULL/JSON `null` normalization
+excluded from malformed-envelope rejection.
 
 ## Run
 
@@ -51,7 +67,7 @@ All 24 expectations matched: 14 complete safety passes, 8 expected
 comparison/fault violations and 2 witness violations; 0 unexpected results,
 0 PARTIAL and 0 VOID. Total runner time was 32 seconds.
 
-| Case | Actual | Generated | Distinct | Depth / trace states | Exit |
+| Case | Actual | Generated | Distinct | Search depth | Exit |
 |---|---|---:|---:|---:|---:|
 | `tf.selectors` | PASS | 10,368 | 5,184 | 3 | 0 |
 | `tf.legacy-fresh` | PASS | 128 | 60 | 13 | 0 |
@@ -79,6 +95,7 @@ comparison/fault violations and 2 witness violations; 0 unexpected results,
 | `tf.refusal-witness` | `WRefused` | 2 | 2 | 2 | 12 |
 
 Negative cases stop at their first violation; their counts are not exhaustive.
+Search depth is TLC's reported BFS depth, not the counterexample trace length.
 Each trace was checked for its intended cause: different-tool mismatch at
 shifted call 2; identical-tool answer X delivered instead of Y; current worker
 overriding old admission; pre-entry refusal consuming a number; one execution
@@ -101,10 +118,17 @@ Evidence hashes (SHA-256):
 | Runner `executions.tsv` | `26602ff0ca00deb47c7e792fe3b9f3ccc42d864c7e5a47394ce7bc04fb970684` |
 | Runner `generated.sha256` | `aa2301a58cbf812b4ff32ad80315ac17b6f73a4db4cc27fe951ac66e7acb99f6` |
 
-Independent code checks: SDK build and TypeScript typecheck passed at the code
-binding; 65 targeted unit tests and 17 native PostgreSQL/runtime tests passed at
-`c117ce04979cfb402a8de7d86e56d443b6b44c44` (same runtime).
-The added tests cover legacy different/identical call replay, new empty-list
-admissions, changed worker/controller context, malformed/unavailable admission,
-old operation-digest replay and stored bytes. Existing cases retain selector
-priority/reuse, caught admitted errors, parallel scopes, and no live executor.
+Independent code checks: SDK build and TypeScript typecheck passed; 66 targeted
+unit tests passed at `e74744660d0934ad1d204d43e20f79f9d851b4e6`; 17 native
+PostgreSQL/runtime tests and eight distinct guide-contract checks passed at
+`69f78ea67b26fcca20bcf4a9da113a7d4b294824` (same runtime).
+`workflow-test-mode.test.js` verifies actual stored X/Y responses for identical
+calls 2/3 override a current `kept` fixture after the same legacy operation is
+retried, without changing its stored list or creating call 1. Tests also cover
+new empty/unscoped admissions, changed worker/controller context, unsupported
+envelopes and failed reads, selector priority/reuse, caught admitted errors,
+parallel scopes and no live executor. The compiled released `a8a2e2fc` SDK's
+reader/activity was invoked with a stubbed store: a version-2 container was
+refused before script entry, interception or live executor opening. This is
+reader-boundary evidence, not a full old-worker deployment. No test or TLC
+rerun was needed for the subsequent documentation-only clarification.
