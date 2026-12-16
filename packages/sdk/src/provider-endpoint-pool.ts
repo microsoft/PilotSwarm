@@ -44,7 +44,7 @@ export function isRateLimitError(message?: string): boolean {
     if (/\bsession (?:message|reply) rate_limited\b/i.test(text)) return false;
     if (/\bINBOX_RATE_LIMITED\b/.test(text)) return false;
     return (
-        /\b429\b/.test(text)
+        /(?:\b(?:http|status|code|error)\b[^0-9]{0,12}429\b|\b429\s+too many requests\b)/i.test(text)
         || /\btoo_many_requests\b/i.test(text)
         || /\btoo many requests\b/i.test(text)
         || /\brate_limit_exceeded\b/i.test(text)
@@ -57,30 +57,63 @@ export function isRateLimitError(message?: string): boolean {
 }
 
 /**
+ * Parse a duration token such as `"67"`, `"500ms"`, `"6m0s"`, `"1m30s"`,
+ * `"2h1m5s"` into whole seconds (rounded up). Returns null when unparseable.
+ */
+function parseDurationToSeconds(raw: string, defaultUnit: "s" | "ms" = "s"): number | null {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        const n = Number(trimmed);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return Math.ceil(defaultUnit === "ms" ? n / 1000 : n);
+    }
+    const tokenRe = /(\d+(?:\.\d+)?)(ms|h|m|s)/g;
+    let totalMs = 0;
+    let matchedLen = 0;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(trimmed)) !== null) {
+        if (m.index !== matchedLen) return null;
+        matchedLen += m[0].length;
+        const val = Number(m[1]);
+        if (!Number.isFinite(val) || val < 0) return null;
+        switch (m[2]) {
+            case "ms": totalMs += val; break;
+            case "s": totalMs += val * 1000; break;
+            case "m": totalMs += val * 60_000; break;
+            case "h": totalMs += val * 3_600_000; break;
+        }
+    }
+    if (matchedLen !== trimmed.length || totalMs <= 0) return null;
+    return Math.ceil(totalMs / 1000);
+}
+
+/**
  * Extract a reset/retry-after hint in seconds from a rate-limit error message
  * when available (`retry-after-ms`, `x-ratelimit-reset-tokens`, `retry after N s`).
+ * Supports plain numbers and Go-style duration tokens (`500ms`, `6m0s`, `1m30s`).
  * Bounded to [1, RATE_LIMIT_MAX_HINT_SECONDS].
  */
 export function parseRateLimitRetryAfterSeconds(message?: string): number | null {
     const text = String(message || "");
     if (!text) return null;
 
-    const resetTokens = /x-ratelimit-reset-tokens["'\s:=]+(\d+(?:\.\d+)?)/i.exec(text);
+    const resetTokens = /x-ratelimit-reset-tokens["'\s:=]+([0-9]+(?:\.[0-9]+)?(?:ms|h|m|s)?(?:[0-9]+(?:\.[0-9]+)?(?:ms|h|m|s))*)/i.exec(text);
     const retryAfterMs = /retry-after-ms["'\s:=]+(\d+(?:\.\d+)?)/i.exec(text);
-    const retryAfterSec = /retry[- ]after(?:-seconds)?["'\s:=]+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)?\b/i.exec(text);
+    const retryAfterSec = /retry[- ]after(?:-seconds)?["'\s:=]+([0-9]+(?:\.[0-9]+)?(?:ms|h|m|s)?(?:[0-9]+(?:\.[0-9]+)?(?:ms|h|m|s))*)(?:\s*(?:sec|seconds)\b)?/i.exec(text);
 
     let bestSeconds = 0;
     if (resetTokens) {
-        const val = Math.ceil(Number(resetTokens[1]));
-        if (Number.isFinite(val) && val > bestSeconds) bestSeconds = val;
+        const val = parseDurationToSeconds(resetTokens[1], "s");
+        if (val !== null && val > bestSeconds) bestSeconds = val;
     }
     if (retryAfterMs) {
-        const val = Math.ceil(Number(retryAfterMs[1]) / 1000);
-        if (Number.isFinite(val) && val > bestSeconds) bestSeconds = val;
+        const val = parseDurationToSeconds(retryAfterMs[1], "ms");
+        if (val !== null && val > bestSeconds) bestSeconds = val;
     }
     if (retryAfterSec) {
-        const val = Math.ceil(Number(retryAfterSec[1]));
-        if (Number.isFinite(val) && val > bestSeconds) bestSeconds = val;
+        const val = parseDurationToSeconds(retryAfterSec[1], "s");
+        if (val !== null && val > bestSeconds) bestSeconds = val;
     }
     if (bestSeconds <= 0) return null;
     return Math.min(RATE_LIMIT_MAX_HINT_SECONDS, Math.max(1, bestSeconds));
@@ -96,18 +129,17 @@ export class ProviderEndpointPool {
     }
 
     /**
-     * Select an endpoint candidate for `sessionId` under `providerId`.
-     *
-     * Reuses the session's existing pin while it stays warm and valid; assigns
-     * a new pin on session start, after dehydrate/evict (`releaseSession`),
-     * after provider/model change, or after `recordRateLimit` unpins it.
+     * Pick an endpoint candidate for `sessionId` under `providerId` WITHOUT
+     * mutating `sessionPins` or `rrCursor`. Call `commitPin()` once the warm
+     * session is established so failed opens or intermediate resets never leak
+     * or delete the new pin.
      */
-    selectForSession<T extends EndpointCandidate>(
+    pickForSession<T extends EndpointCandidate>(
         sessionId: string,
         providerId: string,
         candidates: readonly T[],
         nowMs: number = Date.now(),
-    ): { candidate: T; endpointIndex: number; reusedPin: boolean } {
+    ): { candidate: T; endpointIndex: number; reusedPin: boolean; pin: SessionEndpointPin } {
         if (candidates.length === 0) {
             throw new Error(`Provider "${providerId}" has no configured endpoints.`);
         }
@@ -116,16 +148,22 @@ export class ProviderEndpointPool {
         if (existing && existing.providerId === providerId) {
             const idx = candidates.findIndex((c) => c.baseUrl === existing.baseUrl);
             if (idx >= 0) {
-                if (idx !== existing.endpointIndex) {
-                    this.sessionPins.set(sessionId, { providerId, endpointIndex: idx, baseUrl: existing.baseUrl });
-                }
-                return { candidate: candidates[idx], endpointIndex: idx, reusedPin: true };
+                return {
+                    candidate: candidates[idx],
+                    endpointIndex: idx,
+                    reusedPin: true,
+                    pin: { providerId, endpointIndex: idx, baseUrl: existing.baseUrl },
+                };
             }
         }
 
         if (candidates.length === 1) {
-            this.sessionPins.set(sessionId, { providerId, endpointIndex: 0, baseUrl: candidates[0].baseUrl });
-            return { candidate: candidates[0], endpointIndex: 0, reusedPin: false };
+            return {
+                candidate: candidates[0],
+                endpointIndex: 0,
+                reusedPin: false,
+                pin: { providerId, endpointIndex: 0, baseUrl: candidates[0].baseUrl },
+            };
         }
 
         // Count live pinned sessions per endpoint for this provider.
@@ -180,13 +218,45 @@ export class ProviderEndpointPool {
             }
         }
 
-        this.rrCursor.set(providerId, (chosen + 1) % candidates.length);
-        this.sessionPins.set(sessionId, {
-            providerId,
+        return {
+            candidate: candidates[chosen],
             endpointIndex: chosen,
-            baseUrl: candidates[chosen].baseUrl,
-        });
-        return { candidate: candidates[chosen], endpointIndex: chosen, reusedPin: false };
+            reusedPin: false,
+            pin: {
+                providerId,
+                endpointIndex: chosen,
+                baseUrl: candidates[chosen].baseUrl,
+            },
+        };
+    }
+
+    /** Commit a previously picked pin once the warm session is established. */
+    commitPin(sessionId: string, pin: SessionEndpointPin, totalEndpoints?: number): void {
+        const prev = this.sessionPins.get(sessionId);
+        const changed = !prev || prev.providerId !== pin.providerId || prev.baseUrl !== pin.baseUrl;
+        this.sessionPins.set(sessionId, { ...pin });
+        if (changed && totalEndpoints && totalEndpoints > 1) {
+            this.rrCursor.set(pin.providerId, (pin.endpointIndex + 1) % totalEndpoints);
+        }
+    }
+
+    /**
+     * Select and immediately commit an endpoint candidate for `sessionId`
+     * under `providerId`.
+     */
+    selectForSession<T extends EndpointCandidate>(
+        sessionId: string,
+        providerId: string,
+        candidates: readonly T[],
+        nowMs: number = Date.now(),
+    ): { candidate: T; endpointIndex: number; reusedPin: boolean } {
+        const picked = this.pickForSession(sessionId, providerId, candidates, nowMs);
+        this.commitPin(sessionId, picked.pin, candidates.length);
+        return {
+            candidate: picked.candidate,
+            endpointIndex: picked.endpointIndex,
+            reusedPin: picked.reusedPin,
+        };
     }
 
     /** Release a session's pin (called on dehydrate, evict, destroy, or session recycle). */

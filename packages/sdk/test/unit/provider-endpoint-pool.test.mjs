@@ -7,6 +7,15 @@ import {
     loadProviderTypes,
     normalizeProviderEndpoints,
 } from "../../dist/index.js";
+import {
+    CONFIG_ORIGIN,
+    bootstrapSeedFromConfig,
+} from "../../dist/provider-catalog.js";
+import {
+    isRateLimitError,
+    parseRateLimitRetryAfterSeconds,
+} from "../../dist/provider-endpoint-pool.js";
+import { SessionManager } from "../../dist/session-manager.js";
 
 describe("ProviderEndpointPool", () => {
     const endpoints = [
@@ -239,5 +248,220 @@ describe("ModelProviderRegistry multi-endpoint config", () => {
             ["https://personal.example.com/v1"],
         );
         assert.equal(normalizeProviderEndpoints({ baseUrl: "https://a.com" }).length, 1);
+    });
+
+    it("prevents personal and non-config shared instances from inheriting type endpoints[].apiKey", () => {
+        const prevKey1 = process.env.TEST_CLUSTER_EP_KEY_1;
+        const prevKey2 = process.env.TEST_CLUSTER_EP_KEY_2;
+        process.env.TEST_CLUSTER_EP_KEY_1 = "cluster-secret-1";
+        process.env.TEST_CLUSTER_EP_KEY_2 = "cluster-secret-2";
+        try {
+            const config = {
+                providers: [
+                    {
+                        id: "openai-pool",
+                        type: "openai",
+                        baseUrl: "https://endpoint-a.example.invalid/v1/",
+                        endpoints: [
+                            { baseUrl: "https://endpoint-a.example.invalid/v1", apiKey: "env:TEST_CLUSTER_EP_KEY_1" },
+                            { baseUrl: "https://endpoint-b.example.invalid/v1", apiKey: "env:TEST_CLUSTER_EP_KEY_2" },
+                        ],
+                        models: ["gpt-6.2-sol"],
+                    },
+                ],
+            };
+            const types = loadProviderTypes(config);
+            const seed = bootstrapSeedFromConfig(config);
+            assert.equal(seed.instances.length, 1, "per-endpoint apiKey provider should bootstrap");
+            assert.equal(seed.instances[0].secretRef.source, CONFIG_ORIGIN);
+
+            const runtime = buildRuntimeRegistry(types, [
+                // Personal instance with baseUrl === null must NOT inherit cluster endpoints or env keys.
+                {
+                    instanceId: "inst-personal-null",
+                    name: "alice-openai",
+                    typeId: "openai-pool",
+                    class: "personal",
+                    ownerUserId: 11,
+                    baseUrl: null,
+                    secretRef: { kind: "apiKey", value: "alice-own-key" },
+                    systemUseEnabled: false,
+                },
+                // Personal instance with baseUrl matching type.baseUrl (different trailing slash) must NOT inherit.
+                {
+                    instanceId: "inst-personal-same",
+                    name: "bob-openai",
+                    typeId: "openai-pool",
+                    class: "personal",
+                    ownerUserId: 12,
+                    baseUrl: "https://endpoint-a.example.invalid/v1",
+                    secretRef: { kind: "apiKey", value: "bob-own-key" },
+                    systemUseEnabled: false,
+                },
+                // Non-config shared instance with its own DB key must NOT spend cluster env keys.
+                {
+                    instanceId: "inst-shared-custom",
+                    name: "team-openai",
+                    typeId: "openai-pool",
+                    class: "shared",
+                    ownerUserId: null,
+                    baseUrl: "https://endpoint-a.example.invalid/v1",
+                    secretRef: { kind: "apiKey", value: "team-db-key" },
+                    systemUseEnabled: false,
+                },
+                // Config-origin shared instance DOES keep per-endpoint env keys.
+                {
+                    instanceId: "inst-shared-config",
+                    name: "openai-pool",
+                    typeId: "openai-pool",
+                    class: "shared",
+                    ownerUserId: null,
+                    baseUrl: "https://endpoint-a.example.invalid/v1/",
+                    secretRef: seed.instances[0].secretRef,
+                    systemUseEnabled: true,
+                },
+            ]);
+
+            const aliceEps = runtime.resolveEndpoints("alice-openai:gpt-6.2-sol");
+            assert.equal(aliceEps.length, 1);
+            assert.equal(aliceEps[0].sdkProvider?.apiKey, "alice-own-key");
+
+            const bobEps = runtime.resolveEndpoints("bob-openai:gpt-6.2-sol");
+            assert.equal(bobEps.length, 1);
+            assert.equal(bobEps[0].sdkProvider?.apiKey, "bob-own-key");
+
+            const teamEps = runtime.resolveEndpoints("team-openai:gpt-6.2-sol");
+            assert.equal(teamEps.length, 2);
+            assert.deepEqual(teamEps.map((e) => e.sdkProvider?.apiKey), ["team-db-key", "team-db-key"]);
+
+            const clusterEps = runtime.resolveEndpoints("openai-pool:gpt-6.2-sol");
+            assert.deepEqual(clusterEps.map((e) => e.sdkProvider?.apiKey), ["cluster-secret-1", "cluster-secret-2"]);
+        } finally {
+            if (prevKey1 === undefined) delete process.env.TEST_CLUSTER_EP_KEY_1;
+            else process.env.TEST_CLUSTER_EP_KEY_1 = prevKey1;
+            if (prevKey2 === undefined) delete process.env.TEST_CLUSTER_EP_KEY_2;
+            else process.env.TEST_CLUSTER_EP_KEY_2 = prevKey2;
+        }
+    });
+
+    it("preserves single-entry endpoint object fields and deduplicates headers case-insensitively", () => {
+        const reg = new ModelProviderRegistry({
+            providers: [
+                {
+                    id: "single-ep-obj",
+                    type: "openai",
+                    headers: { "X-Region": "default", "X-Keep": "1" },
+                    endpoints: [
+                        {
+                            baseUrl: "https://endpoint-1.example.invalid/v1",
+                            apiKey: "ep-only-key",
+                            headers: { "x-region": "us-west" },
+                        },
+                    ],
+                    models: ["gpt-6.2-sol"],
+                },
+            ],
+        });
+        const all = reg.resolveEndpoints("single-ep-obj:gpt-6.2-sol");
+        assert.equal(all.length, 1);
+        assert.equal(all[0].sdkProvider?.apiKey, "ep-only-key");
+        assert.deepEqual(all[0].sdkProvider?.headers, { "X-Keep": "1", "x-region": "us-west" });
+    });
+
+    it("validates typesafe provider endpoints against HTTPS /v1 rule", () => {
+        assert.throws(
+            () => new ModelProviderRegistry({
+                providers: [
+                    {
+                        id: "ts-bad",
+                        type: "typesafe",
+                        apiKey: "k",
+                        endpoints: ["http://insecure.example.invalid/v1"],
+                        decisionModels: [{ name: "decision-1" }],
+                    },
+                ],
+            }),
+            /typesafe provider needs an HTTPS base URL ending in \/v1/,
+        );
+    });
+});
+
+describe("rate-limit detection and Retry-After / Go-duration parsing", () => {
+    it("avoids false positives on bare 429 numbers and matches HTTP/status 429s", () => {
+        assert.equal(isRateLimitError("Request completed in 429 ms"), false);
+        assert.equal(isRateLimitError("SyntaxError at line 429"), false);
+        assert.equal(isRateLimitError("session message rate_limited: burst"), false);
+        assert.equal(isRateLimitError("INBOX_RATE_LIMITED"), false);
+
+        assert.equal(isRateLimitError("HTTP 429 Too Many Requests"), true);
+        assert.equal(isRateLimitError("status=429 rate_limit_exceeded"), true);
+        assert.equal(isRateLimitError("Your requests have exceeded token rate limit."), true);
+    });
+
+    it("parses plain seconds, retry-after-ms, and Go-style durations (500ms, 6m0s, 1m30s)", () => {
+        assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 500ms"), 1);
+        assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 1m30s"), 90);
+        assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 6m0s"), 300);
+        assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 67"), 67);
+        assert.equal(parseRateLimitRetryAfterSeconds("retry-after-ms: 7013"), 8);
+        assert.equal(parseRateLimitRetryAfterSeconds("no headers here"), null);
+    });
+});
+
+describe("ProviderEndpointPool pick/commit separation and SessionManager lock safety", () => {
+    const endpoints = [
+        { baseUrl: "https://endpoint-a.example.invalid/openai/v1" },
+        { baseUrl: "https://endpoint-b.example.invalid/openai/v1" },
+    ];
+
+    it("does not mutate pool state on pickForSession until commitPin is called", () => {
+        const pool = new ProviderEndpointPool();
+        const picked = pool.pickForSession("sess-fail", "azure-openai", endpoints, 1000);
+        assert.equal(pool.getPin("sess-fail"), null, "uncommitted pick must not leak a pin on open failure");
+
+        pool.commitPin("sess-fail", picked.pin, endpoints.length);
+        assert.equal(pool.getPin("sess-fail")?.baseUrl, picked.candidate.baseUrl);
+    });
+
+    it("SessionManager.noteSessionRateLimit acquires per-session lock when lockHeld is false and fails over on next pick", async () => {
+        const registry = new ModelProviderRegistry({
+            providers: [
+                {
+                    id: "azure-openai",
+                    type: "foundry-wif",
+                    endpoints: [
+                        "https://endpoint-a.example.invalid/openai/v1",
+                        "https://endpoint-b.example.invalid/openai/v1",
+                    ],
+                    models: ["gpt-6.2-sol"],
+                },
+            ],
+        });
+        const manager = new SessionManager(undefined, undefined, { modelProviders: registry });
+        const sessionId = "sess-lock-test";
+
+        // Simulate picking and committing a warm pin (as getOrCreate -> _setWarmSession does).
+        const first = manager._resolveProviderConfig("azure-openai:gpt-6.2-sol", sessionId);
+        assert.ok(first.endpointPin);
+        assert.equal(manager.getSessionEndpointPin(sessionId), null, "resolve alone must not commit pin");
+        manager.endpointPool.commitPin(sessionId, first.endpointPin, first.endpointPoolSize);
+        assert.equal(manager.getSessionEndpointPin(sessionId)?.baseUrl, first.provider.baseUrl);
+
+        // Verify noteSessionRateLimit acquires the per-session lock by holding it first.
+        let lockReleased = false;
+        const holdLock = manager._withSessionLock(sessionId, "test-holder", async () => {
+            await new Promise((r) => setTimeout(r, 30));
+            lockReleased = true;
+        });
+        const rlPromise = manager.noteSessionRateLimit(sessionId, 60_000);
+        const pin = await rlPromise;
+        await holdLock;
+        assert.equal(lockReleased, true, "noteSessionRateLimit must wait for per-session lock");
+        assert.equal(pin?.baseUrl, first.provider.baseUrl);
+        assert.equal(manager.getSessionEndpointPin(sessionId), null);
+
+        // Next pick moves to the other healthy endpoint.
+        const second = manager._resolveProviderConfig("azure-openai:gpt-6.2-sol", sessionId);
+        assert.notEqual(second.provider.baseUrl, first.provider.baseUrl);
     });
 });

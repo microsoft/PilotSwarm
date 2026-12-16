@@ -442,6 +442,37 @@ export function providerHeaders(provider: Pick<ModelProviderConfig, "headers">):
     return { ...provider.headers };
 }
 
+function mergeHeadersCaseInsensitive(
+    base?: Record<string, string>,
+    override?: Record<string, string>,
+): Record<string, string> | undefined {
+    if (!base && !override) return undefined;
+    const out: Record<string, string> = {};
+    const keyByLower = new Map<string, string>();
+    for (const src of [base, override]) {
+        if (!src) continue;
+        for (const [k, v] of Object.entries(src)) {
+            const lower = k.toLowerCase();
+            const existingKey = keyByLower.get(lower);
+            if (existingKey && existingKey !== k) {
+                delete out[existingKey];
+            }
+            keyByLower.set(lower, k);
+            out[k] = v;
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function validateTypeSafeUrl(rawUrl: string, label: string): void {
+    let url: URL | null = null;
+    try { url = new URL(String(rawUrl)); } catch { /* reported below */ }
+    const path = url ? url.pathname.replace(/\/$/, "") : "";
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !path.endsWith("/v1")) {
+        throw new Error(`Invalid baseUrl on ${label}: a typesafe provider needs an HTTPS base URL ending in /v1, such as https://api.typesafe.ai/v1.`);
+    }
+}
+
 /**
  * A `typesafe` type (TypeSafe's System One API, for example Jev) serves Workflow decisions only: it declares at least one
  * `decisionModels` entry and no chat `models`, and its `baseUrl` is HTTPS and ends in `/v1`. Adding it to the file is the
@@ -457,11 +488,14 @@ function validateTypeSafeProvider(provider: ModelProviderConfig): void {
         throw new Error(`Invalid ${label}: a typesafe provider needs at least one decisionModels entry.`);
     }
     if (provider.baseUrl !== undefined) {
-        let url: URL | null = null;
-        try { url = new URL(String(provider.baseUrl)); } catch { /* reported below */ }
-        const path = url ? url.pathname.replace(/\/$/, "") : "";
-        if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !path.endsWith("/v1")) {
-            throw new Error(`Invalid baseUrl on ${label}: a typesafe provider needs an HTTPS base URL ending in /v1, such as https://api.typesafe.ai/v1.`);
+        validateTypeSafeUrl(provider.baseUrl, label);
+    }
+    if (Array.isArray(provider.endpoints)) {
+        for (const [index, raw] of provider.endpoints.entries()) {
+            const url = typeof raw === "string" ? raw : raw?.baseUrl;
+            if (url !== undefined) {
+                validateTypeSafeUrl(url, `endpoint ${index} on ${label}`);
+            }
         }
     }
 }
@@ -548,7 +582,7 @@ export function normalizeProviderEndpoints(
                 ...(ep.apiKey !== undefined ? { apiKey: ep.apiKey } : {}),
                 ...(existing.apiVersion !== undefined ? { apiVersion: existing.apiVersion } : {}),
                 ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
-                ...(existing.headers || ep.headers ? { headers: { ...(existing.headers ?? {}), ...(ep.headers ?? {}) } } : {}),
+                ...(existing.headers || ep.headers ? { headers: mergeHeadersCaseInsensitive(existing.headers, ep.headers) } : {}),
             };
             return;
         }
@@ -856,7 +890,7 @@ export class ModelProviderRegistry {
         }
 
         const endpoints = normalizeProviderEndpoints(provider);
-        if (endpoints.length <= 1) {
+        if (endpoints.length === 0) {
             const single = this.resolveCatalogProvider(provider, desc);
             return single ? [single] : [];
         }
@@ -870,9 +904,7 @@ export class ModelProviderRegistry {
             if (!usesWorkloadIdentity && !effectiveApiKey && (ep.apiKey !== undefined || provider.apiKey !== undefined)) {
                 continue;
             }
-            const mergedHeaders = provider.headers || ep.headers
-                ? { ...(provider.headers ?? {}), ...(ep.headers ?? {}) }
-                : undefined;
+            const mergedHeaders = mergeHeadersCaseInsensitive(provider.headers, ep.headers);
             const entry = this.resolveCatalogProvider({
                 ...provider,
                 baseUrl: ep.baseUrl,

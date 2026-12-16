@@ -6657,10 +6657,29 @@ export function registerActivities(
             // Not published (stopped, cancelled, a lost runtime, superseded or replaced by an older build's cancelled
             // commit): nothing of this turn's model memory survives, so its cursor is not credited, and for the replaced
             // commit (review SF-2) neither are its carried steers.
-            return tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
+            const out = tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
+            if (out.type === "error" && isRateLimitError(out.message)) {
+                const hintSeconds = parseRateLimitRetryAfterSeconds(out.message);
+                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+            }
+            return out;
         }
-        return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+        const out = tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+        if (out.type === "error" && isRateLimitError(out.message)) {
+            const hintSeconds = parseRateLimitRetryAfterSeconds(out.message);
+            const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+            await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+        }
+        return out;
+            } catch (lockedErr: any) {
+                if (isRateLimitError(lockedErr?.message || String(lockedErr))) {
+                    const hintSeconds = parseRateLimitRetryAfterSeconds(lockedErr?.message || String(lockedErr));
+                    const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                    await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+                }
+                throw lockedErr;
             } finally {
                 if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
                 if (cutTaskCancel) await cutTaskCancel;
@@ -6670,11 +6689,6 @@ export function registerActivities(
                 throw new Error("runTurn completed without a turn result");
             }
             finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
-            if (finalTurnResult.type === "error" && isRateLimitError(finalTurnResult.message)) {
-                const hintSeconds = parseRateLimitRetryAfterSeconds(finalTurnResult.message);
-                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
-                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs).catch(() => {});
-            }
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
@@ -6715,11 +6729,6 @@ export function registerActivities(
                 // Issue 513: a lock that is not acquired ran no record step; the result says only what the input said.
                 finalTurnResult = await withOpeningRecord(withIntakeWitness({ type: "error", message } as TurnResult));
                 return finalTurnResult;
-            }
-            if (isRateLimitError(err?.message || String(err))) {
-                const hintSeconds = parseRateLimitRetryAfterSeconds(err?.message || String(err));
-                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
-                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs).catch(() => {});
             }
             turnSpan.recordException(err);
             turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });
