@@ -875,6 +875,9 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         // Identity sessions: the owner's pending token approval requests from every session they own,
         // oldest first. The head is the one the Allow prompt shows. Display fields only, never a token.
         identityApprovals: { queue: [], waiting: [], parked: [] },
+        // The identities a new session may bind, as last read from the server (normalized, default first). The
+        // picker reads them on every open; bound sessions read their labels from here. error: the last read's failure.
+        bindableIdentities: { items: null, error: null, fetchedAt: 0 },
         // Inspector "As you": per Run as me session, the calls made as the owner. Display fields only.
         identityToolCalls: { bySessionId: {} },
         admin: {

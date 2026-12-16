@@ -251,6 +251,11 @@ export class HttpApiTransport {
         return this.api.call("createSessionForAgent", { agentName, ...options });
     }
 
+    /** The identities the caller may bind a new session to: { identities: [{ id, label, default, available?, unavailableReason?, fix? }] }. */
+    async listBindableIdentities() {
+        return this.api.call("listBindableIdentities", {});
+    }
+
     async deleteSession(sessionId) {
         return this.api.call("deleteSession", { sessionId });
     }

@@ -15,7 +15,7 @@ import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows 
 import { systemSessionSortOrder } from "./system-titles.js";
 import { createMotdState, createMotdAdminState, canReadMotd, motdPrincipal } from "./motd.js";
 import { positiveEventSeq } from "./canvas-actions.js";
-import { runAsMeOffReason } from "./identity-ui.js";
+import { defaultIdentityIdOf, identitySelectable } from "./identity-ui.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, selectWorkflowTabContext, WORKFLOW_SIDE_TAB, workflowAncestorOf, workflowDefinitionName, workflowNodeStateOfSession, workflowOwnerId,
     workflowSelectionTarget,
@@ -1458,14 +1458,26 @@ function baseReducer(state, action) {
                 },
             };
 
-        case "ui/modalRunAsMe": {
+        case "ui/modalIdentity": {
+            // The Identity picker: only an identity the highlighted row may use can be chosen.
             const modal = state.ui.modal;
-            if (!modal || modal.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return state;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.identity) return state;
+            if (!identitySelectable(modal.identity, modal.items?.[modal.selectedIndex], action.identityId)) return state;
             return {
                 ...state,
-                ui: { ...state.ui, modal: { ...modal, runAsMe: { ...modal.runAsMe, checked: Boolean(action.checked) } } },
+                ui: { ...state.ui, modal: { ...modal, identity: { ...modal.identity, selectedId: action.identityId } } },
             };
         }
+
+        case "identities/bindable":
+            return {
+                ...state,
+                bindableIdentities: {
+                    ...state.bindableIdentities,
+                    ...(Array.isArray(action.items) ? { items: action.items, fetchedAt: Date.now() } : {}),
+                    error: action.error ?? null,
+                },
+            };
 
         case "ui/theme":
             return {
@@ -2070,9 +2082,10 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
-            // Moving to a row that cannot run as you turns "Run as me" off.
-            const runAsMeOff = modal.type === "sessionAgentPicker" && modal.runAsMe?.checked
-                && runAsMeOffReason(modal.items[nextIndex]) !== null;
+            // Moving to a row that cannot use the chosen identity returns the picker to the default identity.
+            const identityReset = modal.type === "sessionAgentPicker" && modal.identity?.selectedId
+                && !identitySelectable(modal.identity, modal.items[nextIndex], modal.identity.selectedId);
+            const defaultId = identityReset ? defaultIdentityIdOf(modal.identity.options) : null;
             return {
                 ...state,
                 ui: {
@@ -2081,7 +2094,8 @@ function baseReducer(state, action) {
                     modal: {
                         ...modal,
                         selectedIndex: nextIndex,
-                        ...(runAsMeOff ? { runAsMe: { ...modal.runAsMe, checked: false } } : {}),
+                        ...(identityReset ? { identity: { ...modal.identity,
+                            selectedId: defaultId && identitySelectable(modal.identity, modal.items[nextIndex], defaultId) ? defaultId : null } } : {}),
                     },
                 },
             };

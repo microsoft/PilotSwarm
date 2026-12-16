@@ -39,7 +39,8 @@ import {
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
 import { identityTokenApprovalDetails, identityTokenServiceLabel } from "./identity-token-prompt.js";
-import { runAsMeForSelection } from "./identity-ui.js";
+import { IDENTITY_PICKER_LABEL, IDENTITY_PICKER_TOOLTIP, defaultBindableIdentityId, identityOptionsForSelection,
+    sessionBoundToNonDefaultIdentity, sessionIdentityLabel, LEGACY_MANAGED_IDENTITY_ID, LEGACY_USER_IDENTITY_ID } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
@@ -1391,8 +1392,8 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         if (modelLabel) { titleRuns.push({ text: " · ", color: "gray" }); titleRuns.push({ text: modelLabel, color: "green" }); }
     }
 
-    // An identity ("Run as me") session wears a badge next to its title. Tagged so the portal draws a chip.
-    if (session?.identityMode === "user" && !session?.isGroup) titleRuns.push(identityBadgeRun());
+    // A session bound to a non-default identity wears a badge next to its title. Tagged so the portal draws a chip.
+    if (sessionBoundToNonDefaultIdentity(session, defaultBindableIdentityId(state))) titleRuns.push(identityBadgeRun(state, session));
     // A session (or the root of a tree) with a token request waiting for the owner's Allow.
     if (identityApprovalPending(state, session?.sessionId)) titleRuns.push(identityPendingRun());
     // A session (or the root of a tree) whose sign-in request expired unanswered: it waits for the owner to wake it.
@@ -1950,6 +1951,8 @@ export function selectSessionRows(state) {
             state.canvas?.prefs?.[entry.sessionId],
             identityApprovalPending(state, entry.sessionId),
             identityApprovalWaiting(state, entry.sessionId),
+            // The identity badge reads its label (and the default) from the last identity list.
+            state.bindableIdentities?.items,
             // Why the session is parked, if it is. `session` above changes
             // identity whenever this does, so this entry is belt and braces —
             // but a row's inputs should be readable off this list, and a
@@ -4465,8 +4468,8 @@ export function selectChatPaneChrome(state, options = {}) {
         ? options.growsWorkflows
         : sessionGrowsWorkflows(state, session.sessionId);
     if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
-    // An identity ("Run as me") session says so beside its title.
-    if (session.identityMode === "user") title.push(identityBadgeRun());
+    // A session bound to a non-default identity says so beside its title.
+    if (sessionBoundToNonDefaultIdentity(session, defaultBindableIdentityId(state))) title.push(identityBadgeRun(state, session));
 
     const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
         ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
@@ -6881,7 +6884,9 @@ export function selectStatusBar(state) {
             // Every row is an agent now, so Enter always starts one. The
             // arrows are no longer named because they no longer do anything
             // here — they belong to the search box, where they move the caret.
-            right: "type to search · up/down move · enter start · esc cancel",
+            right: state.ui.modal.identity
+                ? "type to search · up/down move · alt+←/→ identity · enter start · esc cancel"
+                : "type to search · up/down move · enter start · esc cancel",
         };
     }
     if (state.ui.modal?.type === "sessionGroupPicker") {
@@ -8175,8 +8180,12 @@ export function workflowPickerDetailsLines(item, chosenModel = null) {
     ];
 }
 
-function identityBadgeRun() {
-    return { text: " Run as me", color: "yellow", role: "identityBadge" };
+// The badge names the bound identity (its label, else the raw id); a legacy row, or one without an id, reads "Run as me".
+function identityBadgeRun(state, session) {
+    const id = session?.identityId;
+    const legacy = id === LEGACY_MANAGED_IDENTITY_ID || id === LEGACY_USER_IDENTITY_ID;
+    const label = !legacy ? sessionIdentityLabel(state, session) : null;
+    return { text: ` ${label || "Run as me"}`, color: "yellow", role: "identityBadge" };
 }
 
 function identityPendingRun() {
@@ -8330,12 +8339,28 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedItem = items[selectedIndex] || null;
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
-    // The Identity line, and the yellow beta block when "Run as me" is on.
-    const runAsMeView = runAsMeForSelection(modal.runAsMe, selectedItem);
-    const runAsMeOn = runAsMeView?.checked === true;
+    // The Identity line, and the yellow beta block when a non-default identity is chosen.
+    const identityView = modal.identity
+        ? {
+            label: IDENTITY_PICKER_LABEL,
+            tooltip: IDENTITY_PICKER_TOOLTIP,
+            options: identityOptionsForSelection(modal.identity, selectedItem),
+            selectedId: modal.identity.selectedId ?? null,
+            error: modal.identity.error ?? null,
+        }
+        : null;
+    const chosenIdentity = identityView?.options.find((row) => row.id === identityView.selectedId) || null;
+    const nonDefaultChosen = Boolean(chosenIdentity && !chosenIdentity.default);
     const identityLines = [
-        [{ text: runAsMeOn ? "Identity: Run as me (private, no sharing)" : "Identity: managed identity", color: "gray" }],
-        ...(runAsMeOn ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
+        [identityView?.error
+            ? { text: `Identity: ${identityView.error}`, color: "red" }
+            : {
+                text: chosenIdentity
+                    ? `Identity: ${chosenIdentity.label}${nonDefaultChosen ? " (private, no sharing)" : ""}`
+                    : identityView ? "Identity: none chosen" : "Identity: the deployment's default",
+                color: "gray",
+            }],
+        ...(nonDefaultChosen ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
     ];
     const detailsLines = selectedItem?.kind === "workflow"
         ? [...workflowPickerDetailsLines(selectedItem, selectedModel), [{ text: "", color: "gray" }], ...identityLines]
@@ -8410,13 +8435,7 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
         selectedRowIndex: selectedRowIndex >= 0 ? selectedRowIndex : 0,
         detailsTitle: selectedItem?.kind === "workflow" ? "Workflow card" : "Agent Details",
         detailsLines,
-        runAsMe: runAsMeView
-            ? {
-                label: "Run as me (beta)",
-                tooltip: "Use your sign-in for tools in this session. You cannot change this later.",
-                ...runAsMeView,
-            }
-            : null,
+        identity: identityView,
         idealWidth: Math.min(
             Math.max(
                 52,
@@ -9478,6 +9497,14 @@ function buildSessionStatsLines(state, session, maxWidth) {
         { text: "Type     ", color: "cyan", bold: true },
         { text: ownerType, color: ownerType === "user" ? "white" : "gray" },
     ], w));
+    // The bound identity, read-only: a session's binding never changes.
+    const identityLabel = sessionIdentityLabel(state, session);
+    if (identityLabel) {
+        lines.push(fitRuns([
+            { text: "Identity ", color: "cyan", bold: true },
+            { text: identityLabel, color: "white" },
+        ], w));
+    }
     if (summary.agentId) {
         lines.push(fitRuns([
             { text: "Agent    ", color: "cyan", bold: true },

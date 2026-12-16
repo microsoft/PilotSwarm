@@ -1,6 +1,6 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
 import { CONNECTED_SESSIONS_TITLE, sessionAllowsSharing, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
-    identityToolCallsTabVisible, inspectorTabsForSession } from "../../core/src/identity-ui.js";
+    identityToolCallsTabVisible, inspectorTabsForSession, defaultBindableIdentityId } from "../../core/src/identity-ui.js";
 import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
@@ -834,18 +834,19 @@ async function saveProfileSettings(controller, settings) {
     finally { if (profileSaveQueues.get(controller) === next) profileSaveQueues.delete(controller); }
 }
 
-// "As you" joins the row only for a Run as me session (identity-ui.js).
+// "As you" joins the row only for a session bound to a non-default identity (identity-ui.js).
 function getVisibleInspectorTabs(controller) {
     const base = supportsArtifactBrowser(controller)
         ? INSPECTOR_TABS
         : INSPECTOR_TABS.filter((tab) => tab !== "files");
-    const sessions = controller?.getState?.()?.sessions;
-    return inspectorTabsForSession(base, sessions?.byId?.[sessions?.activeSessionId], controller?.transport);
+    const state = controller?.getState?.();
+    const sessions = state?.sessions;
+    return inspectorTabsForSession(base, sessions?.byId?.[sessions?.activeSessionId], controller?.transport, defaultBindableIdentityId(state));
 }
 
 function useIdentityToolCallsTabVisible(controller) {
     return useControllerSelector(controller, (state) =>
-        identityToolCallsTabVisible(state.sessions.byId?.[state.sessions.activeSessionId], controller?.transport));
+        identityToolCallsTabVisible(state.sessions.byId?.[state.sessions.activeSessionId], controller?.transport, defaultBindableIdentityId(state)));
 }
 
 function shallowEqualObject(left, right) {
@@ -15638,19 +15639,35 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
-    // "Run as me (beta)" in the new-session picker footer. Disabled with one short reason.
-    const renderRunAsMeToggle = (runAsMe) => runAsMe ? React.createElement("label", {
-        className: `ps-modal-toggle ps-run-as-me-toggle${runAsMe.enabled ? "" : " is-disabled"}`,
-        title: runAsMe.tooltip,
-    },
-        React.createElement("input", {
-            type: "checkbox",
-            checked: Boolean(runAsMe.checked),
-            disabled: !runAsMe.enabled,
-            onChange: (event) => controller.setRunAsMe(event.target.checked),
-        }),
-        React.createElement("span", null, runAsMe.label),
-        runAsMe.reason ? React.createElement("span", { className: "ps-run-as-me-reason" }, runAsMe.reason) : null) : null;
+    // The Identity picker in the new-session footer: every identity the server lists, with its label; one the row
+    // may not use is disabled with its reason. A list that could not be read shows its error instead.
+    const renderIdentityPicker = (identity) => {
+        if (!identity) return null;
+        if (identity.error) {
+            return React.createElement("span", { className: "ps-identity-picker is-error", role: "alert", title: identity.tooltip },
+                React.createElement("span", null, `${identity.label}: `),
+                React.createElement("span", { className: "ps-identity-picker-error" }, identity.error));
+        }
+        const chosen = identity.options.find((row) => row.id === identity.selectedId) || null;
+        return React.createElement("label", { className: "ps-identity-picker", title: identity.tooltip },
+            React.createElement("span", null, identity.label),
+            React.createElement("select", {
+                className: "ps-identity-select",
+                value: identity.selectedId ?? "",
+                "aria-label": identity.label,
+                onChange: (event) => controller.setSessionIdentity(event.target.value),
+            },
+                ...(identity.selectedId ? [] : [React.createElement("option", { key: "", value: "", disabled: true }, "—")]),
+                ...identity.options.map((row) => React.createElement("option", {
+                    key: row.id,
+                    value: row.id,
+                    disabled: !row.enabled,
+                    title: row.fix || row.reason || undefined,
+                }, row.enabled || !row.reason ? row.label : `${row.label} — ${row.reason}`))),
+            chosen && !chosen.enabled && chosen.reason
+                ? React.createElement("span", { className: "ps-identity-picker-reason" }, chosen.reason)
+                : null);
+    };
 
     const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
@@ -15856,6 +15873,13 @@ export function ModalLayer({ controller }) {
                 // every OTHER key has to stay here — the modal binds j and k to
                 // move the selection, and without this you cannot type "kusto".
                 onKeyDown: (event) => {
+                    // Alt+←/→ changes the new session's identity (named in the footer hint).
+                    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        controller.cycleSessionIdentity(event.key === "ArrowLeft" ? -1 : 1);
+                        return;
+                    }
                     const passes = ["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"];
                     if (!passes.includes(event.key)) event.stopPropagation();
                 },
@@ -15870,7 +15894,7 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", renderRunAsMeToggle(modalState.sessionAgentPicker.runAsMe), toolbar);
+        return renderListModal(modalState.sessionAgentPicker, "Create Session", renderIdentityPicker(modalState.sessionAgentPicker.identity), toolbar);
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");
@@ -16361,6 +16385,11 @@ function useKeyboardShortcuts(controller, mobile, suspended = false) {
                 if (event.key === "Enter" || (modal.type === "confirm" && event.key === "y")) {
                     event.preventDefault();
                     controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {});
+                    return;
+                }
+                if (modal.type === "sessionAgentPicker" && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                    event.preventDefault();
+                    controller.cycleSessionIdentity(event.key === "ArrowLeft" ? -1 : 1);
                     return;
                 }
                 if (event.key === "Tab" && event.shiftKey) {

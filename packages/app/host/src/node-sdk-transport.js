@@ -1635,6 +1635,17 @@ export class NodeSdkTransport {
         return model || null;
     }
 
+    /**
+     * The identities this host's user may bind a new session to, from the management client's sealed bind rule (the
+     * create checks again). Passed through unchanged for the Identity picker.
+     */
+    async listBindableIdentities() {
+        if (!this.mgmt || typeof this.mgmt.listBindableIdentities !== "function") throw new Error("NodeSdkTransport is not started");
+        const user = this.currentUser;
+        const principal = user?.provider && user?.subject ? { provider: user.provider, subject: user.subject } : null;
+        return this.mgmt.listBindableIdentities(principal);
+    }
+
     async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityMode, identityId, identityBindContext } = {}) {
         const session = await this.client.createSession({
             ...(model ? { model } : {}),

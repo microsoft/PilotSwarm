@@ -1,4 +1,4 @@
-/** Shared "Run as me" (identity session) helpers for the portal and the host. */
+/** Shared identity-session helpers (the Identity picker, bound identities, "Run as me") for the portal and the host. */
 // Plain status text for identity refusals. The code stays on ui.statusCode.
 export const IDENTITY_CREATE_OPTION_REFUSED = "Run as me sessions cannot use this create option. The session was not created.";
 export const IDENTITY_SHARE_REFUSED = "This session cannot be shared.";
@@ -33,16 +33,87 @@ export function runAsMeOffReason(item) {
     return typeof state?.reason === "string" && state.reason ? state.reason : RUN_AS_ME_AGENT_UNKNOWN;
 }
 
+// Sentinels the session catalog carries for rows bound before identities had ids.
+export const LEGACY_MANAGED_IDENTITY_ID = "@legacy-managed";
+export const LEGACY_USER_IDENTITY_ID = "@legacy-user";
+
+export const IDENTITY_PICKER_LABEL = "Identity";
+export const IDENTITY_PICKER_TOOLTIP = "The identity this session's tools use. You cannot change this later.";
+const IDENTITY_UNAVAILABLE = "Unavailable";
+const textOrNull = (value) => (typeof value === "string" && value.trim() ? value : null);
+
 /**
- * The "Run as me" box as the picker shows it for the highlighted row: off and disabled when the deployment or the
- * sign-in does not allow it, or when the row cannot run as you (with the row's reason); otherwise the owner's choice.
+ * The identities a new session may bind, as listBindableIdentities answered them: rows without an id are dropped,
+ * labels are kept as given (else the id), and the default comes first. Throws when the answer holds no list, so a
+ * caller never mistakes an unreadable answer for an empty one.
  */
-export function runAsMeForSelection(runAsMe, selectedItem) {
-    if (!runAsMe) return null;
-    if (runAsMe.enabled !== true) return { checked: false, enabled: false, reason: runAsMe.reason ?? null };
-    const off = runAsMeOffReason(selectedItem);
-    if (off) return { checked: false, enabled: false, reason: off };
-    return { checked: runAsMe.checked === true, enabled: true, reason: null };
+export function normalizeBindableIdentities(response) {
+    if (!response || !Array.isArray(response.identities)) throw new Error("The server returned no identity list.");
+    const rows = response.identities
+        .filter((row) => typeof row?.id === "string" && row.id !== "")
+        .map((row) => ({
+            id: row.id,
+            label: textOrNull(row.label) ?? row.id,
+            default: row.default === true,
+            available: row.available !== false,
+            unavailableReason: textOrNull(row.unavailableReason),
+            fix: textOrNull(row.fix),
+        }));
+    return [...rows.filter((row) => row.default), ...rows.filter((row) => !row.default)];
+}
+
+/** The id of the default identity in a normalized list, or null. */
+export function defaultIdentityIdOf(identities) {
+    return Array.isArray(identities) ? identities.find((row) => row.default)?.id ?? null : null;
+}
+
+/**
+ * The picker's identity options for the highlighted row. An unavailable identity is off with its reason. Every
+ * non-default identity follows the row's Run as me rules (runAsMeOffReason); the default is always selectable.
+ */
+export function identityOptionsForSelection(identity, selectedItem) {
+    const options = Array.isArray(identity?.options) ? identity.options : [];
+    const rowOff = runAsMeOffReason(selectedItem);
+    return options.map((row) => {
+        const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? rowOff : null);
+        return { id: row.id, label: row.label, default: row.default, enabled: reason === null, reason, fix: row.fix ?? null };
+    });
+}
+
+/** Whether `identityId` may be chosen in the picker for the highlighted row. */
+export function identitySelectable(identity, selectedItem, identityId) {
+    return identityOptionsForSelection(identity, selectedItem).some((row) => row.id === identityId && row.enabled);
+}
+
+/**
+ * Whether a session is bound to an identity other than the default (cluster) identity: a Run as me session, or one
+ * whose identityId names a known non-default identity. A legacy managed row never is; with no default known, only the
+ * user mode and the legacy user sentinel decide.
+ */
+export function sessionBoundToNonDefaultIdentity(session, defaultIdentityId = null) {
+    if (!session || session.isGroup) return false;
+    if (session.identityMode === "user") return true;
+    const id = session.identityId;
+    if (typeof id !== "string" || id === "" || id === LEGACY_MANAGED_IDENTITY_ID) return false;
+    if (id === LEGACY_USER_IDENTITY_ID) return true;
+    return typeof defaultIdentityId === "string" && defaultIdentityId !== "" && id !== defaultIdentityId;
+}
+
+/** The last loaded identity list in UI state (normalized), or []. */
+export function bindableIdentitiesOf(state) {
+    return Array.isArray(state?.bindableIdentities?.items) ? state.bindableIdentities.items : [];
+}
+
+/** The default identity id from the last loaded identity list, or null. */
+export function defaultBindableIdentityId(state) {
+    return defaultIdentityIdOf(bindableIdentitiesOf(state));
+}
+
+/** A session's bound identity, read-only: its label from the last loaded identity list, else the raw id; null when unbound. */
+export function sessionIdentityLabel(state, session) {
+    const id = session?.identityId;
+    if (typeof id !== "string" || id === "") return null;
+    return bindableIdentitiesOf(state).find((row) => row.id === id)?.label ?? id;
 }
 
 /** Identity ("Run as me") sessions are never shared; every other session follows the usual sharing rules. */
@@ -64,16 +135,19 @@ export const IDENTITY_TOOL_CALLS_TAB = "asYou";
 export const IDENTITY_TOOL_CALLS_TAB_LABEL = "As you";
 export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made as you. Try again.";
 
-/** The "As you" tab is offered only for a Run as me session, and only when the transport can read its calls. */
-export function identityToolCallsTabVisible(session, transport) {
-    return Boolean(session) && session.identityMode === "user" && !session.isGroup
+/**
+ * The "As you" tab is offered only for a session bound to a non-default identity (sessionBoundToNonDefaultIdentity),
+ * and only when the transport can read its calls.
+ */
+export function identityToolCallsTabVisible(session, transport, defaultIdentityId = null) {
+    return sessionBoundToNonDefaultIdentity(session, defaultIdentityId)
         && typeof transport?.listIdentityToolCalls === "function";
 }
 
 /** The Inspector tabs for a session: the usual ones, plus "As you" where identityToolCallsTabVisible allows it. */
-export function inspectorTabsForSession(tabs, session, transport) {
+export function inspectorTabsForSession(tabs, session, transport, defaultIdentityId = null) {
     const base = Array.isArray(tabs) ? [...tabs] : [];
-    return identityToolCallsTabVisible(session, transport) ? [...base, IDENTITY_TOOL_CALLS_TAB] : base;
+    return identityToolCallsTabVisible(session, transport, defaultIdentityId) ? [...base, IDENTITY_TOOL_CALLS_TAB] : base;
 }
 
 /** Keep only the display fields of a call made as the owner in UI state. */

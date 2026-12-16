@@ -88,8 +88,10 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
-import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, runAsMeForSelection, sessionAllowsSharing,
-    IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow } from "./identity-ui.js";
+import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, sessionAllowsSharing,
+    IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow,
+    normalizeBindableIdentities, defaultIdentityIdOf, identityOptionsForSelection, sessionBoundToNonDefaultIdentity,
+    bindableIdentitiesOf, defaultBindableIdentityId } from "./identity-ui.js";
 
 /** The owner's approval queue is read on its own timer, never behind the session catalog read. */
 const IDENTITY_APPROVAL_POLL_MS = 4000;
@@ -186,6 +188,17 @@ function sessionGroupToRow(group) {
         createdAt: group.createdAt ? new Date(group.createdAt).getTime() : 0,
         updatedAt: group.updatedAt ? new Date(group.updatedAt).getTime() : Date.now(),
     };
+}
+
+/** A created session as the create answered it, with the identity the request named when the answer leaves it out. */
+function withRequestedIdentity(created, requestOptions) {
+    if (!created?.sessionId) return created;
+    let next = created;
+    if (requestOptions?.identityMode === "user" && next.identityMode == null) next = { ...next, identityMode: "user" };
+    if (typeof requestOptions?.identityId === "string" && requestOptions.identityId && next.identityId == null) {
+        next = { ...next, identityId: requestOptions.identityId };
+    }
+    return next;
 }
 
 function normalizeSessionListRow(session) {
@@ -3112,6 +3125,8 @@ export class PilotSwarmUiController {
         // Agent display titles decide how a named agent session's title reads
         // in the list; fetched once, off the start path.
         void this.loadAgentTitles().catch(() => {});
+        // Bound sessions read their identity labels from the last identity list; fetched once, off the start path.
+        void this.refreshBindableIdentities().catch(() => {});
         if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
             this._visibilityChangeHandler = () => {
                 if (document.visibilityState !== "visible") return;
@@ -4225,9 +4240,11 @@ export class PilotSwarmUiController {
         // One MODE at a time — see openBudget.
         if (this.getState().ui?.budgetOpen) this.closeBudget();
         this.dispatch({ type: "admin/visibility", visible: true });
-        this.dispatch({ type: "admin/connectedSessions", patch: { available: this._runAsMeAvailability().enabled === true
-            && typeof this.transport.listIdentityTokens === "function" } });
+        this.dispatch({ type: "admin/connectedSessions", patch: { available: this._connectedSessionsAvailable() } });
         await this.refreshAdminProfile().catch(() => {});
+        // The identity list decides whether Connected sessions is offered; read it again, then decide again.
+        await this.refreshBindableIdentities().catch(() => {});
+        this.dispatch({ type: "admin/connectedSessions", patch: { available: this._connectedSessionsAvailable() } });
         if (this.getState().admin?.section === "features") void this.refreshFeatureFlags();
         if (this.getState().admin?.section === "motd") void this.refreshAdminMotds();
         void this.refreshAdminModelProviders().catch(() => {});
@@ -4772,7 +4789,7 @@ export class PilotSwarmUiController {
     /** Inspector "As you": load the calls made as the owner in a Run as me session's tree. Display fields only. */
     async refreshIdentityToolCalls(sessionId = this.getState().sessions.activeSessionId) {
         const id = String(sessionId ?? "");
-        if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport)) return;
+        if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport, defaultBindableIdentityId(this.getState()))) return;
         this.dispatch({ type: "identityToolCalls/patch", sessionId: id, patch: { loading: true, error: null } });
         try {
             const result = await this.transport.listIdentityToolCalls(id);
@@ -8807,7 +8824,7 @@ export class PilotSwarmUiController {
         const requestId = String(data.requestId || "");
         if (!requestId || !data.scope) return;
         const session = this.getState().sessions.byId?.[sessionId];
-        if (session?.identityMode !== "user") return;
+        if (!sessionBoundToNonDefaultIdentity(session, defaultBindableIdentityId(this.getState()))) return;
         if (this._identityTokenSeenHas(requestId) || this._identityTokenExpiredHas(requestId)) return;
         if (!identityTokenApprovalFresh(event)) return;
         void this.refreshIdentityTokenRequests();
@@ -8821,7 +8838,7 @@ export class PilotSwarmUiController {
      */
     async refreshIdentityTokenRequests() {
         if (typeof this.transport.listIdentityTokenRequests !== "function") return;
-        if (!this._runAsMeAvailability().enabled) return;
+        if (!this._identityTokensAvailable()) return;
         // A hint that arrives during a read is not lost: the list is read once more after it.
         if (this._identityQueueInFlight) {
             this._identityQueueRerun = true;
@@ -9517,10 +9534,8 @@ export class PilotSwarmUiController {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
             let created = await this.transport.createSession(requestOptions);
-            // The new row wears the "Run as me" badge before the next catalog refresh.
-            if (requestOptions.identityMode === "user" && created?.sessionId && created.identityMode == null) {
-                created = { ...created, identityMode: "user" };
-            }
+            // The new row wears its identity badge before the next catalog refresh.
+            created = withRequestedIdentity(created, requestOptions);
             await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
             await this.openCreatedSession(created, requestOptions);
             return created;
@@ -9537,10 +9552,8 @@ export class PilotSwarmUiController {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
             let created = await this.transport.createSessionForAgent(agentName, requestOptions);
-            // The new row wears the "Run as me" badge before the next catalog refresh.
-            if (requestOptions.identityMode === "user" && created?.sessionId && created.identityMode == null) {
-                created = { ...created, identityMode: "user" };
-            }
+            // The new row wears its identity badge before the next catalog refresh.
+            created = withRequestedIdentity(created, requestOptions);
             // Count the start for this person's "most used" ordering. Deliberately
             // not awaited: the picker's sort order must never delay opening the
             // session that was just created, and a lost count only reorders a list.
@@ -9580,8 +9593,9 @@ export class PilotSwarmUiController {
                 ...(options.contextTier ? { contextTier: options.contextTier } : {}),
                 ...(options.groupId ? { groupId: options.groupId } : {}),
                 ...(options.visibility ? { visibility: options.visibility } : {}),
+                ...(typeof options.identityId === "string" && options.identityId ? { identityId: options.identityId } : {}),
             });
-            const created = await this.transport.createSessionForWorkflow(ref, requestOptions);
+            const created = withRequestedIdentity(await this.transport.createSessionForWorkflow(ref, requestOptions), requestOptions);
             await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
             await this.openCreatedSession(created, requestOptions);
             return created;
@@ -10232,6 +10246,10 @@ export class PilotSwarmUiController {
             return;
         }
 
+        // The Identity picker: every identity the server lists, read again on every open, the default preselected.
+        // A list that cannot be read is shown as the error, and the picker then refuses to create.
+        const identity = await this._loadPickerIdentities();
+
         // The CATALOG (every agent, section-agnostic). The visible row list is
         // derived from it by buildAgentPickerItems, which is re-run whenever a
         // section is expanded or collapsed.
@@ -10326,16 +10344,55 @@ export class PilotSwarmUiController {
                 selectedIndex: agentPickerInitialIndex(items),
                 previousFocus,
                 sessionOptions: options,
-                // "Run as me (beta)" starts off on every open.
-                runAsMe: this._runAsMeAvailability(),
+                ...(identity ? { identity } : {}),
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
     }
 
     /**
-     * Whether the new-session picker can offer "Run as me". The deployment's capability signal decides; the
-     * server decides again on create. The box always starts off.
+     * Read the identities a new session may bind (listBindableIdentities) into UI state. Returns the normalized list,
+     * or null when this transport cannot list them. A failed read keeps the last list and records the error; it throws.
+     */
+    async refreshBindableIdentities() {
+        if (typeof this.transport.listBindableIdentities !== "function") return null;
+        try {
+            const items = normalizeBindableIdentities(await this.transport.listBindableIdentities());
+            this.dispatch({ type: "identities/bindable", items });
+            return items;
+        } catch (error) {
+            this.dispatch({ type: "identities/bindable", error: error?.message || String(error) });
+            throw error;
+        }
+    }
+
+    /** The picker's identity state for this open: the server's list and the default selected, or its error; null without a list. */
+    async _loadPickerIdentities() {
+        if (typeof this.transport.listBindableIdentities !== "function") return null;
+        try {
+            const options = await this.refreshBindableIdentities();
+            return { options, selectedId: defaultIdentityIdOf(options), error: null };
+        } catch (error) {
+            return { options: [], selectedId: null, error: `Could not load identities: ${error?.message || error}` };
+        }
+    }
+
+    /** Settings "Connected sessions": someone is signed in, the transport lists tokens, and a non-default identity exists. */
+    _connectedSessionsAvailable() {
+        return Boolean(this.getState().auth?.principal)
+            && typeof this.transport.listIdentityTokens === "function"
+            && bindableIdentitiesOf(this.getState()).some((row) => !row.default);
+    }
+
+    /** Token approvals: someone is signed in, and the deployment offers identity sessions or lists a non-default identity. */
+    _identityTokensAvailable() {
+        if (this._runAsMeAvailability().enabled) return true;
+        return Boolean(this.getState().auth?.principal) && bindableIdentitiesOf(this.getState()).some((row) => !row.default);
+    }
+
+    /**
+     * Whether the deployment's capability signal offers identity sessions to a signed-in owner (token approvals read
+     * it; the new-session picker reads the identity list instead).
      */
     _runAsMeAvailability() {
         const capability = typeof this.transport.getIdentitySessionsCapability === "function"
@@ -10348,11 +10405,30 @@ export class PilotSwarmUiController {
         return { checked: false, enabled: reason === null, reason };
     }
 
-    setRunAsMe(on) {
+    /** Choose the new session's identity in the picker; only an identity the highlighted row may use is taken. */
+    setSessionIdentity(identityId) {
         const modal = this.getState().ui.modal;
-        if (modal?.type !== "sessionAgentPicker") return;
-        if (!runAsMeForSelection(modal.runAsMe, modal.items?.[modal.selectedIndex])?.enabled) return;
-        this.dispatch({ type: "ui/modalRunAsMe", checked: Boolean(on) });
+        if (modal?.type !== "sessionAgentPicker" || !modal.identity) return;
+        this.dispatch({ type: "ui/modalIdentity", identityId: String(identityId ?? "") });
+    }
+
+    /** Keyboard: move to the next (delta 1) or previous (-1) identity the highlighted row may use, wrapping. */
+    cycleSessionIdentity(delta = 1) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker" || !modal.identity) return;
+        const options = identityOptionsForSelection(modal.identity, modal.items?.[modal.selectedIndex]);
+        const enabled = options.filter((row) => row.enabled);
+        if (enabled.length === 0) return;
+        const step = delta < 0 ? -1 : 1;
+        const current = options.findIndex((row) => row.id === modal.identity.selectedId);
+        const start = current >= 0 ? current : (step > 0 ? -1 : options.length);
+        for (let i = 1; i <= options.length; i += 1) {
+            const candidate = options[(((start + step * i) % options.length) + options.length) % options.length];
+            if (candidate.enabled) {
+                this.setSessionIdentity(candidate.id);
+                return;
+            }
+        }
     }
 
     async openNewSessionFlow(options = {}) {
@@ -12863,8 +12939,20 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            // Run as me only for a row that can run as you (Generic, or an eligible agent); otherwise the box is off.
-            const runAsMe = runAsMeForSelection(modal.runAsMe, item)?.checked === true;
+            // Every create from the picker names the selected identity, the default included. A list that could not be
+            // read, or an identity the row may not use, creates nothing: no other identity is assumed.
+            let identityOptions = {};
+            if (modal.identity) {
+                const selectedId = modal.identity.selectedId;
+                const chosen = identityOptionsForSelection(modal.identity, item).find((row) => row.id === selectedId);
+                const refusal = modal.identity.error
+                    || (!selectedId ? "Choose an identity." : !chosen?.enabled ? `${chosen?.reason || "This identity cannot be used here"}.` : null);
+                if (refusal) {
+                    this.dispatch({ type: "ui/status", text: `${refusal.replace(/\.?\s*$/, ".")} The session was not created.` });
+                    return;
+                }
+                identityOptions = { identityId: selectedId };
+            }
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
             this.dispatch({ type: "ui/modal", modal: null });
@@ -12872,13 +12960,13 @@ export class PilotSwarmUiController {
                 this.setFocus(previousFocus);
             }
             if (!item || item.kind === "generic") {
-                await this.createSession(runAsMe ? { ...sessionOptions, identityMode: "user" } : sessionOptions);
+                await this.createSession({ ...sessionOptions, ...identityOptions });
                 return;
             }
             // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step
             // (else the deployment's default; the card's suggestion is shown, never applied unasked).
             if (item.kind === "workflow") {
-                await this.createSessionForWorkflow(item.ref, sessionOptions);
+                await this.createSessionForWorkflow(item.ref, { ...sessionOptions, ...identityOptions });
                 return;
             }
             await this.createSessionForAgent(item.agentName, {
@@ -12887,7 +12975,7 @@ export class PilotSwarmUiController {
                 ...(item.splash ? { splash: item.splash } : {}),
                 ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
                 ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
-                ...(runAsMe ? { identityMode: "user" } : {}),
+                ...identityOptions,
             });
             return;
         }
@@ -13533,7 +13621,8 @@ export class PilotSwarmUiController {
         if (!INSPECTOR_TABS.includes(inspectorTab)) {
             // "As you" is a tab of a Run as me session only.
             const { activeSessionId, byId } = this.getState().sessions;
-            if (inspectorTab !== IDENTITY_TOOL_CALLS_TAB || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport)) return;
+            if (inspectorTab !== IDENTITY_TOOL_CALLS_TAB
+                || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport, defaultBindableIdentityId(this.getState()))) return;
         }
         this.dispatch({
             type: "ui/inspectorTab",
