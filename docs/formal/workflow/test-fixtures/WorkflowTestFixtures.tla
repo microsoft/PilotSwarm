@@ -7,7 +7,8 @@ CONSTANTS Mode, Admission, Scopes, ScopeKind, Granted, Identical, Seeded,
 Execs == 1..Scopes
 Numbers == 1..3
 Keys == Execs \X Numbers
-None == "none"
+None == [owner |-> 0, state |-> 0, visit |-> 0, logical |-> 0, tool |-> "none", args |-> 0,
+         value |-> <<0, 0, "none">>]
 State(e) == IF ScopeKind = "states" THEN e ELSE 1
 Visit(e) == IF ScopeKind = "visits" THEN e ELSE 1
 Tool(p) == IF Identical \/ p = 1 THEN "read" ELSE "audit"
