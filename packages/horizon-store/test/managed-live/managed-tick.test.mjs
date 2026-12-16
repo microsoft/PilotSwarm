@@ -47,10 +47,10 @@ describe("managed embedder tick (0016, live ai.embed)", () => {
     const tick = async (lane = "batch", { alias = ALIAS, budget = 60_000, items = 100 } = {}) => (await pool.query(
         `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6) AS r`,
         [lane, alias, MODEL, DIM, items, budget])).rows[0].r;
-    const drain = async (max = 12) => {
+    const drain = async (max = 12, opts = {}) => {
         const results = [];
         for (let i = 0; i < max; i++) {
-            const r = await tick();
+            const r = await tick("batch", opts);
             results.push(r);
             if (r.skipped === "idle") return results;
         }
@@ -145,7 +145,10 @@ describe("managed embedder tick (0016, live ai.embed)", () => {
             `SELECT char_length(key || E'\\n' || value::text) AS n FROM ${S}.facts WHERE key = 'mix/dense'`);
         assert.ok(Number(len.n) <= 8000, `the dense fact (${len.n} chars) must pass the character guard`);
 
-        const results = await drain();
+        // Each failed split is charged its whole estimate, about 62k tokens in
+        // all here, so one minute's default budget would stop the drain. The
+        // budget has its own test below.
+        const results = await drain(12, { budget: 1_000_000 });
         console.log(`  ticks: ${results.map(brief).join(" ")}`);
         assert.equal(results[0].marked, 1, "the oversized fact is marked before the first call");
         assert.equal(results[0].code, 1001, "the first call includes the dense fact and fails as a whole");
