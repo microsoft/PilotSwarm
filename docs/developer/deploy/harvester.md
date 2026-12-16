@@ -261,16 +261,18 @@ one of three classes:
 
 | Class | Codes (status) | What the embedder does |
 |---|---|---|
-| Endpoint | 1401 (401), 1403 (403), 1404 (404), 1429 (429), 1599 (network or timeout) | Pauses both loops, for the provider's `Retry-After` or an exponential backoff from 5 seconds to 15 minutes. The facts are not touched and are embedded once the endpoint recovers. |
-| Ambiguous | 1500 (5xx), 1901 (malformed response), 9999 (unknown) | Halves the batch and tries again. A fact that fails 3 times at the head of a batch moves to the retry loop, which retries it with a backoff from 30 seconds to 1 hour and no attempt limit. |
-| Row | 1001 (413, or a 400/422 that says the input is too long), 1400 (other 4xx) | Once the fact is embedded alone and still fails, it is marked failed and skipped until its content changes. |
+| Endpoint | 1401 (401, 407), 1403 (403), 1404 (404, 405, 410), 1429 (429), 1599 (408, 499, network or timeout) | Pauses both loops and leaves the facts untouched; they are embedded once the endpoint recovers. The first failure waits for the provider's `Retry-After` when it sends one, else the backoff; later failures in a row wait at least the exponential backoff (5 seconds to 15 minutes). A success in the other loop does not end the pause early. |
+| Ambiguous | 1500 (5xx), 1901 (malformed response), 9999 (any other 4xx, unknown) | Halves the batch and tries again. A fact that fails 3 times at the head of a batch moves to the retry loop, which retries it with a backoff from 30 seconds to 1 hour and no attempt limit. |
+| Row | 1001 (413, or a 400/422 that says the input is too long), 1400 (any other 400 or 422) | Once the fact is embedded alone and still fails, it is marked failed and skipped until its content changes. |
 
 Rewriting or summarizing a failed fact with `store_fact` clears the error and
 requeues it. `read_embedder_status` (and `manage_embedder` with `action="status"`)
 reports the pause, the current batch limit, the last provider error and the
 pending, retry and failed counts. `manage_embedder` with `action="requeue_failed"`
 (MCP: `requeue_embed_failures`) puts failed facts back in the queue; without
-`codes` it requeues every retryable code and 1001, and 1400 only when you name it.
+`codes` it requeues every retryable code and 1001, and 1400 or the retry loop
+(-1) only when you name them. It does not end a pause: requeued facts wait
+until `pausedUntil` passes.
 
 **Watch crawl-backlog health.** `graph_stats` reports graph size and the uncrawled
 backlog. A backlog that only grows means the harvester is not keeping up — increase its

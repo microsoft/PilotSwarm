@@ -3,13 +3,14 @@
 // The first suite drives embed_http_prepare / embed_http_apply directly with
 // synthetic df.http results ({ ok, status, headers, body }), so every failure
 // class runs against the real SQL without a failing endpoint. The second suite
-// runs the real durable loops against the real endpoint: a bad key, an
-// unreachable host and a loop pair left over from an older workflow version.
+// runs the real durable loops: an unreachable host and a loop pair left over
+// from an older workflow version use a keyless synthetic endpoint; only the
+// recovery from a bad key to the right one needs the real endpoint.
 
 import { describe, it, beforeAll, afterAll, beforeEach } from "vitest";
 import assert from "node:assert/strict";
 import {
-    HAS_DB, HAS_REAL_EMBED, REAL_EMBED_DIM, DB_URL, realEmbedding,
+    HAS_DB, HAS_REAL_EMBED, REAL_EMBED_DIM, DB_URL, realEmbedding, syntheticEmbedding,
     makeStore, dropSchemaAndGraph, rawPool, pollUntil,
 } from "./_db.mjs";
 
@@ -63,7 +64,13 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         ok: true, status: 200, headers: {},
         body: JSON.stringify({ data: Array.from({ length: n }, (_, i) => ({ index: i, embedding: [1, 0, 0, i] })) }),
     });
+    const okWith = (data) => ({ ok: true, status: 200, headers: {}, body: JSON.stringify({ data }) });
     const fail = (status, body = "", headers = {}) => ({ ok: false, status, headers, body });
+    const keysOf = async (req) => (await pool.query(
+        `SELECT key FROM ${S}.facts WHERE id = ANY($1::bigint[]) ORDER BY id`, [req.ids])).rows.map((x) => x.key);
+    const toRetryLane = (keys) => pool.query(
+        `UPDATE ${S}.facts SET last_embed_error = -1, embed_attempts = 0, embed_retry_after = NULL
+          WHERE key = ANY($1)`, [keys]);
     const state = async () => (await pool.query(
         `SELECT *, paused_until > clock_timestamp() AS paused,
                 extract(epoch FROM paused_until - clock_timestamp()) AS pause_left
@@ -77,13 +84,16 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
     it("classifier: the status decides the class; the body only refines 400/413/422 into 1001", async () => {
         const cases = [
             [null, "", 1599, "endpoint"], [0, "", 1599, "endpoint"], [408, "", 1599, "endpoint"],
-            [401, "", 1401, "endpoint"], [403, "", 1403, "endpoint"], [404, "", 1404, "endpoint"],
+            [499, "", 1599, "endpoint"],
+            [401, "", 1401, "endpoint"], [407, "", 1401, "endpoint"], [403, "", 1403, "endpoint"],
+            [404, "", 1404, "endpoint"], [405, "", 1404, "endpoint"], [410, "", 1404, "endpoint"],
             [429, AZURE_429_BODY, 1429, "endpoint"],
             [500, "", 1500, "ambiguous"], [503, "maximum context length", 1500, "ambiguous"],
             [413, "", 1001, "row"],
             [400, "This model's maximum context length is 8192 tokens", 1001, "row"],
             [422, "input too long", 1001, "row"],
-            [400, "invalid input", 1400, "row"], [418, "", 1400, "row"],
+            [400, "invalid input", 1400, "row"], [422, "unprocessable entity", 1400, "row"],
+            [418, "", 9999, "ambiguous"], [409, "maximum context length", 9999, "ambiguous"],
             [302, "", 9999, "ambiguous"],
         ];
         for (const [status, body, code, cls] of cases) {
@@ -180,6 +190,42 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         assert.equal((await rows())[0].last_embed_error, null);
     });
 
+    it("Retry-After is used as given once; a repeated endpoint failure waits at least the backoff", async () => {
+        await seed(1);
+        let req = await prepare("batch");
+        await apply("batch", req, fail(429, "", { "retry-after": "1" }));
+        let st = await state();
+        assert.ok(st.pause_left > 0 && st.pause_left <= 1.5, `first pause ${st.pause_left}s follows Retry-After`);
+
+        await unpause();
+        req = await prepare("batch");
+        await apply("batch", req, fail(429, "", { "retry-after": "1" }));
+        st = await state();
+        assert.equal(st.consecutive_failures, 2);
+        assert.ok(st.pause_left > 8 && st.pause_left <= 10.5, `second pause ${st.pause_left}s is at least backoff(2) = 10 s`);
+    });
+
+    it("a success on one lane never cancels the pause the other lane's failure set", async () => {
+        for (const [failLane, okLane] of [["batch", "retry"], ["retry", "batch"]]) {
+            await pool.query(`DELETE FROM ${S}.facts`);
+            await pool.query(`SELECT ${S}.embedder_state_reset(NULL)`);
+            await pool.query(`UPDATE ${S}.embedder_state SET last_success_at = NULL WHERE id = 1`);
+            await seed(2);
+            await toRetryLane(["ef/0"]);
+            const reqs = { batch: await prepare("batch"), retry: await prepare("retry") };
+            assert.ok(reqs.batch && reqs.retry, "both lanes have a request in flight");
+
+            await apply(failLane, reqs[failLane], fail(429, AZURE_429_BODY, { "retry-after": "60" }));
+            assert.equal(await apply(okLane, reqs[okLane], ok(1)), 1, `${okLane}: the vector is still stored`);
+            const st = await state();
+            assert.ok(st.paused && st.pause_left > 50, `${failLane} failed, then ${okLane} succeeded: the pause survives`);
+            assert.equal(st.consecutive_failures, 1, "the failure count survives too");
+            assert.ok(st.last_success_at, "the success is recorded");
+            assert.equal(await prepare("batch"), undefined);
+            assert.equal(await prepare("retry"), undefined);
+        }
+    });
+
     it("ambiguous failure (5xx) halves the batch; a head row failing 3 times alone moves to the retry lane", async () => {
         await seed(4);
         let req = await prepare("batch", 4);
@@ -258,6 +304,103 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         assert.equal(r.vec, "[1,0,0,0]");
     });
 
+    it("retry lane: a rejected input is terminal for that row and does not pause the endpoint", async () => {
+        await seed(2);
+        await toRetryLane(["ef/0", "ef/1"]);
+        let req = await prepare("retry");
+        assert.deepEqual(await keysOf(req), ["ef/0"]);
+        await apply("retry", req, fail(400, "invalid input"));
+        req = await prepare("retry");
+        assert.deepEqual(await keysOf(req), ["ef/1"], "the endpoint is not paused");
+        await apply("retry", req, fail(400, "This model's maximum context length is 8192 tokens"));
+        const r = await rows();
+        assert.deepEqual(r.map((x) => x.last_embed_error), [1400, 1001]);
+        assert.ok(r.every((x) => x.retry_left === null), "a terminal row has no retry deadline");
+        assert.equal((await state()).paused, null);
+    });
+
+    it("retry lane: due rows go oldest deadline first, and a row with no deadline before any", async () => {
+        await seed(3);
+        await toRetryLane(["ef/0", "ef/1", "ef/2"]);
+        await pool.query(
+            `UPDATE ${S}.facts SET embed_retry_after = clock_timestamp() - CASE key
+                 WHEN 'ef/0' THEN interval '1 second' WHEN 'ef/1' THEN interval '1 minute' END
+              WHERE key IN ('ef/0', 'ef/1')`);
+        const order = [];
+        for (let i = 0; i < 3; i++) {
+            const req = await prepare("retry");
+            order.push(...await keysOf(req));
+            assert.equal(await apply("retry", req, ok(1)), 1);
+        }
+        assert.deepEqual(order, ["ef/2", "ef/1", "ef/0"]);
+        assert.equal(await prepare("retry"), undefined, "the lane is empty");
+    });
+
+    it("an item without an embedding is a malformed response (1901): the row backs off and the next due row is sent", async () => {
+        await seed(2);
+        await toRetryLane(["ef/0", "ef/1"]);
+        let req = await prepare("retry");
+        assert.deepEqual(await keysOf(req), ["ef/0"]);
+        assert.equal(await apply("retry", req, okWith([{ index: 0 }])), 0);
+        const [r0] = await rows();
+        assert.equal(r0.vec, null, "nothing is stored");
+        assert.equal(r0.last_embed_error, -1, "the row stays in the retry lane");
+        assert.equal(r0.embed_attempts, 1);
+        assert.ok(r0.retry_left > 25 && r0.retry_left <= 31, `retry in ${r0.retry_left}s`);
+        const st = await state();
+        assert.equal(st.last_error_code, 1901);
+        assert.equal(st.last_success_at, null, "a malformed response is not a success");
+
+        req = await prepare("retry");
+        assert.deepEqual(await keysOf(req), ["ef/1"]);
+    });
+
+    it("apply checks every item: an embedding array each, and indexes exactly 0..n-1", async () => {
+        const vec = (i) => [1, 0, 0, i];
+        const run = async (resp) => {
+            await pool.query(`DELETE FROM ${S}.facts`);
+            await pool.query(`SELECT ${S}.embedder_state_reset(NULL)`);
+            await pool.query(`UPDATE ${S}.embedder_state SET last_error_code = NULL, last_success_at = NULL WHERE id = 1`);
+            await seed(2);
+            const req = await prepare("batch", 2);
+            assert.equal(idCount(req), 2);
+            const stored = await apply("batch", req, resp, 2);
+            const { rows: byId } = await pool.query(
+                `SELECT embedding::text AS vec, last_embed_error FROM ${S}.facts ORDER BY id`);
+            return { stored, byId, st: await state() };
+        };
+
+        const valid = {
+            "no index keys": [{ embedding: vec(0) }, { embedding: vec(1) }],
+            "JSON null indexes": [{ index: null, embedding: vec(0) }, { index: null, embedding: vec(1) }],
+            "indexes out of order": [{ index: 1, embedding: vec(1) }, { index: 0, embedding: vec(0) }],
+        };
+        for (const [name, data] of Object.entries(valid)) {
+            const { stored, byId, st } = await run(okWith(data));
+            assert.equal(stored, 2, `${name}: both vectors stored`);
+            assert.deepEqual(byId.map((x) => x.vec), ["[1,0,0,0]", "[1,0,0,1]"], `${name}: each vector on its own row`);
+            assert.ok(st.last_success_at, `${name}: a success`);
+        }
+
+        const malformed = {
+            "a duplicate index": okWith([{ index: 0, embedding: vec(0) }, { index: 0, embedding: vec(1) }]),
+            "an out-of-range index": okWith([{ index: 0, embedding: vec(0) }, { index: 2, embedding: vec(1) }]),
+            "a negative index": okWith([{ index: -1, embedding: vec(0) }, { index: 0, embedding: vec(1) }]),
+            "a string index": okWith([{ index: "0", embedding: vec(0) }, { index: "1", embedding: vec(1) }]),
+            "a fractional index": okWith([{ index: 0, embedding: vec(0) }, { index: 0.5, embedding: vec(1) }]),
+            "an embedding that is not an array": okWith([{ index: 0, embedding: vec(0) }, { index: 1, embedding: "x" }]),
+            "a body without data": { ok: true, status: 200, headers: {}, body: "{}" },
+        };
+        for (const [name, resp] of Object.entries(malformed)) {
+            const { stored, byId, st } = await run(resp);
+            assert.equal(stored, 0, `${name}: nothing stored`);
+            assert.equal(st.last_error_code, 1901, `${name}: 1901`);
+            assert.equal(st.last_success_at, null, `${name}: not a success`);
+            assert.equal(st.batch_limit, 1, `${name}: the batch is halved like any ambiguous failure`);
+            assert.ok(byId.every((x) => x.vec === null && x.last_embed_error === null), `${name}: rows stay queued`);
+        }
+    });
+
     it("a row failure is terminal only for a row sent alone", async () => {
         await seed(2);
         let req = await prepare("batch", 2);
@@ -304,11 +447,15 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         await store.storeFact({ key: "ef/0", value: { text: "edited while in flight" }, shared: true });
         assert.equal(await apply("batch", req, ok(1)), 0);
         assert.equal((await rows())[0].vec, null);
+        const st = await state();
+        assert.ok(st.last_success_at, "the call itself succeeded");
+        assert.equal(st.last_error_code, null);
+        assert.equal(st.consecutive_failures, 0);
         await apply("batch", req, fail(400, "invalid input"));
         assert.equal((await rows())[0].last_embed_error, null, "a stale failure is not recorded on the edited row");
     });
 
-    it("requeueEmbedFailures: default codes exclude 1400 and deleted rows; explicit codes are honoured", async () => {
+    it("requeueEmbedFailures: default codes exclude 1400, the retry lane and deleted rows; explicit codes are honoured", async () => {
         await seed(7);
         const codes = [-1, 1001, 1429, 1500, 1599, 1400, 1429];
         for (let i = 0; i < codes.length; i++) {
@@ -317,26 +464,37 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
                   WHERE key = $2`, [codes[i], `ef/${i}`]);
         }
         await pool.query(`UPDATE ${S}.facts SET deleted_at = now() WHERE key = 'ef/6'`);
+        await pool.query(`UPDATE ${S}.embedder_state SET paused_until = clock_timestamp() + interval '60 seconds' WHERE id = 1`);
         const etags = (await pool.query(`SELECT key, etag FROM ${S}.facts ORDER BY key`)).rows;
 
         const before = await store.embedderStatus();
         assert.equal(before.retryQueued, 1);
         assert.deepEqual(before.failed, { "1001": 1, "1400": 1, "1429": 1, "1500": 1, "1599": 1 });
 
-        assert.deepEqual(await store.requeueEmbedFailures(), { requeued: 5 });
-        const r = await rows();
+        assert.deepEqual(await store.requeueEmbedFailures(), { requeued: 4 });
+        let r = await rows();
+        assert.equal(r[0].last_embed_error, -1, "the retry lane is not requeued by default");
+        assert.equal(r[0].embed_attempts, 4);
         assert.equal(r[5].last_embed_error, 1400, "1400 is not requeued by default");
         assert.equal(r[6].last_embed_error, 1429, "a deleted row is not requeued");
-        for (const x of r.slice(0, 5)) {
+        for (const x of r.slice(1, 5)) {
             assert.equal(x.last_embed_error, null);
             assert.equal(x.embed_attempts, 0);
             assert.equal(x.retry_left, null);
         }
         assert.deepEqual((await pool.query(`SELECT key, etag FROM ${S}.facts ORDER BY key`)).rows, etags,
             "requeue does not change etags");
+        const st = await state();
+        assert.ok(st.paused && st.pause_left > 50, "requeue does not cancel the endpoint pause");
+        assert.equal(await prepare("batch"), undefined, "requeued rows wait out the pause");
 
         assert.deepEqual(await store.requeueEmbedFailures({ codes: [1400] }), { requeued: 1 });
         assert.equal((await rows())[5].last_embed_error, null);
+        assert.deepEqual(await store.requeueEmbedFailures({ codes: [-1] }), { requeued: 1 });
+        r = await rows();
+        assert.equal(r[0].last_embed_error, null, "an explicit -1 empties the retry lane into the batch lane");
+        assert.equal(r[0].embed_attempts, 0);
+        assert.equal(r[0].retry_left, null);
         await assert.rejects(() => store.requeueEmbedFailures({ codes: [] }), /non-empty array/);
     });
 
@@ -347,9 +505,36 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
         const { rows: v } = await pool.query(`SELECT nullif(df.getvar($1), '') AS v`, [name]);
         assert.equal(v[0].v, null);
     });
+
+    // Last in this suite: it stages an embedder config for the schema.
+    it("pending counts what the loops would embed: for the running model, or for a staged one", async () => {
+        await seed(3);
+        assert.equal(await apply("batch", await prepare("batch"), ok(3)), 3);
+        await store.storeFact({ key: "ef/new", value: { text: "not embedded yet" }, shared: true });
+        const read = async (model) => (await pool.query(
+            `SELECT ${S}.embedder_state_read($1) AS s`, [model])).rows[0].s;
+
+        await pool.query(`UPDATE ${S}.embedder_state SET workflow_model = NULL WHERE id = 1`);
+        assert.equal((await read(null)).pending, 1, "no known model: only rows without a vector");
+
+        await pool.query(`SELECT ${S}.embedder_state_reset(NULL, $1)`, [MODEL]);
+        const running = await read(null);
+        assert.equal(running.pending, 1, "rows embedded by the running model are done");
+        assert.match(running.workflowVersion, /^0015:(no)?cof$/);
+        assert.equal(running.workflowVersion, running.currentWorkflowVersion);
+        assert.equal((await read("model-b")).pending, 4, "a staged model re-embeds every row");
+
+        await pool.query(`SELECT ${S}.embedder_state_reset(NULL, 'model-b')`);
+        assert.equal((await read(null)).pending, 4, "loops running model B count every row");
+
+        await store.configureEmbedder(syntheticEmbedding({ model: MODEL }));
+        const status = await store.embedderStatus();
+        assert.equal(status.running, false);
+        assert.equal(status.pending, 1, "stopped loops count against the staged model");
+    });
 });
 
-describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, live loops)", () => {
+describe.skipIf(!HAS_DB)("embedder failure handling (0015, live loops)", () => {
     const cleanups = [];
     let pool;
 
@@ -359,8 +544,8 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
         await pool?.end();
     }, 180_000);
 
-    const freshStore = async (tag) => {
-        const made = await makeStore({ tag, embeddingDim: REAL_EMBED_DIM });
+    const freshStore = async (tag, embeddingDim = 4) => {
+        const made = await makeStore({ tag, embeddingDim });
         cleanups.push(async () => {
             await made.store.stopEmbedder("suite teardown").catch(() => {});
             await made.store.close();
@@ -373,8 +558,8 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
 
     // The service's loops tick about once a minute whatever intervalSeconds
     // asks for, so each outcome below is one or two ticks away.
-    it("a bad key leaves the rows queued; the right key then embeds them", async () => {
-        const { store, schema } = await freshStore("ebadkey");
+    it.skipIf(!HAS_REAL_EMBED)("a bad key leaves the rows queued; the right key then embeds them", async () => {
+        const { store, schema } = await freshStore("ebadkey", REAL_EMBED_DIM);
         await store.storeFact({ key: "bad/1", value: { text: "embedded once the key is fixed" }, shared: true });
         await store.configureEmbedder(realEmbedding({ apiKey: "not-a-valid-key" }));
         await store.startEmbedder({ intervalSeconds: 1, batch: 8 });
@@ -399,11 +584,7 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
     it("an unreachable host is a transport failure (1599): the rows wait and both loops keep running", async () => {
         const { store, schema } = await freshStore("eunreach");
         await store.storeFact({ key: "unreach/1", value: { text: "waits for a reachable endpoint" }, shared: true });
-        const host = `hz-unreachable-${Math.random().toString(36).slice(2, 10)}.openai.azure.com`;
-        await store.configureEmbedder(realEmbedding({
-            url: `https://${host}/openai/deployments/none/embeddings?api-version=2024-02-01`,
-            timeoutMs: 5_000,
-        }));
+        await store.configureEmbedder(syntheticEmbedding());
         await store.startEmbedder({ intervalSeconds: 1, batch: 8 });
 
         const st = await pollUntil(async () => {
@@ -415,9 +596,12 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
         assert.deepEqual(await rowOf(schema, "unreach/1"), { has_vec: false, last_embed_error: null });
     }, 600_000);
 
-    it("initialize restarts a loop pair started by an older workflow version, and leaves a current one alone", async () => {
+    it("initialize restarts a loop pair started by an older workflow, startEmbedder restarts an older version, and a current pair is left alone", async () => {
         const { store, schema, graph } = await freshStore("eupgrade");
-        await store.configureEmbedder(realEmbedding());
+        // The same config object for the store and every boot, so the
+        // endpoint (and the fingerprint) match.
+        const embedding = syntheticEmbedding();
+        await store.configureEmbedder(embedding);
         const started = await store.startEmbedder({ intervalSeconds: 1, batch: 8 });
         const ids = (st) => st.loops.map((loop) => loop.instanceId).join(",");
 
@@ -427,7 +611,7 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
         const boot = async () => {
             const s = await HorizonDBFactStore.create({
                 connectionString: DB_URL, schema, graphName: graph, registrySchema: `${graph}_registry`,
-                embeddingDim: REAL_EMBED_DIM, embedding: realEmbedding(),
+                embeddingDim: 4, embedding,
             });
             try {
                 await s.initialize();
@@ -445,6 +629,17 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder failure handling (0015, li
 
         const again = await boot();
         assert.equal(ids(again), ids(upgraded), "a matching pair is left alone");
+
+        // A pair whose recorded workflow version is older than this release's.
+        await pool.query(`UPDATE "${schema}".embedder_state SET workflow_version = '0011' WHERE id = 1`);
+        const restarted = await store.startEmbedder();
+        assert.ok(restarted.running);
+        assert.notEqual(ids(restarted), ids(again), "startEmbedder restarts an older workflow version");
+        const { rows: ver } = await pool.query(
+            `SELECT workflow_version = "${schema}".embedder_workflow_version() AS current FROM "${schema}".embedder_state`);
+        assert.equal(ver[0].current, true, "the restart records the current version");
+        assert.equal(ids(await store.startEmbedder()), ids(restarted), "a current pair is left alone");
+
         const { rows: live } = await pool.query(
             `SELECT count(*)::int AS n FROM df.instances WHERE label = ANY($1) AND status IN ('pending', 'running')`,
             [[`hz-embed-batch-cron:${schema}`, `hz-embed-retry-cron:${schema}`]]);

@@ -75,6 +75,20 @@ export function realEmbedding(overrides = {}) {
     };
 }
 
+/** A keyless embedding config for loop tests that never need a vector. The
+ *  host never resolves, so every call fails as a transport error (1599). */
+export function syntheticEmbedding(overrides = {}) {
+    const host = `hz-unreachable-${Math.random().toString(36).slice(2, 10)}.openai.azure.com`;
+    return {
+        url: `https://${host}/openai/deployments/none/embeddings?api-version=2024-02-01`,
+        model: "synthetic-4",
+        dim: 4,
+        inputField: "input",
+        timeoutMs: 5_000,
+        ...overrides,
+    };
+}
+
 /** Per-run names. Graph name MUST differ from the schema name (AGE's
  * create_graph creates a Postgres schema named after the graph). */
 export function uniqueNames(tag = "t") {

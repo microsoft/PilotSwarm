@@ -14,6 +14,22 @@
 
 import type { EmbeddingEndpointConfig } from "./config.js";
 
+/** A non-2xx response from the embedding endpoint. */
+export class EmbeddingEndpointError extends Error {
+    constructor(readonly status: number, detail: string) {
+        super(`embedding endpoint ${status}: ${detail}`);
+        this.name = "EmbeddingEndpointError";
+    }
+}
+
+/**
+ * True when the provider rejected the input itself (400, 413, 422) rather
+ * than failing as an endpoint: retrying another input can still succeed.
+ */
+export function isEmbeddingInputRejection(err: unknown): boolean {
+    return err instanceof EmbeddingEndpointError && (err.status === 400 || err.status === 413 || err.status === 422);
+}
+
 export class EmbeddingClient {
     constructor(private readonly cfg: EmbeddingEndpointConfig) {
         if (!cfg?.url) throw new Error("EmbeddingClient requires an endpoint url.");
@@ -45,19 +61,21 @@ export class EmbeddingClient {
 
         const body = JSON.stringify({ [inputField]: texts, model: this.cfg.model });
 
+        // The timeout covers the whole exchange, body included: an endpoint
+        // that sends headers and then stalls must not hold the caller.
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.cfg.timeoutMs ?? 30_000);
-        let res: Response;
+        let json: any;
         try {
-            res = await fetch(this.cfg.url, { method: "POST", headers, body, signal: controller.signal });
+            const res = await fetch(this.cfg.url, { method: "POST", headers, body, signal: controller.signal });
+            if (!res.ok) {
+                const detail = await res.text().catch(() => "");
+                throw new EmbeddingEndpointError(res.status, detail.slice(0, 200));
+            }
+            json = await res.json();
         } finally {
             clearTimeout(timer);
         }
-        if (!res.ok) {
-            const detail = await res.text().catch(() => "");
-            throw new Error(`embedding endpoint ${res.status}: ${detail.slice(0, 200)}`);
-        }
-        const json: any = await res.json();
         const data = json?.data;
         if (!Array.isArray(data) || data.length === 0) {
             throw new Error("embedding endpoint returned no data[]");

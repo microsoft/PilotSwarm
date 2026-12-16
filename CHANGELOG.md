@@ -54,33 +54,60 @@ switch them, or create a provider with the old name.
 
 `pilotswarm-horizon-store` migration 0015 stops a throttled, unauthorized or
 unreachable embedding endpoint from marking facts permanently failed. 401,
-403, 404, 429 and network errors pause both embedder loops, for the
-provider's `Retry-After` or a backoff from 5 seconds to 15 minutes, and leave
-the facts queued. 5xx and malformed responses halve the batch, and a fact that
-keeps failing moves to the retry loop with a per-fact backoff and no attempt
-limit. Only an input the endpoint rejects (1001, 1400) fails once it is
-embedded alone. A 429 whose body mentions a token limit is now a rate limit,
-not `input_too_large`.
+403, 404, 429 and network errors pause both embedder loops and leave the facts
+queued. The first such failure waits for the provider's `Retry-After` when it
+sends one, else the backoff; later failures in a row wait at least the backoff
+(5 seconds to 15 minutes), and a success in the other loop does not end the
+pause early. 5xx and malformed responses halve the batch, and a fact that keeps
+failing moves to the retry loop with a per-fact backoff and no attempt limit.
+Only an input the endpoint rejects (1001, or 1400 for a 400/422) fails once it
+is embedded alone; other unlisted 4xx statuses are 9999 and retried. A 429
+whose body mentions a token limit is now a rate limit, not `input_too_large`.
 
 On boot, a worker with `HORIZON_EMBED_*` reconciles the loops instead of
 starting them only when none run: a pair started with the same workflow
 version and endpoint is left alone, and a changed workflow, endpoint or key
 restarts both. Upgrading to this version therefore restarts the loops once.
+A deployment that sets the endpoint only through `configureEmbedder` (no
+`HORIZON_EMBED_*` on its workers) keeps running the old loops until
+`startEmbedder` is called; `getEmbedderStatus` reports
+`workflowUpgradeRequired: true` until then, and `continueOnFailure: false`
+when the installed `pg_durable` cannot keep a loop running after a failed
+pass. `startEmbedder` and stored settings now treat a `batch` below 1 as 1
+(a stored `0` used to start loops that embedded nothing).
 
 `facts_search` in `semantic` or `hybrid` mode now serves lexical hits when the
 query cannot be embedded, and the result carries `degraded: { reason:
-"embedding_failed", effectiveMode: "lexical" }`. Searches skip the endpoint for
-30 seconds after such a failure. `getEmbedderStatus` / `read_embedder_status`
-add the pause, batch limit, last error and the pending, retry and failed
-counts. The new `requeueEmbedFailures` management operation (`POST
+"embedding_failed", effectiveMode: "lexical" }`. An explicit `semantic` search
+used to throw in that case (with no embedder configured it still does).
+`mode` still echoes the requested mode, so read
+`degraded` to learn what ran. Searches skip the endpoint for 30 seconds after
+an endpoint failure (a rejected query does not). `search_skills` passes
+`degraded` through. `getEmbedderStatus` / `read_embedder_status` add the
+pause, batch limit, last error and the pending, retry and failed counts; the
+provider's error text (`lastError.detail`) is returned only to admins through
+the portal, Web API and MCP, while the tuner and Facts Manager tools keep it.
+The new `requeueEmbedFailures` management operation (`POST
 /api/v1/facts/embedder/requeue`, MCP `requeue_embed_failures`,
 `manage_embedder` action `requeue_failed`) puts failed facts back in the
-queue. The Facts Manager agent is 1.10.0.
+queue. Without `codes` it requeues every retryable code and 1001; 1400 and the
+retry loop (`-1`) only when named. It does not end a pause: requeued facts wait
+until `pausedUntil` passes. A fact store without it returns
+`FACTS_ENHANCED_UNSUPPORTED` (409). The Facts Manager agent is 1.10.0.
 
 Migration 0015 adds two columns to `facts` and an `embedder_state` table and
 replaces `embedder_workflow`; it needs no data change, and facts that 0010–0014
 marked failed with a retryable code can be requeued with
 `requeueEmbedFailures`.
+
+**Upgrade notes.** 0015 runs in one transaction and rebuilds
+`idx_facts_embed_retry`. Dropping the old index locks `facts` (ACCESS
+EXCLUSIVE) until the transaction commits, so fact reads and writes on that
+schema wait while the new partial index is built, which scans `facts`. On a
+large store, start the first upgraded worker at a quiet time. The migration is
+forward-only: a build without 0015 refuses to start against a migrated schema
+("A newer deployment owns this schema"). Roll back by deploying a newer build,
+not the previous one.
 
 ### Sub-agents can call their MCP servers again
 

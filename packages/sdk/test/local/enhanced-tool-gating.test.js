@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { SessionManager } from "../../src/session-manager.ts";
-import { createInspectTools, isEnhancedFactStore } from "../../src/index.ts";
+import { createInspectTools, isEnhancedFactStore, PilotSwarmManagementClient } from "../../src/index.ts";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
 
@@ -152,6 +152,7 @@ async function register({ factStore, graphStore, agentIdentity, isCrawler, isHar
     return {
         names: new Set(toolNames),
         toolNames,
+        tools: cfg.tools ?? [],
         systemMessage: cfg.systemMessage,
     };
 }
@@ -374,6 +375,94 @@ describe("manage_embedder gating (capability × role)", () => {
             const { names } = await register({ factStore: fakeBaseStore(), agentIdentity: role });
             assert(!names.has(EMBEDDER_TOOL), `${role}: a base FactStore exposes no embedder control`);
         }
+    });
+});
+
+// ─── Embedder failure surfaces (#408): status detail, requeue, unsupported ──
+describe("embedder status and requeue surfaces", () => {
+    const LAST_ERROR = { code: 1401, label: "provider_auth_failed", at: "2026-12-16T00:00:00.000Z", detail: "401 Unauthorized: key rejected" };
+    const pausedStatus = () => ({
+        running: true,
+        pausedUntil: "2026-12-16T00:05:00.000Z",
+        consecutiveFailures: 2,
+        batchLimit: 32,
+        lastError: { ...LAST_ERROR },
+        pending: 7,
+        retryQueued: 1,
+        failed: { 1001: 1 },
+        workflowUpgradeRequired: false,
+        continueOnFailure: true,
+    });
+    function storeWith(extra = {}) {
+        return { ...fakeEnhancedStore(), async embedderStatus() { return pausedStatus(); }, ...extra };
+    }
+    async function manageEmbedder(factStore) {
+        const { tools } = await register({ factStore, agentIdentity: "facts-manager" });
+        const tool = tools.find((t) => t.name === "manage_embedder");
+        assert(tool, "facts-manager gets manage_embedder");
+        return tool;
+    }
+    function mgmtWith(factStore) {
+        const mgmt = new PilotSwarmManagementClient({ store: "postgres://unused" });
+        mgmt._started = true;
+        mgmt._factStore = factStore;
+        return mgmt;
+    }
+
+    it("manage_embedder status returns the pause, counts and the provider error detail", async () => {
+        const tool = await manageEmbedder(storeWith());
+        const out = await tool.handler({ action: "status" });
+        assertEqual(out.action, "status");
+        assertEqual(out.lastError?.detail, LAST_ERROR.detail, "the Facts Manager keeps the error detail");
+        assertEqual(out.pausedUntil, "2026-12-16T00:05:00.000Z");
+        assertEqual(out.pending, 7);
+        assertEqual(out.failed?.["1001"], 1);
+        assertEqual(out.workflowUpgradeRequired, false);
+    });
+
+    it("manage_embedder requeue_failed forwards codes, leaves the default to the store, and reports a missing method", async () => {
+        const calls = [];
+        const tool = await manageEmbedder(storeWith({ async requeueEmbedFailures(opts) { calls.push(opts); return { requeued: 3 }; } }));
+        const named = await tool.handler({ action: "requeue_failed", codes: [-1, 1400] });
+        const bare = await tool.handler({ action: "requeue_failed" });
+        assertEqual(named.requeued, 3);
+        assertEqual(JSON.stringify(calls[0]), JSON.stringify({ codes: [-1, 1400] }), "named codes forwarded");
+        assertEqual(JSON.stringify(calls[1]), "{}", "no codes → the store default");
+        assertEqual(bare.action, "requeue_failed");
+
+        const unsupported = await manageEmbedder(storeWith());
+        const out = await unsupported.handler({ action: "requeue_failed" });
+        assert(/not supported/.test(out.error ?? ""), "a store without requeueEmbedFailures reports unsupported");
+    });
+
+    it("read_embedder_status returns the widened status with the error detail", async () => {
+        const tools = createInspectTools({ resolveViewer: TEST_ADMIN_VIEWER, catalog: noopCatalog(), factStore: storeWith(), agentIdentity: "agent-tuner" });
+        const tool = tools.find((t) => t.name === "read_embedder_status");
+        assert(tool, "tuner gets read_embedder_status");
+        const out = await tool.handler({});
+        assertEqual(out.supported, true);
+        assertEqual(out.lastError?.detail, LAST_ERROR.detail, "the tuner keeps the error detail");
+        assertEqual(out.consecutiveFailures, 2);
+        assertEqual(out.batchLimit, 32);
+        assertEqual(out.retryQueued, 1);
+        assertEqual(out.continueOnFailure, true);
+    });
+
+    it("management client requeueEmbedFailures forwards codes and reports a missing method as FACTS_ENHANCED_UNSUPPORTED", async () => {
+        const calls = [];
+        const supported = mgmtWith(storeWith({ async requeueEmbedFailures(opts) { calls.push(opts); return { requeued: 2 }; } }));
+        assertEqual((await supported.requeueEmbedFailures({ codes: [1429] })).requeued, 2);
+        assertEqual(JSON.stringify(calls[0]), JSON.stringify({ codes: [1429] }));
+        assertEqual((await supported.getEmbedderStatus()).lastError?.detail, LAST_ERROR.detail, "direct management status keeps the detail");
+
+        for (const [label, store] of [["enhanced store without the method", storeWith()], ["base store", fakeBaseStore()]]) {
+            let error;
+            try { await mgmtWith(store).requeueEmbedFailures(); } catch (err) { error = err; }
+            assertEqual(error?.code, "FACTS_ENHANCED_UNSUPPORTED", `${label}: capability error code`);
+        }
+        let error;
+        try { await mgmtWith(storeWith()).requeueEmbedFailures(); } catch (err) { error = err; }
+        assert(/Requeueing embed failures is not supported/.test(error?.message ?? ""), "operation-specific message");
     });
 });
 

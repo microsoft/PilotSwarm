@@ -285,6 +285,25 @@ async function main() {
             bare.requeued === 2 && calls[1]?.codes === undefined);
     }
 
+    // 6d. embedder_status keeps the provider error text for admins only; codes and counts stay visible.
+    {
+        const status = () => ({
+            running: true,
+            failed: { 1400: 2 },
+            lastError: { code: 1401, label: "provider_auth_failed", at: "2026-12-16T00:00:00.000Z", detail: "401 Unauthorized: key rejected" },
+        });
+        const userCtx = makeCtx({ enhanced: true, admin: false });
+        userCtx.enhancedFacts.embedderStatus = async () => status();
+        const adminCtx = makeCtx({ enhanced: true, admin: true });
+        adminCtx.enhancedFacts.embedderStatus = async () => status();
+        const asUser = JSON.parse((await callTool(userCtx, "embedder_status", {})).content[0].text);
+        const asAdmin = JSON.parse((await callTool(adminCtx, "embedder_status", {})).content[0].text);
+        record("embedder_status hides lastError.detail from non-admins",
+            asUser.lastError?.detail === null && asUser.lastError?.code === 1401 && asUser.failed?.["1400"] === 2);
+        record("embedder_status keeps lastError.detail for admins",
+            asAdmin.lastError?.detail === "401 Unauthorized: key rejected");
+    }
+
     // 7. Task 4: Direct-mode createDirectArtifactStore falls back to filesystem and fails fast on broken blob config.
     {
         const { createDirectArtifactStore } = await import("../../dist/src/context.js");

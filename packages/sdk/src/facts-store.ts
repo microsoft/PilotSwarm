@@ -330,6 +330,16 @@ export interface EmbedderStatus {
     retryQueued?: number;
     /** Live facts with a terminal embedding error, by `last_embed_error` code. */
     failed?: Record<string, number>;
+    /**
+     * Set only while the loops run: true when an older embedder workflow
+     * started them. `startEmbedder()` restarts them on the current one.
+     */
+    workflowUpgradeRequired?: boolean;
+    /**
+     * Set only while the loops run: whether they keep looping after a failed
+     * pass. False on a pg_durable without `df.loop(..., continue_on_failure)`.
+     */
+    continueOnFailure?: boolean;
 }
 
 export interface EmbedderLastError {
@@ -393,8 +403,9 @@ export interface EnhancedFactStore extends FactStore {
     embedderStatus(): Promise<EmbedderStatus>;
     /**
      * Put facts with a failed embedding back in the batch queue. Default codes:
-     * the retry lane plus every retryable code and 1001 (not 1400). Does not
-     * change etag or crawl state. Optional: older providers lack it.
+     * every retryable code and 1001; 1400 and the retry lane (-1) only when
+     * named. Does not change etag or crawl state, and does not end an endpoint
+     * pause. Optional: older providers lack it.
      */
     requeueEmbedFailures?(opts?: { codes?: number[] }): Promise<{ requeued: number }>;
 }

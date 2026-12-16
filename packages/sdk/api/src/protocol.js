@@ -199,7 +199,7 @@ export const OPERATIONS = [
     { name: "similarFacts", access: "facts:read", method: "POST", path: "/facts/similar", params: { scopeKey: body(), opts: body() }, summary: "Semantic nearest-neighbours of a known fact. [enhanced]" },
 
     // ── Facts operational (Tier 2: admin) ───────────────────────────────
-    { name: "getEmbedderStatus", access: "authed", method: "GET", path: "/facts/embedder", summary: "Durable embedder status. [enhanced]" },
+    { name: "getEmbedderStatus", access: "authed", method: "GET", path: "/facts/embedder", summary: "Durable embedder status; lastError.detail is admin-only. [enhanced]" },
     { name: "startFactsEmbedder", access: "fleet:admin", method: "POST", path: "/facts/embedder/start", params: { intervalSeconds: body(), batch: body() }, admin: true, summary: "Start the durable embedder loops. [enhanced, admin]" },
     { name: "stopFactsEmbedder", access: "fleet:admin", method: "POST", path: "/facts/embedder/stop", params: { reason: body() }, admin: true, summary: "Stop the durable embedder loops. [enhanced, admin]" },
     { name: "requeueEmbedFailures", access: "fleet:admin", method: "POST", path: "/facts/embedder/requeue", params: { codes: body() }, admin: true, summary: "Put facts whose embedding failed back in the embed queue; optional error codes. [enhanced, admin]" },

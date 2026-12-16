@@ -34,7 +34,9 @@ export type {
     SimilarOpts,
     ScoredFact,
     SearchResult,
+    SearchDegraded,
     EmbedderStatus,
+    EmbedderLastError,
     EmbedderLoopStatus,
     EmbeddingEndpointConfig,
     // graph

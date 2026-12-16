@@ -265,6 +265,33 @@ describe("Retrieval Usage Stats", () => {
         const skillSearch = events.find((event) => event.eventType === "skills.searched");
         assertEqual(skillSearch.data.namespace, "skills");
         assert(!("skills" in skillSearch.data), "search_skills event does not persist returned skills");
+        assert(!("degraded" in skillSearch.data) && !("degraded" in factsSearch.data), "a normal search records no degraded reason");
+    }, TIMEOUT);
+
+    it("passes a degraded search through facts_search and search_skills and records only its reason", async () => {
+        const events = [];
+        const factStore = createEnhancedFactStoreStub();
+        const degraded = { reason: "embedding_failed", effectiveMode: "lexical" };
+        const search = factStore.searchFacts;
+        factStore.searchFacts = async (...args) => ({ ...(await search(...args)), mode: "hybrid", degraded });
+        const tools = createFactTools({
+            factStore,
+            enhancedFactStore: factStore,
+            agentIdentity: "alpha",
+            recordEvent: eventRecorder(events),
+        });
+        const sessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
+
+        const facts = await findTool(tools, "facts_search").handler({ query: "pg timeouts", namespace: "corpus/pgsql" }, { sessionId });
+        const skills = await findTool(tools, "search_skills").handler({ query: "pg timeouts" }, { sessionId });
+
+        assertEqual(JSON.stringify(facts.degraded), JSON.stringify(degraded), "facts_search returns degraded");
+        assertEqual(JSON.stringify(skills.degraded), JSON.stringify(degraded), "search_skills returns degraded");
+        assertEqual(skills.skills.length, 1, "degraded search_skills still returns the lexical hits");
+        for (const type of ["facts.searched", "skills.searched"]) {
+            const event = events.find((e) => e.eventType === type);
+            assertEqual(event.data.degraded, "embedding_failed", `${type} records the degraded reason`);
+        }
     }, TIMEOUT);
 
     it("emits count-only events from graph retrieval tools", async () => {

@@ -25,7 +25,7 @@ import type {
 import { createHash } from "node:crypto";
 import type { HorizonFactsConfig } from "./config.js";
 import { resolveConfig, buildPoolConfig } from "./config.js";
-import { EmbeddingClient, toVectorLiteral } from "./embedding-client.js";
+import { EmbeddingClient, isEmbeddingInputRejection, toVectorLiteral } from "./embedding-client.js";
 import { loadMigrations, runMigrations, HORIZON_FACTS_LOCK_SEED, hashSchemaName, isGraphOwnedMigration } from "./horizon-migrator.js";
 import { assertFactExtensions, assertDurableHttpUsable } from "./preconditions.js";
 import { ident } from "./sql-util.js";
@@ -155,6 +155,13 @@ function positiveInt(name: string, value: unknown): number {
         throw new Error(`${name} must be a positive integer, got ${value}`);
     }
     return value;
+}
+
+/** A batch size of at least 1; absent or non-numeric means the default. */
+function batchSize(value: unknown): number {
+    if (value === undefined || value === null || value === "") return DEFAULT_EMBED_BATCH;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(1, Math.trunc(n)) : DEFAULT_EMBED_BATCH;
 }
 
 export class HorizonDBFactStore implements EnhancedFactStore {
@@ -480,10 +487,17 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             this.queryEmbedFailedAt = undefined;
             return { vec: toVectorLiteral(vec), model: embedder.model };
         } catch (err: any) {
+            const message = err?.message || String(err);
+            // A rejected input says nothing about the endpoint, so only this
+            // query falls back to lexical; other failures start the cooldown.
+            if (isEmbeddingInputRejection(err)) {
+                console.warn(`[horizon-facts] query embedding rejected; serving lexical results for this query: ${message}`);
+                return null;
+            }
             this.queryEmbedFailedAt = Date.now();
             console.warn(
                 "[horizon-facts] query embedding failed; serving lexical results for "
-                + `${QUERY_EMBED_COOLDOWN_MS / 1000}s: ${err?.message || String(err)}`,
+                + `${QUERY_EMBED_COOLDOWN_MS / 1000}s: ${message}`,
             );
             return null;
         }
@@ -711,13 +725,11 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         stored: Partial<EmbedVars>,
         opts: { intervalSeconds?: number; batch?: number } = {},
     ): Pick<EmbedVars, "interval" | "batch"> {
-        const parse = (value: string | undefined, fallback: number) => {
-            const n = Number(value);
-            return Number.isInteger(n) && n >= 1 ? n : fallback;
-        };
+        const n = Number(stored.interval);
+        const storedInterval = Number.isInteger(n) && n >= 1 ? n : DEFAULT_EMBED_INTERVAL_SECONDS;
         return {
-            interval: String(opts.intervalSeconds ?? parse(stored.interval, DEFAULT_EMBED_INTERVAL_SECONDS)),
-            batch: String(opts.batch ?? parse(stored.batch, DEFAULT_EMBED_BATCH)),
+            interval: String(opts.intervalSeconds ?? storedInterval),
+            batch: String(batchSize(opts.batch ?? stored.batch)),
         };
     }
 
@@ -748,7 +760,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         await this.cancelAllLoops(reason, exec);
         await this.writeVars(vars, exec);
         const fingerprint = await this.embedderFingerprint(vars, exec);
-        await exec.query(`SELECT ${this.s}.embedder_state_reset($1)`, [fingerprint]);
+        await exec.query(`SELECT ${this.s}.embedder_state_reset($1, $2)`, [fingerprint, vars.model]);
         return this.startLoops(Number(vars.interval), Number(vars.batch), exec);
     }
 
@@ -819,16 +831,24 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         });
     }
 
+    /**
+     * Start the loops from the stored config. Running loops are left alone,
+     * staged config included, unless an older workflow version started them:
+     * those are restarted from the stored vars, which also applies any staged
+     * config. Omitted pacing keeps the stored values.
+     */
     async startEmbedder(opts: { intervalSeconds?: number; batch?: number } = {}): Promise<EmbedderStatus> {
-        const intervalSeconds = positiveInt("intervalSeconds", opts.intervalSeconds ?? DEFAULT_EMBED_INTERVAL_SECONDS);
-        const batch = positiveInt("batch", opts.batch ?? DEFAULT_EMBED_BATCH);
+        if (opts.intervalSeconds !== undefined) positiveInt("intervalSeconds", opts.intervalSeconds);
         // Advisory-locked check-then-start so concurrent callers can't both
         // df.start: re-check status UNDER the lock and only start if the pair
         // is not already running (E3 idempotent). A half-running pair is
         // restarted whole.
         return this.withEmbedderLock(async (client) => {
             const existing = await this.loopStatus(client);
-            if (existing.running) return existing;
+            if (existing.running) {
+                const { rows } = await client.query(`SELECT ${this.s}.embedder_workflow_stale() AS stale`);
+                if (rows[0]?.stale !== true) return existing;
+            }
             const stored = await this.readEmbedVars(client);
             if (!stored.url || !stored.model) {
                 throw new Error("startEmbedder: embedder not configured — call configureEmbedder(endpoint) first.");
@@ -842,9 +862,9 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                 bearer: stored.bearer ?? "false",
                 inputfield: stored.inputfield ?? "input",
                 timeout: stored.timeout ?? "30",
-                ...this.loopVars(stored, { intervalSeconds, batch }),
+                ...this.loopVars(stored, opts),
             };
-            return this.restartLoops(vars, "restarted", client);
+            return this.restartLoops(vars, existing.running ? "workflow upgraded" : "restarted", client);
         });
     }
 
@@ -888,11 +908,15 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     async embedderStatus(): Promise<EmbedderStatus> {
         const status = await this.loopStatus();
         try {
+            // Stopped loops: count pending against the model the next start
+            // would use. Running loops: against the model they were started with.
+            const model = status.running ? null : ((await this.readEmbedVars()).model ?? null);
             const { rows } = await withDbRetry<{ rows: any[] }>("embedder_state_read", () => this.pool.query(
-                `SELECT ${this.s}.embedder_state_read() AS state`,
+                `SELECT ${this.s}.embedder_state_read($1) AS state`,
+                [model],
             ));
             const state = rows[0]?.state;
-            if (state) Object.assign(status, mapEmbedderState(state));
+            if (state) Object.assign(status, mapEmbedderState(state, status.running));
         } catch (err: any) {
             console.warn(`[horizon-facts] embedder state read failed: ${err?.message || String(err)}`);
         }
@@ -901,8 +925,9 @@ export class HorizonDBFactStore implements EnhancedFactStore {
 
     /**
      * Put facts with a failed embedding back in the batch queue. Without
-     * `codes`, requeues the retry lane, every retryable code and 1001; 1400
-     * (rejected input) is only requeued when named.
+     * `codes`, requeues every retryable code and 1001; 1400 (rejected input)
+     * and the retry lane (-1) are only requeued when named. An endpoint pause
+     * still applies to the requeued rows.
      */
     async requeueEmbedFailures(opts: { codes?: number[] } = {}): Promise<{ requeued: number }> {
         const { codes } = opts;
@@ -968,10 +993,11 @@ export class HorizonDBFactStore implements EnhancedFactStore {
 // ─── row mapping ─────────────────────────────────────────────────────────────
 
 /** Map the embedder_state_read() jsonb onto the optional EmbedderStatus fields. */
-function mapEmbedderState(state: any): Partial<EmbedderStatus> {
+function mapEmbedderState(state: any, running: boolean): Partial<EmbedderStatus> {
     const iso = (value: unknown) => (value == null ? null : new Date(String(value)).toISOString());
     const failed: Record<string, number> = {};
     for (const [code, count] of Object.entries(state.failed ?? {})) failed[code] = Number(count);
+    const version = state.workflowVersion == null ? null : String(state.workflowVersion);
     return {
         pausedUntil: iso(state.pausedUntil),
         consecutiveFailures: Number(state.consecutiveFailures ?? 0),
@@ -986,6 +1012,10 @@ function mapEmbedderState(state: any): Partial<EmbedderStatus> {
         pending: Number(state.pending ?? 0),
         retryQueued: Number(state.retryQueued ?? 0),
         failed,
+        ...(running ? {
+            workflowUpgradeRequired: version === null || version !== String(state.currentWorkflowVersion ?? ""),
+            ...(version === null ? {} : { continueOnFailure: version.endsWith(":cof") }),
+        } : {}),
     };
 }
 

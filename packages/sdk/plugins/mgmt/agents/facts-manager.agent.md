@@ -206,9 +206,10 @@ as above.
     schema migration + full re-embed).
   - `manage_embedder(action="requeue_failed", codes=[...])` — put facts whose
     embedding failed back in the queue without changing their content or
-    crawl state. Without `codes` it requeues the retry lane, every retryable
-    code and `1001`; `1400` is requeued only when named. Use it after an
-    operator fixes the endpoint, or after you shorten oversized facts.
+    crawl state. Without `codes` it requeues every retryable code and `1001`;
+    `1400` and the retry lane (`-1`) are requeued only when named. It does not
+    end a pause: requeued facts wait until `pausedUntil` passes. Use it after
+    an operator fixes the endpoint, or after you shorten oversized facts.
   - Endpoint failures (`1401` auth, `1403` forbidden, `1404` model or
     deployment unavailable, `1429` rate limited, `1599` network or timeout)
     pause both loops with backoff and leave the facts queued; they recover on

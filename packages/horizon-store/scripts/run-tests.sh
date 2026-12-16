@@ -28,7 +28,7 @@ echo "── build ────────────────────�
 npx tsc
 
 echo "── unit (DB-less) ─────────────────────────────────────────────────────"
-node "$VITEST" run test/graph-model.test.mjs test/query-builder.test.mjs
+node "$VITEST" run test/graph-model.test.mjs test/query-builder.test.mjs test/embedder-resilience.test.mjs
 
 echo "── integration (live HorizonDB, concurrent files per vitest.config) ───"
 OUT="$(mktemp)"

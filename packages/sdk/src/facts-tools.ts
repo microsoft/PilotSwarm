@@ -1127,6 +1127,7 @@ export function createFactTools(opts: {
                             const v = typeof f.value === "string" ? safeParse(f.value) : f.value;
                             return { key: f.key, name: v?.name ?? f.key, description: v?.description ?? "", score: f.score };
                         }),
+                        ...(res.degraded ? { degraded: res.degraded } : {}),
                     };
                     recordRetrievalEvent(ctx?.sessionId, "skills.searched", {
                         operation: "search_skills",
@@ -1136,6 +1137,7 @@ export function createFactTools(opts: {
                         limit: a.limit ?? 8,
                         resultCount: Number(out.count ?? 0),
                         durationMs: Date.now() - startedAt,
+                        ...(res.degraded ? { degraded: res.degraded.reason } : {}),
                     });
                     return out;
                 },
@@ -1165,8 +1167,8 @@ export function createFactTools(opts: {
                 "after a provider failure with the last error, and pending/retry/failed counts — always safe), " +
                 "'start' (idempotently ensure the loop is running; optionally tune batch size / poll " +
                 "interval), 'stop' (halt embedding fleet-wide — semantic search degrades to lexical until restarted), " +
-                "'requeue_failed' (put facts whose embedding failed back in the queue; by default the retry lane, " +
-                "every retryable code and 1001; pass `codes` to choose), " +
+                "'requeue_failed' (put facts whose embedding failed back in the queue; by default every retryable " +
+                "code and 1001, while 1400 and the retry lane -1 need `codes`; it does not end a pause), " +
                 "'configure' (replace the embedding endpoint; rejects a model whose vector dimension differs from the " +
                 "column, since that needs a schema migration + full re-embed). Prefer 'status' first; only 'stop' when " +
                 "an operator explicitly asks, because new and updated facts stop getting embeddings while it is stopped.",
@@ -1195,7 +1197,7 @@ export function createFactTools(opts: {
                         items: { type: "integer" },
                         description:
                             "requeue_failed only: last_embed_error codes to requeue, for example [1429, 1500]. " +
-                            "Omit for the default set; 1400 (rejected input) is only requeued when named.",
+                            "Omit for the default set; 1400 (rejected input) and -1 (the retry lane) are only requeued when named.",
                     },
                     endpoint: {
                         type: "object",

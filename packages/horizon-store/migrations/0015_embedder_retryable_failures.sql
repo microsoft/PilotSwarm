@@ -13,27 +13,30 @@
 --                   (embed_retry_after NULLS FIRST, id) WHERE last_embed_error = -1
 --   table           + embedder_state (singleton: endpoint pause, AIMD batch
 --                   limit, poison-head tracking, per-lane in-flight markers,
---                   last error, workflow fingerprint)
+--                   last error, workflow fingerprint, version and model)
 --   facts_touch     also resets embed_attempts / embed_retry_after on a
 --                   content change (otherwise identical to 0012)
 --   embed_error_code   status first; length patterns only for 400/413/422;
---                   NULL/0/408 -> 1599, 404 -> 1404
+--                   NULL/0/408/499 -> 1599, 401/407 -> 1401,
+--                   404/405/410 -> 1404, 400/422 -> 1400, other 4xx -> 9999
 --   embed_error_label  + 1404 embedding_model_unavailable,
 --                      + 1599 provider_transport_error
 --   new procs       embed_error_retryable, embed_error_class,
 --                   embed_retry_after_seconds, embed_backoff_seconds,
 --                   embed_store_vectors, embed_record_success,
 --                   embed_record_failure, embed_http_prepare, embed_http_apply,
---                   embedder_workflow_version, embedder_state_read,
---                   embedder_state_reset, embedder_state_fingerprint,
---                   facts_requeue_embed_failures
+--                   embedder_workflow_version, embedder_workflow_stale,
+--                   embedder_state_read, embedder_state_reset,
+--                   embedder_state_fingerprint, facts_requeue_embed_failures
 --   embedder_workflow  same signature; each lane is now
 --                   sleep -> prepare -> http -> apply, and the loop uses
 --                   continue_on_failure when df.loop(text,text,boolean) exists.
 --
 -- Failure classes (embed_error_class):
---   endpoint  1401 1403 1404 1429 1599  pause both lanes (Retry-After or
---             exponential backoff 5 s .. 15 min); rows are not touched.
+--   endpoint  1401 1403 1404 1429 1599  pause both lanes (exponential backoff
+--             5 s .. 15 min; the first failure uses Retry-After when given,
+--             later ones never wait less than the backoff); rows are not
+--             touched. A success never cancels an unexpired pause.
 --   ambiguous 1500 1901 9999            batch lane: short pause and halve the
 --             batch; a single head row that fails 3 times moves to the retry
 --             lane. Retry lane: per-row exponential backoff 30 s .. 1 h, no
@@ -42,8 +45,8 @@
 --             isolated (batch of one).
 --
 -- last_embed_error convention is unchanged: NULL eligible, -1 retry lane,
--- > 0 terminal. facts_requeue_embed_failures puts terminal (and retry-lane)
--- rows back to NULL without touching etag or crawl state.
+-- > 0 terminal. facts_requeue_embed_failures puts terminal rows (and, when
+-- asked, retry-lane rows) back to NULL without touching etag or crawl state.
 --
 -- Tokens: {{SCHEMA}}.
 
@@ -68,6 +71,8 @@ CREATE TABLE IF NOT EXISTS "{{SCHEMA}}".embedder_state (
     last_error_detail     TEXT,
     last_success_at       TIMESTAMPTZ,
     workflow_fingerprint  TEXT,
+    workflow_version      TEXT,
+    workflow_model        TEXT,
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
@@ -114,15 +119,17 @@ LANGUAGE sql IMMUTABLE AS $$
     END;
 $$;
 
--- Status decides the class. Body patterns only refine a 4xx into
+-- Status decides the class. Body patterns only refine a 400/422 into
 -- input_too_large, so a 429 "exceeded token rate limit" body stays 1429.
+-- Only 400 and 422 reject the input itself (1400); any other 4xx is about the
+-- endpoint or a proxy, so it stays retryable.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_error_code(p_status INT, p_body TEXT) RETURNS INT
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
-        WHEN p_status IS NULL OR p_status = 0 OR p_status = 408 THEN 1599
-        WHEN p_status = 401 THEN 1401
+        WHEN p_status IS NULL OR p_status = 0 OR p_status IN (408, 499) THEN 1599
+        WHEN p_status IN (401, 407) THEN 1401
         WHEN p_status = 403 THEN 1403
-        WHEN p_status = 404 THEN 1404
+        WHEN p_status IN (404, 405, 410) THEN 1404
         WHEN p_status = 429 THEN 1429
         WHEN p_status BETWEEN 500 AND 599 THEN 1500
         WHEN p_status = 413 THEN 1001
@@ -136,7 +143,7 @@ LANGUAGE sql IMMUTABLE AS $$
             OR coalesce(p_body, '') ILIKE '%exceed%token%'
             OR coalesce(p_body, '') ILIKE '%requested%token%')
             THEN 1001
-        WHEN p_status BETWEEN 400 AND 499 THEN 1400
+        WHEN p_status IN (400, 422) THEN 1400
         ELSE 9999
     END;
 $$;
@@ -172,10 +179,12 @@ BEGIN
         SELECT h.value INTO v_raw FROM jsonb_each_text(p_headers) h WHERE lower(h.key) = 'retry-after' LIMIT 1;
     END IF;
 
-    IF v_ms ~ '^\s*\d+(\.\d+)?\s*$' THEN
-        v_secs := ceil(btrim(v_ms)::numeric / 1000);
-    ELSIF v_raw ~ '^\s*\d+(\.\d+)?\s*$' THEN
-        v_secs := ceil(btrim(v_raw)::numeric);
+    -- ASCII digits with a bounded length only, so the casts below cannot raise
+    -- (\d can match non-ASCII digits).
+    IF v_ms ~ '^\s*[0-9]{1,12}(\.[0-9]{1,9})?\s*$' THEN
+        v_secs := ceil((regexp_match(v_ms, '[0-9]+(?:\.[0-9]+)?'))[1]::numeric / 1000);
+    ELSIF v_raw ~ '^\s*[0-9]{1,12}(\.[0-9]{1,9})?\s*$' THEN
+        v_secs := ceil((regexp_match(v_raw, '[0-9]+(?:\.[0-9]+)?'))[1]::numeric);
     ELSIF v_raw IS NOT NULL AND btrim(v_raw) <> '' THEN
         BEGIN
             v_secs := ceil(extract(epoch FROM (btrim(v_raw)::timestamptz - clock_timestamp())));
@@ -185,7 +194,7 @@ BEGIN
     END IF;
 
     IF v_secs IS NULL AND p_message IS NOT NULL THEN
-        v_m := regexp_match(p_message, 'retry after (\d+) second', 'i');
+        v_m := regexp_match(p_message, 'retry after ([0-9]{1,12}) second', 'i');
         IF v_m IS NOT NULL THEN
             v_secs := v_m[1]::numeric;
         END IF;
@@ -232,12 +241,15 @@ LANGUAGE sql AS $$
     SELECT count(*)::int FROM upd;
 $$;
 
+-- A success never cancels an unexpired pause: the other lane's request can
+-- finish after this lane's failure paused the endpoint, and the loops must
+-- still wait out that pause.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_record_success(p_lane TEXT, p_batch INT)
 RETURNS VOID
 LANGUAGE sql AS $$
     UPDATE "{{SCHEMA}}".embedder_state
-       SET consecutive_failures = 0,
-           paused_until = NULL,
+       SET consecutive_failures = CASE WHEN paused_until > clock_timestamp() THEN consecutive_failures ELSE 0 END,
+           paused_until = CASE WHEN paused_until > clock_timestamp() THEN paused_until ELSE NULL END,
            batch_limit = CASE
                WHEN p_lane <> 'batch' OR batch_limit IS NULL THEN batch_limit
                WHEN batch_limit * 2 >= GREATEST(p_batch, 1) THEN NULL
@@ -282,11 +294,17 @@ BEGIN
 
     IF v_class = 'endpoint' THEN
         v_fail := st.consecutive_failures + 1;
+        -- The first failure honors the provider's hint exactly; repeated
+        -- failures never wait less than the backoff.
         UPDATE "{{SCHEMA}}".embedder_state
            SET consecutive_failures = v_fail,
                paused_until = GREATEST(
                    coalesce(paused_until, v_now),
-                   v_now + make_interval(secs => coalesce(p_retry_after, "{{SCHEMA}}".embed_backoff_seconds(v_fail, 5, 900))))
+                   v_now + make_interval(secs => CASE
+                       WHEN p_retry_after IS NULL THEN "{{SCHEMA}}".embed_backoff_seconds(v_fail, 5, 900)
+                       WHEN v_fail = 1 THEN p_retry_after
+                       ELSE GREATEST(p_retry_after, "{{SCHEMA}}".embed_backoff_seconds(v_fail, 5, 900))
+                   END))
          WHERE id = 1;
         RETURN;
     END IF;
@@ -302,7 +320,11 @@ BEGIN
                SET consecutive_failures = v_fail,
                    paused_until = GREATEST(
                        coalesce(paused_until, v_now),
-                       v_now + make_interval(secs => coalesce(p_retry_after, "{{SCHEMA}}".embed_backoff_seconds(v_fail, 2, 60))))
+                       v_now + make_interval(secs => CASE
+                           WHEN p_retry_after IS NULL THEN "{{SCHEMA}}".embed_backoff_seconds(v_fail, 2, 60)
+                           WHEN v_fail = 1 THEN p_retry_after
+                           ELSE GREATEST(p_retry_after, "{{SCHEMA}}".embed_backoff_seconds(v_fail, 2, 60))
+                       END))
              WHERE id = 1;
         END IF;
 
@@ -511,6 +533,7 @@ DECLARE
     v_count  INT;
     v_code   INT;
     v_vecs   TEXT[];
+    v_valid  BOOLEAN;
     v_stored INT;
     v_detail TEXT;
 BEGIN
@@ -527,12 +550,29 @@ BEGIN
     v_count := coalesce("{{SCHEMA}}".embed_response_data_count(p_resp), -2);
     IF v_count = v_n THEN
         BEGIN
-            SELECT array_agg((d.e->'embedding')::text ORDER BY coalesce((d.e->>'index')::int, (d.ord - 1)::int))
-              INTO v_vecs
-              FROM jsonb_array_elements(((p_resp->>'body')::jsonb)->'data') WITH ORDINALITY AS d(e, ord);
-            v_stored := "{{SCHEMA}}".embed_store_vectors(p_ids, p_updated_ats, v_vecs, p_model);
-            PERFORM "{{SCHEMA}}".embed_record_success(p_lane, p_batch);
-            RETURN v_stored;
+            -- Every item needs an array embedding, and the indexes (the
+            -- position when absent) must be exactly 0..n-1. Anything else is
+            -- a malformed response, not a success.
+            SELECT coalesce(bool_and(jsonb_typeof(d.e->'embedding') = 'array'), false)
+                   AND count(DISTINCT d.idx) = v_n
+                   AND coalesce(bool_and(d.idx BETWEEN 0 AND v_n - 1), false),
+                   array_agg((d.e->'embedding')::text ORDER BY d.idx)
+              INTO v_valid, v_vecs
+              FROM (
+                SELECT x.e,
+                       CASE
+                           WHEN x.e->'index' IS NULL OR jsonb_typeof(x.e->'index') = 'null' THEN (x.ord - 1)::int
+                           WHEN jsonb_typeof(x.e->'index') = 'number' AND (x.e->>'index') ~ '^[0-9]{1,9}$' THEN (x.e->>'index')::int
+                       END AS idx
+                FROM jsonb_array_elements(((p_resp->>'body')::jsonb)->'data') WITH ORDINALITY AS x(e, ord)
+              ) d;
+            IF v_valid THEN
+                v_stored := "{{SCHEMA}}".embed_store_vectors(p_ids, p_updated_ats, v_vecs, p_model);
+                PERFORM "{{SCHEMA}}".embed_record_success(p_lane, p_batch);
+                RETURN v_stored;
+            END IF;
+            v_code := 1901;
+            v_detail := 'embedding response items need an array "embedding" and indexes 0..n-1';
         EXCEPTION WHEN OTHERS THEN
             v_code := 1901;
             v_detail := 'could not store embedding response: ' || SQLERRM;
@@ -556,9 +596,12 @@ BEGIN
     RETURN 0;
 END $$;
 
+-- Includes whether this pg_durable supports continue_on_failure, so an
+-- extension upgrade changes the version and the loops are restarted with it.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_workflow_version() RETURNS TEXT
-LANGUAGE sql IMMUTABLE AS $$
-    SELECT '0015'::text;
+LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN to_regprocedure('df.loop(text,text,boolean)') IS NOT NULL
+                THEN '0015:cof' ELSE '0015:nocof' END;
 $$;
 
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_fingerprint() RETURNS TEXT
@@ -566,10 +609,18 @@ LANGUAGE sql STABLE AS $$
     SELECT workflow_fingerprint FROM "{{SCHEMA}}".embedder_state WHERE id = 1;
 $$;
 
+-- True when the loops were not started by the current workflow version (or
+-- were started before 0015 recorded one). startEmbedder restarts such loops.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_workflow_stale() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT (SELECT s.workflow_version FROM "{{SCHEMA}}".embedder_state s WHERE s.id = 1)
+           IS DISTINCT FROM "{{SCHEMA}}".embedder_workflow_version();
+$$;
+
 -- Called when the loops are (re)started for a new configuration: clear the
--- pause, the AIMD state and the in-flight markers. The last error is kept for
--- diagnosis.
-CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_reset(p_fingerprint TEXT) RETURNS VOID
+-- pause, the AIMD state and the in-flight markers, and record the workflow
+-- version and model the new loops run. The last error is kept for diagnosis.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_reset(p_fingerprint TEXT, p_model TEXT DEFAULT NULL) RETURNS VOID
 LANGUAGE sql AS $$
     INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     UPDATE "{{SCHEMA}}".embedder_state
@@ -581,11 +632,16 @@ LANGUAGE sql AS $$
            batch_inflight_since = NULL,
            retry_inflight_since = NULL,
            workflow_fingerprint = p_fingerprint,
+           workflow_version = "{{SCHEMA}}".embedder_workflow_version(),
+           workflow_model = p_model,
            updated_at = clock_timestamp()
      WHERE id = 1;
 $$;
 
-CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_read() RETURNS JSONB
+-- p_model is the model the next start would use; pass it when the loops are
+-- stopped. Otherwise pending is counted against the model the running loops
+-- were started with, using the batch lane's own predicate.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_read(p_model TEXT DEFAULT NULL) RETURNS JSONB
 LANGUAGE sql STABLE AS $$
     SELECT jsonb_build_object(
         'pausedUntil', s.paused_until,
@@ -597,9 +653,14 @@ LANGUAGE sql STABLE AS $$
         'lastErrorAt', s.last_error_at,
         'lastErrorDetail', s.last_error_detail,
         'lastSuccessAt', s.last_success_at,
-        'workflowFingerprint', s.workflow_fingerprint,
+        'workflowVersion', s.workflow_version,
+        'currentWorkflowVersion', "{{SCHEMA}}".embedder_workflow_version(),
         'pending', (SELECT count(*) FROM "{{SCHEMA}}".facts f
-                     WHERE f.embedding IS NULL AND f.last_embed_error IS NULL AND f.deleted_at IS NULL),
+                     WHERE f.deleted_at IS NULL
+                       AND f.last_embed_error IS NULL
+                       AND (f.embedding IS NULL
+                            OR (coalesce(p_model, s.workflow_model) IS NOT NULL
+                                AND f.embedding_model IS DISTINCT FROM coalesce(p_model, s.workflow_model)))),
         'retryQueued', (SELECT count(*) FROM "{{SCHEMA}}".facts f
                          WHERE f.last_embed_error = -1 AND f.deleted_at IS NULL),
         'failed', (SELECT coalesce(jsonb_object_agg(x.code::text, x.n), '{}'::jsonb)
@@ -612,14 +673,15 @@ LANGUAGE sql STABLE AS $$
     WHERE s.id = 1;
 $$;
 
--- Put failed rows back in the batch lane. Default codes: every retryable code,
--- 1001 (most historical 1001 rows were misclassified 429s; a truly oversized
--- row is re-marked locally without a call) and the retry lane (-1). 1400 is
--- excluded by default. Does not change etag or crawl state.
+-- Put failed rows back in the batch lane. Default codes: every retryable code
+-- and 1001 (most historical 1001 rows were misclassified 429s; a truly
+-- oversized row is re-marked locally without a call). 1400 and the retry lane
+-- (-1, already being retried with backoff) are only requeued when named. Does
+-- not change etag or crawl state, and does not clear an endpoint pause.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".facts_requeue_embed_failures(p_codes INT[] DEFAULT NULL) RETURNS INT
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_codes INT[] := coalesce(p_codes, ARRAY[-1, 1001, 1401, 1403, 1404, 1429, 1500, 1599, 1901, 9999]);
+    v_codes INT[] := coalesce(p_codes, ARRAY[1001, 1401, 1403, 1404, 1429, 1500, 1599, 1901, 9999]);
     v_count INT;
 BEGIN
     UPDATE "{{SCHEMA}}".facts

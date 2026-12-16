@@ -5303,12 +5303,14 @@ export class PilotSwarmManagementClient {
 
     /**
      * Put facts whose embedding failed back in the embed queue. Without
-     * `codes`, requeues the retry lane, every retryable code and 1001.
+     * `codes`, requeues every retryable code and 1001; 1400 and the retry
+     * lane (-1) are requeued only when named. It does not end an endpoint
+     * pause: requeued facts wait until `pausedUntil` passes.
      */
     async requeueEmbedFailures(opts?: { codes?: number[] }): Promise<{ requeued: number }> {
         const store = this._requireEnhancedFactStore("requeueEmbedFailures");
         if (!store.requeueEmbedFailures) {
-            const err = new EnhancedFactsUnsupportedError("requeueEmbedFailures");
+            const err = new Error("Requeueing embed failures is not supported by this deployment's fact store.");
             (err as any).code = "FACTS_ENHANCED_UNSUPPORTED";
             throw err;
         }

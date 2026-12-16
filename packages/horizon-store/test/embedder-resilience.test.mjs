@@ -7,10 +7,11 @@
 // the SQL itself. The SQL is covered by the live integration suites.
 // Run: npm test.
 
-import { afterEach, beforeEach, test } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import http from "node:http";
 
-import { HorizonDBFactStore } from "../dist/src/index.js";
+import { EmbeddingClient, EmbeddingEndpointError, HorizonDBFactStore } from "../dist/src/index.js";
 
 const URL = "postgresql://u:p@localhost:5432/db";
 const DIM = 1536;
@@ -31,7 +32,9 @@ function fakeDb(seed = {}) {
         vars: { ...(seed.vars ?? {}) },
         instances: [...(seed.instances ?? [])],
         fingerprint: seed.fingerprint ?? null,
-        workflowVersion: seed.workflowVersion ?? "0015",
+        workflowVersion: seed.workflowVersion ?? "0015:cof",
+        stateVersion: seed.stateVersion ?? null,
+        stateModel: null,
         state: seed.state ?? null,
         lexicalRows: seed.lexicalRows ?? [],
         semanticRows: seed.semanticRows ?? [],
@@ -72,10 +75,13 @@ function fakeDb(seed = {}) {
                 .map((i) => ({ id: i.id, status: i.status }));
             return { rows: sql.includes("LIMIT 1") ? rows.slice(0, 1) : rows };
         }
+        if (sql.includes("embedder_workflow_stale")) return { rows: [{ stale: db.stateVersion !== db.workflowVersion }] };
         if (sql.includes("embedder_workflow_version")) return { rows: [{ v: db.workflowVersion }] };
         if (sql.includes("embedder_state_fingerprint")) return { rows: [{ fp: db.fingerprint }] };
         if (sql.includes("embedder_state_reset")) {
             db.fingerprint = params[0];
+            db.stateModel = params[1];
+            db.stateVersion = db.workflowVersion;
             return { rows: [] };
         }
         if (sql.includes("embedder_state_read")) return { rows: [{ state: db.state }] };
@@ -127,6 +133,8 @@ beforeEach(() => {
 afterEach(() => {
     globalThis.fetch = realFetch;
     console.warn = realWarn;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 // ─── lexical fallback when the query cannot be embedded ──────────────────────
@@ -162,20 +170,134 @@ test("hybrid search with lexical weight 0 still ranks lexical hits when degraded
 test("a failed query embed skips the endpoint for the cooldown, then a later success clears it", async () => {
     const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
     const store = await storeWith(db);
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     stubFetch(throttled);
 
     await store.searchFacts("first", { mode: "semantic" });
+    now += 29_999;
     const second = await store.searchFacts("second", { mode: "semantic" });
-    assert.equal(fetchCalls, 1, "the second search inside the cooldown does not call the endpoint");
+    assert.equal(fetchCalls, 1, "a search inside the cooldown does not call the endpoint");
     assert.equal(second.degraded?.reason, "embedding_failed");
 
-    store.queryEmbedFailedAt = Date.now() - 31_000;   // the cooldown has elapsed
+    now += 1;
     stubFetch(() => vectorOf(DIM));
     const third = await store.searchFacts("third", { mode: "semantic" });
-    assert.equal(fetchCalls, 1, "the endpoint is tried again after the cooldown");
+    assert.equal(fetchCalls, 1, "the endpoint is tried again once the cooldown has elapsed");
     assert.equal(third.degraded, undefined);
     assert.equal(db.count("facts_search_semantic"), 1);
     assert.equal(db.callsOf("facts_search_semantic")[0].params[1], EMBED.model, "the query vector is tagged with the model");
+
+    stubFetch(throttled);
+    await store.searchFacts("fourth", { mode: "semantic" });
+    assert.equal(fetchCalls, 1, "after a success, the next failure is tried immediately");
+});
+
+test("a rejected query input degrades that search only, without the cooldown", async () => {
+    for (const status of [400, 413, 422]) {
+        const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+        const store = await storeWith(db);
+        stubFetch(() => new Response("This model's maximum context length is 8192 tokens", { status }));
+        const rejected = await store.searchFacts("q", { mode: "semantic" });
+        assert.equal(rejected.degraded?.reason, "embedding_failed", `${status} degrades the search`);
+
+        stubFetch(() => vectorOf(DIM));
+        const next = await store.searchFacts("q2", { mode: "semantic" });
+        assert.equal(fetchCalls, 1, `a ${status} does not start the cooldown`);
+        assert.equal(next.degraded, undefined);
+    }
+});
+
+test("endpoint and transport failures start the cooldown", async () => {
+    const failures = {
+        401: () => new Response("unauthorized", { status: 401 }),
+        404: () => new Response("DeploymentNotFound", { status: 404 }),
+        503: () => new Response("unavailable", { status: 503 }),
+        network: () => { throw new TypeError("fetch failed"); },
+    };
+    for (const [name, respond] of Object.entries(failures)) {
+        const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })] });
+        const store = await storeWith(db);
+        stubFetch(respond);
+        await store.searchFacts("q", { mode: "semantic" });
+        await store.searchFacts("q2", { mode: "semantic" });
+        assert.equal(fetchCalls, 1, `${name}: the second search skips the endpoint`);
+    }
+});
+
+test("reconfiguring the endpoint during the cooldown clears it", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+    const store = await storeWith(db);
+    stubFetch(throttled);
+    await store.searchFacts("q", { mode: "semantic" });
+
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
+    await store.configureEmbedder(other);
+    const urls = [];
+    stubFetch((url) => { urls.push(String(url)); return vectorOf(DIM); });
+    const result = await store.searchFacts("q", { mode: "semantic" });
+    assert.deepEqual(urls, [other.url], "the new endpoint is called at once");
+    assert.equal(result.degraded, undefined);
+});
+
+test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
+    const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
+    const store = await storeWith(db);
+    await store.configureEmbedder({ ...EMBED, timeoutMs: 60_000 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let started;
+    const fetchStarted = new Promise((resolve) => { started = resolve; });
+    stubFetch((_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        started();
+    }));
+
+    let settled = false;
+    const search = store.searchFacts("q", { mode: "semantic" }).finally(() => { settled = true; });
+    await fetchStarted;
+    await vi.advanceTimersByTimeAsync(9_999);
+    assert.equal(settled, false, "the search is still waiting just before 10 s");
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await search;
+    assert.equal(result.degraded?.reason, "embedding_failed");
+    assert.deepEqual(result.facts.map((f) => f.key), ["a"]);
+});
+
+test("a vector with a non-finite component degrades instead of reaching SQL", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })] });
+    const store = await storeWith(db);
+    const embedding = Array.from({ length: DIM }, () => 0.01);
+    embedding[7] = null;   // what JSON makes of NaN or Infinity
+    stubFetch(() => new Response(JSON.stringify({ data: [{ embedding }] }), { status: 200 }));
+
+    const result = await store.searchFacts("q", { mode: "semantic" });
+    assert.equal(result.degraded?.reason, "embedding_failed");
+    assert.equal(db.count("facts_search_semantic"), 0);
+});
+
+test("the client timeout covers a response body that stalls after the headers", async () => {
+    const server = http.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"data":[');   // never finished
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const client = new EmbeddingClient({
+            url: `http://127.0.0.1:${server.address().port}/v1/embeddings`, model: EMBED.model, dim: 3, timeoutMs: 300,
+        });
+        const startedAt = Date.now();
+        await assert.rejects(() => client.embed("q"), (err) => err?.name === "AbortError" || /abort/i.test(String(err?.message)));
+        assert.ok(Date.now() - startedAt < 5_000, "the stalled body is abandoned at the timeout");
+    } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("a non-2xx response raises EmbeddingEndpointError with its status", async () => {
+    stubFetch(() => new Response("Requests exceeded rate limit", { status: 429 }));
+    const client = new EmbeddingClient({ ...EMBED, dim: 3 });
+    await assert.rejects(() => client.embed("q"), (err) => err instanceof EmbeddingEndpointError && err.status === 429);
 });
 
 test("a vector of the wrong dimension degrades instead of reaching SQL", async () => {
@@ -342,10 +464,112 @@ test("requeueEmbedFailures validates codes before touching the database", async 
     assert.deepEqual(db.callsOf("facts_requeue_embed_failures")[1].params, [[1429, 1500]]);
 });
 
-test("startEmbedder rejects non-positive pacing before taking the lock", async () => {
+test("startEmbedder rejects a non-integer interval before taking the lock", async () => {
     const db = fakeDb({ vars: STORED_VARS });
     const store = await storeWith(db);
-    await assert.rejects(() => store.startEmbedder({ batch: 0 }), /batch must be a positive integer/);
     await assert.rejects(() => store.startEmbedder({ intervalSeconds: 1.5 }), /intervalSeconds must be a positive integer/);
+    await assert.rejects(() => store.startEmbedder({ intervalSeconds: 0 }), /intervalSeconds must be a positive integer/);
     assert.equal(db.calls.length, 0);
+});
+
+test("the batch size is clamped to at least 1 before it is stored, hashed and started", async () => {
+    const batchStarted = (db) => db.callsOf("df.start").find((c) => c.params[0] === "batch")?.params[2];
+
+    const persisted = fakeDb({ vars: { ...STORED_VARS, batch: "0" } });
+    const store = await storeWith(persisted, { embedding: EMBED });
+    await store.reconcileEmbedder(EMBED);
+    assert.equal(batchStarted(persisted), 1, "a stored 0 starts with 1");
+    assert.equal(persisted.vars.batch, "1", "and 1 is written back");
+    persisted.calls.length = 0;
+    await store.reconcileEmbedder(EMBED);
+    assert.equal(persisted.count("df.start"), 0, "the clamped value matches the fingerprint, so no restart follows");
+
+    const negative = fakeDb({ vars: { ...STORED_VARS, batch: "-3" } });
+    await (await storeWith(negative)).startEmbedder();
+    assert.equal(batchStarted(negative), 1);
+
+    const explicitZero = fakeDb({ vars: STORED_VARS });
+    await (await storeWith(explicitZero)).startEmbedder({ batch: 0 });
+    assert.equal(batchStarted(explicitZero), 1, "an explicit 0 is clamped, not rejected");
+
+    const absent = fakeDb({ vars: { ...STORED_VARS, batch: "lots" } });
+    await (await storeWith(absent)).startEmbedder();
+    assert.equal(batchStarted(absent), 128, "a non-numeric value means the default");
+});
+
+test("startEmbedder keeps the stored pacing when none is given", async () => {
+    const db = fakeDb({ vars: { ...STORED_VARS, interval: "30", batch: "64" } });
+    await (await storeWith(db)).startEmbedder();
+    const [batchStart, retryStart] = db.callsOf("df.start");
+    assert.deepEqual(batchStart.params.slice(0, 3), ["batch", 30, 64]);
+    assert.deepEqual(retryStart.params.slice(0, 3), ["retry", 30, 1]);
+});
+
+/** A store whose two loops are already running, started by `stateVersion`. */
+async function runningStore(stateVersion) {
+    const db = fakeDb({ vars: STORED_VARS, stateVersion });
+    const store = await storeWith(db);
+    const labels = labelsOf(store);
+    db.instances.push(
+        { id: "b0", label: labels.batch, status: "running", created: 0 },
+        { id: "r0", label: labels.retry, status: "running", created: 0 },
+    );
+    return { db, store };
+}
+
+test("startEmbedder restarts running loops started by an older or unknown workflow", async () => {
+    for (const stateVersion of [null, "0011", "0015:nocof"]) {
+        const { db, store } = await runningStore(stateVersion);
+        const st = await store.startEmbedder();
+        assert.equal(st.running, true);
+        assert.equal(db.count("df.start"), 2, `loops from ${stateVersion} are restarted`);
+        assert.deepEqual(db.callsOf("df.cancel").map((c) => c.params[0]).sort(), ["b0", "r0"]);
+        assert.deepEqual(db.callsOf("embedder_state_reset")[0].params.slice(1), [EMBED.model], "the reset records the model");
+        assert.equal(db.stateVersion, db.workflowVersion);
+    }
+});
+
+test("startEmbedder leaves current loops alone, staged config included", async () => {
+    const { db, store } = await runningStore("0015:cof");
+    const st = await store.startEmbedder();
+    assert.equal(st.running, true);
+    assert.equal(db.count("df.start"), 0);
+    assert.equal(db.count("df.cancel"), 0);
+
+    const staged = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
+    await store.configureEmbedder(staged, { restartIfRunning: false });
+    db.calls.length = 0;
+    await store.startEmbedder();
+    assert.equal(db.count("df.start"), 0, "staged config waits for an explicit restart");
+    assert.equal(db.vars.url, staged.url, "the staged config stays stored");
+});
+
+test("embedderStatus reports the workflow generation of running loops only", async () => {
+    const state = (workflowVersion) => ({ workflowVersion, currentWorkflowVersion: "0015:cof", pending: 0, failed: {} });
+
+    const { db, store } = await runningStore("0015:cof");
+    db.state = state("0015:cof");
+    let st = await store.embedderStatus();
+    assert.equal(st.workflowUpgradeRequired, false);
+    assert.equal(st.continueOnFailure, true);
+    assert.deepEqual(db.callsOf("embedder_state_read")[0].params, [null], "running loops count against their own model");
+
+    db.state = state("0015:nocof");
+    st = await store.embedderStatus();
+    assert.equal(st.workflowUpgradeRequired, true);
+    assert.equal(st.continueOnFailure, false);
+
+    db.state = state(null);
+    st = await store.embedderStatus();
+    assert.equal(st.workflowUpgradeRequired, true, "loops from before 0015 recorded no version");
+    assert.equal("continueOnFailure" in st, false);
+
+    await store.stopEmbedder();
+    db.state = state("0015:cof");
+    db.calls.length = 0;
+    st = await store.embedderStatus();
+    assert.equal("workflowUpgradeRequired" in st, false, "stopped loops have no generation to report");
+    assert.equal("continueOnFailure" in st, false);
+    assert.deepEqual(db.callsOf("embedder_state_read")[0].params, [EMBED.model],
+        "stopped loops count pending against the model the next start would use");
 });

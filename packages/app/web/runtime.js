@@ -241,6 +241,16 @@ function providerNames(raw) {
 }
 
 /**
+ * The raw provider error text in embedder status can name endpoints and
+ * carry request ids, so only admins (who may operate the embedder) see it.
+ * Everyone signed in keeps the code, label and counts.
+ */
+function withEmbedderErrorDetail(status, isAdmin) {
+    if (isAdmin || !status?.lastError) return status;
+    return { ...status, lastError: { ...status.lastError, detail: null } };
+}
+
+/**
  * The PortalRuntime options the portal server builds (server.js): its storage options and mode, exactly. Every deployment
  * runs the full Workflow engine and takes a person's workflow commands. Pure.
  */
@@ -1176,7 +1186,7 @@ export class PortalRuntime {
             case "similarFacts":
                 return this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin });
             case "getEmbedderStatus":
-                return this.transport.getFactsEmbedderStatus();
+                return withEmbedderErrorDetail(await this.transport.getFactsEmbedderStatus(), isAdmin);
             case "startFactsEmbedder":
                 return this.transport.startFactsEmbedder({ intervalSeconds: safeParams.intervalSeconds, batch: safeParams.batch });
             case "stopFactsEmbedder":
