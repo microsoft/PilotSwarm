@@ -414,4 +414,143 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
             process.off("unhandledRejection", onUnhandled);
         }
     });
+
+    it("Idempotency-Key retries on exhausted maxUses:1 endpoint return 202 duplicate while fresh keys get uniform 404", { timeout: TIMEOUT }, async () => {
+        const sessionId = crypto.randomUUID();
+        await catalog.createSession(sessionId, { state: "idle", title: "Single-use target", owner: ALICE.principal });
+
+        const runtime = new WebhookRuntime(
+            catalog.webhooks,
+            {
+                async authorizeTemplate() { return true; },
+                async authorizeSessionWrite() { return true; },
+                async createSessionFromTemplate() {},
+                async raiseSignal() {
+                    return { sessionId, name: "one_shot", signalId: "s", wake: false, raisedAt: new Date().toISOString(), accepted: true };
+                },
+                async enqueuePrompt() {},
+            },
+            { enabled: true, allowLoopbackHttp: true },
+        );
+
+        const ep = await catalog.webhooks.createSignalEndpoint(ALICE, {
+            sessionId,
+            signalName: "one_shot",
+            maxUses: 1,
+        });
+
+        const req1 = await runtime.acceptSignalEndpoint(ep.token, {
+            method: "POST",
+            path: `/hooks/s/${ep.token}`,
+            headers: { "content-type": "application/json", "idempotency-key": "retry-key-1" },
+            rawBody: Buffer.from("{\"ok\":true}"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(req1.status).toBe(202);
+        expect(req1.body.duplicate).toBeUndefined();
+
+        // Network retry with SAME Idempotency-Key on now-exhausted endpoint -> 202 duplicate!
+        const retrySame = await runtime.acceptSignalEndpoint(ep.token, {
+            method: "POST",
+            path: `/hooks/s/${ep.token}`,
+            headers: { "content-type": "application/json", "idempotency-key": "retry-key-1" },
+            rawBody: Buffer.from("{\"ok\":true}"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(retrySame.status).toBe(202);
+        expect(retrySame.body.accepted).toBe(true);
+        expect(retrySame.body.duplicate).toBe(true);
+
+        // Fresh Idempotency-Key (or none) on exhausted endpoint -> uniform 404!
+        const retryFresh = await runtime.acceptSignalEndpoint(ep.token, {
+            method: "POST",
+            path: `/hooks/s/${ep.token}`,
+            headers: { "content-type": "application/json", "idempotency-key": "brand-new-key" },
+            rawBody: Buffer.from("{\"ok\":true}"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(retryFresh.status).toBe(404);
+    });
+
+    it("updateBinding enforces connector scope, template state, coalescing kind, and targetSessionId write authorization", { timeout: TIMEOUT }, async () => {
+        const aliceSession = crypto.randomUUID();
+        const bobSession = crypto.randomUUID();
+        await catalog.createSession(aliceSession, { state: "idle", title: "Alice private", owner: ALICE.principal });
+        await catalog.createSession(bobSession, { state: "idle", title: "Bob private", owner: BOB.principal });
+
+        const connector = await catalog.webhooks.createConnector(ADMIN, {
+            provider: "github",
+            name: "Scoped GH",
+            authConfig: { secretRef: "GH_SCOPED" },
+            allowedEvents: ["pull_request"],
+            allowUserBindings: true,
+            allowedRepositories: ["acme/allowed"],
+        });
+
+        const tplEnabled = await catalog.webhooks.createTemplate(ADMIN, {
+            name: "Tpl Enabled",
+            config: { agentName: "pilotswarm", namespace: "app", visibility: "private" },
+        });
+        const tplDisabled = await catalog.webhooks.createTemplate(ADMIN, {
+            name: "Tpl Disabled",
+            enabled: false,
+            config: { agentName: "pilotswarm", namespace: "app", visibility: "private" },
+        });
+
+        // Non-admin cannot create binding targeting another user's private session
+        await expect(catalog.webhooks.createBinding(ALICE, {
+            connectorId: connector.connectorId,
+            name: "Cross-user signal",
+            eventTypes: ["pull_request"],
+            actionKind: "raise_signal",
+            actionConfig: { targetSessionId: bobSession, signalName: "hijack" },
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        const sigBinding = await catalog.webhooks.createBinding(ALICE, {
+            connectorId: connector.connectorId,
+            name: "Alice signal",
+            eventTypes: ["pull_request"],
+            filters: { repository: "acme/allowed" },
+            actionKind: "raise_signal",
+            actionConfig: { targetSessionId: aliceSession, signalName: "pr_event" },
+        });
+
+        // updateBinding rejects: disallowed event, disallowed repository, coalescing on raise_signal, unauthorized targetSessionId
+        await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
+            eventTypes: ["push"],
+        })).rejects.toMatchObject({ code: "WEBHOOK_INVALID_CONFIG" });
+
+        await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
+            filters: { repository: "acme/forbidden" },
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
+            coalescing: { key: "pr", onActiveSession: "enqueue_prompt" },
+        })).rejects.toMatchObject({ code: "WEBHOOK_INVALID_CONFIG" });
+
+        await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
+            actionConfig: { targetSessionId: bobSession, signalName: "pr_event" },
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        // create_session updateBinding rejects disabled template
+        const sessBinding = await catalog.webhooks.createBinding(ALICE, {
+            connectorId: connector.connectorId,
+            name: "Alice session",
+            eventTypes: ["pull_request"],
+            actionKind: "create_session",
+            actionConfig: { templateId: tplEnabled.templateId },
+        });
+        await expect(catalog.webhooks.updateBinding(ALICE, sessBinding.bindingId, {
+            actionConfig: { templateId: tplDisabled.templateId },
+        })).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+        // Once admin disables allowUserBindings, non-admin cannot update/re-enable their binding
+        await catalog.webhooks.updateConnector(ADMIN, connector.connectorId, { allowUserBindings: false });
+        await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
+            name: "Renamed after opt-out",
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
 });

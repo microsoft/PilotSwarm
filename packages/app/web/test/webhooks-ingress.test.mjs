@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
 import { createWebhookRouter } from "../api/webhooks.js";
+import { createHostWebhookRuntime } from "../../host/src/webhook-host.js";
 
 async function startTestApp(router) {
     const app = express();
@@ -109,4 +110,66 @@ test("/hooks router enforces disabled 404, HTTPS guard, raw-byte pass-through, 4
     } finally {
         await srv.close();
     }
+});
+
+test("createHostWebhookRuntime allows unowned self-minted session endpoints (H1) and propagates isAdmin on admin bindings (L1)", async () => {
+    const unownedId = "22222222-2222-4222-8222-222222222222";
+    const otherId = "33333333-3333-4333-8333-333333333333";
+    let capturedHost = null;
+    const listCalls = [];
+    const createCalls = [];
+
+    const transport = {
+        mgmt: {
+            async getSession(id) {
+                if (id === unownedId) return { sessionId: unownedId, owner: null, visibility: "private", isSystem: false, sessionKind: "chat" };
+                if (id === otherId) return { sessionId: otherId, owner: { provider: "github", subject: "alice" }, visibility: "private", isSystem: false, sessionKind: "chat" };
+                return null;
+            },
+            createWebhookRuntime(host, config) {
+                capturedHost = host;
+                return { host, config };
+            },
+        },
+        client: {
+            async resumeSession() {
+                return { async send() {} };
+            },
+        },
+        async listCreatableAgents(owner, isAdmin) {
+            listCalls.push({ owner, isAdmin });
+            return isAdmin ? [{ name: "admin-only-agent", source: "app" }] : [];
+        },
+        async createSessionForAgent(agentName, opts) {
+            createCalls.push({ agentName, isAdmin: opts.isAdmin, sessionId: opts.sessionId });
+        },
+    };
+
+    createHostWebhookRuntime(transport, {
+        config: { enabled: true, allowLoopbackHttp: true, publicOrigin: null, trustedProxyIps: [] },
+        host: "127.0.0.1",
+    });
+
+    assert.ok(capturedHost);
+    // H1: unowned session approves its own self-minted { provider: "session", subject: sessionId }
+    assert.equal(await capturedHost.authorizeSessionWrite(unownedId, { provider: "session", subject: unownedId }), true);
+    // H1: cross-session or owned session MUST NOT approve { provider: "session", subject: ... }
+    assert.equal(await capturedHost.authorizeSessionWrite(unownedId, { provider: "session", subject: otherId }), false);
+    assert.equal(await capturedHost.authorizeSessionWrite(otherId, { provider: "session", subject: otherId }), false);
+
+    // L1: admin-created binding propagates isAdmin=true into listCreatableAgents and createSessionForAgent
+    const adminTemplate = { config: { agentName: "admin-only-agent", namespace: "app", visibility: "private" } };
+    const owner = { provider: "github", subject: "admin-1" };
+    assert.equal(await capturedHost.authorizeTemplate(adminTemplate, owner, false), false);
+    assert.equal(await capturedHost.authorizeTemplate(adminTemplate, owner, true), true);
+    await capturedHost.createSessionFromTemplate({
+        sessionId: "44444444-4444-4444-8444-444444444444",
+        template: adminTemplate,
+        owner,
+        isAdmin: true,
+        title: "Admin hook",
+        prompt: "hi",
+        receiptId: "whr_1",
+    });
+    assert.equal(createCalls[0].isAdmin, true);
 });

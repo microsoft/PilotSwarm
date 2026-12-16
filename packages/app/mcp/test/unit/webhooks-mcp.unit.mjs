@@ -63,7 +63,7 @@ async function run() {
             for (const baseTool of ["raise_signal", "get_session_signals", "create_signal_endpoint", "list_webhook_connectors", "manage_webhook_binding", "list_webhook_receipts", "replay_webhook_receipt"]) {
                 assert.equal(names.has(baseTool), true, `expected ${baseTool} (admin=${admin})`);
             }
-            for (const adminTool of ["manage_webhook_connector", "manage_webhook_template", "update_webhook_retention_policy"]) {
+            for (const adminTool of ["get_webhook_metrics", "manage_webhook_connector", "manage_webhook_template", "update_webhook_retention_policy"]) {
                 assert.equal(names.has(adminTool), admin, `${adminTool} presence must equal admin=${admin}`);
             }
 

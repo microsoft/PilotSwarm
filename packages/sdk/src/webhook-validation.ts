@@ -196,6 +196,35 @@ function ipv4ToInt(ip: string): number {
     return (((parts[0] << 24) >>> 0) | ((parts[1] << 16) >>> 0) | ((parts[2] << 8) >>> 0) | (parts[3] >>> 0)) >>> 0;
 }
 
+function ipv6ToBigInt(raw: string): bigint | null {
+    const ip = normalizeIpAddress(raw);
+    if (!net.isIPv6(ip)) return null;
+    // Expand embedded IPv4 tail if present (e.g. ::ffff:192.0.2.128 or 2001:db8::192.0.2.1)
+    let normalized = ip;
+    const lastColon = normalized.lastIndexOf(":");
+    if (lastColon >= 0 && normalized.slice(lastColon + 1).includes(".")) {
+        const v4 = normalized.slice(lastColon + 1);
+        if (!net.isIPv4(v4)) return null;
+        const n = ipv4ToInt(v4);
+        normalized = `${normalized.slice(0, lastColon)}:${((n >>> 16) & 0xffff).toString(16)}:${(n & 0xffff).toString(16)}`;
+    }
+    const halves = normalized.split("::");
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+    const missing = 8 - left.length - right.length;
+    if (missing < 0 || (halves.length === 1 && missing !== 0)) return null;
+    const groups = [...left, ...Array(missing).fill("0"), ...right];
+    if (groups.length !== 8) return null;
+    let out = 0n;
+    for (const g of groups) {
+        const val = Number.parseInt(g, 16);
+        if (!Number.isInteger(val) || val < 0 || val > 0xffff) return null;
+        out = (out << 16n) | BigInt(val);
+    }
+    return out;
+}
+
 function ipMatchesRule(ip: string, rule: string): boolean {
     const cleanRule = rule.trim().toLowerCase();
     if (!cleanRule || !ip) return false;
@@ -209,6 +238,14 @@ function ipMatchesRule(ip: string, rule: string): boolean {
     if (net.isIPv4(ip) && net.isIPv4(base) && prefixLen >= 0 && prefixLen <= 32) {
         const mask = prefixLen === 0 ? 0 : (~((1 << (32 - prefixLen)) - 1)) >>> 0;
         return (ipv4ToInt(ip) & mask) === (ipv4ToInt(base) & mask);
+    }
+    if (net.isIPv6(ip) && net.isIPv6(base) && prefixLen >= 0 && prefixLen <= 128) {
+        const ipInt = ipv6ToBigInt(ip);
+        const baseInt = ipv6ToBigInt(base);
+        if (ipInt === null || baseInt === null) return false;
+        if (prefixLen === 0) return true;
+        const shift = BigInt(128 - prefixLen);
+        return (ipInt >> shift) === (baseInt >> shift);
     }
     return false;
 }

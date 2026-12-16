@@ -64,7 +64,7 @@ export interface WebhookRoutingHost {
      * Authorize that `owner` is permitted to create a session using `template`
      * (agent existence, namespace, package visibility, session-creation policy).
      */
-    authorizeTemplate(template: WebhookSessionTemplateRecord, owner: WebhookPrincipal): Promise<boolean>;
+    authorizeTemplate(template: WebhookSessionTemplateRecord, owner: WebhookPrincipal, isAdmin?: boolean): Promise<boolean>;
     /**
      * Authorize that `owner` can write to `sessionId` (owner or shared_write / grant / admin).
      */
@@ -78,6 +78,7 @@ export interface WebhookRoutingHost {
         sessionId: string;
         template: WebhookSessionTemplateRecord;
         owner: WebhookPrincipal;
+        isAdmin?: boolean;
         title: string;
         prompt: string;
         receiptId: string;
@@ -215,7 +216,7 @@ export class WebhookRuntime {
             recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "not_found" }));
             return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
         }
-        const endpoint = await this.store.lookupLiveSignalEndpoint(hashCapabilityToken(token));
+        const endpoint = await this.store.lookupSignalEndpoint(hashCapabilityToken(token));
         if (!endpoint) {
             recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "not_found" }));
             return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
@@ -238,6 +239,40 @@ export class WebhookRuntime {
                 recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "auth_failed" }));
                 return { status: 401, body: { ok: false, error: { code: "WEBHOOK_AUTH_FAILED", message: "Signature verification failed." } } };
             }
+        }
+
+        // If the endpoint reached max_uses, still honor Idempotency-Key network retries with
+        // 202 duplicate; otherwise return uniform 404 (preserving no-oracle behavior).
+        const rawIdemKey = getHeaderFirst(req.headers, "idempotency-key")?.trim();
+        if (endpoint.exhausted) {
+            if (rawIdemKey) {
+                let retryKey: string | null = null;
+                try {
+                    retryKey = validateSignalId(rawIdemKey);
+                } catch {
+                    retryKey = null;
+                }
+                if (retryKey) {
+                    const firstReceiptId = await this.store.findDelivery(`ep:${endpoint.endpointId}`, retryKey);
+                    if (firstReceiptId) {
+                        await this.store.createReceipt({
+                            sourceKind: "signal_endpoint",
+                            endpointId: endpoint.endpointId,
+                            sessionId: endpoint.sessionId,
+                            deliveryId: retryKey,
+                            actionKind: "raise_signal",
+                            status: "duplicate",
+                            httpStatus: 202,
+                            owner: endpoint.createdBy,
+                            timeline: [{ status: "duplicate", at: nowIso, detail: `duplicate of ${firstReceiptId}` }],
+                        });
+                        recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "duplicate" }));
+                        return { status: 202, body: { accepted: true, duplicate: true } };
+                    }
+                }
+            }
+            recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "not_found" }));
+            return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
         }
 
         // Content-Type, Content-Encoding, size, and JSON shape validation.
@@ -282,7 +317,6 @@ export class WebhookRuntime {
         }
 
         // Optional Idempotency-Key validation (scoped per endpoint so two endpoints never collide).
-        const rawIdemKey = getHeaderFirst(req.headers, "idempotency-key")?.trim();
         let deliveryKey: string | undefined;
         let signalId: string;
         const receiptId = `whr_${crypto.randomBytes(16).toString("hex")}`;
@@ -1000,7 +1034,7 @@ export class WebhookRuntime {
             return;
         }
 
-        const authorized = await this.host.authorizeTemplate(template, binding.owner);
+        const authorized = await this.host.authorizeTemplate(template, binding.owner, binding.createdByAdmin);
         if (!authorized) {
             throw createWebhookError("FORBIDDEN", 403, `Binding owner is not authorized to use template '${template.name}'.`);
         }
@@ -1082,6 +1116,7 @@ export class WebhookRuntime {
             sessionId: targetSessionId,
             template,
             owner: binding.owner,
+            isAdmin: binding.createdByAdmin,
             title,
             prompt,
             receiptId: item.receiptId,

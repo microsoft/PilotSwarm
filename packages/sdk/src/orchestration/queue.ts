@@ -1776,7 +1776,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
     const next = peekNextDispatchFifoItem(runtime);
     const nextIsInteractiveUser = Boolean(
         next && isInteractiveFifoItem(next)
-        && !(state.pendingSignalWait?.mode === "any" && next.kind === "prompt" && next.bootstrap === true),
+        && !(state.pendingSignalWait?.mode === "any" && next.kind === "prompt"
+            && (next.bootstrap === true || promptAuthorClass(next) === "non-person")),
     );
     if (!nextIsInteractiveUser && hasReadySignal(runtime)) {
         const taken = yield* takeReadySignal(runtime);

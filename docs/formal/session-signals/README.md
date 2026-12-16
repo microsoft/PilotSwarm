@@ -12,9 +12,11 @@ Bounded TLA+ / TLC models for PilotSwarm orchestration `1.0.89` durable signals 
 
 | Case | Module | Expected | Purpose |
 |---|---|---|---|
-| `signal-wait.safety` | `SignalWait` | PASS | Buffer cap, no duplicate buffered IDs, interrupt mode guard, gate safety |
+| `signal-wait.safety` | `SignalWait` | PASS | Buffer cap, no duplicate buffered IDs, interrupt mode guard, timed-wait preservation, gate safety |
 | `signal-wait.fault-gate` | `SignalWait` | violation of `Inv_GateNotBypassedBySignal` | Deliberate fault (`FaultBypassGate = TRUE`) |
+| `signal-wait.fault-digest-timeout` | `SignalWait` | violation of `Inv_TimedWaitDeadlinePreserved` | Deliberate fault (`FaultDropTimeoutOnChildDigest = TRUE`) |
 | `signal-wait.witness-race` | `SignalWait` | violation of `W_SignalWinsRace` | Non-vacuity witness |
-| `webhook-coalescing.safety` | `WebhookCoalescing` | PASS | At most one live session, zero follower burn, ready session exists |
+| `webhook-coalescing.safety` | `WebhookCoalescing` | PASS | At most one live session, zero follower burn, ready session exists, no creator self-follow |
 | `webhook-coalescing.fault-orphan` | `WebhookCoalescing` | violation of `Inv_AtMostOneLiveSession` | Deliberate fault (`FaultNewSessionOnTakeover = TRUE`) |
+| `webhook-coalescing.fault-self-follow` | `WebhookCoalescing` | violation of `Inv_CreatorNeverSelfFollows` | Deliberate fault (`FaultCreatorSelfFollows = TRUE`) |
 | `webhook-coalescing.witness-coalesce` | `WebhookCoalescing` | violation of `W_FollowerCoalesced` | Non-vacuity witness |

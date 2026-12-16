@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { WebhookRuntime, assertWebhookBindPolicy } from "pilotswarm-sdk";
+import { assertWebhookBindPolicy } from "pilotswarm-sdk";
 
 function parseBooleanEnv(value) {
     return ["1", "true", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
@@ -57,13 +57,12 @@ export function createHostWebhookRuntime(transport, opts = {}) {
         allowLoopbackHttp: config.allowLoopbackHttp,
     });
 
-    const store = transport.mgmt._getWebhookStore();
     const routingHost = {
-        async authorizeTemplate(template, owner) {
+        async authorizeTemplate(template, owner, isAdmin = false) {
             const cfg = template?.config;
             if (!cfg?.agentName) return false;
             const creatable = typeof transport.listCreatableAgents === "function"
-                ? await transport.listCreatableAgents(owner, false)
+                ? await transport.listCreatableAgents(owner, Boolean(isAdmin))
                 : [];
             const match = creatable.find((a) => {
                 if (cfg.namespace === "package") {
@@ -79,6 +78,9 @@ export function createHostWebhookRuntime(transport, opts = {}) {
         async authorizeSessionWrite(sessionId, owner) {
             const session = await transport.mgmt.getSession(sessionId).catch(() => null);
             if (!session || session.isSystem || session.sessionKind === "workflow") return false;
+            if (!session.owner && owner?.provider === "session" && owner?.subject === sessionId) {
+                return true;
+            }
             if (session.owner && session.owner.provider === owner.provider && session.owner.subject === owner.subject) {
                 return true;
             }
@@ -92,7 +94,7 @@ export function createHostWebhookRuntime(transport, opts = {}) {
             return false;
         },
 
-        async createSessionFromTemplate({ sessionId, template, owner, title, prompt, receiptId }) {
+        async createSessionFromTemplate({ sessionId, template, owner, isAdmin = false, title, prompt, receiptId }) {
             const cfg = template.config;
             const existing = await transport.mgmt.getSession(sessionId).catch(() => null);
             if (!existing) {
@@ -114,7 +116,7 @@ export function createHostWebhookRuntime(transport, opts = {}) {
                         ...(owner.displayName ? { displayName: owner.displayName } : {}),
                         ...(owner.email ? { email: owner.email } : {}),
                     },
-                    isAdmin: false,
+                    isAdmin: Boolean(isAdmin),
                 });
             }
             // Idempotent kickoff send (deduplicated by clientMessageIds = [`webhook:${receiptId}`] in drain).
@@ -140,6 +142,6 @@ export function createHostWebhookRuntime(transport, opts = {}) {
 
     return {
         config,
-        runtime: new WebhookRuntime(store, routingHost, config),
+        runtime: transport.mgmt.createWebhookRuntime(routingHost, config),
     };
 }

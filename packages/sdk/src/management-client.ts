@@ -75,6 +75,8 @@ import type {
     WebhookViewer,
 } from "./webhook-types.js";
 import type { WebhookStore } from "./webhook-store.js";
+import { WebhookRuntime, type WebhookRoutingHost } from "./webhook-runtime.js";
+import type { WebhookIngressConfig } from "./webhook-types.js";
 import { createWebhookError, evaluateWebhookFilters, normalizeProviderEvent, computeCoalesceKey, renderWebhookPrompt, renderWebhookTitle } from "./webhook-validation.js";
 import { CANVAS_SLOT_ERROR, isCanvasSlot } from "../api/src/canvas-slots.js";
 import { readDefaultsRecord } from "./workspace.js";
@@ -4159,7 +4161,7 @@ export class PilotSwarmManagementClient {
         const orchId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchId, sessionId, "raiseSignal");
 
-        if (session.state === "failed" || session.state === "cancelled" || (session.state === "completed" && session.parentSessionId && !session.isSystem)) {
+        if (session.state === "failed" || session.state === "cancelled" || session.state === "completed") {
             throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal (${session.state}) and cannot accept signals.`);
         }
 
@@ -7579,9 +7581,11 @@ export class PilotSwarmManagementClient {
         return this._requireWebhooks().updateRetentionPolicy(this._defaultWebhookViewer(opts?.viewer), patch);
     }
 
-    /** @internal Access the underlying WebhookStore for the host ingress runtime. */
-    _getWebhookStore(): WebhookStore {
-        return this._requireWebhooks();
+    /**
+     * Construct a public `WebhookRuntime` bound to this management client's CMS store.
+     */
+    createWebhookRuntime(host: WebhookRoutingHost, config: WebhookIngressConfig = { enabled: false }): WebhookRuntime {
+        return new WebhookRuntime(this._requireWebhooks(), host, config);
     }
 
     // ─── Internal ────────────────────────────────────────────

@@ -264,22 +264,22 @@ export function registerWebhookTools(server: McpServer, ctx: ServerContext) {
         }),
     );
 
-    server.registerTool(
-        "get_webhook_metrics",
-        {
-            title: "Get Webhook Metrics",
-            description: "Read bounded webhook ingress, outbox, dead-letter, and retention metrics.",
-            inputSchema: {},
-        },
-        withToolErrors(async () => {
-            const metrics = await (ctx.mgmt as any).getWebhookMetrics();
-            return jsonResult(metrics);
-        }),
-    );
-
-    // ── Admin-Only Mutations ───────────────────────────────────────────
+    // ── Admin-Only Operations & Mutations ──────────────────────────────
 
     if (ctx.admin) {
+        server.registerTool(
+            "get_webhook_metrics",
+            {
+                title: "Get Webhook Metrics [admin]",
+                description: "Read bounded fleet webhook ingress, outbox, dead-letter, and retention metrics. [admin]",
+                inputSchema: {},
+            },
+            withToolErrors(async () => {
+                const metrics = await (ctx.mgmt as any).getWebhookMetrics();
+                return jsonResult(metrics);
+            }),
+        );
+
         server.registerTool(
             "manage_webhook_connector",
             {

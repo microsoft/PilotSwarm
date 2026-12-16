@@ -328,44 +328,38 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Atomic claim of one capability endpoint use (increments use_count only if live and under max_uses).
-CREATE OR REPLACE FUNCTION ${s}.cms_webhook_consume_signal_endpoint(
+-- Lookup signal endpoint by token hash, distinguishing live vs exhausted (max_uses reached, not revoked/expired)
+-- so Idempotency-Key retries on single-use endpoints can return 202 duplicate without creating a token oracle.
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_lookup_signal_endpoint(
     p_token_hash TEXT,
     p_now        TIMESTAMPTZ DEFAULT now()
 ) RETURNS TABLE(
-    found           BOOLEAN,
-    endpoint_id     TEXT,
-    session_id      TEXT,
-    signal_name     TEXT,
-    label           TEXT,
-    hmac_secret_ref TEXT,
-    wake            BOOLEAN,
+    found              BOOLEAN,
+    exhausted          BOOLEAN,
+    endpoint_id        TEXT,
+    session_id         TEXT,
+    signal_name        TEXT,
+    label              TEXT,
+    hmac_secret_ref    TEXT,
+    wake               BOOLEAN,
     rate_limit_per_min INT,
-    created_by      JSONB
+    created_by         JSONB
 ) AS $$
 DECLARE
     v_row ${s}.signal_endpoints%ROWTYPE;
 BEGIN
     SELECT * INTO v_row
     FROM ${s}.signal_endpoints
-    WHERE token_hash = p_token_hash
-    FOR UPDATE;
+    WHERE token_hash = p_token_hash;
 
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT FALSE, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::BOOLEAN, NULL::INT, NULL::JSONB;
-        RETURN;
-    END IF;
-
-    IF v_row.revoked_at IS NOT NULL
-       OR (v_row.expires_at IS NOT NULL AND v_row.expires_at <= p_now)
-       OR (v_row.max_uses IS NOT NULL AND v_row.use_count >= v_row.max_uses)
-    THEN
-        RETURN QUERY SELECT FALSE, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::BOOLEAN, NULL::INT, NULL::JSONB;
+    IF NOT FOUND OR v_row.revoked_at IS NOT NULL OR (v_row.expires_at IS NOT NULL AND v_row.expires_at <= p_now) THEN
+        RETURN QUERY SELECT FALSE, FALSE, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::BOOLEAN, NULL::INT, NULL::JSONB;
         RETURN;
     END IF;
 
     RETURN QUERY SELECT
         TRUE,
+        (v_row.max_uses IS NOT NULL AND v_row.use_count >= v_row.max_uses),
         v_row.endpoint_id,
         v_row.session_id,
         v_row.signal_name,
@@ -374,6 +368,21 @@ BEGIN
         v_row.wake,
         v_row.rate_limit_per_min,
         v_row.created_by;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Read-only delivery dedupe probe (used for Idempotency-Key retry check on exhausted endpoints).
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_find_delivery(
+    p_scope_key    TEXT,
+    p_delivery_key TEXT
+) RETURNS TEXT AS $$
+DECLARE
+    v_first TEXT;
+BEGIN
+    SELECT first_receipt_id INTO v_first
+    FROM ${s}.webhook_deliveries
+    WHERE scope_key = p_scope_key AND delivery_key = p_delivery_key;
+    RETURN v_first;
 END;
 $$ LANGUAGE plpgsql;
 
@@ -782,6 +791,774 @@ BEGIN
     GET DIAGNOSTICS v_coalescing = ROW_COUNT;
 
     RETURN QUERY SELECT v_payloads, v_receipts, v_rates, v_deliveries, v_coalescing;
+END;
+$$ LANGUAGE plpgsql;
+
+-- ── Control-Plane, Access, Outbox & Metrics Stored Procedures ────────────
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_audit(
+    p_action        TEXT,
+    p_resource_kind TEXT,
+    p_resource_id   TEXT,
+    p_actor         JSONB,
+    p_detail        JSONB DEFAULT NULL
+) RETURNS VOID AS $$
+BEGIN
+    INSERT INTO ${s}.webhook_audit_log (action, resource_kind, resource_id, actor, detail)
+    VALUES (p_action, p_resource_kind, p_resource_id, p_actor, p_detail);
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_session_target(
+    p_session_id TEXT
+) RETURNS TABLE(
+    exists_row     BOOLEAN,
+    deleted        BOOLEAN,
+    is_system      BOOLEAN,
+    session_kind   TEXT,
+    state          TEXT,
+    visibility     TEXT,
+    owner_provider TEXT,
+    owner_subject  TEXT
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT
+        TRUE,
+        (sess.deleted_at IS NOT NULL),
+        COALESCE(sess.is_system, FALSE),
+        sess.session_kind,
+        sess.state,
+        COALESCE(sess.visibility, 'private'),
+        u.provider,
+        u.subject
+    FROM ${s}.sessions sess
+    LEFT JOIN ${s}.session_owners so ON so.session_id = sess.session_id
+    LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+    WHERE sess.session_id = p_session_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_check_session_write_access(
+    p_session_id TEXT,
+    p_provider   TEXT,
+    p_subject    TEXT
+) RETURNS BOOLEAN AS $$
+DECLARE
+    v_sess RECORD;
+BEGIN
+    SELECT sess.deleted_at, sess.is_system, sess.session_kind, sess.visibility, sess.root_session_id,
+           u.provider AS owner_provider, u.subject AS owner_subject
+    INTO v_sess
+    FROM ${s}.sessions sess
+    LEFT JOIN ${s}.session_owners so ON so.session_id = sess.session_id
+    LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+    WHERE sess.session_id = p_session_id;
+
+    IF NOT FOUND OR v_sess.deleted_at IS NOT NULL OR COALESCE(v_sess.is_system, FALSE) OR v_sess.session_kind = 'workflow' THEN
+        RETURN FALSE;
+    END IF;
+    IF v_sess.owner_provider IS NULL AND p_provider = 'session' AND p_subject = p_session_id THEN
+        RETURN TRUE;
+    END IF;
+    IF v_sess.owner_provider = p_provider AND v_sess.owner_subject = p_subject THEN
+        RETURN TRUE;
+    END IF;
+    IF v_sess.visibility = 'shared_write' THEN
+        RETURN TRUE;
+    END IF;
+    RETURN EXISTS (
+        SELECT 1
+        FROM ${s}.session_shares sh
+        JOIN ${s}.users u ON u.user_id = sh.user_id
+        WHERE sh.session_id = COALESCE(v_sess.root_session_id, p_session_id)
+          AND u.provider = p_provider
+          AND u.subject = p_subject
+          AND sh.access = 'write'
+    );
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_signal_endpoint(
+    p_endpoint_id        TEXT,
+    p_token_hash         TEXT,
+    p_session_id         TEXT,
+    p_signal_name        TEXT,
+    p_label              TEXT,
+    p_hmac_secret_ref    TEXT,
+    p_wake               BOOLEAN,
+    p_rate_limit_per_min INT,
+    p_max_uses           INT,
+    p_created_by         JSONB,
+    p_expires_at         TIMESTAMPTZ
+) RETURNS SETOF ${s}.signal_endpoints AS $$
+BEGIN
+    RETURN QUERY
+    INSERT INTO ${s}.signal_endpoints (
+        endpoint_id, token_hash, session_id, signal_name, label,
+        hmac_secret_ref, wake, rate_limit_per_min, max_uses, created_by, expires_at
+    ) VALUES (
+        p_endpoint_id, p_token_hash, p_session_id, p_signal_name, p_label,
+        p_hmac_secret_ref, p_wake, p_rate_limit_per_min, p_max_uses, p_created_by, p_expires_at
+    ) RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_signal_endpoints(
+    p_session_id TEXT
+) RETURNS SETOF ${s}.signal_endpoints AS $$
+BEGIN
+    RETURN QUERY
+    SELECT * FROM ${s}.signal_endpoints
+    WHERE session_id = p_session_id
+    ORDER BY created_at DESC LIMIT 200;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_signal_endpoint(
+    p_endpoint_id TEXT
+) RETURNS SETOF ${s}.signal_endpoints AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.signal_endpoints WHERE endpoint_id = p_endpoint_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_revoke_signal_endpoint(
+    p_endpoint_id TEXT
+) RETURNS SETOF ${s}.signal_endpoints AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.signal_endpoints
+    SET revoked_at = COALESCE(revoked_at, now())
+    WHERE endpoint_id = p_endpoint_id
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_connector(
+    p_connector_id         TEXT,
+    p_provider             TEXT,
+    p_name                 TEXT,
+    p_enabled              BOOLEAN,
+    p_auth_config          JSONB,
+    p_allowed_events       TEXT[],
+    p_allow_user_bindings  BOOLEAN,
+    p_allowed_repositories TEXT[],
+    p_rate_limit_per_min   INT,
+    p_created_by           JSONB
+) RETURNS SETOF ${s}.webhook_connectors AS $$
+BEGIN
+    RETURN QUERY
+    INSERT INTO ${s}.webhook_connectors (
+        connector_id, provider, name, enabled, auth_config, allowed_events,
+        allow_user_bindings, allowed_repositories, rate_limit_per_min, created_by
+    ) VALUES (
+        p_connector_id, p_provider, p_name, p_enabled, p_auth_config, p_allowed_events,
+        p_allow_user_bindings, p_allowed_repositories, p_rate_limit_per_min, p_created_by
+    ) RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_connectors(
+    p_is_admin BOOLEAN
+) RETURNS SETOF ${s}.webhook_connectors AS $$
+BEGIN
+    IF p_is_admin THEN
+        RETURN QUERY SELECT * FROM ${s}.webhook_connectors ORDER BY created_at DESC LIMIT 200;
+    ELSE
+        RETURN QUERY SELECT * FROM ${s}.webhook_connectors
+        WHERE revoked_at IS NULL AND enabled = TRUE AND allow_user_bindings = TRUE
+        ORDER BY created_at DESC LIMIT 200;
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_connector(
+    p_connector_id TEXT
+) RETURNS SETOF ${s}.webhook_connectors AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.webhook_connectors WHERE connector_id = p_connector_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_update_connector(
+    p_connector_id         TEXT,
+    p_name                 TEXT,
+    p_enabled              BOOLEAN,
+    p_auth_config          JSONB,
+    p_allowed_events       TEXT[],
+    p_allow_user_bindings  BOOLEAN,
+    p_allowed_repositories TEXT[],
+    p_rate_limit_per_min   INT,
+    p_expected_revision    INT
+) RETURNS SETOF ${s}.webhook_connectors AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_connectors
+    SET name = p_name, enabled = p_enabled, auth_config = p_auth_config, allowed_events = p_allowed_events,
+        allow_user_bindings = p_allow_user_bindings, allowed_repositories = p_allowed_repositories,
+        rate_limit_per_min = p_rate_limit_per_min, revision = revision + 1, updated_at = now()
+    WHERE connector_id = p_connector_id AND revision = p_expected_revision
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_revoke_connector(
+    p_connector_id TEXT
+) RETURNS SETOF ${s}.webhook_connectors AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_connectors
+    SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
+    WHERE connector_id = p_connector_id
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_template(
+    p_template_id TEXT,
+    p_name        TEXT,
+    p_enabled     BOOLEAN,
+    p_config      JSONB,
+    p_created_by  JSONB
+) RETURNS SETOF ${s}.webhook_session_templates AS $$
+BEGIN
+    RETURN QUERY
+    INSERT INTO ${s}.webhook_session_templates (template_id, name, enabled, config, created_by)
+    VALUES (p_template_id, p_name, p_enabled, p_config, p_created_by)
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_templates(
+    p_is_admin BOOLEAN
+) RETURNS SETOF ${s}.webhook_session_templates AS $$
+BEGIN
+    IF p_is_admin THEN
+        RETURN QUERY SELECT * FROM ${s}.webhook_session_templates ORDER BY created_at DESC LIMIT 200;
+    ELSE
+        RETURN QUERY SELECT * FROM ${s}.webhook_session_templates
+        WHERE revoked_at IS NULL AND enabled = TRUE
+        ORDER BY created_at DESC LIMIT 200;
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_template(
+    p_template_id TEXT
+) RETURNS SETOF ${s}.webhook_session_templates AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.webhook_session_templates WHERE template_id = p_template_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_update_template(
+    p_template_id       TEXT,
+    p_name              TEXT,
+    p_enabled           BOOLEAN,
+    p_config            JSONB,
+    p_expected_revision INT
+) RETURNS SETOF ${s}.webhook_session_templates AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_session_templates
+    SET name = p_name, enabled = p_enabled, config = p_config, revision = revision + 1, updated_at = now()
+    WHERE template_id = p_template_id AND revision = p_expected_revision
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_revoke_template(
+    p_template_id TEXT
+) RETURNS SETOF ${s}.webhook_session_templates AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_session_templates
+    SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
+    WHERE template_id = p_template_id
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_count_active_bindings(
+    p_connector_id TEXT
+) RETURNS INT AS $$
+DECLARE
+    v_cnt INT;
+BEGIN
+    SELECT count(*)::int INTO v_cnt
+    FROM ${s}.webhook_bindings
+    WHERE connector_id = p_connector_id AND revoked_at IS NULL;
+    RETURN COALESCE(v_cnt, 0);
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_binding(
+    p_binding_id         TEXT,
+    p_connector_id       TEXT,
+    p_name               TEXT,
+    p_enabled            BOOLEAN,
+    p_event_types        TEXT[],
+    p_filters            JSONB,
+    p_action_kind        TEXT,
+    p_action_config      JSONB,
+    p_coalescing_config  JSONB,
+    p_rate_limit_per_min INT,
+    p_owner_provider     TEXT,
+    p_owner_subject      TEXT,
+    p_owner_display      TEXT,
+    p_owner_email        TEXT,
+    p_created_by_admin   BOOLEAN
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY
+    INSERT INTO ${s}.webhook_bindings (
+        binding_id, connector_id, name, enabled, event_types, filters,
+        action_kind, action_config, coalescing_config, rate_limit_per_min,
+        owner_provider, owner_subject, owner_display, owner_email, created_by_admin
+    ) VALUES (
+        p_binding_id, p_connector_id, p_name, p_enabled, p_event_types, p_filters,
+        p_action_kind, p_action_config, p_coalescing_config, p_rate_limit_per_min,
+        p_owner_provider, p_owner_subject, p_owner_display, p_owner_email, p_created_by_admin
+    ) RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_bindings(
+    p_is_admin     BOOLEAN,
+    p_provider     TEXT,
+    p_subject      TEXT,
+    p_connector_id TEXT DEFAULT NULL
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY
+    SELECT * FROM ${s}.webhook_bindings
+    WHERE (p_is_admin OR (owner_provider = p_provider AND owner_subject = p_subject))
+      AND (p_connector_id IS NULL OR connector_id = p_connector_id)
+    ORDER BY created_at DESC LIMIT 200;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_active_bindings(
+    p_connector_id TEXT
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY
+    SELECT * FROM ${s}.webhook_bindings
+    WHERE connector_id = p_connector_id AND enabled = TRUE AND revoked_at IS NULL
+    ORDER BY created_at ASC;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_binding(
+    p_binding_id TEXT
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.webhook_bindings WHERE binding_id = p_binding_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_update_binding(
+    p_binding_id         TEXT,
+    p_name               TEXT,
+    p_enabled            BOOLEAN,
+    p_event_types        TEXT[],
+    p_filters            JSONB,
+    p_action_config      JSONB,
+    p_coalescing_config  JSONB,
+    p_rate_limit_per_min INT,
+    p_expected_revision  INT
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_bindings
+    SET name = p_name, enabled = p_enabled, event_types = p_event_types, filters = p_filters,
+        action_config = p_action_config, coalescing_config = p_coalescing_config,
+        rate_limit_per_min = p_rate_limit_per_min, revision = revision + 1, updated_at = now()
+    WHERE binding_id = p_binding_id AND revision = p_expected_revision
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_revoke_binding(
+    p_binding_id TEXT
+) RETURNS SETOF ${s}.webhook_bindings AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_bindings
+    SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
+    WHERE binding_id = p_binding_id
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_count_outbox_depth(
+    p_cap INT
+) RETURNS INT AS $$
+DECLARE
+    v_cnt INT;
+BEGIN
+    SELECT count(*)::int INTO v_cnt FROM (SELECT 1 FROM ${s}.webhook_outbox LIMIT p_cap) sub;
+    RETURN COALESCE(v_cnt, 0);
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_receipt_atomic(
+    p_receipt_id            TEXT,
+    p_source_kind           TEXT,
+    p_provider              TEXT,
+    p_connector_id          TEXT,
+    p_binding_id            TEXT,
+    p_endpoint_id           TEXT,
+    p_delivery_id           TEXT,
+    p_event_type            TEXT,
+    p_action_kind           TEXT,
+    p_status                TEXT,
+    p_http_status           INT,
+    p_error_code            TEXT,
+    p_error_message         TEXT,
+    p_session_id            TEXT,
+    p_signal_id             TEXT,
+    p_payload_ref           TEXT,
+    p_coalesce_key          TEXT,
+    p_replay_of_receipt_id  TEXT,
+    p_owner                 JSONB,
+    p_summary               JSONB,
+    p_timeline              JSONB,
+    p_payload_for_outbox    JSONB,
+    p_enqueue_outbox        BOOLEAN,
+    p_max_attempts          INT,
+    p_claim_scope_key       TEXT DEFAULT NULL,
+    p_claim_delivery_key    TEXT DEFAULT NULL,
+    p_increment_endpoint_id TEXT DEFAULT NULL,
+    p_now                   TIMESTAMPTZ DEFAULT now()
+) RETURNS JSONB AS $$
+DECLARE
+    v_retain_days   INT := 30;
+    v_replay_days   INT := 30;
+    v_claimed       BOOLEAN;
+    v_first_id      TEXT;
+    v_inc_ok        BOOLEAN;
+    v_is_retainable BOOLEAN;
+    v_retain_until  TIMESTAMPTZ;
+    v_payload_exp   TIMESTAMPTZ;
+    v_row           ${s}.webhook_receipts%ROWTYPE;
+BEGIN
+    SELECT terminal_receipt_days, replay_window_days
+    INTO v_retain_days, v_replay_days
+    FROM ${s}.webhook_retention_policy WHERE policy_id = 1;
+
+    IF p_claim_scope_key IS NOT NULL AND p_claim_delivery_key IS NOT NULL THEN
+        SELECT c.claimed, c.first_receipt_id INTO v_claimed, v_first_id
+        FROM ${s}.cms_webhook_claim_delivery(p_claim_scope_key, p_claim_delivery_key, p_receipt_id, p_now) c;
+
+        IF NOT v_claimed THEN
+            INSERT INTO ${s}.webhook_receipts (
+                receipt_id, source_kind, provider, connector_id, binding_id, endpoint_id,
+                delivery_id, event_type, action_kind, status, http_status, session_id,
+                signal_id, retain_until, owner, summary, timeline, created_at, updated_at
+            ) VALUES (
+                p_receipt_id, p_source_kind, p_provider, p_connector_id, p_binding_id, p_endpoint_id,
+                p_delivery_id, p_event_type, p_action_kind, 'duplicate', 202, p_session_id,
+                p_signal_id, p_now + make_interval(days => GREATEST(1, COALESCE(v_retain_days, 30))),
+                p_owner, p_summary,
+                jsonb_build_array(jsonb_build_object(
+                    'status', 'duplicate',
+                    'at', to_char(p_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                    'detail', 'duplicate of ' || COALESCE(v_first_id, p_receipt_id)
+                )),
+                p_now, p_now
+            ) RETURNING * INTO v_row;
+
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'firstReceiptId', COALESCE(v_first_id, p_receipt_id),
+                'endpointExhausted', FALSE,
+                'receipt', to_jsonb(v_row)
+            );
+        END IF;
+    END IF;
+
+    IF p_increment_endpoint_id IS NOT NULL THEN
+        SELECT ${s}.cms_webhook_increment_endpoint_use(p_increment_endpoint_id, p_now) INTO v_inc_ok;
+        IF NOT COALESCE(v_inc_ok, FALSE) THEN
+            -- Delete any delivery claim just written in this statement if endpoint exhausted concurrently.
+            IF p_claim_scope_key IS NOT NULL AND p_claim_delivery_key IS NOT NULL THEN
+                DELETE FROM ${s}.webhook_deliveries
+                WHERE scope_key = p_claim_scope_key AND delivery_key = p_claim_delivery_key AND first_receipt_id = p_receipt_id;
+            END IF;
+            RETURN jsonb_build_object('duplicate', FALSE, 'endpointExhausted', TRUE, 'receipt', NULL);
+        END IF;
+    END IF;
+
+    v_is_retainable := p_status IN (
+        'queued', 'consumed', 'dropped', 'rejected', 'duplicate', 'unmatched',
+        'rate_limited', 'disabled', 'expired', 'target_terminal', 'dead_lettered'
+    );
+    v_retain_until := CASE WHEN v_is_retainable THEN p_now + make_interval(days => GREATEST(1, COALESCE(v_retain_days, 30))) ELSE NULL END;
+    v_payload_exp := p_now + make_interval(days => GREATEST(1, COALESCE(v_replay_days, 30)));
+
+    INSERT INTO ${s}.webhook_receipts (
+        receipt_id, source_kind, provider, connector_id, binding_id, endpoint_id,
+        delivery_id, event_type, action_kind, status, http_status, error_code,
+        error_message, session_id, signal_id, payload_ref, coalesce_key,
+        replay_of_receipt_id, retain_until, owner, summary, timeline, created_at, updated_at
+    ) VALUES (
+        p_receipt_id, p_source_kind, p_provider, p_connector_id, p_binding_id, p_endpoint_id,
+        p_delivery_id, p_event_type, p_action_kind, p_status, p_http_status, p_error_code,
+        p_error_message, p_session_id, p_signal_id, p_payload_ref, p_coalesce_key,
+        p_replay_of_receipt_id, v_retain_until, p_owner, p_summary, p_timeline, p_now, p_now
+    ) RETURNING * INTO v_row;
+
+    IF p_payload_for_outbox IS NOT NULL THEN
+        INSERT INTO ${s}.webhook_payloads (receipt_id, payload_json, expires_at, created_at)
+        VALUES (p_receipt_id, p_payload_for_outbox, v_payload_exp, p_now);
+    END IF;
+
+    IF COALESCE(p_enqueue_outbox, FALSE) THEN
+        INSERT INTO ${s}.webhook_outbox (receipt_id, max_attempts, next_attempt_at, created_at, updated_at)
+        VALUES (p_receipt_id, COALESCE(p_max_attempts, 8), p_now, p_now, p_now);
+    END IF;
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'endpointExhausted', FALSE,
+        'receipt', to_jsonb(v_row)
+    );
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_finish_outbox_success(
+    p_outbox_id     BIGINT,
+    p_receipt_id    TEXT,
+    p_status        TEXT,
+    p_detail        TEXT DEFAULT NULL,
+    p_error_code    TEXT DEFAULT NULL,
+    p_error_message TEXT DEFAULT NULL,
+    p_session_id    TEXT DEFAULT NULL,
+    p_signal_id     TEXT DEFAULT NULL,
+    p_now           TIMESTAMPTZ DEFAULT now()
+) RETURNS VOID AS $$
+BEGIN
+    PERFORM ${s}.cms_webhook_transition_receipt(
+        p_receipt_id, p_status, p_detail, p_error_code, p_error_message, p_session_id, p_signal_id, NULL, p_now
+    );
+    DELETE FROM ${s}.webhook_outbox WHERE outbox_id = p_outbox_id;
+    IF p_status IN ('consumed', 'disabled', 'unmatched') THEN
+        UPDATE ${s}.webhook_payloads SET expires_at = LEAST(expires_at, p_now) WHERE receipt_id = p_receipt_id;
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_defer_outbox_no_burn(
+    p_outbox_id     BIGINT,
+    p_delay_seconds INT DEFAULT 2,
+    p_note          TEXT DEFAULT NULL,
+    p_now           TIMESTAMPTZ DEFAULT now()
+) RETURNS VOID AS $$
+BEGIN
+    UPDATE ${s}.webhook_outbox
+    SET attempts = GREATEST(0, attempts - 1),
+        lease_owner = NULL,
+        lease_expires_at = NULL,
+        next_attempt_at = p_now + make_interval(secs => GREATEST(1, LEAST(COALESCE(p_delay_seconds, 2), 30))),
+        last_error = COALESCE(p_note, last_error),
+        updated_at = p_now
+    WHERE outbox_id = p_outbox_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_fail_outbox(
+    p_outbox_id       BIGINT,
+    p_receipt_id      TEXT,
+    p_attempts        INT,
+    p_max_attempts    INT,
+    p_error_code      TEXT,
+    p_error_message   TEXT,
+    p_retryable       BOOLEAN,
+    p_terminal_status TEXT DEFAULT NULL,
+    p_now             TIMESTAMPTZ DEFAULT now()
+) RETURNS TEXT AS $$
+DECLARE
+    v_attempts    INT := GREATEST(1, COALESCE(p_attempts, 1));
+    v_dead_letter BOOLEAN := (NOT COALESCE(p_retryable, TRUE)) OR (v_attempts >= GREATEST(1, COALESCE(p_max_attempts, 8)));
+    v_status      TEXT := CASE WHEN v_dead_letter THEN COALESCE(p_terminal_status, 'dead_lettered') ELSE 'routing_failed' END;
+    v_backoff_sec INT := LEAST(300, GREATEST(2, power(2, LEAST(v_attempts, 9))::int));
+BEGIN
+    PERFORM ${s}.cms_webhook_transition_receipt(
+        p_receipt_id,
+        v_status,
+        CASE WHEN v_dead_letter
+            THEN 'routing ended after ' || v_attempts || ' attempt(s): ' || p_error_code
+            ELSE 'attempt ' || v_attempts || '/' || p_max_attempts || ' failed: ' || p_error_code
+        END,
+        p_error_code,
+        left(COALESCE(p_error_message, ''), 512),
+        NULL, NULL, NULL, p_now
+    );
+
+    IF v_dead_letter THEN
+        DELETE FROM ${s}.webhook_outbox WHERE outbox_id = p_outbox_id;
+    ELSE
+        UPDATE ${s}.webhook_outbox
+        SET lease_owner = NULL,
+            lease_expires_at = NULL,
+            next_attempt_at = p_now + make_interval(secs => v_backoff_sec),
+            last_error = p_error_code || ': ' || left(COALESCE(p_error_message, ''), 400),
+            updated_at = p_now
+        WHERE outbox_id = p_outbox_id;
+    END IF;
+    RETURN v_status;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_count_live_sessions_for_binding(
+    p_binding_id         TEXT,
+    p_exclude_session_id TEXT DEFAULT NULL
+) RETURNS INT AS $$
+DECLARE
+    v_cnt INT;
+BEGIN
+    SELECT count(DISTINCT r.session_id)::int INTO v_cnt
+    FROM ${s}.webhook_receipts r
+    JOIN ${s}.sessions sess ON sess.session_id = r.session_id
+    WHERE r.binding_id = p_binding_id
+      AND r.action_kind = 'create_session'
+      AND r.session_id IS NOT NULL
+      AND (p_exclude_session_id IS NULL OR r.session_id <> p_exclude_session_id)
+      AND sess.deleted_at IS NULL
+      AND sess.state NOT IN ('completed', 'failed', 'cancelled');
+    RETURN COALESCE(v_cnt, 0);
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_receipt(
+    p_receipt_id TEXT
+) RETURNS SETOF ${s}.webhook_receipts AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.webhook_receipts WHERE receipt_id = p_receipt_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list_receipts(
+    p_is_admin     BOOLEAN,
+    p_provider     TEXT,
+    p_subject      TEXT,
+    p_status       TEXT DEFAULT NULL,
+    p_connector_id TEXT DEFAULT NULL,
+    p_binding_id   TEXT DEFAULT NULL,
+    p_endpoint_id  TEXT DEFAULT NULL,
+    p_session_id   TEXT DEFAULT NULL,
+    p_limit        INT DEFAULT 50
+) RETURNS SETOF ${s}.webhook_receipts AS $$
+BEGIN
+    RETURN QUERY
+    SELECT * FROM ${s}.webhook_receipts
+    WHERE (p_is_admin OR (owner->>'provider' = p_provider AND owner->>'subject' = p_subject))
+      AND (p_status IS NULL OR status = p_status)
+      AND (p_connector_id IS NULL OR connector_id = p_connector_id)
+      AND (p_binding_id IS NULL OR binding_id = p_binding_id)
+      AND (p_endpoint_id IS NULL OR endpoint_id = p_endpoint_id)
+      AND (p_session_id IS NULL OR session_id = p_session_id)
+    ORDER BY created_at DESC
+    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 50), 200));
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_has_active_outbox(
+    p_receipt_id TEXT
+) RETURNS BOOLEAN AS $$
+BEGIN
+    RETURN EXISTS(SELECT 1 FROM ${s}.webhook_outbox WHERE receipt_id = p_receipt_id);
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_payload(
+    p_receipt_id TEXT
+) RETURNS TABLE(payload_json JSONB, expires_at TIMESTAMPTZ) AS $$
+BEGIN
+    RETURN QUERY SELECT p.payload_json, p.expires_at FROM ${s}.webhook_payloads p WHERE p.receipt_id = p_receipt_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_retention_policy()
+RETURNS SETOF ${s}.webhook_retention_policy AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM ${s}.webhook_retention_policy WHERE policy_id = 1;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_update_retention_policy(
+    p_terminal_receipt_days INT,
+    p_replay_window_days    INT,
+    p_dedupe_retention_days INT,
+    p_sweep_batch_size      INT,
+    p_updated_by            JSONB,
+    p_expected_revision     INT
+) RETURNS SETOF ${s}.webhook_retention_policy AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE ${s}.webhook_retention_policy
+    SET terminal_receipt_days = p_terminal_receipt_days,
+        replay_window_days = p_replay_window_days,
+        dedupe_retention_days = p_dedupe_retention_days,
+        sweep_batch_size = p_sweep_batch_size,
+        revision = revision + 1,
+        updated_at = now(),
+        updated_by = p_updated_by
+    WHERE policy_id = 1 AND revision = p_expected_revision
+    RETURNING *;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_get_metrics()
+RETURNS JSONB AS $$
+DECLARE
+    v_by_status  JSONB;
+    v_pending    INT;
+    v_leased     INT;
+    v_dlq_count  INT;
+    v_oldest_age DOUBLE PRECISION;
+    v_connectors INT;
+    v_bindings   INT;
+    v_templates  INT;
+    v_endpoints  INT;
+    v_policy     JSONB;
+BEGIN
+    SELECT COALESCE(jsonb_object_agg(status, cnt), '{}'::jsonb) INTO v_by_status
+    FROM (SELECT status, count(*)::int AS cnt FROM ${s}.webhook_receipts GROUP BY status) t;
+
+    SELECT
+        count(*) FILTER (WHERE lease_expires_at IS NULL OR lease_expires_at <= now())::int,
+        count(*) FILTER (WHERE lease_expires_at > now())::int
+    INTO v_pending, v_leased
+    FROM ${s}.webhook_outbox;
+
+    SELECT
+        count(*)::int,
+        EXTRACT(EPOCH FROM (now() - min(created_at)))::double precision
+    INTO v_dlq_count, v_oldest_age
+    FROM ${s}.webhook_receipts
+    WHERE status = 'dead_lettered';
+
+    SELECT count(*)::int INTO v_connectors FROM ${s}.webhook_connectors WHERE revoked_at IS NULL AND enabled = TRUE;
+    SELECT count(*)::int INTO v_bindings FROM ${s}.webhook_bindings WHERE revoked_at IS NULL AND enabled = TRUE;
+    SELECT count(*)::int INTO v_templates FROM ${s}.webhook_session_templates WHERE revoked_at IS NULL AND enabled = TRUE;
+    SELECT count(*)::int INTO v_endpoints FROM ${s}.signal_endpoints WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now());
+    SELECT to_jsonb(p) INTO v_policy FROM ${s}.webhook_retention_policy p WHERE p.policy_id = 1;
+
+    RETURN jsonb_build_object(
+        'receiptsByStatus', v_by_status,
+        'outboxPending', COALESCE(v_pending, 0),
+        'outboxLeased', COALESCE(v_leased, 0),
+        'deadLetterCount', COALESCE(v_dlq_count, 0),
+        'oldestDeadLetterAgeSeconds', CASE WHEN v_oldest_age IS NOT NULL THEN GREATEST(0, round(v_oldest_age)) ELSE NULL END,
+        'activeConnectors', COALESCE(v_connectors, 0),
+        'activeBindings', COALESCE(v_bindings, 0),
+        'activeTemplates', COALESCE(v_templates, 0),
+        'activeEndpoints', COALESCE(v_endpoints, 0),
+        'retentionPolicy', v_policy
+    );
 END;
 $$ LANGUAGE plpgsql;
 `;

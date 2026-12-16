@@ -216,8 +216,8 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("_sharedClientStorage", "internal datastore pool sharing is only available in direct mode");
     }
 
-    _getWebhookStore(): never {
-        throw webModeUnsupported("_getWebhookStore", "webhook store access is only available in direct mode");
+    createWebhookRuntime(): never {
+        throw webModeUnsupported("createWebhookRuntime", "webhook ingress runtime is only available in direct mode");
     }
 
     // ── Child contracts ─────────────────────────────────────────────────

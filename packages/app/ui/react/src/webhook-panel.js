@@ -10,6 +10,7 @@
  */
 import React from "react";
 import ReactDOM from "react-dom";
+import { formatDisplayDateTime } from "../../core/src/index.js";
 import { ModalDialog } from "./modal-dialog.js";
 
 const h = React.createElement;
@@ -25,13 +26,14 @@ const TABS = [
 
 function formatLocalTime(iso) {
     if (!iso) return "—";
-    try {
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return String(iso);
-        return d.toLocaleString();
-    } catch {
-        return String(iso);
-    }
+    return formatDisplayDateTime(iso) || String(iso);
+}
+
+function splitCsv(text) {
+    return String(text || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
 }
 
 function PortalModal({ title, onClose, children }) {
@@ -81,6 +83,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     const [endpoints, setEndpoints] = React.useState([]);
     const [receipts, setReceipts] = React.useState([]);
     const [metrics, setMetrics] = React.useState(null);
+    const [retentionPolicy, setRetentionPolicy] = React.useState(null);
     const [selectedReceipt, setSelectedReceipt] = React.useState(null);
     const [endpointSessionId, setEndpointSessionId] = React.useState(activeSessionId || "");
     const [receiptStatusFilter, setReceiptStatusFilter] = React.useState("");
@@ -103,12 +106,13 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         setLoading(true);
         setError(null);
         try {
-            const [cRes, bRes, tRes, rRes, mRes] = await Promise.allSettled([
+            const [cRes, bRes, tRes, rRes, mRes, pRes] = await Promise.allSettled([
                 transport.listWebhookConnectors?.(),
                 transport.listWebhookBindings?.(),
                 transport.listWebhookSessionTemplates?.(),
                 transport.listWebhookReceipts?.(receiptStatusFilter ? { status: receiptStatusFilter } : {}),
-                transport.getWebhookMetrics?.(),
+                isAdmin ? transport.getWebhookMetrics?.() : Promise.resolve(null),
+                transport.getWebhookRetentionPolicy?.(),
             ]);
             if (seq !== refreshSeqRef.current) return;
             const errors = [];
@@ -120,8 +124,14 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             else if (tRes.status === "rejected") errors.push(tRes.reason?.message || String(tRes.reason));
             if (rRes.status === "fulfilled" && Array.isArray(rRes.value)) setReceipts(rRes.value);
             else if (rRes.status === "rejected") errors.push(rRes.reason?.message || String(rRes.reason));
-            if (mRes.status === "fulfilled" && mRes.value) setMetrics(mRes.value);
-            else if (mRes.status === "rejected") errors.push(mRes.reason?.message || String(mRes.reason));
+            if (mRes.status === "fulfilled" && mRes.value) {
+                setMetrics(mRes.value);
+                if (mRes.value.retentionPolicy) setRetentionPolicy(mRes.value.retentionPolicy);
+            } else if (mRes.status === "rejected") {
+                errors.push(mRes.reason?.message || String(mRes.reason));
+            }
+            if (pRes.status === "fulfilled" && pRes.value) setRetentionPolicy(pRes.value);
+            else if (pRes.status === "rejected") errors.push(pRes.reason?.message || String(pRes.reason));
             if (endpointSessionId && typeof transport.listSignalEndpoints === "function") {
                 try {
                     const eps = await transport.listSignalEndpoints(endpointSessionId);
@@ -138,7 +148,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         } finally {
             if (seq === refreshSeqRef.current) setLoading(false);
         }
-    }, [transport, endpointSessionId, receiptStatusFilter]);
+    }, [transport, isAdmin, endpointSessionId, receiptStatusFilter]);
 
     React.useEffect(() => {
         void refresh();
@@ -190,12 +200,22 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                             "td",
                             null,
                             isAdmin && !c.revokedAt
-                                ? h("button", {
-                                    type: "button",
-                                    className: "ps-btn ps-btn--danger",
-                                    disabled: busy,
-                                    onClick: () => void runAction(() => transport.revokeWebhookConnector(c.connectorId), `Revoked connector ${c.name}.`),
-                                }, "Revoke")
+                                ? h(
+                                    "div",
+                                    { className: "ps-admin-actions" },
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn",
+                                        disabled: busy,
+                                        onClick: () => setDialog({ kind: "editConnector", item: c }),
+                                    }, "Edit / Rotate"),
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn ps-btn--danger",
+                                        disabled: busy,
+                                        onClick: () => void runAction(() => transport.revokeWebhookConnector(c.connectorId), `Revoked connector ${c.name}.`),
+                                    }, "Revoke"),
+                                )
                                 : "—",
                         ),
                     )),
@@ -232,12 +252,28 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                             "td",
                             null,
                             !b.revokedAt
-                                ? h("button", {
-                                    type: "button",
-                                    className: "ps-btn ps-btn--danger",
-                                    disabled: busy,
-                                    onClick: () => void runAction(() => transport.revokeWebhookBinding(b.bindingId), `Revoked binding ${b.name}.`),
-                                }, "Revoke")
+                                ? h(
+                                    "div",
+                                    { className: "ps-admin-actions" },
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn",
+                                        disabled: busy,
+                                        onClick: () => setDialog({ kind: "editBinding", item: b }),
+                                    }, "Edit"),
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn",
+                                        disabled: busy,
+                                        onClick: () => setDialog({ kind: "testBinding", item: b }),
+                                    }, "Test"),
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn ps-btn--danger",
+                                        disabled: busy,
+                                        onClick: () => void runAction(() => transport.revokeWebhookBinding(b.bindingId), `Revoked binding ${b.name}.`),
+                                    }, "Revoke"),
+                                )
                                 : "—",
                         ),
                     )),
@@ -274,12 +310,22 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                             "td",
                             null,
                             isAdmin && !t.revokedAt
-                                ? h("button", {
-                                    type: "button",
-                                    className: "ps-btn ps-btn--danger",
-                                    disabled: busy,
-                                    onClick: () => void runAction(() => transport.revokeWebhookSessionTemplate(t.templateId), `Revoked template ${t.name}.`),
-                                }, "Revoke")
+                                ? h(
+                                    "div",
+                                    { className: "ps-admin-actions" },
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn",
+                                        disabled: busy,
+                                        onClick: () => setDialog({ kind: "editTemplate", item: t }),
+                                    }, "Edit"),
+                                    h("button", {
+                                        type: "button",
+                                        className: "ps-btn ps-btn--danger",
+                                        disabled: busy,
+                                        onClick: () => void runAction(() => transport.revokeWebhookSessionTemplate(t.templateId), `Revoked template ${t.name}.`),
+                                    }, "Revoke"),
+                                )
                                 : "—",
                         ),
                     )),
@@ -422,18 +468,32 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     const renderHealth = () => h(
         "div",
         { className: "ps-admin-section" },
-        h("h4", null, "Health & Retention"),
-        !metrics
-            ? h("p", { className: "ps-muted" }, "Metrics unavailable.")
-            : h(
-                "div",
-                null,
-                h("p", null, `Active: ${metrics.activeConnectors} connectors · ${metrics.activeBindings} bindings · ${metrics.activeTemplates} templates · ${metrics.activeEndpoints} signal endpoints`),
-                h("p", null, `Outbox: ${metrics.outboxPending} pending · ${metrics.outboxLeased} leased · Dead-lettered: ${metrics.deadLetterCount}${metrics.oldestDeadLetterAgeSeconds != null ? ` (oldest ${metrics.oldestDeadLetterAgeSeconds}s)` : ""}`),
-                metrics.retentionPolicy
-                    ? h("p", null, `Retention policy (rev ${metrics.retentionPolicy.revision}): terminal receipts ${metrics.retentionPolicy.terminalReceiptDays}d · replay window ${metrics.retentionPolicy.replayWindowDays}d · dedupe ${metrics.retentionPolicy.dedupeRetentionDays}d · batch ${metrics.retentionPolicy.sweepBatchSize}`)
-                    : null,
-            ),
+        h(
+            "div",
+            { className: "ps-admin-toolbar" },
+            h("h4", null, "Health & Retention"),
+            isAdmin && retentionPolicy
+                ? h("button", {
+                    type: "button",
+                    className: "ps-btn",
+                    disabled: busy,
+                    onClick: () => setDialog({ kind: "editRetention", item: retentionPolicy }),
+                }, "Edit retention policy")
+                : null,
+        ),
+        isAdmin
+            ? (!metrics
+                ? h("p", { className: "ps-muted" }, "Fleet metrics unavailable.")
+                : h(
+                    "div",
+                    null,
+                    h("p", null, `Active: ${metrics.activeConnectors} connectors · ${metrics.activeBindings} bindings · ${metrics.activeTemplates} templates · ${metrics.activeEndpoints} signal endpoints`),
+                    h("p", null, `Outbox: ${metrics.outboxPending} pending · ${metrics.outboxLeased} leased · Dead-lettered: ${metrics.deadLetterCount}${metrics.oldestDeadLetterAgeSeconds != null ? ` (oldest ${metrics.oldestDeadLetterAgeSeconds}s)` : ""}`),
+                ))
+            : h("p", { className: "ps-muted" }, "Fleet-wide webhook metrics require administrator access."),
+        retentionPolicy
+            ? h("p", null, `Retention policy (rev ${retentionPolicy.revision}): terminal receipts ${retentionPolicy.terminalReceiptDays}d · replay window ${retentionPolicy.replayWindowDays}d · dedupe ${retentionPolicy.dedupeRetentionDays}d · batch ${retentionPolicy.sweepBatchSize}`)
+            : null,
     );
 
     const renderDialog = () => {
@@ -503,53 +563,63 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 ),
             );
         }
-        if (dialog.kind === "createConnector") {
-            return h(SimpleJsonDialog, {
-                title: "New webhook connector",
-                initialValue: JSON.stringify({
-                    provider: "github",
-                    name: "GitHub CI",
-                    authConfig: { secretRef: "GITHUB_CI" },
-                    allowedEvents: ["workflow_run", "pull_request", "check_run"],
-                }, null, 2),
+        if (dialog.kind === "createConnector" || dialog.kind === "editConnector") {
+            return h(ConnectorDialog, {
+                existing: dialog.item || null,
                 busy,
                 onClose: () => setDialog(null),
-                onSubmit: async (parsed) => {
-                    const res = await runAction(() => transport.createWebhookConnector(parsed), "Created connector.");
+                onSubmit: async (payload) => {
+                    const res = dialog.item
+                        ? await runAction(() => transport.updateWebhookConnector(dialog.item.connectorId, payload), `Updated connector ${payload.name}.`)
+                        : await runAction(() => transport.createWebhookConnector(payload), `Created connector ${payload.name}.`);
                     if (res) setDialog(null);
                 },
             });
         }
-        if (dialog.kind === "createTemplate") {
-            return h(SimpleJsonDialog, {
-                title: "New approved session template",
-                initialValue: JSON.stringify({
-                    name: "PR Reviewer Template",
-                    config: { agentName: "pilotswarm", namespace: "app", visibility: "private" },
-                }, null, 2),
+        if (dialog.kind === "createTemplate" || dialog.kind === "editTemplate") {
+            return h(TemplateDialog, {
+                existing: dialog.item || null,
                 busy,
                 onClose: () => setDialog(null),
-                onSubmit: async (parsed) => {
-                    const res = await runAction(() => transport.createWebhookSessionTemplate(parsed), "Created template.");
+                onSubmit: async (payload) => {
+                    const res = dialog.item
+                        ? await runAction(() => transport.updateWebhookSessionTemplate(dialog.item.templateId, payload), `Updated template ${payload.name}.`)
+                        : await runAction(() => transport.createWebhookSessionTemplate(payload), `Created template ${payload.name}.`);
                     if (res) setDialog(null);
                 },
             });
         }
-        if (dialog.kind === "createBinding") {
-            return h(SimpleJsonDialog, {
-                title: "New webhook binding",
-                initialValue: JSON.stringify({
-                    connectorId: connectors[0]?.connectorId || "",
-                    name: "PR Signal Binding",
-                    eventTypes: ["pull_request"],
-                    filters: { action: "opened" },
-                    actionKind: "raise_signal",
-                    actionConfig: { targetSessionId: endpointSessionId || "", signalName: "pr_opened", wake: true },
-                }, null, 2),
+        if (dialog.kind === "createBinding" || dialog.kind === "editBinding") {
+            return h(BindingDialog, {
+                existing: dialog.item || null,
+                connectors,
+                templates,
+                defaultSessionId: endpointSessionId,
+                isAdmin,
                 busy,
                 onClose: () => setDialog(null),
-                onSubmit: async (parsed) => {
-                    const res = await runAction(() => transport.createWebhookBinding(parsed), "Created binding.");
+                onSubmit: async (payload) => {
+                    const res = dialog.item
+                        ? await runAction(() => transport.updateWebhookBinding(dialog.item.bindingId, payload), `Updated binding ${payload.name}.`)
+                        : await runAction(() => transport.createWebhookBinding(payload), `Created binding ${payload.name}.`);
+                    if (res) setDialog(null);
+                },
+            });
+        }
+        if (dialog.kind === "testBinding" && dialog.item) {
+            return h(TestBindingDialog, {
+                binding: dialog.item,
+                transport,
+                onClose: () => setDialog(null),
+            });
+        }
+        if (dialog.kind === "editRetention" && dialog.item) {
+            return h(RetentionPolicyDialog, {
+                policy: dialog.item,
+                busy,
+                onClose: () => setDialog(null),
+                onSubmit: async (payload) => {
+                    const res = await runAction(() => transport.updateWebhookRetentionPolicy(payload), "Updated retention policy.");
                     if (res) setDialog(null);
                 },
             });
@@ -652,14 +722,350 @@ function CreateEndpointDialog({ sessionId, busy, onClose, onSubmit }) {
     );
 }
 
-function SimpleJsonDialog({ title, initialValue, busy, onClose, onSubmit }) {
-    const [text, setText] = React.useState(initialValue);
-    const [localError, setLocalError] = React.useState(null);
+function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
+    const [provider, setProvider] = React.useState(existing?.provider || "github");
+    const [name, setName] = React.useState(existing?.name || "");
+    const [secretRef, setSecretRef] = React.useState(existing?.authConfig?.secretRef || "");
+    const [previousSecretRef, setPreviousSecretRef] = React.useState(existing?.authConfig?.previousSecretRef || "");
+    const [basicUsername, setBasicUsername] = React.useState(existing?.authConfig?.basicUsername || "");
+    const [basicPasswordRef, setBasicPasswordRef] = React.useState(existing?.authConfig?.basicPasswordRef || "");
+    const [allowedEvents, setAllowedEvents] = React.useState((existing?.allowedEvents || ["pull_request", "workflow_run", "check_run"]).join(", "));
+    const [allowedRepos, setAllowedRepos] = React.useState((existing?.allowedRepositories || []).join(", "));
+    const [allowUserBindings, setAllowUserBindings] = React.useState(Boolean(existing?.allowUserBindings));
+    const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 120));
+    const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+
+    const submit = () => {
+        const authConfig = provider === "github"
+            ? {
+                secretRef: secretRef.trim(),
+                ...(previousSecretRef.trim() ? { previousSecretRef: previousSecretRef.trim() } : {}),
+            }
+            : {
+                ...(secretRef.trim() ? { secretRef: secretRef.trim() } : {}),
+                ...(basicUsername.trim() ? { basicUsername: basicUsername.trim() } : {}),
+                ...(basicPasswordRef.trim() ? { basicPasswordRef: basicPasswordRef.trim() } : {}),
+            };
+        const payload = {
+            ...(existing ? { expectedRevision: existing.revision } : { provider }),
+            name: name.trim(),
+            enabled,
+            authConfig,
+            allowedEvents: splitCsv(allowedEvents),
+            allowedRepositories: splitCsv(allowedRepos),
+            allowUserBindings,
+            rateLimitPerMin: Number.parseInt(rateLimitPerMin, 10) || 120,
+        };
+        void onSubmit(payload);
+    };
+
     return h(
         PortalModal,
-        { title, onClose },
+        { title: existing ? `Edit connector ${existing.name}` : "New webhook connector", onClose },
+        !existing
+            ? h("label", null, "Provider", h(
+                "select",
+                { className: "ps-input", value: provider, onChange: (e) => setProvider(e.target.value) },
+                h("option", { value: "github" }, "GitHub"),
+                h("option", { value: "ado" }, "Azure DevOps"),
+            ))
+            : null,
+        h("label", null, "Name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "GitHub CI" })),
+        h("label", null, provider === "github" ? "HMAC secret ref" : "Shared secret ref (optional if Basic auth)", h("input", { type: "text", className: "ps-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" })),
+        provider === "github"
+            ? h("label", null, "Previous secret ref (dual-secret rotation)", h("input", { type: "text", className: "ps-input", value: previousSecretRef, onChange: (e) => setPreviousSecretRef(e.target.value), placeholder: "optional" }))
+            : h(
+                React.Fragment,
+                null,
+                h("label", null, "Basic username", h("input", { type: "text", className: "ps-input", value: basicUsername, onChange: (e) => setBasicUsername(e.target.value) })),
+                h("label", null, "Basic password ref", h("input", { type: "text", className: "ps-input", value: basicPasswordRef, onChange: (e) => setBasicPasswordRef(e.target.value) })),
+            ),
+        h("label", null, "Allowed events (comma-separated)", h("input", { type: "text", className: "ps-input", value: allowedEvents, onChange: (e) => setAllowedEvents(e.target.value) })),
+        h("label", null, "Allowed repositories (comma-separated, optional)", h("input", { type: "text", className: "ps-input", value: allowedRepos, onChange: (e) => setAllowedRepos(e.target.value), placeholder: "org/repo1, org/repo2" })),
+        h("label", null, "Rate limit / min", h("input", { type: "number", className: "ps-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
+        h("label", null, h("input", { type: "checkbox", checked: allowUserBindings, onChange: (e) => setAllowUserBindings(e.target.checked) }), " Allow non-admin user bindings"),
+        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
+        h(
+            "div",
+            { className: "ps-modal-actions" },
+            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
+            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim(), onClick: submit }, existing ? "Save changes" : "Create connector"),
+        ),
+    );
+}
+
+function TemplateDialog({ existing, busy, onClose, onSubmit }) {
+    const cfg = existing?.config || {};
+    const [name, setName] = React.useState(existing?.name || "");
+    const [agentName, setAgentName] = React.useState(cfg.agentName || "pilotswarm");
+    const [namespace, setNamespace] = React.useState(cfg.namespace || "app");
+    const [packageName, setPackageName] = React.useState(cfg.packageName || "");
+    const [model, setModel] = React.useState(cfg.model || "");
+    const [visibility, setVisibility] = React.useState(cfg.visibility || "private");
+    const [maxConcurrentSessions, setMaxConcurrentSessions] = React.useState(cfg.maxConcurrentSessions != null ? String(cfg.maxConcurrentSessions) : "");
+    const [promptTemplate, setPromptTemplate] = React.useState(cfg.promptTemplate || "");
+    const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+
+    const submit = () => {
+        const config = {
+            agentName: agentName.trim(),
+            namespace,
+            ...(namespace === "package" && packageName.trim() ? { packageName: packageName.trim() } : {}),
+            ...(model.trim() ? { model: model.trim() } : {}),
+            visibility,
+            ...(maxConcurrentSessions.trim() ? { maxConcurrentSessions: Number.parseInt(maxConcurrentSessions, 10) } : {}),
+            ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
+        };
+        void onSubmit({
+            ...(existing ? { expectedRevision: existing.revision } : {}),
+            name: name.trim(),
+            enabled,
+            config,
+        });
+    };
+
+    return h(
+        PortalModal,
+        { title: existing ? `Edit template ${existing.name}` : "New approved session template", onClose },
+        h("label", null, "Template name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Reviewer Template" })),
+        h("label", null, "Agent name", h("input", { type: "text", className: "ps-input", value: agentName, onChange: (e) => setAgentName(e.target.value) })),
+        h("label", null, "Namespace", h(
+            "select",
+            { className: "ps-input", value: namespace, onChange: (e) => setNamespace(e.target.value) },
+            h("option", { value: "app" }, "App"),
+            h("option", { value: "package" }, "Package"),
+        )),
+        namespace === "package"
+            ? h("label", null, "Package name", h("input", { type: "text", className: "ps-input", value: packageName, onChange: (e) => setPackageName(e.target.value) }))
+            : null,
+        h("label", null, "Model (optional)", h("input", { type: "text", className: "ps-input", value: model, onChange: (e) => setModel(e.target.value), placeholder: "provider:model" })),
+        h("label", null, "Visibility", h(
+            "select",
+            { className: "ps-input", value: visibility, onChange: (e) => setVisibility(e.target.value) },
+            h("option", { value: "private" }, "private"),
+            h("option", { value: "shared_read" }, "shared_read"),
+            h("option", { value: "shared_write" }, "shared_write"),
+        )),
+        h("label", null, "Max concurrent sessions (optional)", h("input", { type: "number", className: "ps-input", value: maxConcurrentSessions, onChange: (e) => setMaxConcurrentSessions(e.target.value) })),
+        h("label", null, "Default prompt template (optional)", h("textarea", { className: "ps-input", rows: 3, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
+        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
+        h(
+            "div",
+            { className: "ps-modal-actions" },
+            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
+            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim() || !agentName.trim(), onClick: submit }, existing ? "Save changes" : "Create template"),
+        ),
+    );
+}
+
+function BindingDialog({ existing, connectors, templates, defaultSessionId, isAdmin, busy, onClose, onSubmit }) {
+    const [connectorId, setConnectorId] = React.useState(existing?.connectorId || connectors[0]?.connectorId || "");
+    const [name, setName] = React.useState(existing?.name || "");
+    const [eventTypes, setEventTypes] = React.useState((existing?.eventTypes || ["pull_request"]).join(", "));
+    const [filterRepo, setFilterRepo] = React.useState(Array.isArray(existing?.filters?.repository) ? existing.filters.repository.join(", ") : (existing?.filters?.repository || ""));
+    const [filterBranch, setFilterBranch] = React.useState(Array.isArray(existing?.filters?.branch) ? existing.filters.branch.join(", ") : (existing?.filters?.branch || ""));
+    const [filterAction, setFilterAction] = React.useState(Array.isArray(existing?.filters?.action) ? existing.filters.action.join(", ") : (existing?.filters?.action || ""));
+    const [actionKind, setActionKind] = React.useState(existing?.actionKind || "raise_signal");
+    const [targetSessionId, setTargetSessionId] = React.useState(existing?.actionConfig?.targetSessionId || defaultSessionId || "");
+    const [signalName, setSignalName] = React.useState(existing?.actionConfig?.signalName || "pr_opened");
+    const [wake, setWake] = React.useState(Boolean(existing?.actionConfig?.wake));
+    const [templateId, setTemplateId] = React.useState(existing?.actionConfig?.templateId || templates[0]?.templateId || "");
+    const [promptTemplate, setPromptTemplate] = React.useState(existing?.actionConfig?.promptTemplate || "");
+    const [coalesceEnabled, setCoalesceEnabled] = React.useState(Boolean(existing?.coalescing));
+    const [coalesceKey, setCoalesceKey] = React.useState(existing?.coalescing?.key || "pr");
+    const [coalesceMode, setCoalesceMode] = React.useState(existing?.coalescing?.onActiveSession || "enqueue_prompt");
+    const [coalesceSignal, setCoalesceSignal] = React.useState(existing?.coalescing?.signalName || "pr_updated");
+    const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 60));
+    const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+
+    const submit = () => {
+        const filters = {};
+        const repos = splitCsv(filterRepo);
+        if (repos.length === 1) filters.repository = repos[0];
+        else if (repos.length > 1) filters.repository = repos;
+        const branches = splitCsv(filterBranch);
+        if (branches.length === 1) filters.branch = branches[0];
+        else if (branches.length > 1) filters.branch = branches;
+        const actions = splitCsv(filterAction);
+        if (actions.length === 1) filters.action = actions[0];
+        else if (actions.length > 1) filters.action = actions;
+
+        const actionConfig = actionKind === "create_session"
+            ? {
+                templateId: templateId.trim(),
+                ...(isAdmin && promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
+            }
+            : actionKind === "raise_signal"
+                ? { targetSessionId: targetSessionId.trim(), signalName: signalName.trim(), wake }
+                : { targetSessionId: targetSessionId.trim(), ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}) };
+
+        const coalescing = actionKind === "create_session" && coalesceEnabled
+            ? {
+                key: coalesceKey,
+                onActiveSession: coalesceMode,
+                ...(coalesceMode === "raise_signal" ? { signalName: coalesceSignal.trim(), wake: true } : {}),
+            }
+            : null;
+
+        void onSubmit({
+            ...(existing ? { expectedRevision: existing.revision } : { connectorId, actionKind }),
+            name: name.trim(),
+            enabled,
+            eventTypes: splitCsv(eventTypes),
+            filters,
+            actionConfig,
+            ...(actionKind === "create_session" ? { coalescing } : {}),
+            rateLimitPerMin: Number.parseInt(rateLimitPerMin, 10) || 60,
+        });
+    };
+
+    return h(
+        PortalModal,
+        { title: existing ? `Edit binding ${existing.name}` : "New webhook binding", onClose },
+        !existing
+            ? h("label", null, "Connector", h(
+                "select",
+                { className: "ps-input", value: connectorId, onChange: (e) => setConnectorId(e.target.value) },
+                connectors.map((c) => h("option", { key: c.connectorId, value: c.connectorId }, `${c.name} (${c.provider})`)),
+            ))
+            : null,
+        h("label", null, "Binding name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Signal Binding" })),
+        h("label", null, "Events (comma-separated)", h("input", { type: "text", className: "ps-input", value: eventTypes, onChange: (e) => setEventTypes(e.target.value) })),
+        h("label", null, "Filter: repositories (optional)", h("input", { type: "text", className: "ps-input", value: filterRepo, onChange: (e) => setFilterRepo(e.target.value), placeholder: "org/repo" })),
+        h("label", null, "Filter: branches (optional)", h("input", { type: "text", className: "ps-input", value: filterBranch, onChange: (e) => setFilterBranch(e.target.value), placeholder: "main" })),
+        h("label", null, "Filter: actions (optional)", h("input", { type: "text", className: "ps-input", value: filterAction, onChange: (e) => setFilterAction(e.target.value), placeholder: "opened, synchronize" })),
+        !existing
+            ? h("label", null, "Action kind", h(
+                "select",
+                { className: "ps-input", value: actionKind, onChange: (e) => setActionKind(e.target.value) },
+                h("option", { value: "raise_signal" }, "raise_signal"),
+                h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
+                h("option", { value: "create_session" }, "create_session"),
+            ))
+            : null,
+        actionKind === "create_session"
+            ? h(
+                React.Fragment,
+                null,
+                h("label", null, "Approved template", h(
+                    "select",
+                    { className: "ps-input", value: templateId, onChange: (e) => setTemplateId(e.target.value) },
+                    templates.map((t) => h("option", { key: t.templateId, value: t.templateId }, t.name)),
+                )),
+                isAdmin
+                    ? h("label", null, "Prompt template override (admin, optional)", h("textarea", { className: "ps-input", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) }))
+                    : null,
+                h("label", null, h("input", { type: "checkbox", checked: coalesceEnabled, onChange: (e) => setCoalesceEnabled(e.target.checked) }), " Coalesce active sessions by key"),
+                coalesceEnabled
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h("label", null, "Coalesce key", h(
+                            "select",
+                            { className: "ps-input", value: coalesceKey, onChange: (e) => setCoalesceKey(e.target.value) },
+                            h("option", { value: "pr" }, "PR"),
+                            h("option", { value: "branch" }, "Branch"),
+                            h("option", { value: "workflow_run" }, "Workflow run"),
+                            h("option", { value: "repository" }, "Repository"),
+                        )),
+                        h("label", null, "On active session", h(
+                            "select",
+                            { className: "ps-input", value: coalesceMode, onChange: (e) => setCoalesceMode(e.target.value) },
+                            h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
+                            h("option", { value: "raise_signal" }, "raise_signal"),
+                            h("option", { value: "drop" }, "drop"),
+                        )),
+                        coalesceMode === "raise_signal"
+                            ? h("label", null, "Coalesced signal name", h("input", { type: "text", className: "ps-input", value: coalesceSignal, onChange: (e) => setCoalesceSignal(e.target.value) }))
+                            : null,
+                    )
+                    : null,
+            )
+            : h(
+                React.Fragment,
+                null,
+                h("label", null, "Target session ID", h("input", { type: "text", className: "ps-input", value: targetSessionId, onChange: (e) => setTargetSessionId(e.target.value) })),
+                actionKind === "raise_signal"
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h("label", null, "Signal name", h("input", { type: "text", className: "ps-input", value: signalName, onChange: (e) => setSignalName(e.target.value) })),
+                        h("label", null, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), " Wake session"),
+                    )
+                    : h("label", null, "Prompt template (optional)", h("textarea", { className: "ps-input", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
+            ),
+        h("label", null, "Rate limit / min", h("input", { type: "number", className: "ps-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
+        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
+        h(
+            "div",
+            { className: "ps-modal-actions" },
+            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
+            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim(), onClick: submit }, existing ? "Save changes" : "Create binding"),
+        ),
+    );
+}
+
+function TestBindingDialog({ binding, transport, onClose }) {
+    const [sampleText, setSampleText] = React.useState(JSON.stringify({ action: "opened", repository: { full_name: "org/repo" } }, null, 2));
+    const [eventHeader, setEventHeader] = React.useState(binding.eventTypes?.[0] || "pull_request");
+    const [result, setResult] = React.useState(null);
+    const [localError, setLocalError] = React.useState(null);
+    const [running, setRunning] = React.useState(false);
+
+    const runTest = async () => {
+        setLocalError(null);
+        setResult(null);
+        let parsed;
+        try {
+            parsed = JSON.parse(sampleText);
+        } catch {
+            setLocalError("Sample payload must be valid JSON.");
+            return;
+        }
+        setRunning(true);
+        try {
+            const res = await transport.testWebhookBinding(binding.bindingId, parsed, {
+                sampleHeaders: { "x-github-event": eventHeader },
+            });
+            setResult(res);
+        } catch (err) {
+            setLocalError(err?.message || String(err));
+        } finally {
+            setRunning(false);
+        }
+    };
+
+    return h(
+        PortalModal,
+        { title: `Dry-run test: ${binding.name}`, onClose },
         localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
-        h("textarea", { className: "ps-input", rows: 10, value: text, onChange: (e) => setText(e.target.value) }),
+        h("label", null, "Event type header (x-github-event)", h("input", { type: "text", className: "ps-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) })),
+        h("label", null, "Sample JSON payload", h("textarea", { className: "ps-input", rows: 6, value: sampleText, onChange: (e) => setSampleText(e.target.value) })),
+        result
+            ? h("pre", null, JSON.stringify(result, null, 2))
+            : null,
+        h(
+            "div",
+            { className: "ps-modal-actions" },
+            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Close"),
+            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: running, onClick: () => void runTest() }, running ? "Testing…" : "Run dry-run"),
+        ),
+    );
+}
+
+function RetentionPolicyDialog({ policy, busy, onClose, onSubmit }) {
+    const [terminalDays, setTerminalDays] = React.useState(String(policy.terminalReceiptDays ?? 30));
+    const [replayDays, setReplayDays] = React.useState(String(policy.replayWindowDays ?? 30));
+    const [dedupeDays, setDedupeDays] = React.useState(String(policy.dedupeRetentionDays ?? 30));
+    const [batchSize, setBatchSize] = React.useState(String(policy.sweepBatchSize ?? 500));
+
+    return h(
+        PortalModal,
+        { title: "Edit webhook retention policy", onClose },
+        h("label", null, "Terminal receipt retention (days, 1–365)", h("input", { type: "number", className: "ps-input", value: terminalDays, onChange: (e) => setTerminalDays(e.target.value) })),
+        h("label", null, "Replay payload window (days, 1–365)", h("input", { type: "number", className: "ps-input", value: replayDays, onChange: (e) => setReplayDays(e.target.value) })),
+        h("label", null, "Delivery dedupe retention (days, 1–3650)", h("input", { type: "number", className: "ps-input", value: dedupeDays, onChange: (e) => setDedupeDays(e.target.value) })),
+        h("label", null, "Sweep batch size (10–5000)", h("input", { type: "number", className: "ps-input", value: batchSize, onChange: (e) => setBatchSize(e.target.value) })),
         h(
             "div",
             { className: "ps-modal-actions" },
@@ -668,15 +1074,14 @@ function SimpleJsonDialog({ title, initialValue, busy, onClose, onSubmit }) {
                 type: "button",
                 className: "ps-btn ps-btn--primary",
                 disabled: busy,
-                onClick: () => {
-                    setLocalError(null);
-                    try {
-                        void onSubmit(JSON.parse(text));
-                    } catch {
-                        setLocalError("Invalid JSON.");
-                    }
-                },
-            }, "Save"),
+                onClick: () => void onSubmit({
+                    terminalReceiptDays: Number.parseInt(terminalDays, 10),
+                    replayWindowDays: Number.parseInt(replayDays, 10),
+                    dedupeRetentionDays: Number.parseInt(dedupeDays, 10),
+                    sweepBatchSize: Number.parseInt(batchSize, 10),
+                    expectedRevision: policy.revision,
+                }),
+            }, "Save policy"),
         ),
     );
 }

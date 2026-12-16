@@ -1354,7 +1354,7 @@ export class PilotSwarmClient {
         }
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "raiseSignal");
 
-        if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || (cmsRow.state === "completed" && cmsRow.parentSessionId && !cmsRow.isSystem)) {
+        if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || cmsRow.state === "completed") {
             throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal (${cmsRow.state}) and cannot accept signals.`);
         }
 

@@ -364,18 +364,49 @@ export class WebhookStore {
     }
 
     private async audit(
-        client: pg.Pool | pg.PoolClient,
         action: string,
         resourceKind: string,
         resourceId: string,
         actor: WebhookPrincipal | null | undefined,
         detail?: Record<string, unknown>,
     ): Promise<void> {
-        await client.query(
-            `INSERT INTO ${this.s}.webhook_audit_log (action, resource_kind, resource_id, actor, detail)
-             VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)`,
+        await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_audit($1, $2, $3, $4::jsonb, $5::jsonb)`,
             [action, resourceKind, resourceId, actor ? JSON.stringify(actor) : null, detail ? JSON.stringify(detail) : null],
         );
+    }
+
+    async hasSessionWriteAccess(sessionId: string, principal: WebhookPrincipal): Promise<boolean> {
+        const res = await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_check_session_write_access($1, $2, $3) AS allowed`,
+            [sessionId, principal.provider, principal.subject],
+        );
+        return res.rows[0]?.allowed === true;
+    }
+
+    private async assertTargetSessionWritable(
+        viewer: WebhookViewer,
+        targetSessionId: string,
+    ): Promise<void> {
+        const target = await this.getTargetSessionState(targetSessionId);
+        if (!target.exists || target.deleted) {
+            throw createWebhookError("NOT_FOUND", 404, `Target session '${targetSessionId.slice(0, 8)}' was not found.`);
+        }
+        if (target.isSystem) {
+            throw createWebhookError("FORBIDDEN", 403, "Webhook bindings cannot target system sessions.");
+        }
+        if (target.sessionKind === "workflow") {
+            throw createWebhookError("INVALID_SIGNAL", 409, "Webhook bindings cannot target Workflow sessions.");
+        }
+        if (target.state && ["failed", "cancelled", "completed"].includes(target.state)) {
+            throw createWebhookError("SESSION_TERMINAL", 410, `Target session '${targetSessionId.slice(0, 8)}' is terminal (${target.state}).`);
+        }
+        if (!viewer.isAdmin) {
+            const allowed = await this.hasSessionWriteAccess(targetSessionId, viewer.principal);
+            if (!allowed) {
+                throw createWebhookError("FORBIDDEN", 403, `Write access to target session '${targetSessionId.slice(0, 8)}' is required.`);
+            }
+        }
     }
 
     // ─── Signal Capability Endpoints ────────────────────────────
@@ -408,21 +439,17 @@ export class WebhookStore {
             : null;
 
         // Verify target session exists and is live (not deleted, not terminal, not system).
-        const sessRes = await this.pool.query(
-            `SELECT session_id, state, deleted_at, is_system, session_kind FROM ${this.s}.sessions WHERE session_id = $1`,
-            [input.sessionId],
-        );
-        const sess = sessRes.rows[0];
-        if (!sess || sess.deleted_at) {
+        const sess = await this.getTargetSessionState(input.sessionId);
+        if (!sess.exists || sess.deleted) {
             throw createWebhookError("NOT_FOUND", 404, `Session ${input.sessionId.slice(0, 8)} was not found.`);
         }
-        if (sess.is_system) {
+        if (sess.isSystem) {
             throw createWebhookError("FORBIDDEN", 403, "Signal webhook endpoints cannot target system sessions.");
         }
-        if (sess.session_kind === "workflow") {
+        if (sess.sessionKind === "workflow") {
             throw createWebhookError("INVALID_SIGNAL", 409, "Signal webhook endpoints cannot target Workflow sessions.");
         }
-        if (["failed", "cancelled", "completed"].includes(sess.state)) {
+        if (sess.state && ["failed", "cancelled", "completed"].includes(sess.state)) {
             throw createWebhookError("SESSION_TERMINAL", 410, `Session ${input.sessionId.slice(0, 8)} is terminal (${sess.state}).`);
         }
 
@@ -431,11 +458,7 @@ export class WebhookStore {
         const expiresAt = new Date(Date.now() + ttlSec * 1000);
 
         const res = await this.pool.query(
-            `INSERT INTO ${this.s}.signal_endpoints (
-                endpoint_id, token_hash, session_id, signal_name, label,
-                hmac_secret_ref, wake, rate_limit_per_min, max_uses, created_by, expires_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_create_signal_endpoint($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)`,
             [
                 endpointId,
                 tokenHash,
@@ -450,7 +473,7 @@ export class WebhookStore {
                 expiresAt,
             ],
         );
-        await this.audit(this.pool, "create", "signal_endpoint", endpointId, viewer.principal, {
+        await this.audit("create", "signal_endpoint", endpointId, viewer.principal, {
             sessionId: input.sessionId,
             signalName,
             wake: input.wake === true,
@@ -467,7 +490,7 @@ export class WebhookStore {
 
     async listSignalEndpoints(sessionId: string): Promise<SignalEndpointRecord[]> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.signal_endpoints WHERE session_id = $1 ORDER BY created_at DESC LIMIT 200`,
+            `SELECT * FROM ${this.s}.cms_webhook_list_signal_endpoints($1)`,
             [sessionId],
         );
         return res.rows.map(mapEndpoint);
@@ -475,33 +498,22 @@ export class WebhookStore {
 
     async getSignalEndpointById(endpointId: string): Promise<SignalEndpointRecord | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.signal_endpoints WHERE endpoint_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_signal_endpoint($1)`,
             [endpointId],
         );
         return res.rows[0] ? mapEndpoint(res.rows[0]) : null;
     }
 
     async revokeSignalEndpoint(viewer: WebhookViewer, endpointId: string): Promise<SignalEndpointRecord> {
-        const existing = await this.pool.query(
-            `SELECT * FROM ${this.s}.signal_endpoints WHERE endpoint_id = $1`,
-            [endpointId],
-        );
-        if (!existing.rows[0]) {
+        const record = await this.getSignalEndpointById(endpointId);
+        if (!record) {
             throw createWebhookError("NOT_FOUND", 404, `Signal endpoint '${endpointId}' was not found.`);
         }
-        const record = mapEndpoint(existing.rows[0]);
         // Allow endpoint creator, OR the target session's owner, OR an unrestricted admin.
         let isSessionOwner = false;
         if (!viewer.isAdmin && !samePrincipal(viewer.principal, record.createdBy)) {
-            const ownerRes = await this.pool.query(
-                `SELECT u.provider, u.subject
-                 FROM ${this.s}.session_owners so
-                 JOIN ${this.s}.users u ON u.user_id = so.user_id
-                 WHERE so.session_id = $1`,
-                [record.sessionId],
-            );
-            const row = ownerRes.rows[0];
-            if (row && row.provider === viewer.principal.provider && row.subject === viewer.principal.subject) {
+            const target = await this.getTargetSessionState(record.sessionId);
+            if (target.ownerProvider === viewer.principal.provider && target.ownerSubject === viewer.principal.subject) {
                 isSessionOwner = true;
             }
         }
@@ -510,19 +522,17 @@ export class WebhookStore {
         }
 
         const res = await this.pool.query(
-            `UPDATE ${this.s}.signal_endpoints
-             SET revoked_at = COALESCE(revoked_at, now())
-             WHERE endpoint_id = $1
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_revoke_signal_endpoint($1)`,
             [endpointId],
         );
-        await this.audit(this.pool, "revoke", "signal_endpoint", endpointId, viewer.principal, {
+        await this.audit("revoke", "signal_endpoint", endpointId, viewer.principal, {
             sessionId: record.sessionId,
         });
         return mapEndpoint(res.rows[0]);
     }
 
-    async lookupLiveSignalEndpoint(tokenHash: string): Promise<{
+    async lookupSignalEndpoint(tokenHash: string): Promise<{
+        exhausted: boolean;
         endpointId: string;
         sessionId: string;
         signalName: string;
@@ -533,12 +543,13 @@ export class WebhookStore {
         createdBy: WebhookPrincipal;
     } | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.cms_webhook_consume_signal_endpoint($1, now())`,
+            `SELECT * FROM ${this.s}.cms_webhook_lookup_signal_endpoint($1, now())`,
             [tokenHash],
         );
         const row = res.rows[0];
         if (!row || !row.found) return null;
         return {
+            exhausted: row.exhausted === true,
             endpointId: row.endpoint_id,
             sessionId: row.session_id,
             signalName: row.signal_name,
@@ -548,6 +559,14 @@ export class WebhookStore {
             rateLimitPerMin: Number(row.rate_limit_per_min) || WEBHOOK_DEFAULT_RATE_LIMIT_PER_MIN,
             createdBy: row.created_by,
         };
+    }
+
+    async findDelivery(scopeKey: string, deliveryKey: string): Promise<string | null> {
+        const res = await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_find_delivery($1, $2) AS first_receipt_id`,
+            [scopeKey, deliveryKey],
+        );
+        return res.rows[0]?.first_receipt_id ?? null;
     }
 
     async incrementEndpointUse(endpointId: string): Promise<boolean> {
@@ -564,21 +583,36 @@ export class WebhookStore {
         isSystem: boolean;
         sessionKind: string | null;
         state: string | null;
+        visibility: string | null;
+        ownerProvider: string | null;
+        ownerSubject: string | null;
     }> {
         const res = await this.pool.query(
-            `SELECT state, deleted_at, is_system, session_kind FROM ${this.s}.sessions WHERE session_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_session_target($1)`,
             [sessionId],
         );
         const row = res.rows[0];
-        if (!row) {
-            return { exists: false, deleted: false, isSystem: false, sessionKind: null, state: null };
+        if (!row || !row.exists_row) {
+            return {
+                exists: false,
+                deleted: false,
+                isSystem: false,
+                sessionKind: null,
+                state: null,
+                visibility: null,
+                ownerProvider: null,
+                ownerSubject: null,
+            };
         }
         return {
             exists: true,
-            deleted: row.deleted_at != null,
+            deleted: row.deleted === true,
             isSystem: row.is_system === true,
             sessionKind: row.session_kind ?? null,
             state: row.state ?? null,
+            visibility: row.visibility ?? null,
+            ownerProvider: row.owner_provider ?? null,
+            ownerSubject: row.owner_subject ?? null,
         };
     }
 
@@ -613,11 +647,7 @@ export class WebhookStore {
         const connectorId = `whc_${crypto.randomUUID()}`;
 
         const res = await this.pool.query(
-            `INSERT INTO ${this.s}.webhook_connectors (
-                connector_id, provider, name, enabled, auth_config, allowed_events,
-                allow_user_bindings, allowed_repositories, rate_limit_per_min, created_by
-             ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::text[], $7, $8::text[], $9, $10::jsonb)
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_create_connector($1, $2, $3, $4, $5::jsonb, $6::text[], $7, $8::text[], $9, $10::jsonb)`,
             [
                 connectorId,
                 input.provider,
@@ -631,7 +661,7 @@ export class WebhookStore {
                 JSON.stringify(viewer.principal),
             ],
         );
-        await this.audit(this.pool, "create", "connector", connectorId, viewer.principal, {
+        await this.audit("create", "connector", connectorId, viewer.principal, {
             provider: input.provider,
             name,
             allowUserBindings,
@@ -642,16 +672,16 @@ export class WebhookStore {
 
     async listConnectors(viewer: WebhookViewer): Promise<WebhookConnectorRecord[]> {
         // Non-admins only see connectors explicitly opted into user bindings.
-        const sql = viewer.isAdmin
-            ? `SELECT * FROM ${this.s}.webhook_connectors ORDER BY created_at DESC LIMIT 200`
-            : `SELECT * FROM ${this.s}.webhook_connectors WHERE revoked_at IS NULL AND enabled = TRUE AND allow_user_bindings = TRUE ORDER BY created_at DESC LIMIT 200`;
-        const res = await this.pool.query(sql);
+        const res = await this.pool.query(
+            `SELECT * FROM ${this.s}.cms_webhook_list_connectors($1)`,
+            [viewer.isAdmin === true],
+        );
         return res.rows.map(mapConnector);
     }
 
     async getConnectorById(connectorId: string): Promise<WebhookConnectorRecord | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_connectors WHERE connector_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_connector($1)`,
             [connectorId],
         );
         return res.rows[0] ? mapConnector(res.rows[0]) : null;
@@ -699,18 +729,13 @@ export class WebhookStore {
             : existing.rateLimitPerMin;
 
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_connectors
-             SET name = $2, enabled = $3, auth_config = $4::jsonb, allowed_events = $5::text[],
-                 allow_user_bindings = $6, allowed_repositories = $7::text[],
-                 rate_limit_per_min = $8, revision = revision + 1, updated_at = now()
-             WHERE connector_id = $1 AND revision = $9
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_update_connector($1, $2, $3, $4::jsonb, $5::text[], $6, $7::text[], $8, $9)`,
             [connectorId, name, enabled, JSON.stringify(authConfig), allowedEvents, allowUserBindings, allowedRepositories, rateLimit, existing.revision],
         );
         if (!res.rows[0]) {
             throw createWebhookError("CONFLICT", 409, "Connector was modified concurrently.");
         }
-        await this.audit(this.pool, "update", "connector", connectorId, viewer.principal, {
+        await this.audit("update", "connector", connectorId, viewer.principal, {
             enabled,
             secretRotated: patch.authConfig !== undefined,
         });
@@ -720,16 +745,13 @@ export class WebhookStore {
     async revokeConnector(viewer: WebhookViewer, connectorId: string): Promise<WebhookConnectorRecord> {
         requireAdmin(viewer, "revoke a webhook connector");
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_connectors
-             SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
-             WHERE connector_id = $1
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_revoke_connector($1)`,
             [connectorId],
         );
         if (!res.rows[0]) {
             throw createWebhookError("NOT_FOUND", 404, `Connector '${connectorId}' was not found.`);
         }
-        await this.audit(this.pool, "revoke", "connector", connectorId, viewer.principal);
+        await this.audit("revoke", "connector", connectorId, viewer.principal);
         return mapConnector(res.rows[0]);
     }
 
@@ -746,26 +768,24 @@ export class WebhookStore {
         const templateId = `wht_${crypto.randomUUID()}`;
 
         const res = await this.pool.query(
-            `INSERT INTO ${this.s}.webhook_session_templates (template_id, name, enabled, config, created_by)
-             VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_create_template($1, $2, $3, $4::jsonb, $5::jsonb)`,
             [templateId, name, input.enabled !== false, JSON.stringify(config), JSON.stringify(viewer.principal)],
         );
-        await this.audit(this.pool, "create", "template", templateId, viewer.principal, { name, agentName: config.agentName });
+        await this.audit("create", "template", templateId, viewer.principal, { name, agentName: config.agentName });
         return mapTemplate(res.rows[0]);
     }
 
     async listTemplates(viewer: WebhookViewer): Promise<WebhookSessionTemplateRecord[]> {
-        const sql = viewer.isAdmin
-            ? `SELECT * FROM ${this.s}.webhook_session_templates ORDER BY created_at DESC LIMIT 200`
-            : `SELECT * FROM ${this.s}.webhook_session_templates WHERE revoked_at IS NULL AND enabled = TRUE ORDER BY created_at DESC LIMIT 200`;
-        const res = await this.pool.query(sql);
+        const res = await this.pool.query(
+            `SELECT * FROM ${this.s}.cms_webhook_list_templates($1)`,
+            [viewer.isAdmin === true],
+        );
         return res.rows.map(mapTemplate);
     }
 
     async getTemplateById(templateId: string): Promise<WebhookSessionTemplateRecord | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_session_templates WHERE template_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_template($1)`,
             [templateId],
         );
         return res.rows[0] ? mapTemplate(res.rows[0]) : null;
@@ -790,28 +810,22 @@ export class WebhookStore {
         const config = patch.config !== undefined ? validateTemplateConfig(patch.config) : existing.config;
 
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_session_templates
-             SET name = $2, enabled = $3, config = $4::jsonb, revision = revision + 1, updated_at = now()
-             WHERE template_id = $1 AND revision = $5
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_update_template($1, $2, $3, $4::jsonb, $5)`,
             [templateId, name, enabled, JSON.stringify(config), existing.revision],
         );
         if (!res.rows[0]) throw createWebhookError("CONFLICT", 409, "Template was modified concurrently.");
-        await this.audit(this.pool, "update", "template", templateId, viewer.principal, { enabled });
+        await this.audit("update", "template", templateId, viewer.principal, { enabled });
         return mapTemplate(res.rows[0]);
     }
 
     async revokeTemplate(viewer: WebhookViewer, templateId: string): Promise<WebhookSessionTemplateRecord> {
         requireAdmin(viewer, "revoke a webhook session template");
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_session_templates
-             SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
-             WHERE template_id = $1
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_revoke_template($1)`,
             [templateId],
         );
         if (!res.rows[0]) throw createWebhookError("NOT_FOUND", 404, `Template '${templateId}' was not found.`);
-        await this.audit(this.pool, "revoke", "template", templateId, viewer.principal);
+        await this.audit("revoke", "template", templateId, viewer.principal);
         return mapTemplate(res.rows[0]);
     }
 
@@ -844,7 +858,7 @@ export class WebhookStore {
             );
         }
         const countRes = await this.pool.query(
-            `SELECT count(*)::int AS cnt FROM ${this.s}.webhook_bindings WHERE connector_id = $1 AND revoked_at IS NULL`,
+            `SELECT ${this.s}.cms_webhook_count_active_bindings($1) AS cnt`,
             [input.connectorId],
         );
         if ((countRes.rows[0]?.cnt ?? 0) >= WEBHOOK_MAX_BINDINGS_PER_CONNECTOR) {
@@ -881,6 +895,9 @@ export class WebhookStore {
                 throw createWebhookError("NOT_FOUND", 404, `Approved template '${actionConfig.templateId}' was not found or is disabled.`);
             }
         }
+        if ((input.actionKind === "raise_signal" || input.actionKind === "enqueue_prompt") && actionConfig.targetSessionId) {
+            await this.assertTargetSessionWritable(viewer, actionConfig.targetSessionId);
+        }
         const coalescing = input.actionKind === "create_session"
             ? validateCoalescingConfig(input.coalescing)
             : null;
@@ -894,12 +911,7 @@ export class WebhookStore {
         const bindingId = `whb_${crypto.randomUUID()}`;
 
         const res = await this.pool.query(
-            `INSERT INTO ${this.s}.webhook_bindings (
-                binding_id, connector_id, name, enabled, event_types, filters,
-                action_kind, action_config, coalescing_config, rate_limit_per_min,
-                owner_provider, owner_subject, owner_display, owner_email, created_by_admin
-             ) VALUES ($1, $2, $3, $4, $5::text[], $6::jsonb, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15)
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_create_binding($1, $2, $3, $4, $5::text[], $6::jsonb, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15)`,
             [
                 bindingId,
                 input.connectorId,
@@ -918,7 +930,7 @@ export class WebhookStore {
                 viewer.isAdmin === true,
             ],
         );
-        await this.audit(this.pool, "create", "binding", bindingId, viewer.principal, {
+        await this.audit("create", "binding", bindingId, viewer.principal, {
             connectorId: input.connectorId,
             actionKind: input.actionKind,
         });
@@ -926,29 +938,16 @@ export class WebhookStore {
     }
 
     async listBindings(viewer: WebhookViewer, connectorId?: string): Promise<WebhookBindingRecord[]> {
-        const params: unknown[] = [];
-        const clauses: string[] = [];
-        if (!viewer.isAdmin) {
-            params.push(viewer.principal.provider, viewer.principal.subject);
-            clauses.push(`owner_provider = $${params.length - 1} AND owner_subject = $${params.length}`);
-        }
-        if (connectorId) {
-            params.push(connectorId);
-            clauses.push(`connector_id = $${params.length}`);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_bindings ${where} ORDER BY created_at DESC LIMIT 200`,
-            params,
+            `SELECT * FROM ${this.s}.cms_webhook_list_bindings($1, $2, $3, $4)`,
+            [viewer.isAdmin === true, viewer.principal.provider, viewer.principal.subject, connectorId ?? null],
         );
         return res.rows.map(mapBinding);
     }
 
     async listActiveBindingsForConnector(connectorId: string): Promise<WebhookBindingRecord[]> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_bindings
-             WHERE connector_id = $1 AND enabled = TRUE AND revoked_at IS NULL
-             ORDER BY created_at ASC`,
+            `SELECT * FROM ${this.s}.cms_webhook_list_active_bindings($1)`,
             [connectorId],
         );
         return res.rows.map(mapBinding);
@@ -956,7 +955,7 @@ export class WebhookStore {
 
     async getBindingById(bindingId: string): Promise<WebhookBindingRecord | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_bindings WHERE binding_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_binding($1)`,
             [bindingId],
         );
         return res.rows[0] ? mapBinding(res.rows[0]) : null;
@@ -988,18 +987,50 @@ export class WebhookStore {
         if (!connector || connector.revokedAt) {
             throw createWebhookError("NOT_FOUND", 404, `Connector '${existing.connectorId}' was not found.`);
         }
+        if (!viewer.isAdmin && !connector.allowUserBindings) {
+            throw createWebhookError(
+                "FORBIDDEN",
+                403,
+                `Connector '${connector.name}' does not allow non-admin event bindings.`,
+            );
+        }
         const name = patch.name !== undefined ? String(patch.name).trim().slice(0, 128) : existing.name;
         if (!name) throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "binding name must not be empty.");
         const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled;
         const eventTypes = patch.eventTypes !== undefined
             ? validateProviderEvents(connector.provider, patch.eventTypes)
             : existing.eventTypes;
+        for (const ev of eventTypes) {
+            if (!connector.allowedEvents.includes(ev)) {
+                throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, `Event '${ev}' is not enabled on connector '${connector.name}'.`);
+            }
+        }
         const filters = patch.filters !== undefined ? validateWebhookFilters(patch.filters) : existing.filters;
+        if (connector.allowedRepositories.length > 0 && filters.repository !== undefined) {
+            const repos = Array.isArray(filters.repository) ? filters.repository : [filters.repository];
+            for (const r of repos) {
+                if (!connector.allowedRepositories.includes(r)) {
+                    throw createWebhookError("FORBIDDEN", 403, `Repository '${r}' is outside connector '${connector.name}' allowedRepositories.`);
+                }
+            }
+        }
         const actionConfig = patch.actionConfig !== undefined
             ? validateActionConfig(existing.actionKind, patch.actionConfig)
             : existing.actionConfig;
         if (existing.actionKind === "create_session" && !viewer.isAdmin && patch.actionConfig?.promptTemplate !== undefined) {
             throw createWebhookError("FORBIDDEN", 403, "Only administrators may override an approved session template's promptTemplate.");
+        }
+        if (existing.actionKind === "create_session" && actionConfig.templateId) {
+            const tpl = await this.getTemplateById(actionConfig.templateId);
+            if (!tpl || tpl.revokedAt || !tpl.enabled) {
+                throw createWebhookError("NOT_FOUND", 404, `Approved template '${actionConfig.templateId}' was not found or is disabled.`);
+            }
+        }
+        if ((existing.actionKind === "raise_signal" || existing.actionKind === "enqueue_prompt") && actionConfig.targetSessionId) {
+            await this.assertTargetSessionWritable(viewer, actionConfig.targetSessionId);
+        }
+        if (existing.actionKind !== "create_session" && patch.coalescing !== undefined && patch.coalescing !== null) {
+            throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "coalescing is only valid on create_session bindings.");
         }
         const coalescing = patch.coalescing !== undefined
             ? (existing.actionKind === "create_session" ? validateCoalescingConfig(patch.coalescing) : null)
@@ -1012,12 +1043,7 @@ export class WebhookStore {
             : existing.rateLimitPerMin;
 
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_bindings
-             SET name = $2, enabled = $3, event_types = $4::text[], filters = $5::jsonb,
-                 action_config = $6::jsonb, coalescing_config = $7::jsonb,
-                 rate_limit_per_min = $8, revision = revision + 1, updated_at = now()
-             WHERE binding_id = $1 AND revision = $9
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_update_binding($1, $2, $3, $4::text[], $5::jsonb, $6::jsonb, $7::jsonb, $8, $9)`,
             [
                 bindingId,
                 name,
@@ -1031,7 +1057,7 @@ export class WebhookStore {
             ],
         );
         if (!res.rows[0]) throw createWebhookError("CONFLICT", 409, "Binding was modified concurrently.");
-        await this.audit(this.pool, "update", "binding", bindingId, viewer.principal, { enabled });
+        await this.audit("update", "binding", bindingId, viewer.principal, { enabled });
         return mapBinding(res.rows[0]);
     }
 
@@ -1042,13 +1068,10 @@ export class WebhookStore {
         }
         requireOwnerOrAdmin(viewer, existing.owner, "revoke this webhook binding");
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_bindings
-             SET enabled = FALSE, revoked_at = COALESCE(revoked_at, now()), revision = revision + 1, updated_at = now()
-             WHERE binding_id = $1
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_revoke_binding($1)`,
             [bindingId],
         );
-        await this.audit(this.pool, "revoke", "binding", bindingId, viewer.principal);
+        await this.audit("revoke", "binding", bindingId, viewer.principal);
         return mapBinding(res.rows[0]);
     }
 
@@ -1079,7 +1102,7 @@ export class WebhookStore {
 
     async countOutboxDepth(cap: number): Promise<number> {
         const res = await this.pool.query(
-            `SELECT count(*)::int AS cnt FROM (SELECT 1 FROM ${this.s}.webhook_outbox LIMIT $1) s`,
+            `SELECT ${this.s}.cms_webhook_count_outbox_depth($1) AS cnt`,
             [cap],
         );
         return Number(res.rows[0]?.cnt) || 0;
@@ -1110,161 +1133,68 @@ export class WebhookStore {
         payloadForOutbox?: Record<string, unknown> | null;
         enqueueOutbox?: boolean;
         maxAttempts?: number;
-        /** Optional atomic delivery dedupe claim(s) executed inside the SAME transaction. */
+        /** Optional atomic delivery dedupe claim executed inside the SAME stored-procedure transaction. */
         deliveryClaims?: Array<{ scopeKey: string; deliveryKey: string }>;
-        /** Optional atomic signal_endpoint use_count increment inside the SAME transaction. */
+        /** Optional atomic signal_endpoint use_count increment inside the SAME stored-procedure transaction. */
         incrementEndpointId?: string;
     }): Promise<WebhookReceiptRecord & { duplicate?: boolean; firstReceiptId?: string; endpointExhausted?: boolean }> {
         const receiptId = input.receiptId ?? `whr_${crypto.randomBytes(16).toString("hex")}`;
-        const client = await this.pool.connect();
-        try {
-            await client.query("BEGIN");
-
-            if (input.deliveryClaims && input.deliveryClaims.length > 0) {
-                for (const claim of input.deliveryClaims) {
-                    const cRes = await client.query(
-                        `SELECT claimed, first_receipt_id FROM ${this.s}.cms_webhook_claim_delivery($1, $2, $3, now())`,
-                        [claim.scopeKey, claim.deliveryKey, receiptId],
-                    );
-                    if (cRes.rows[0]?.claimed !== true) {
-                        const firstId = cRes.rows[0]?.first_receipt_id ?? receiptId;
-                        await client.query("ROLLBACK");
-                        // Reuse the ALREADY-checked-out `client` (zero nested pool acquisition -> zero pool exhaustion!).
-                        await client.query("BEGIN");
-                        const polRes = await client.query(
-                            `SELECT terminal_receipt_days FROM ${this.s}.webhook_retention_policy WHERE policy_id = 1`,
-                        );
-                        const dupRetainDays = Number(polRes.rows[0]?.terminal_receipt_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
-                        const dupNow = new Date();
-                        const dupRetainUntil = new Date(dupNow.getTime() + dupRetainDays * 86_400_000);
-                        const dupRes = await client.query(
-                            `INSERT INTO ${this.s}.webhook_receipts (
-                                receipt_id, source_kind, provider, connector_id, binding_id, endpoint_id,
-                                delivery_id, event_type, action_kind, status, http_status, session_id,
-                                signal_id, retain_until, owner, summary, timeline
-                             ) VALUES (
-                                $1, $2, $3, $4, $5, $6,
-                                $7, $8, $9, 'duplicate', 202, $10,
-                                $11, $12, $13::jsonb, $14::jsonb, $15::jsonb
-                             ) RETURNING *`,
-                            [
-                                receiptId,
-                                input.sourceKind,
-                                input.provider ?? null,
-                                input.connectorId ?? null,
-                                input.bindingId ?? null,
-                                input.endpointId ?? null,
-                                input.deliveryId ?? null,
-                                input.eventType ?? null,
-                                input.actionKind ?? null,
-                                input.sessionId ?? null,
-                                input.signalId ?? null,
-                                dupRetainUntil,
-                                input.owner ? JSON.stringify(input.owner) : null,
-                                input.summary ? JSON.stringify(input.summary) : null,
-                                JSON.stringify([{ status: "duplicate", at: dupNow.toISOString(), detail: `duplicate of ${firstId}` }]),
-                            ],
-                        );
-                        await client.query("COMMIT");
-                        return { ...mapReceipt(dupRes.rows[0]), duplicate: true, firstReceiptId: firstId };
-                    }
-                }
-            }
-
-            if (input.incrementEndpointId) {
-                const incRes = await client.query(
-                    `SELECT ${this.s}.cms_webhook_increment_endpoint_use($1, now()) AS ok`,
-                    [input.incrementEndpointId],
-                );
-                if (incRes.rows[0]?.ok !== true) {
-                    await client.query("ROLLBACK");
-                    return {
-                        receiptId,
-                        sourceKind: input.sourceKind,
-                        status: "expired",
-                        timeline: [],
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString(),
-                        endpointExhausted: true,
-                    };
-                }
-            }
-
-            const policyRes = await client.query(
-                `SELECT terminal_receipt_days, replay_window_days FROM ${this.s}.webhook_retention_policy WHERE policy_id = 1`,
-            );
-            const retainDays = Number(policyRes.rows[0]?.terminal_receipt_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
-            const replayDays = Number(policyRes.rows[0]?.replay_window_days) || WEBHOOK_DEFAULT_RETENTION_DAYS;
-            const isRetainable = [
-                "queued", "consumed", "dropped", "rejected", "duplicate", "unmatched",
-                "rate_limited", "disabled", "expired", "target_terminal", "dead_lettered",
-            ].includes(input.status);
-            const now = new Date();
-            const retainUntil = isRetainable ? new Date(now.getTime() + retainDays * 86_400_000) : null;
-            const payloadExpiresAt = new Date(now.getTime() + replayDays * 86_400_000);
-
-            const recRes = await client.query(
-                `INSERT INTO ${this.s}.webhook_receipts (
-                    receipt_id, source_kind, provider, connector_id, binding_id, endpoint_id,
-                    delivery_id, event_type, action_kind, status, http_status, error_code,
-                    error_message, session_id, signal_id, payload_ref, coalesce_key,
-                    replay_of_receipt_id, retain_until, owner, summary, timeline
-                 ) VALUES (
-                    $1, $2, $3, $4, $5, $6,
-                    $7, $8, $9, $10, $11, $12,
-                    $13, $14, $15, $16, $17,
-                    $18, $19, $20::jsonb, $21::jsonb, $22::jsonb
-                 ) RETURNING *`,
-                [
-                    receiptId,
-                    input.sourceKind,
-                    input.provider ?? null,
-                    input.connectorId ?? null,
-                    input.bindingId ?? null,
-                    input.endpointId ?? null,
-                    input.deliveryId ?? null,
-                    input.eventType ?? null,
-                    input.actionKind ?? null,
-                    input.status,
-                    input.httpStatus ?? null,
-                    input.errorCode ?? null,
-                    input.errorMessage ?? null,
-                    input.sessionId ?? null,
-                    input.signalId ?? null,
-                    input.payloadRef ?? null,
-                    input.coalesceKey ?? null,
-                    input.replayOfReceiptId ?? null,
-                    retainUntil,
-                    input.owner ? JSON.stringify(input.owner) : null,
-                    input.summary ? JSON.stringify(input.summary) : null,
-                    JSON.stringify(input.timeline),
-                ],
-            );
-
-            if (input.payloadForOutbox) {
-                await client.query(
-                    `INSERT INTO ${this.s}.webhook_payloads (receipt_id, payload_json, expires_at)
-                     VALUES ($1, $2::jsonb, $3)`,
-                    [receiptId, JSON.stringify(input.payloadForOutbox), payloadExpiresAt],
-                );
-            }
-
-            if (input.enqueueOutbox) {
-                await client.query(
-                    `INSERT INTO ${this.s}.webhook_outbox (receipt_id, max_attempts)
-                     VALUES ($1, $2)`,
-                    [receiptId, input.maxAttempts ?? WEBHOOK_DEFAULT_MAX_ATTEMPTS],
-                );
-            }
-
-            await client.query("COMMIT");
-            return mapReceipt(recRes.rows[0]);
-        } catch (err) {
-            await client.query("ROLLBACK").catch(() => {});
-            throw err;
-        } finally {
-            client.release();
+        const claim = input.deliveryClaims && input.deliveryClaims.length > 0 ? input.deliveryClaims[0] : null;
+        const res = await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_create_receipt_atomic(
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $10, $11, $12,
+                $13, $14, $15, $16, $17,
+                $18, $19::jsonb, $20::jsonb, $21::jsonb,
+                $22::jsonb, $23, $24, $25, $26, $27, now()
+            ) AS result`,
+            [
+                receiptId,
+                input.sourceKind,
+                input.provider ?? null,
+                input.connectorId ?? null,
+                input.bindingId ?? null,
+                input.endpointId ?? null,
+                input.deliveryId ?? null,
+                input.eventType ?? null,
+                input.actionKind ?? null,
+                input.status,
+                input.httpStatus ?? null,
+                input.errorCode ?? null,
+                input.errorMessage ?? null,
+                input.sessionId ?? null,
+                input.signalId ?? null,
+                input.payloadRef ?? null,
+                input.coalesceKey ?? null,
+                input.replayOfReceiptId ?? null,
+                input.owner ? JSON.stringify(input.owner) : null,
+                input.summary ? JSON.stringify(input.summary) : null,
+                JSON.stringify(input.timeline),
+                input.payloadForOutbox ? JSON.stringify(input.payloadForOutbox) : null,
+                input.enqueueOutbox === true,
+                input.maxAttempts ?? WEBHOOK_DEFAULT_MAX_ATTEMPTS,
+                claim?.scopeKey ?? null,
+                claim?.deliveryKey ?? null,
+                input.incrementEndpointId ?? null,
+            ],
+        );
+        const payload = res.rows[0]?.result ?? {};
+        if (payload.endpointExhausted === true) {
+            return {
+                receiptId,
+                sourceKind: input.sourceKind,
+                status: "expired",
+                timeline: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                endpointExhausted: true,
+            };
         }
+        const mapped = mapReceipt(payload.receipt);
+        if (payload.duplicate === true) {
+            return { ...mapped, duplicate: true, firstReceiptId: payload.firstReceiptId };
+        }
+        return mapped;
     }
 
     async transitionReceipt(input: {
@@ -1331,35 +1261,19 @@ export class WebhookStore {
         errorCode?: string | null;
         errorMessage?: string | null;
     }): Promise<void> {
-        const client = await this.pool.connect();
-        try {
-            await client.query("BEGIN");
-            await client.query(
-                `SELECT ${this.s}.cms_webhook_transition_receipt($1, $2, $3, $4, $5, $6, $7, NULL, now())`,
-                [
-                    input.receiptId,
-                    input.status,
-                    input.detail ?? null,
-                    input.errorCode ?? null,
-                    input.errorMessage ?? null,
-                    input.sessionId ?? null,
-                    input.signalId ?? null,
-                ],
-            );
-            await client.query(`DELETE FROM ${this.s}.webhook_outbox WHERE outbox_id = $1`, [input.outboxId]);
-            if (input.status === "consumed" || input.status === "disabled" || input.status === "unmatched") {
-                await client.query(
-                    `UPDATE ${this.s}.webhook_payloads SET expires_at = LEAST(expires_at, now()) WHERE receipt_id = $1`,
-                    [input.receiptId],
-                );
-            }
-            await client.query("COMMIT");
-        } catch (err) {
-            await client.query("ROLLBACK").catch(() => {});
-            throw err;
-        } finally {
-            client.release();
-        }
+        await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_finish_outbox_success($1, $2, $3, $4, $5, $6, $7, $8, now())`,
+            [
+                input.outboxId,
+                input.receiptId,
+                input.status,
+                input.detail ?? null,
+                input.errorCode ?? null,
+                input.errorMessage ?? null,
+                input.sessionId ?? null,
+                input.signalId ?? null,
+            ],
+        );
     }
 
     /**
@@ -1369,14 +1283,7 @@ export class WebhookStore {
     async deferOutboxNoBurn(outboxId: number, delaySeconds = 2, note?: string): Promise<void> {
         const delay = Math.max(1, Math.min(delaySeconds, 30));
         await this.pool.query(
-            `UPDATE ${this.s}.webhook_outbox
-             SET attempts = GREATEST(0, attempts - 1),
-                 lease_owner = NULL,
-                 lease_expires_at = NULL,
-                 next_attempt_at = now() + make_interval(secs => $2),
-                 last_error = COALESCE($3, last_error),
-                 updated_at = now()
-             WHERE outbox_id = $1`,
+            `SELECT ${this.s}.cms_webhook_defer_outbox_no_burn($1, $2, $3, now())`,
             [outboxId, delay, note ?? null],
         );
     }
@@ -1391,51 +1298,20 @@ export class WebhookStore {
         retryable: boolean;
         terminalStatus?: WebhookReceiptStatus;
     }): Promise<WebhookReceiptStatus> {
-        // attempts was already incremented atomically by cms_webhook_claim_outbox on claim.
-        const currentAttempts = Math.max(1, input.attempts);
-        const shouldDeadLetter = !input.retryable || currentAttempts >= input.maxAttempts;
-        const targetStatus: WebhookReceiptStatus = shouldDeadLetter
-            ? (input.terminalStatus ?? "dead_lettered")
-            : "routing_failed";
-
-        const client = await this.pool.connect();
-        try {
-            await client.query("BEGIN");
-            await client.query(
-                `SELECT ${this.s}.cms_webhook_transition_receipt($1, $2, $3, $4, $5, NULL, NULL, NULL, now())`,
-                [
-                    input.receiptId,
-                    targetStatus,
-                    shouldDeadLetter
-                        ? `routing ended after ${currentAttempts} attempt(s): ${input.errorCode}`
-                        : `attempt ${currentAttempts}/${input.maxAttempts} failed: ${input.errorCode}`,
-                    input.errorCode,
-                    input.errorMessage.slice(0, 512),
-                ],
-            );
-            if (shouldDeadLetter) {
-                await client.query(`DELETE FROM ${this.s}.webhook_outbox WHERE outbox_id = $1`, [input.outboxId]);
-            } else {
-                const backoffSec = Math.min(300, Math.max(2, Math.pow(2, currentAttempts)));
-                await client.query(
-                    `UPDATE ${this.s}.webhook_outbox
-                     SET lease_owner = NULL,
-                         lease_expires_at = NULL,
-                         next_attempt_at = now() + make_interval(secs => $2),
-                         last_error = $3,
-                         updated_at = now()
-                     WHERE outbox_id = $1`,
-                    [input.outboxId, backoffSec, `${input.errorCode}: ${input.errorMessage.slice(0, 400)}`],
-                );
-            }
-            await client.query("COMMIT");
-            return targetStatus;
-        } catch (err) {
-            await client.query("ROLLBACK").catch(() => {});
-            throw err;
-        } finally {
-            client.release();
-        }
+        const res = await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_fail_outbox($1, $2, $3, $4, $5, $6, $7, $8, now()) AS status`,
+            [
+                input.outboxId,
+                input.receiptId,
+                Math.max(1, input.attempts),
+                input.maxAttempts,
+                input.errorCode,
+                input.errorMessage.slice(0, 512),
+                input.retryable,
+                input.terminalStatus ?? null,
+            ],
+        );
+        return res.rows[0]?.status ?? "dead_lettered";
     }
 
     async claimCoalescing(
@@ -1471,18 +1347,9 @@ export class WebhookStore {
     }
 
     async countLiveSessionsForBinding(bindingId: string, excludeSessionId?: string): Promise<number> {
-        const params: unknown[] = [bindingId];
-        const excludeClause = excludeSessionId ? (params.push(excludeSessionId), ` AND r.session_id <> $2`) : "";
         const res = await this.pool.query(
-            `SELECT count(DISTINCT r.session_id)::int AS cnt
-             FROM ${this.s}.webhook_receipts r
-             JOIN ${this.s}.sessions sess ON sess.session_id = r.session_id
-             WHERE r.binding_id = $1
-               AND r.action_kind = 'create_session'
-               AND r.session_id IS NOT NULL
-               AND sess.deleted_at IS NULL
-               AND sess.state NOT IN ('completed', 'failed', 'cancelled')${excludeClause}`,
-            params,
+            `SELECT ${this.s}.cms_webhook_count_live_sessions_for_binding($1, $2) AS cnt`,
+            [bindingId, excludeSessionId ?? null],
         );
         return Number(res.rows[0]?.cnt) || 0;
     }
@@ -1491,7 +1358,7 @@ export class WebhookStore {
 
     async getReceiptRaw(receiptId: string): Promise<WebhookReceiptRecord | null> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_receipts WHERE receipt_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_receipt($1)`,
             [receiptId],
         );
         return res.rows[0] ? mapReceipt(res.rows[0]) : null;
@@ -1517,38 +1384,20 @@ export class WebhookStore {
             limit?: number;
         } = {},
     ): Promise<WebhookReceiptRecord[]> {
-        const params: unknown[] = [];
-        const clauses: string[] = [];
-        if (!viewer.isAdmin) {
-            params.push(viewer.principal.provider, viewer.principal.subject);
-            clauses.push(`owner->>'provider' = $${params.length - 1} AND owner->>'subject' = $${params.length}`);
-        }
-        if (query.status) {
-            params.push(query.status);
-            clauses.push(`status = $${params.length}`);
-        }
-        if (query.connectorId) {
-            params.push(query.connectorId);
-            clauses.push(`connector_id = $${params.length}`);
-        }
-        if (query.bindingId) {
-            params.push(query.bindingId);
-            clauses.push(`binding_id = $${params.length}`);
-        }
-        if (query.endpointId) {
-            params.push(query.endpointId);
-            clauses.push(`endpoint_id = $${params.length}`);
-        }
-        if (query.sessionId) {
-            params.push(query.sessionId);
-            clauses.push(`session_id = $${params.length}`);
-        }
         const limit = Math.max(1, Math.min(Number(query.limit) || 50, 200));
-        params.push(limit);
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_receipts ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
-            params,
+            `SELECT * FROM ${this.s}.cms_webhook_list_receipts($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [
+                viewer.isAdmin === true,
+                viewer.principal.provider,
+                viewer.principal.subject,
+                query.status ?? null,
+                query.connectorId ?? null,
+                query.bindingId ?? null,
+                query.endpointId ?? null,
+                query.sessionId ?? null,
+                limit,
+            ],
         );
         return res.rows.map(mapReceipt);
     }
@@ -1576,10 +1425,10 @@ export class WebhookStore {
             );
         }
         const activeOutboxRes = await this.pool.query(
-            `SELECT 1 FROM ${this.s}.webhook_outbox WHERE receipt_id = $1 LIMIT 1`,
+            `SELECT ${this.s}.cms_webhook_has_active_outbox($1) AS active`,
             [receiptId],
         );
-        if (activeOutboxRes.rows[0]) {
+        if (activeOutboxRes.rows[0]?.active === true) {
             throw createWebhookError(
                 "CONFLICT",
                 409,
@@ -1610,7 +1459,7 @@ export class WebhookStore {
         }
 
         const payloadRes = await this.pool.query(
-            `SELECT payload_json, expires_at FROM ${this.s}.webhook_payloads WHERE receipt_id = $1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_payload($1)`,
             [receiptId],
         );
         const payloadRow = payloadRes.rows[0];
@@ -1648,7 +1497,7 @@ export class WebhookStore {
             payloadForOutbox: replayPayload,
             enqueueOutbox: true,
         });
-        await this.audit(this.pool, "replay", "receipt", original.receiptId, viewer.principal, {
+        await this.audit("replay", "receipt", original.receiptId, viewer.principal, {
             newReceiptId: replayed.receiptId,
         });
         return replayed;
@@ -1658,7 +1507,7 @@ export class WebhookStore {
 
     async getRetentionPolicy(): Promise<WebhookRetentionPolicy> {
         const res = await this.pool.query(
-            `SELECT * FROM ${this.s}.webhook_retention_policy WHERE policy_id = 1`,
+            `SELECT * FROM ${this.s}.cms_webhook_get_retention_policy()`,
         );
         return mapRetentionPolicy(res.rows[0]);
     }
@@ -1691,20 +1540,11 @@ export class WebhookStore {
         const sweepBatchSize = checkInt(patch.sweepBatchSize, current.sweepBatchSize, 10, 5000, "sweepBatchSize");
 
         const res = await this.pool.query(
-            `UPDATE ${this.s}.webhook_retention_policy
-             SET terminal_receipt_days = $1,
-                 replay_window_days = $2,
-                 dedupe_retention_days = $3,
-                 sweep_batch_size = $4,
-                 revision = revision + 1,
-                 updated_at = now(),
-                 updated_by = $5::jsonb
-             WHERE policy_id = 1 AND revision = $6
-             RETURNING *`,
+            `SELECT * FROM ${this.s}.cms_webhook_update_retention_policy($1, $2, $3, $4, $5::jsonb, $6)`,
             [terminalReceiptDays, replayWindowDays, dedupeRetentionDays, sweepBatchSize, JSON.stringify(viewer.principal), current.revision],
         );
         if (!res.rows[0]) throw createWebhookError("CONFLICT", 409, "Retention policy was modified concurrently.");
-        await this.audit(this.pool, "update", "retention_policy", "1", viewer.principal, {
+        await this.audit("update", "retention_policy", "1", viewer.principal, {
             terminalReceiptDays,
             replayWindowDays,
             dedupeRetentionDays,
@@ -1732,48 +1572,19 @@ export class WebhookStore {
     }
 
     async getMetrics(): Promise<WebhookMetricsSummary> {
-        const [statusRes, outboxRes, dlqRes, countsRes, policy] = await Promise.all([
-            this.pool.query(`SELECT status, count(*)::int AS cnt FROM ${this.s}.webhook_receipts GROUP BY status`),
-            this.pool.query(
-                `SELECT
-                    count(*) FILTER (WHERE lease_expires_at IS NULL OR lease_expires_at <= now())::int AS pending,
-                    count(*) FILTER (WHERE lease_expires_at > now())::int AS leased
-                 FROM ${this.s}.webhook_outbox`,
-            ),
-            this.pool.query(
-                `SELECT
-                    count(*)::int AS cnt,
-                    EXTRACT(EPOCH FROM (now() - min(created_at)))::double precision AS oldest_age
-                 FROM ${this.s}.webhook_receipts
-                 WHERE status = 'dead_lettered'`,
-            ),
-            this.pool.query(
-                `SELECT
-                    (SELECT count(*)::int FROM ${this.s}.webhook_connectors WHERE revoked_at IS NULL AND enabled = TRUE) AS connectors,
-                    (SELECT count(*)::int FROM ${this.s}.webhook_bindings WHERE revoked_at IS NULL AND enabled = TRUE) AS bindings,
-                    (SELECT count(*)::int FROM ${this.s}.webhook_session_templates WHERE revoked_at IS NULL AND enabled = TRUE) AS templates,
-                    (SELECT count(*)::int FROM ${this.s}.signal_endpoints WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) AS endpoints`,
-            ),
-            this.getRetentionPolicy(),
-        ]);
-
-        const receiptsByStatus: Record<string, number> = {};
-        for (const row of statusRes.rows) {
-            receiptsByStatus[row.status] = Number(row.cnt) || 0;
-        }
-        const dlqRow = dlqRes.rows[0] ?? {};
-        const cRow = countsRes.rows[0] ?? {};
+        const res = await this.pool.query(`SELECT ${this.s}.cms_webhook_get_metrics() AS metrics`);
+        const m = res.rows[0]?.metrics ?? {};
         return {
-            receiptsByStatus,
-            outboxPending: Number(outboxRes.rows[0]?.pending) || 0,
-            outboxLeased: Number(outboxRes.rows[0]?.leased) || 0,
-            deadLetterCount: Number(dlqRow.cnt) || 0,
-            oldestDeadLetterAgeSeconds: dlqRow.oldest_age != null ? Math.max(0, Math.round(Number(dlqRow.oldest_age))) : null,
-            activeConnectors: Number(cRow.connectors) || 0,
-            activeBindings: Number(cRow.bindings) || 0,
-            activeTemplates: Number(cRow.templates) || 0,
-            activeEndpoints: Number(cRow.endpoints) || 0,
-            retentionPolicy: policy,
+            receiptsByStatus: (m.receiptsByStatus ?? {}) as Record<string, number>,
+            outboxPending: Number(m.outboxPending) || 0,
+            outboxLeased: Number(m.outboxLeased) || 0,
+            deadLetterCount: Number(m.deadLetterCount) || 0,
+            oldestDeadLetterAgeSeconds: m.oldestDeadLetterAgeSeconds != null ? Number(m.oldestDeadLetterAgeSeconds) : null,
+            activeConnectors: Number(m.activeConnectors) || 0,
+            activeBindings: Number(m.activeBindings) || 0,
+            activeTemplates: Number(m.activeTemplates) || 0,
+            activeEndpoints: Number(m.activeEndpoints) || 0,
+            retentionPolicy: mapRetentionPolicy(m.retentionPolicy ?? {}),
         };
     }
 }

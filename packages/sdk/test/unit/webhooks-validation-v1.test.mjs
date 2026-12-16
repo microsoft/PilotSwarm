@@ -145,4 +145,27 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     assert.throws(() => assertSafeOutboundUrl("https://[fe80::1]/secret"), { code: "WEBHOOK_UNSAFE_URL" });
     assert.throws(() => assertSafeOutboundUrl("http://example.com/hook"), { code: "WEBHOOK_UNSAFE_URL" });
     assert.doesNotThrow(() => assertSafeOutboundUrl("https://hooks.example.com/v1"));
+
+    // IPv6 CIDR matching in trustedProxyIps
+    const v6Trusted = resolveWebhookTransport(
+        {
+            "x-forwarded-proto": "https",
+            "x-forwarded-for": "198.51.100.77",
+        },
+        "2001:db8:abcd::42",
+        false,
+        ["2001:db8::/32"],
+    );
+    assert.equal(v6Trusted.trustedProxyUsed, true);
+    assert.equal(v6Trusted.https, true);
+    assert.equal(v6Trusted.peerAddress, "198.51.100.77");
+
+    const v6Untrusted = resolveWebhookTransport(
+        { "x-forwarded-proto": "https" },
+        "2001:db9::1",
+        false,
+        ["2001:db8::/32"],
+    );
+    assert.equal(v6Untrusted.trustedProxyUsed, false);
+    assert.equal(v6Untrusted.https, false);
 });

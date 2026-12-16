@@ -347,7 +347,7 @@ export const OPERATIONS = [
     { name: "listWebhookReceipts", access: "authed", method: "GET", path: "/webhooks/receipts", params: { query: query("json") }, summary: "List redacted webhook delivery receipts (owner-scoped; admins see all)." },
     { name: "getWebhookReceipt", access: "authed", method: "GET", path: "/webhooks/receipts/:receiptId", params: { receiptId: path("receiptId") }, summary: "Get one webhook receipt and its redacted delivery timeline." },
     { name: "replayWebhookReceipt", access: "authed", method: "POST", path: "/webhooks/receipts/:receiptId/replay", params: { receiptId: path("receiptId"), confirm: body() }, summary: "Replay an eligible webhook receipt with explicit confirmation (confirm: true)." },
-    { name: "getWebhookMetrics", access: "authed", method: "GET", path: "/webhooks/metrics", summary: "Read bounded webhook ingress, outbox, dead-letter, and retention metrics." },
+    { name: "getWebhookMetrics", access: "fleet:read", method: "GET", path: "/webhooks/metrics", summary: "Read bounded fleet webhook ingress, outbox, dead-letter, and retention metrics. [fleet:read]" },
     { name: "getWebhookRetentionPolicy", access: "authed", method: "GET", path: "/webhooks/retention", summary: "Read current webhook receipt and replay retention policy." },
     { name: "updateWebhookRetentionPolicy", access: "fleet:admin", method: "PATCH", path: "/webhooks/retention", params: { terminalReceiptDays: body(), replayWindowDays: body(), dedupeRetentionDays: body(), sweepBatchSize: body(), expectedRevision: body() }, summary: "Update webhook retention policy with revision guard. [admin]" },
 

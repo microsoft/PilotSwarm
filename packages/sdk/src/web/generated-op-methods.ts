@@ -1153,8 +1153,8 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Read bounded webhook ingress, outbox, dead-letter, and retention metrics.
-     * @remarks `GET /webhooks/metrics` — access: `authed`
+     * Read bounded fleet webhook ingress, outbox, dead-letter, and retention metrics. [fleet:read]
+     * @remarks `GET /webhooks/metrics` — access: `fleet:read`
      */
     getWebhookMetrics(params?: Record<string, never>): Promise<any>;
 

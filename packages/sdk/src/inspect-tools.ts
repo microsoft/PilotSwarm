@@ -1663,9 +1663,14 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
         });
 
         const readWebhookMetricsTool = defineTool("read_webhook_metrics", {
-            description: "Read fleet webhook ingress/outbox/dead-letter/retention metrics.",
+            description: "Read fleet webhook ingress/outbox/dead-letter/retention metrics. [admin/system]",
             parameters: { type: "object" as const, properties: {} },
             handler: async () => {
+                const viewer = await viewerFor();
+                const isFleetAdmin = viewer.isSystemPrincipal === true || adminCanAccessResource(viewer.isAdmin, viewer.adminScope);
+                if (!isFleetAdmin) {
+                    return { error: "read_webhook_metrics: fleet administrator access is required." };
+                }
                 try {
                     return await catalog.webhooks!.getMetrics();
                 } catch (err: any) {

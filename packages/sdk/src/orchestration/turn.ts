@@ -1585,6 +1585,13 @@ export function* handleTurnResult(
                 yield* holdForWorkspace(runtime, result, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, sender, attachments);
                 return;
             }
+            if (!budgetRefusal && state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait",
+                    publishIdle: false,
+                });
+            }
             state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
 
@@ -1690,6 +1697,13 @@ export function* handleTurnResult(
         }
 
         case "input_required": {
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by ask_user",
+                    publishIdle: false,
+                });
+            }
             ctx.traceInfo(`[orch] waiting for user input: ${result.question}`);
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
