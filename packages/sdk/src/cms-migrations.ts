@@ -40,6 +40,7 @@ import { turnControlSoftDeleteMigration } from "./migrations/turn-control-soft-d
 import { decisionPerformanceMigration } from "./migrations/decision-performance-0108.js";
 import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
+import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -460,6 +461,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0108", name: "decision_performance", steps: decisionPerformanceMigration(schema) },
         { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
+        { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
     ];
 }
 

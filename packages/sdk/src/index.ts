@@ -96,6 +96,7 @@ export type {
     ModelDefaultInput,
     SystemModelDefaultInput,
     ResolvedModelDefault,
+    ProviderDeleteResult,
     CreateSessionForWorkflowOptions,
     CreatedWorkflowCoordinatingSession,
 } from "./management-client.js";

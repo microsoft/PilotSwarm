@@ -30,7 +30,7 @@ describe("setSessionModel reasoning-effort contract", () => {
         );
         assertIncludes(
             SRC,
-            "const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported;",
+            "const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported || sendsCatalogSettings;",
             "a compatible omitted setting stays absent; an incompatible inherited setting is corrected",
         );
         assertIncludes(
@@ -56,7 +56,7 @@ describe("setSessionModel reasoning-effort contract", () => {
     it("clears an inherited context tier only when the target model cannot use it", () => {
         assertIncludes(
             SRC,
-            "const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported;",
+            "const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported || sendsCatalogSettings;",
             "a compatible tier remains preserved and a tier-less target is explicitly cleared",
         );
         assertIncludes(
@@ -64,6 +64,61 @@ describe("setSessionModel reasoning-effort contract", () => {
             "...(writesContextTier ? { contextTier: nextContextTier } : {})",
             "the command carries the clear/default only when the inherited tier changed compatibility",
         );
+    });
+
+    it("sends the catalog's effort and tier for a session moved off a deleted provider", () => {
+        // The orchestration keeps its own (deleted model's) settings for an omitted value.
+        const start = SRC.indexOf("async setSessionModel(");
+        const setModelBlock = SRC.slice(start, SRC.indexOf("\n    }\n", start));
+        assertIncludes(
+            setModelBlock,
+            "const catalogRow = await this._catalog!.getSession(sessionId);",
+            "one required catalog read, not a best-effort second read",
+        );
+        assertIncludes(
+            setModelBlock,
+            "const sendsCatalogSettings = catalogRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;",
+            "setSessionModel must recognize a session that a provider delete moved",
+        );
+        assertIncludes(
+            setModelBlock,
+            "const currentEffort = (catalogRow.reasoningEffort ?? null) as ReasoningEffort | null;",
+            "the effort comes from the same read as the source",
+        );
+        assertIncludes(
+            setModelBlock,
+            "const currentTier = (catalogRow.contextTier ?? null) as ContextTier | null;",
+            "the tier comes from the same read as the source",
+        );
+        assertIncludes(
+            setModelBlock,
+            ": sendsCatalogSettings ? currentEffort : undefined;",
+            "a moved session's switch carries the catalog effort, or an explicit clear",
+        );
+        assertIncludes(
+            setModelBlock,
+            ": sendsCatalogSettings ? currentTier : undefined;",
+            "a moved session's switch carries the catalog tier, or an explicit clear",
+        );
+        assert(!/session\.(reasoningEffort|contextTier)/.test(setModelBlock),
+            "the settings must not come from the earlier session view");
+    });
+
+    it("gates image attachments and records metrics with the model the turn runs on", () => {
+        // A provider delete moves only the catalog row; the orchestration's copy can name a deleted provider.
+        assertIncludes(PROXY_SRC, "getModelVisionInfo(runConfig.model, {",
+            "the vision gate must use the catalog-adopted model");
+        assertIncludes(PROXY_SRC, 'const failedModel = visionInfo?.modelId || runConfig.model || "current model";',
+            "a failed vision lookup must name the catalog-adopted model");
+        assertIncludes(PROXY_SRC, "model: turnTelemetry.observedModel ?? runConfig.model ?? null,",
+            "turn metrics must name the catalog-adopted model");
+        const adoption = PROXY_SRC.slice(PROXY_SRC.indexOf("runConfig.model = catalogSessionRow.model;"));
+        assertIncludes(adoption.slice(0, adoption.indexOf("\n        }\n")), '"pilotswarm.model": runConfig.model,',
+            "the turn span must be relabeled with the catalog-adopted model where it is adopted");
+        assertIncludes(PROXY_SRC, '{ "pilotswarm.reasoning_effort": runConfig.reasoningEffort ?? "" }',
+            "the turn span must carry the catalog-adopted effort, or an empty one when it was cleared");
+        assert(!PROXY_SRC.includes("getModelVisionInfo(input.config.model"),
+            "the vision gate must not use the orchestration's copy of the model");
     });
 
     it("persists model, effort, context tier, and switch source together", () => {

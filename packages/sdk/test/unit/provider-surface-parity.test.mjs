@@ -117,14 +117,18 @@ const CAPABILITIES = [
         http: { method: "DELETE", path: "/management/providers/:name", access: "fleet:admin" },
         mcp: { tool: "manage_provider", args: { action: "delete", name: "team", mine: false } },
         // Deleting a shared provider and deleting your own are one call in the
-        // data layer: `cms_provider_delete` refuses a name the caller may not
-        // touch, so 5 and 6 differ only in which door offers them. Both routes
-        // must still reach it with the name they were given.
+        // data layer: `cms_provider_delete_moving_sessions` refuses a name the
+        // caller may not touch, so 5 and 6 differ only in which door offers
+        // them. Both routes must still reach it with the name they were given.
         agent: {
             tool: "manage_provider",
             args: { action: "delete", name: "team", mine: false },
-            calls: ["deleteProvider"],
-            check: ([{ args }]) => assert.equal(args[0], "team"),
+            calls: ["deleteProviderMovingSessions"],
+            check: ([{ args }]) => {
+                assert.equal(args[0], "team");
+                // Sessions move only to a default whose model the worker's catalog lists.
+                assert.deepEqual(args[3], { "mixed-type": ["chat-model"], "chat-only-type": ["chat-model"] });
+            },
         },
     },
     {
@@ -135,8 +139,11 @@ const CAPABILITIES = [
         agent: {
             tool: "manage_provider",
             args: { action: "delete", name: "mine", mine: true },
-            calls: ["deleteProvider"],
-            check: ([{ args }]) => assert.equal(args[0], "mine"),
+            calls: ["deleteProviderMovingSessions"],
+            check: ([{ args }]) => {
+                assert.equal(args[0], "mine");
+                assert.deepEqual(args[3], { "mixed-type": ["chat-model"], "chat-only-type": ["chat-model"] });
+            },
         },
     },
     {
@@ -453,6 +460,7 @@ function createRecordingProviderTools({ catalogLoaded = true, viewer = VIEWER } 
         usageSummary: record("usageSummary", { days: 14, windows: {}, daily: [], models: [], classes: [] }),
         usageAgents: record("usageAgents", { days: 14, agents: [], daily: [] }),
         deleteProvider: record("deleteProvider", 0),
+        deleteProviderMovingSessions: record("deleteProviderMovingSessions", { moved: 0, waiting: 0 }),
         setLimit: record("setLimit", { ruleId: 1, seededTokens: 0 }),
         removeLimit: record("removeLimit", true),
         setAllowance: record("setAllowance", 25),
