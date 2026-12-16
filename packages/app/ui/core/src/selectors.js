@@ -5348,6 +5348,7 @@ export function selectAdminConsole(state) {
         mutation: {
             pending: modelProviderState.mutation?.pending || null,
             error: modelProviderState.mutation?.error || null,
+            notice: modelProviderState.mutation?.notice || null,
         },
     };
     // Admin-only target switch: when on, Set/Replace/Clear act on the

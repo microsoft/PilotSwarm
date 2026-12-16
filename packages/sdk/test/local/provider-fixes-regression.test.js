@@ -102,7 +102,7 @@ describe("provider fixes regression (2026-08-24 campaign)", () => {
                 name: "bob-own", type: "azure-type", credentials: { apiKey: "b" },
             });
             const deleted = await mgmt.deleteMyProvider(owner, "bob-own");
-            expect(deleted.name).toBe("bob-own");
+            expect(deleted).toEqual({ name: "bob-own", movedSessions: 0, waitingSessions: 0 });
             // And nobody deletes another person's personal provider by name.
             await mgmt.createMyProvider(owner, {
                 name: "bob-own-2", type: "azure-type", credentials: { apiKey: "b" },

@@ -68,6 +68,27 @@ for (const themeId of ["workspace-dark", "github-light"]) {
     });
 }
 
+test("Deleting a provider says its sessions move to the default model, then reports how many moved", async ({ page }) => {
+    const stub = await startProviderBudgetStub({ admin: true });
+    try {
+        await page.goto(`http://127.0.0.1:${stub.port}`, { waitUntil: "networkidle" });
+        await page.locator(".ps-session-list-button").first().waitFor();
+        await page.locator('button[aria-label="Admin console"]').click();
+        await expect(page.locator(".ps-admin-model-providers h3").first()).toHaveText("Model Providers");
+
+        let prompt = null;
+        page.once("dialog", async (dialog) => { prompt = dialog.message(); await dialog.accept(); });
+        await page.getByRole("button", { name: "Delete my-sandbox" }).click();
+        await expect.poll(() => stub.calls.filter((call) => call.op === "deleteMyProvider").length).toBe(1);
+        expect(prompt).toBe("Delete my-sandbox? Sessions that use it will move to their default model. "
+            + "A session without a usable default will wait until you switch its model.");
+        await expect(page.locator(".ps-admin-model-providers [role='status']"))
+            .toHaveText("Deleted my-sandbox. 1 session moved to the default model.");
+    } finally {
+        await stub.close();
+    }
+});
+
 test("Model Providers owns provider onboarding and all default routing controls", async ({ page }) => {
     const stub = await startProviderBudgetStub({ admin: true });
     try {

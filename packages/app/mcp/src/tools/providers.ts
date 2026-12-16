@@ -83,8 +83,10 @@ export function registerProviderTools(server: McpServer, ctx: ServerContext) {
                 + "shared one, admins only) and changes "
                 + "nothing else: the name, type, base URL, defaults, system-session routing and usage history all "
                 + "stay. Use this to rotate an expired key rather than deleting and re-creating.\n"
-                + "  delete — sessions naming it are not moved anywhere: they wait until the name exists again, and "
-                + "waitingSessions says how many. Re-creating the name is the intended rescue.\n"
+                + "  delete — every session naming it moves to its first usable default (an ordinary session: its "
+                + "owner's default, then the cluster default; a system session: its agent's override, the system "
+                + "default, then the cluster default); movedSessions says how many. One with no usable default waits "
+                + "until the name exists again (waitingSessions).\n"
                 + "mine:true makes (or removes) a provider of your own, on your own credentials, that nobody else "
                 + "sees — anyone may. mine:false is a shared provider the whole cluster may spend from — admins only.",
             inputSchema: {

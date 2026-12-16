@@ -148,7 +148,9 @@ export async function startScriptedModel(opts = {}) {
             const index = requests.length + 1;
             const session = isSessionRequest(body);
             const position = requestPosition(body);
-            const record = { index, path: req.url, session, position, body, aborted: false };
+            // The credential a request carried tells which provider instance sent it.
+            const authorization = req.headers.authorization ?? req.headers["api-key"] ?? null;
+            const record = { index, path: req.url, session, position, body, authorization, aborted: false };
             res.on("close", () => { if (!res.writableEnded) record.aborted = true; });
             requests.push(record);
             const answer = session
