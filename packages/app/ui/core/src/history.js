@@ -1884,6 +1884,8 @@ function formatActivity(event) {
             const tier = event?.data?.newContextTier;
             const tierChanged = tier && tier !== event?.data?.oldContextTier && tier !== "default";
             const extras = [
+                ...(event?.data?.source === "provider_removed"
+                    ? [`provider ${event?.data?.provider || "removed"} deleted`] : []),
                 ...(effortChanged ? [`effort ${effort}`] : []),
                 ...(tierChanged ? [`context ${tier}`] : []),
             ];

@@ -68,6 +68,16 @@ test("sequence model row omits the effort suffix when effort did not change", ()
     assert.match(text, /model gpt-a → gpt-b(?!:high)/);
 });
 
+test("activity names the deleted provider when a provider delete moved the session", () => {
+    const event = {
+        ...MODEL_CHANGED_EVENT,
+        data: { ...MODEL_CHANGED_EVENT.data, source: "provider_removed", provider: "team", newReasoningEffort: null },
+    };
+    const { activity } = buildHistoryModel([event]);
+    const runsText = activity[0].line.map((run) => String(run.text ?? "")).join("");
+    assert.match(runsText, /gpt-a → gpt-b \(provider team deleted\)/, runsText);
+});
+
 test("activity renders a [model] line with old → new and changed extras", () => {
     const { activity } = buildHistoryModel([MODEL_CHANGED_EVENT]);
     assert.equal(activity.length, 1, "model_changed should produce exactly one activity item");

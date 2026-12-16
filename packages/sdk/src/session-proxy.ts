@@ -21,7 +21,7 @@ import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
-import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
+import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
 import { workingFolderOf } from "./workspace-check.js";
 import { changedExtraNames, sameWorkingFolder } from "./workspace-check.js";
@@ -1569,6 +1569,121 @@ export function childModelCreationOptions(config: SerializableSessionConfig) {
     };
 }
 
+/**
+ * @internal The model settings a child takes from a parent that a provider delete moved
+ * (CMS 0111). The parent's catalog row names the moved model; its orchestration still names
+ * the deleted one. The child inherits the moved model when the child's owner may run its
+ * provider: a shared one, or one of its own. A system parent's child is an ordinary session of
+ * the System user, so it may not run a provider that only system sessions may use. Otherwise
+ * the child takes its own default, and so does a failed lookup. Null when the parent was not
+ * moved.
+ *
+ * `requested` is for the orchestration's spawn path, which sends one model and cannot tell an
+ * inherited model from a chosen one. A requested model stays (null) unless the lookups show that
+ * the child may not run it: such a model is taken as the orchestration's copy of the deleted model.
+ * A failed lookup, or an owner that could not be read (`ownerKnown: false`), keeps the requested
+ * model, so the model check at creation decides.
+ */
+export async function movedParentChildModel(
+    parentRow: {
+        model?: string | null;
+        reasoningEffort?: string | null;
+        contextTier?: string | null;
+        modelResolutionSource?: string | null;
+    } | null | undefined,
+    store: {
+        lookupUserId(principal: import("./cms.js").UserPrincipal): Promise<number | null>;
+        getCredential(name: string, viewer: number | null): Promise<unknown>;
+    } | null | undefined,
+    childOwner: import("./cms.js").UserPrincipal | null,
+    requested?: { model?: string | null; ownerKnown?: boolean },
+): Promise<Partial<SerializableSessionConfig> | null> {
+    if (parentRow?.modelResolutionSource !== PROVIDER_REMOVED_MODEL_SOURCE) return null;
+    let ownerKnown = requested?.ownerKnown !== false;
+    const ownerId = store && childOwner
+        ? await store.lookupUserId(childOwner).catch(() => { ownerKnown = false; return null; })
+        : null;
+    // undefined: a lookup failed, so nobody knows.
+    const mayRun = async (model: string | null | undefined): Promise<boolean | undefined> => {
+        const provider = String(model ?? "").split(":")[0];
+        if (!store || !provider) return false;
+        try {
+            return (await store.getCredential(provider, ownerId)) != null;
+        } catch {
+            return undefined;
+        }
+    };
+    if (requested?.model && (ownerKnown ? await mayRun(requested.model) : undefined) !== false) return null;
+    return await mayRun(parentRow.model) === true
+        ? {
+            model: parentRow.model ?? undefined,
+            reasoningEffort: (parentRow.reasoningEffort ?? undefined) as SerializableSessionConfig["reasoningEffort"],
+            contextTier: (parentRow.contextTier ?? undefined) as SerializableSessionConfig["contextTier"],
+        }
+        : { model: undefined, reasoningEffort: undefined, contextTier: undefined };
+}
+
+/**
+ * @internal The model settings of a child that the orchestration's spawn path creates.
+ *
+ * That path sends the parent's orchestration config. After a provider delete moved the parent
+ * (CMS 0111), that config still names the deleted model, which the model check below refuses.
+ * So the moved-parent rule runs first. A child left to its own default skips the check, so its
+ * creation applies the owner's defaults, as in the turn's spawn path.
+ *
+ * Then a parent model that was created with a bare alias such as "gpt-4.1" is normalized, and
+ * inherited settings for a different model are cleared or retargeted before the stricter runtime
+ * sees the new child. The durable activity input predates this, so settings arriving through it
+ * are treated as inherited state and corrected for the target model. Fresh tool calls reject
+ * unsupported explicit settings before this point.
+ */
+export async function orchestrationSpawnChildConfig(opts: {
+    config: SerializableSessionConfig;
+    parentSessionId: string;
+    sessionManager: Pick<SessionManager, "normalizeModelRef" | "resolveModelSwitchConfigForSession">;
+    catalog: SessionCatalog | null | undefined;
+    /** The lineage's effective owner (null: none). Rejects when the lineage could not be read. */
+    getLineageOwner: () => Promise<import("./cms.js").UserPrincipal | null>;
+    trace: (message: string) => void;
+    log?: (message: string) => void;
+}): Promise<SerializableSessionConfig> {
+    const childConfig: SerializableSessionConfig = { ...opts.config };
+    const store = opts.catalog?.providers;
+    if (store) {
+        const parentRow = await cmsRetryBestEffort(
+            `spawnChildSession.getSession parent-model=${opts.parentSessionId}`,
+            () => opts.catalog!.getSession(opts.parentSessionId),
+            opts.log,
+        );
+        if (parentRow?.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE) {
+            let ownerKnown = true;
+            const owner = await opts.getLineageOwner().catch(() => { ownerKnown = false; return null; });
+            const moved = await movedParentChildModel(parentRow, store, owner, { model: childConfig.model, ownerKnown });
+            if (moved) {
+                Object.assign(childConfig, moved);
+                opts.trace(`moved parent: child model ${childConfig.model ?? "own default"}`);
+                if (!childConfig.model) return childConfig;
+            }
+        }
+    }
+    const normalizedModel = opts.sessionManager.normalizeModelRef(childConfig.model);
+    if (normalizedModel) {
+        childConfig.model = normalizedModel;
+        const resolvedModel = await opts.sessionManager.resolveModelSwitchConfigForSession(
+            opts.parentSessionId,
+            normalizedModel,
+        );
+        if (resolvedModel.reasoningEffort !== undefined) {
+            childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
+        }
+        if (resolvedModel.contextTier !== undefined) {
+            childConfig.contextTier = resolvedModel.contextTier ?? undefined;
+        }
+    }
+    opts.trace(`model normalization done (${childConfig.model ?? "inherit"})`);
+    return childConfig;
+}
+
 /** @internal Initial turn options shared by every named-agent creation path. */
 export function bootstrapTurnOptions(requiredTool?: string) {
     return {
@@ -2177,7 +2292,10 @@ export function registerActivities(
         }
         if (catalogSessionRow?.model) {
             const staleConfiguredModel = String(input.config.model || "").trim();
-            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model) {
+            // A provider delete moves only the catalog row, so this difference
+            // is expected on every turn of a moved session and is not recorded.
+            const movedByProviderDelete = catalogSessionRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
+            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model && !movedByProviderDelete) {
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent model-mismatch session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
@@ -2195,6 +2313,15 @@ export function registerActivities(
             runConfig.model = catalogSessionRow.model;
             runConfig.reasoningEffort = catalogSessionRow.reasoningEffort ?? undefined;
             runConfig.contextTier = catalogSessionRow.contextTier ?? undefined;
+            // The turn span opened with the orchestration's copy, which still names a
+            // deleted provider for a moved session. Label it with what this turn runs
+            // on; a span attribute cannot be removed, so "" records a cleared effort.
+            turnSpan.setAttributes({
+                "pilotswarm.model": runConfig.model,
+                ...(runConfig.reasoningEffort || input.config.reasoningEffort
+                    ? { "pilotswarm.reasoning_effort": runConfig.reasoningEffort ?? "" }
+                    : {}),
+            });
         }
         // Self-heal the bound agent the same way the model is self-healed
         // above: the catalog row is authoritative, the orchestration input is
@@ -4273,8 +4400,12 @@ export function registerActivities(
                         toolGrant: _parentToolGrant,
                         ...parentConfig
                     } = input.config;
+                    // A session moved off a deleted provider (CMS 0111): the child inherits the
+                    // moved model, not the orchestration's copy. A chosen model still wins below.
+                    const movedParentModel = await movedParentChildModel(catalogSessionRow, catalog?.providers, inheritedOwner) ?? {};
                     let childConfig: SerializableSessionConfig = {
                         ...parentConfig,
+                        ...movedParentModel,
                         ...(boundAgentName ? { systemMessage: undefined } : {}),
                         ...(agentModel ? { model: agentModel } : {}),
                         ...(agentReasoningEffort ? { reasoningEffort: agentReasoningEffort } : {}),
@@ -5622,7 +5753,8 @@ export function registerActivities(
                         ? (runConfig as ManagedSessionConfig).workspaceAttach
                         : undefined;
                     const visionWorkspaceRoot = runWorkspaceAttach?.root;
-                    visionInfo = await sessionManager.getModelVisionInfo(input.config.model, {
+                    // The model this turn runs on (catalog-adopted), not the orchestration's copy.
+                    visionInfo = await sessionManager.getModelVisionInfo(runConfig.model, {
                         sessionId: input.sessionId,
                         ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
                     });
@@ -5633,7 +5765,7 @@ export function registerActivities(
                     visionLookupError = err?.message ?? String(err);
                 }
                 if (visionLookupError) {
-                    const failedModel = visionInfo?.modelId || input.config.model || "current model";
+                    const failedModel = visionInfo?.modelId || runConfig.model || "current model";
                     traceWarn(`[runTurn] vision-capability lookup failed for ${failedModel}: ${visionLookupError}`);
                     for (const ref of requestedAttachments) {
                         droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "vision_check_failed" });
@@ -5681,7 +5813,7 @@ export function registerActivities(
                     }
                 }
                 if (droppedAttachments.length > 0) {
-                    const modelLabel = visionInfo?.modelId || input.config.model || "current model";
+                    const modelLabel = visionInfo?.modelId || runConfig.model || "current model";
                     const noteLines = droppedAttachments.map((d) => {
                         if (d.reason === "no_vision_support") {
                             return `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`;
@@ -6238,8 +6370,8 @@ export function registerActivities(
                         // identity (including the catalog self-heal for older
                         // sessions created before agentIdentity existed).
                         agentId: runConfig.agentIdentity ?? fallbackAgentIdentity ?? null,
-                        model: turnTelemetry.observedModel ?? input.config.model ?? null,
-                        reasoningEffort: input.config.reasoningEffort ?? null,
+                        model: turnTelemetry.observedModel ?? runConfig.model ?? null,
+                        reasoningEffort: runConfig.reasoningEffort ?? null,
                         turnIndex: input.turnIndex ?? 0,
                         startedAt: turnStartedAt,
                         endedAt: turnEndedAt,
@@ -7326,54 +7458,62 @@ export function registerActivities(
                 sdkClient.systemSessions.add(childSessionId);
             }
 
-            // Child sessions may inherit a parent model that was created with a
-            // bare alias such as "gpt-4.1". Normalize it, then clear or retarget
-            // inherited settings for a different model before the stricter
-            // runtime sees the new child. The durable activity input predates
-            // this migration, so settings arriving through it are treated as
-            // inherited state and corrected for the target model. Fresh tool
-            // calls reject unsupported explicit settings before this point.
-            const childConfig = { ...input.config };
-            const normalizedModel = sessionManager.normalizeModelRef(childConfig.model);
-            if (normalizedModel) {
-                childConfig.model = normalizedModel;
-                const resolvedModel = await sessionManager.resolveModelSwitchConfigForSession(
+            // The lineage's EFFECTIVE owner, read once: the nearest owned
+            // ancestor's user, or the SYSTEM user principal when the lineage
+            // is system. It decides the model a moved parent's child may run
+            // and, below, the child's owner. A failed read is remembered, so
+            // the model choice does not take it for an ownerless lineage.
+            let lineageReadFailed = false;
+            let lineageOwner: Promise<any> | null = null;
+            const readLineageOwner = () => lineageOwner ??= (async () => {
+                const ownerLookupAt = Date.now();
+                const owner = await resolveEffectiveSpawnOwner(
+                    // Critical: skipping this read leaves the child unowned,
+                    // making it invisible under owner-filtered tree views.
+                    async (id) => {
+                        try {
+                            return await cmsRetryCritical(
+                                `spawnChildSession.getSession ancestor=${id}`,
+                                () => catalog!.getSession(id),
+                                (msg) => activityCtx.traceInfo(msg),
+                            );
+                        } catch (err) {
+                            lineageReadFailed = true;
+                            throw err;
+                        }
+                    },
                     input.parentSessionId,
-                    normalizedModel,
                 );
-                if (resolvedModel.reasoningEffort !== undefined) {
-                    childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
-                }
-                if (resolvedModel.contextTier !== undefined) {
-                    childConfig.contextTier = resolvedModel.contextTier ?? undefined;
-                }
-            }
-            trace(`model normalization done (${childConfig.model ?? "inherit"})`);
+                trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${owner ? "found" : "none"})`);
+                return owner;
+            })();
+
+            // The moved-parent rule (CMS 0111), then model normalization.
+            const childConfig = await orchestrationSpawnChildConfig({
+                config: input.config,
+                parentSessionId: input.parentSessionId,
+                sessionManager,
+                catalog,
+                getLineageOwner: async () => {
+                    const owner = catalog ? await readLineageOwner() : null;
+                    if (lineageReadFailed) throw new Error("the parent's lineage could not be read");
+                    return owner;
+                },
+                trace,
+                log: (msg) => activityCtx.traceInfo(msg),
+            });
 
             // Inherit the lineage's EFFECTIVE owner so the spawned child
             // renders under the same owner-filtered tree the parent already
-            // passes: the nearest owned ancestor's user, or the SYSTEM user
-            // principal when the lineage is system (system sessions are
-            // ownerless by design — mapping to the System user lets the child
-            // resolve the admin-stored System GitHub Copilot key through the
-            // ordinary per-owner path while staying a normal deletable
-            // session). True system children (input.isSystem — the
-            // worker-managed agents) stay unowned by design and keep their
-            // is_system row flag.
+            // passes (system sessions are ownerless by design — mapping to
+            // the System user lets the child resolve the admin-stored System
+            // GitHub Copilot key through the ordinary per-owner path while
+            // staying a normal deletable session). True system children
+            // (input.isSystem — the worker-managed agents) stay unowned by
+            // design and keep their is_system row flag.
             let inheritedOwner: any = null;
             if (!input.isSystem && catalog) {
-                const ownerLookupAt = Date.now();
-                inheritedOwner = await resolveEffectiveSpawnOwner(
-                    // Critical: skipping this read leaves the child unowned,
-                    // making it invisible under owner-filtered tree views.
-                    (id) => cmsRetryCritical(
-                        `spawnChildSession.getSession ancestor=${id}`,
-                        () => catalog!.getSession(id),
-                        (msg) => activityCtx.traceInfo(msg),
-                    ),
-                    input.parentSessionId,
-                );
-                trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${inheritedOwner ? "found" : "none"})`);
+                inheritedOwner = await readLineageOwner();
             }
 
             // Session workspaces: a record the parent chose is checked here,

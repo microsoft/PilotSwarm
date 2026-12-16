@@ -202,6 +202,29 @@ test("a model switch preserves compatible settings and clears only unsupported i
     });
 });
 
+test("a session moved off a deleted provider switches with the catalog's settings, not omitted ones", async () => {
+    // The orchestration keeps the deleted model's effort and tier for an omitted value.
+    const registry = new ModelProviderRegistry({ providers: [{
+        id: "direct", type: "openai", apiKey: "synthetic", baseUrl: "https://example.invalid/v1", models: [
+            { name: "tiered", supportedReasoningEfforts: ["medium", "high"], defaultReasoningEffort: "medium",
+                supportedContextTiers: ["default", "long_context"], defaultContextTier: "default" },
+        ],
+    }] });
+    const manager = new SessionManager(undefined, null, { modelProviders: registry });
+    manager.sessionCatalog = { getSession: async () => ({
+        reasoningEffort: "high", contextTier: "long_context", modelResolutionSource: "provider_removed",
+    }) };
+    assert.deepEqual(await manager.resolveModelSwitchConfigForSession("session", "direct:tiered"), {
+        model: "direct:tiered", reasoningEffort: "high", contextTier: "long_context",
+    });
+    manager.sessionCatalog = { getSession: async () => ({
+        reasoningEffort: null, contextTier: null, modelResolutionSource: "provider_removed",
+    }) };
+    assert.deepEqual(await manager.resolveModelSwitchConfigForSession("session", "direct:tiered"), {
+        model: "direct:tiered", reasoningEffort: null, contextTier: null,
+    });
+});
+
 test("strict runtime inputs are rejected before session create", () => {
     const registry = new ModelProviderRegistry({ providers: [{
         id: "direct", type: "openai", apiKey: "synthetic", baseUrl: "https://example.invalid/v1", models: [

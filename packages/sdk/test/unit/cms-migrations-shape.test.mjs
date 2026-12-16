@@ -92,6 +92,17 @@ test("0106 publishes copilot.sdk_v2 and quote-escapes the schema identifier", ()
     assert.ok(!quoted106?.sql.includes('"pilot"swarm"'), "0106 must not write the schema name unescaped");
 });
 
+test("0111 quote-escapes the schema name and keeps cms_provider_delete's signature", () => {
+    const m111 = CMS_MIGRATIONS('pilot"swarm').find(migration => migration.version === "0111");
+    assert.ok(m111, "migration 0111 must be registered");
+    assert.equal(m111.name, "provider_delete_moves_sessions");
+    assert.ok(m111.sql.includes('"pilot""swarm".'), "0111 must write the schema as \"pilot\"\"swarm\"");
+    assert.ok(!m111.sql.includes('"pilot"swarm"'), "0111 must not write the schema name unescaped");
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN\s*\) RETURNS BIGINT/);
+    // A caller without a model catalog still calls it with three arguments.
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete_moving_sessions\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN, p_runnable JSONB DEFAULT NULL\s*\) RETURNS JSONB/);
+});
+
 // Extract the RETURNS TABLE column list of a named function from a SQL blob.
 // Matches the LAST definition in the blob (later migrations win).
 function returnsTableColumns(sql, fnName) {

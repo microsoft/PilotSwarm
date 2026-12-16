@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "581a9207bd92e4a024aeee20a40ad5d79cbe736f"
+    "blob": "9a9f7e1c795908b7308d4421a72addc695c071d2"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -276,6 +276,10 @@
     "blob": "1f63ed2bab956cc6b3aa217b718aa127ad169ec2"
   },
   {
+    "path": "src/migrations/0111_diff.md",
+    "blob": "23013d83a360edad44e9fc98f32ef0f1ec5f510d"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -350,6 +354,10 @@
   {
     "path": "src/migrations/native-tasks-default-policy-0078.ts",
     "blob": "b7ff174c449e0dffa8911f5bbdd93d6977470be4"
+  },
+  {
+    "path": "src/migrations/provider-delete-moves-sessions-0111.ts",
+    "blob": "067bba8d3da1839876ce5b97052033b26d9e7cbf"
   },
   {
     "path": "src/migrations/provider-inference-latency-0101.ts",
