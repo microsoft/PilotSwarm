@@ -1,5 +1,5 @@
 /**
- * The published Run-as-me eligibility snapshot on PostgreSQL (migration 0114).
+ * The published Run-as-me eligibility snapshot on PostgreSQL (migration 0115).
  *
  * @module
  */

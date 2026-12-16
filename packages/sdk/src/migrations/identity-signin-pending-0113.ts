@@ -1,8 +1,8 @@
 /**
- * Migration 0112 — a deferred sign-in is answered later.
+ * Migration 0113 — a deferred sign-in is answered later.
  *
  * A deferred call does not wait for the owner: the request stays open for hours, and the owner's answer is taken
- * by the next call. The handoff must therefore outlive the 2-minute bound of 0111. It still ends no later than its
+ * by the next call. The handoff must therefore outlive the 2-minute bound of 0112. It still ends no later than its
  * request, and the portal never writes one past the token's stored lifetime. The new bound is 24 hours.
  */
 export function identitySigninPendingMigration(schema: string): string {

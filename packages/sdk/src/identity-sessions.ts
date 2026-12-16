@@ -1,6 +1,6 @@
 /**
  * Identity sessions: a session created under its owner's identity
- * context (sessions.identity_mode = 'user', migration 0111). The identity is
+ * context (sessions.identity_mode = 'user', migration 0112). The identity is
  * bound at creation and never changes; the session cannot be shared, and it
  * can only be reached by its owner (portal) or from its own spawn tree
  * (agent tools). Children inherit the identity.
@@ -27,15 +27,15 @@ export interface SessionIdentity {
     provider: string | null;
     subject: string | null;
     rootSessionId: string | null;
-    /** Immutable per catalog row (CMS 0111); a reused session ID gets a new one. */
+    /** Immutable per catalog row (CMS 0112); a reused session ID gets a new one. */
     incarnation?: string | null;
-    /** The stored identity name (CMS 0115): a registered id or a legacy sentinel. Absent on older catalogs. */
+    /** The stored identity name (CMS 0116): a registered id or a legacy sentinel. Absent on older catalogs. */
     identity?: string | null;
 }
 
 let legacyPins: LegacyIdentityPins | null = null;
 
-/** The CMS's recorded legacy pins (migration 0115); the catalog sets them once it has read or recorded them. */
+/** The CMS's recorded legacy pins (migration 0116); the catalog sets them once it has read or recorded them. */
 export function setLegacyIdentityPins(pins: LegacyIdentityPins | null): void {
     legacyPins = pins ? Object.freeze({ ...pins }) : null;
 }
@@ -366,7 +366,7 @@ export function filterIdentityVisibleSessions<T extends {
     const callerRoot = callerIdentity?.rootSessionId || null;
     return rows.filter((row) => {
         const root = row.rootSessionId || row.sessionId;
-        // A tree has one binding (migration 0111 triggers): a row of the caller's own tree carries the caller's.
+        // A tree has one binding (migration 0112 triggers): a row of the caller's own tree carries the caller's.
         const ownTree = callerIdentity && callerRoot && root === callerRoot;
         const stored = (row as { [SESSION_IDENTITY_ROW]?: SessionIdentityRow })[SESSION_IDENTITY_ROW];
         return interactionAllowed(caller, {
@@ -406,7 +406,7 @@ export function identityDenialFor(
 
 const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:"];
 
-/** True for an identity-session trigger RAISE (migration 0111) or an IdentitySessionError. */
+/** True for an identity-session trigger RAISE (migration 0112) or an IdentitySessionError. */
 export function isIdentitySessionRefusal(error: unknown): boolean {
     if (error instanceof IdentitySessionError) return true;
     const message = String((error as { message?: unknown } | null)?.message ?? "").trim();
@@ -858,7 +858,7 @@ export async function assertWorkflowStepRow(
     }
 }
 
-/** Transaction-local request the 0111 triggers read (fields joined by chr(31)). */
+/** Transaction-local request the 0112 triggers read (fields joined by chr(31)). */
 export const IDENTITY_REQUEST_GUC = "pilotswarm.identity_request";
 
 export function identityRequestValue(provider: string, subject: string, sessionId: string): string {

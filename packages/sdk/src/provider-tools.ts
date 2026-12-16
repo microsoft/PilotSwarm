@@ -38,7 +38,7 @@ import { ProviderError } from "./provider-store.js";
 import type { BudgetPeriod } from "./provider-budgets.js";
 import { wakeProviderPausedSessions, type ProviderWakeClient } from "./provider-wake.js";
 import type { ModelProviderRegistry } from "./model-providers.js";
-import { resolveQualifiedDecisionProviderCredential } from "./provider-catalog.js";
+import { resolveQualifiedDecisionProviderCredential, runnableModelsByType } from "./provider-catalog.js";
 import {
     MODEL_DEFAULT_PURPOSE_NAMES, MODEL_DEFAULT_SCOPES, DEFAULT_MODEL_DEFAULT_PURPOSE,
     modelDefaultPurposesDescription, modelDefaultSetter, type ModelDefaultPurpose,
@@ -227,8 +227,10 @@ const PROVIDER_TOOL_SPECS: ProviderToolSpec[] = [
             "Create, update the credential on, or delete a provider.\n"
             + "  create — needs a type and the credentials that type requires; the name is cluster-unique and "
             + "cannot be changed afterwards\n"
-            + "  delete — sessions naming it are not moved anywhere: they wait until the name exists again, and "
-            + "the answer says how many are waiting. Re-creating the name is the intended rescue.\n"
+            + "  delete — every session naming it moves to its first usable default (an ordinary session: its "
+            + "owner's default, then the cluster default; a system session: its agent's override, the system "
+            + "default, then the cluster default); movedSessions says how many. One with no usable default waits "
+            + "until the name exists again (waitingSessions).\n"
             + "mine:true makes (or removes) a provider of your own, on your own credentials, that nobody else "
             + "sees — anyone may. mine:false is a shared provider the whole cluster may spend from — admins only.",
         parameters: {
@@ -658,10 +660,14 @@ function createProviderToolsUnscoped(opts: CreateProviderToolsOptions): Tool<any
                 return store.updatePersonalCredential(args.name, args.credentials ?? null, v.userId);
             }
             // Deleting your own and deleting a shared one are the same call:
-            // `cms_provider_delete` refuses a name the caller may not touch,
+            // `cms_provider_delete_moving_sessions` refuses a name the caller may not touch,
             // so `mine` changes nothing here except what the caller meant.
             if (args.action === "delete") {
-                return { name: args.name, waitingSessions: await store.deleteProvider(args.name, v.userId, v.isAdmin) };
+                const counts = await store.deleteProviderMovingSessions(
+                    args.name, v.userId, v.isAdmin, runnableModelsByType(opts.providerTypes()));
+                // Sessions paused on its limit or hold moved; their next admission is on the new model.
+                await wakeProviderPausedSessions(catalog, opts.duroxideClient, args.name);
+                return { name: args.name, movedSessions: counts.moved, waitingSessions: counts.waiting };
             }
             if (!text(args.type)) return { error: "manage_provider: create needs a type." };
             const created = await store.createProvider({

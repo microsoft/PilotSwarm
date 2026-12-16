@@ -189,7 +189,7 @@ export interface IdentityTreeInfo {
     rootSessionId: string | null;
     provider: string | null;
     subject: string | null;
-    /** The stored identity name (CMS 0115); absent on older catalogs (then the mode's legacy name). */
+    /** The stored identity name (CMS 0116); absent on older catalogs (then the mode's legacy name). */
     identity?: string | null;
 }
 
@@ -603,7 +603,7 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
-    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0111). */
+    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0112). */
     identityToolCallStore?(): IdentityToolCallStore;
 }
 

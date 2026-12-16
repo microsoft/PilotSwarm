@@ -1,9 +1,9 @@
 /**
- * WO-457-IDENTITY-MODEL step A, migration 0115 on a disposable PostgreSQL: one identity name per session.
+ * WO-457-IDENTITY-MODEL step A, migration 0116 on a disposable PostgreSQL: one identity name per session.
  *
  * - Backfill: managed rows get '@legacy-managed'; user rows '@legacy-user' with their owner binding; descendants and
  *   Workflow runs carry their tree's name and binding.
- * - Old writers (no 0115 name request) still write protected sentinel rows; a current writer's name sticks to exactly
+ * - Old writers (no 0116 name request) still write protected sentinel rows; a current writer's name sticks to exactly
  *   its session id; a child always takes its parent's name. Names never change.
  * - Pin once: each sentinel pins to the compatible registered identity at the first startup; a later startup whose
  *   pinned identity is gone or changed provider maps it to nothing (sentinel rows refuse, never rebind); moving the
@@ -41,7 +41,7 @@ function deployment({ clusterId = "cluster", userProvider = ownerTokenBrokerProv
     return sealIdentityRegistry({ env: {} });
 }
 
-describe("migration 0115: identity names, legacy pins and Workflow runs", () => {
+describe("migration 0116: identity names, legacy pins and Workflow runs", () => {
     let pool;
     const schemas = [];
     const newSchema = () => { const name = `idn_${tag()}`; schemas.push(name); return name; };
@@ -53,11 +53,11 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
         await pool.end();
     });
 
-    /** Rows written through the pre-0115 procedures, then 0115 applied: the legacy shape. */
+    /** Rows written through the pre-0116 procedures, then 0116 applied: the legacy shape. */
     async function legacySchema() {
         const schema = newSchema();
         const S = `"${schema}"`;
-        await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0114"), SEED);
+        await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0115"), SEED);
         await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["m-root"]);
         await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["m-child", "m-root"]);
         const client = await pool.connect();
@@ -88,7 +88,7 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
     it("an old writer still writes protected sentinel rows; a current writer's name sticks to its own session id only", { timeout: 120_000 }, async () => {
         const schema = await legacySchema();
         const S = `"${schema}"`;
-        // Old writer: no 0115 request.
+        // Old writer: no 0116 request.
         await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["old-root"]);
         // Current writer, but the request names another session id: ignored.
         const client = await pool.connect();

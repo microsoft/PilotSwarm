@@ -2082,7 +2082,7 @@ export class WorkflowStore {
     /**
      * A message is delivered only by a process with the identity configuration that admitted it (registry
      * fingerprint). Another configuration throws IDENTITY_REGISTRY_MISMATCH before any side effect: the delivery may be
-     * retried after the rollout and is never revived as allowed. A message admitted before 0115 carries none.
+     * retried after the rollout and is never revived as allowed. A message admitted before 0116 carries none.
      */
     private async assertAdmittedUnderThisConfiguration(client: PoolClient, exchangeId: string): Promise<void> {
         const { rows } = await client.query(`SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [exchangeId]);
@@ -7091,7 +7091,7 @@ export class WorkflowStore {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }
             // Admitted under another identity configuration (registry fingerprint): not delivered here; a retry after the
-            // rollout may deliver it, it is never revived as allowed. A message admitted before 0115 carries none.
+            // rollout may deliver it, it is never revived as allowed. A message admitted before 0116 carries none.
             const { rows: admitted } = await client.query(
                 `SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [envelope.exchangeId]);
             const fingerprint = admitted[0]?.admission_fingerprint ?? null;

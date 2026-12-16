@@ -1,5 +1,5 @@
 /**
- * Identity sessions — the PG token-broker store (migration 0111).
+ * Identity sessions — the PG token-broker store (migration 0112).
  *
  * Requests, single-use encrypted handoffs with a 2-minute TTL, and the
  * encrypted token store bound to (tree, resource, owner). Only identity trees can
@@ -39,7 +39,7 @@ async function caught(promise) {
     return null;
 }
 
-describe.skipIf(!DATABASE_URL)("identity token store (migration 0111)", () => {
+describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
     let catalog, pool, store, keyProvider, savedGate;
     let tree, child, managed;
     const S = `"${SCHEMA}"`;
@@ -88,7 +88,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0111)", () => {
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
-        // Migration 0111 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
+        // Migration 0112 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
         pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
         store = createPgIdentityTokenStore({ pool, schema: SCHEMA });
         keyProvider = createFixtureKeyProvider();
@@ -111,13 +111,13 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0111)", () => {
         }
     });
 
-    it("TS01 migrations 0111 and 0113 create the request, handoff, token, generation and stop tables", async () => {
+    it("TS01 migrations 0112 and 0114 create the request, handoff, token, generation and stop tables", async () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND (table_name LIKE 'identity\\_token\\_%' OR table_name = 'identity_tokens') ORDER BY table_name COLLATE "C"`,
             [SCHEMA]);
         expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_stop", "identity_token_waiting", "identity_tokens"]);
-        const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0111'`);
-        expect(v.map((r) => r.version)).toEqual(["0111"]);
+        const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0112'`);
+        expect(v.map((r) => r.version)).toEqual(["0112"]);
         // A handoff answers exactly one request: it is keyed by the request id.
         const { rows: pk } = await q(
             `SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
@@ -1129,7 +1129,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0111)", () => {
             appPool = new pg.Pool({ connectionString: asApp(), max: 2 });
             await runMigrations(appPool, schema, CMS_MIGRATIONS(schema), 0x5135);
             const { rows: applied } = await admin.query(`SELECT max(version) AS v FROM ${F}.schema_migrations`);
-            expect(applied[0].v).toBe("0115");
+            expect(applied[0].v).toBe("0116");
             const { rows: fn } = await admin.query(
                 `SELECT p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'cms_identity_token_rows_on_delete'`, [schema]);
             expect(fn).toHaveLength(1);

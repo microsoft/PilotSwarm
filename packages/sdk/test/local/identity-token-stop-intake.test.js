@@ -45,7 +45,7 @@ async function withIntake(run) {
     const S = `"${schema}"`;
     let catalog = null;
     const pool = new pg.Pool({ connectionString: url, max: 4 });
-    // Migration 0111 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
+    // Migration 0112 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
     pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
     const holders = [];
     try {

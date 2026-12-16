@@ -41,7 +41,7 @@ export interface AuthoritySession {
      * Run-as-me session; null or absent is unknown and permits nothing.
      */
     identityMode?: "managed" | "user" | null;
-    /** The stored identity name (CMS 0115), when the row carries one. */
+    /** The stored identity name (CMS 0116), when the row carries one. */
     identityId?: string | null;
     /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
     identity?: { provider?: string | null; subject?: string | null } | null;

@@ -66,7 +66,7 @@ function statusForError(error) {
     if (byCode) return byCode;
     if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return error.status;
     const message = String(error?.message || "");
-    // A 0111 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
+    // A 0112 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
     if (/^IDENTITY_SESSION_(DENIED|IMMUTABLE):/.test(message)) return 403;
     if (/is not started|terminal orchestration|cannot accept new messages|already/i.test(message)) return 409;
     if (CLIENT_ERROR_MESSAGE.test(message)) return 400;

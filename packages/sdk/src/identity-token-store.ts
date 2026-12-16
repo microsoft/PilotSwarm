@@ -1,5 +1,5 @@
 /**
- * The PG store behind the user token broker (migration 0111).
+ * The PG store behind the user token broker (migration 0112).
  *
  * A handoff answers exactly one request and is taken by that
  * request id only. Every tree has a generation; cancel and delete bump it and
@@ -23,7 +23,7 @@ import {
 
 export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
 export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
-/** A handoff ends with its request, and never later than this after the answer (migration 0112). */
+/** A handoff ends with its request, and never later than this after the answer (migration 0113). */
 export const IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS = 24 * 60 * 60_000;
 
 export interface IdentityTokenOwner { provider: string; subject: string }
@@ -239,7 +239,7 @@ export interface IdentityTokenStore {
     bumpGeneration(rootSessionId: string): Promise<number>;
     getGeneration(rootSessionId: string): Promise<number>;
     purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; tokens: number }>;
-    /** The operator's emergency stop (migration 0113). A failed read throws; callers fail closed. */
+    /** The operator's emergency stop (migration 0114). A failed read throws; callers fail closed. */
     getStop(): Promise<IdentityTokenStopState>;
     /**
      * Set or clear the stop; the generation moves on. A stop also records its generation as the last stop, which a
@@ -261,11 +261,11 @@ const MS = (column: string) => `(EXTRACT(EPOCH FROM ${column}) * 1000)::float8`;
 const TS = (param: string) => `to_timestamp(${param}::float8 / 1000.0)`;
 
 /** Surface the trigger's IDENTITY_TOKEN_* code as a typed error. */
-// Migration 0111: the insert trigger refuses a request, handoff or token row without this writer epoch.
+// Migration 0112: the insert trigger refuses a request, handoff or token row without this writer epoch.
 const WRITER_EPOCH = 1;
 
 /**
- * Migration 0111: request, handoff, token and waiting rows are visible and writable only on a connection that sets
+ * Migration 0112: request, handoff, token and waiting rows are visible and writable only on a connection that sets
  * this release epoch. The session catalog sets it on every connection it opens; an older build sets nothing.
  */
 export const IDENTITY_TOKEN_RELEASE_SETTING = "pilotswarm.identity_epoch";
@@ -312,7 +312,7 @@ function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner
 export const IDENTITY_TOKEN_LOGIN_BYPASSES_RLS = "IDENTITY_TOKEN_LOGIN_BYPASSES_RLS";
 
 /**
- * The release fence (migration 0111) is row-level security, and a superuser or BYPASSRLS role skips it. Refuse such a
+ * The release fence (migration 0112) is row-level security, and a superuser or BYPASSRLS role skips it. Refuse such a
  * login (the current role, so a SET ROLE counts) before it reads or writes a user token.
  */
 export async function checkIdentityTokenLogin(pool: any): Promise<void> {
@@ -441,7 +441,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 await client.query("BEGIN");
                 let answered;
                 try {
-                    // The operator's stop (migration 0113), first and only for an approval. FOR SHARE holds the stop row
+                    // The operator's stop (migration 0114), first and only for an approval. FOR SHARE holds the stop row
                     // until this transaction ends, and setStop's update needs that row, so the two are serialized: a stop
                     // that committed first is seen here (a stop in flight is waited for, then seen), and a stop issued
                     // now waits until this answer commits, after which the dispatch check and the broker refuse it. A
@@ -451,7 +451,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                         const stop = await client.query(`SELECT stopped FROM ${s}.identity_token_stop WHERE id = 1 FOR SHARE`);
                         if (stop.rows[0]?.stopped !== false) throw identityTokenStoppedError();
                     }
-                    // Lock order is generation row, then token rows (migration 0111): take the tree lock before the request.
+                    // Lock order is generation row, then token rows (migration 0112): take the tree lock before the request.
                     await client.query(
                         `SELECT ${s}.cms_identity_token_lock_tree(r.root_session_id) FROM ${s}.identity_token_requests r WHERE r.request_id = $1`,
                         [input.requestId],
@@ -528,7 +528,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const generation = Number.isSafeInteger(input.generation) ? input.generation : null;
             const ownerGeneration = Number.isSafeInteger(input.ownerGeneration) ? input.ownerGeneration : null;
             // A write from before a revoke (tree or owner) is refused; a fresh one replaces a refused row. The insert
-            // holds the tree generation (migration 0111), so a write that waited behind an eviction or revoke is refused.
+            // holds the tree generation (migration 0112), so a write that waited behind an eviction or revoke is refused.
             let result;
             try {
                 result = await pool.query(
@@ -616,7 +616,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             try {
                 await client.query("BEGIN");
                 try {
-                    // Lock the tree generation first (the lock every token-row insert takes, migration 0111), then,
+                    // Lock the tree generation first (the lock every token-row insert takes, migration 0112), then,
                     // in a new statement that sees every write committed before the lock, move it on only while the
                     // refused row version is still the stored one. A renewal that committed first wins and survives;
                     // a write that waits behind this lock is refused as an older generation.

@@ -40,11 +40,12 @@ import { turnControlSoftDeleteMigration } from "./migrations/turn-control-soft-d
 import { decisionPerformanceMigration } from "./migrations/decision-performance-0108.js";
 import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
-import { identitySessionsMigration } from "./migrations/identity-sessions-0111.js";
-import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0112.js";
-import { identityTokenStopMigration } from "./migrations/identity-token-stop-0113.js";
-import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0114.js";
-import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0115.js";
+import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
+import { identitySessionsMigration } from "./migrations/identity-sessions-0112.js";
+import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0113.js";
+import { identityTokenStopMigration } from "./migrations/identity-token-stop-0114.js";
+import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0115.js";
+import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0116.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -465,11 +466,12 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0108", name: "decision_performance", steps: decisionPerformanceMigration(schema) },
         { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
-        { version: "0111", name: "identity_sessions", sql: identitySessionsMigration(schema) },
-        { version: "0112", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
-        { version: "0113", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
-        { version: "0114", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
-        { version: "0115", name: "identity_names", sql: identityListingFilterMigration(schema) },
+        { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
+        { version: "0112", name: "identity_sessions", sql: identitySessionsMigration(schema) },
+        { version: "0113", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
+        { version: "0114", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
+        { version: "0115", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
+        { version: "0116", name: "identity_names", sql: identityListingFilterMigration(schema) },
     ];
 }
 

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
-import { identitySessionsMigration } from "../../src/migrations/identity-sessions-0111.ts";
+import { identitySessionsMigration } from "../../src/migrations/identity-sessions-0112.ts";
 import { createPgIdentityToolCallStore } from "../../src/identity-tool-audit.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -13,7 +13,7 @@ const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
 
 // The tool-call audit on PostgreSQL (HorizonDB runs the same CMS_MIGRATIONS through PgSessionCatalog).
-describe("migration 0111: identity_tool_calls, one audit table for every tool call made as the user", () => {
+describe("migration 0112: identity_tool_calls, one audit table for every tool call made as the user", () => {
     it("has the audit table's shape and indexes, and the store writes, settles once and reads per owner", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 3 });
         const schema = `itc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -108,7 +108,7 @@ describe("migration 0111: identity_tool_calls, one audit table for every tool ca
 });
 
 // On PostgreSQL: the audit row keeps the base URL of the call, never a query string, and the URL is fixed once written.
-describe("migration 0111: identity_tool_calls.base_url", () => {
+describe("migration 0112: identity_tool_calls.base_url", () => {
     it("stores the base URL with the row, refuses a query or fragment, and never lets it change on settle", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
         const schema = `itcu_${randomUUID().replace(/-/g, "").slice(0, 12)}`;

@@ -19,6 +19,7 @@ import {
 } from "../../core/src/workflow-owner.js";
 import { WORKFLOW_LIFECYCLE_READ_MS, sessionLifecycleStamp, workflowDefinitionsReadDelay, workflowLifecycleNeedsAttention } from "../../core/src/workflow-lifecycle.js";
 import { normalizeSidePaneTab } from "../../core/src/state.js";
+import { providerDeleteConfirmText } from "../../core/src/controller.js";
 import { ModalDialog, focusGivenBack } from "./modal-dialog.js";
 import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
@@ -14698,39 +14699,6 @@ function CreateProviderSheet({
         })) : null);
 }
 
-/** Delete a provider. Its sessions are not moved anywhere — they wait. */
-function DeleteProviderSheet({ row, limitCount, defaults, busy, error, onCancel, onConfirm }) {
-    const isClusterDefault = defaults?.cluster?.provider === row.providerName;
-    const isMyDefault = defaults?.mine?.provider === row.providerName;
-    return React.createElement(BudgetSheet, {
-        title: `Delete ${row.providerName}?`,
-        subtitle: row.class === "shared" ? "Shared provider"
-            : (row.ownedByMe === false ? "User provider · owned by another user" : "User provider"),
-        confirmLabel: "Delete provider", danger: true, busy, error, onCancel, onConfirm,
-        // Not "undoes this": re-creating the name only lets the waiting
-        // sessions resolve again, against a fresh budget. The limits do not
-        // come back.
-        footNote: "Creating the name again lets waiting sessions resume, on a fresh budget.",
-    },
-    // One line per consequence. Each is a fact somebody could be surprised by;
-    // none of them needs a paragraph.
-    React.createElement("div", { className: "ps-budget-consequences" },
-        React.createElement("div", null,
-            "Sessions on it ", React.createElement("strong", null, "wait indefinitely"), "."),
-        limitCount > 0 ? React.createElement("div", null,
-            // budgetPlural already prints the count. Prefixing it printed
-            // "2 2 limits".
-            React.createElement("strong", null, budgetPlural(limitCount, "limit", "limits")),
-            " deleted with it, and they do not come back.") : null,
-        isClusterDefault ? React.createElement("div", null,
-            React.createElement("strong", null, "It is the cluster default."),
-            " The cluster is left with none.") : null,
-        isMyDefault ? React.createElement("div", null,
-            React.createElement("strong", null, "It is your default."),
-            " Yours is cleared.") : null,
-        React.createElement("div", { className: "ps-budget-sub" }, "Usage history is retained under this name.")));
-}
-
 /**
  * What the surface needs out of the store. selectProviderTable builds fresh
  * arrays on every call, so subscribing to it directly would re-render on every
@@ -18046,7 +18014,7 @@ export function AdminModelProvidersSection({ controller, view, onAddPersonal, on
         void controller.setAdminModelDefault(scope, choiceFor(choices, qualifiedName));
     };
     const deleteProvider = (provider) => {
-        if (!window.confirm(`Delete ${provider.name}? Sessions using it will wait until that provider name exists again.`)) return;
+        if (!window.confirm(providerDeleteConfirmText(provider.name))) return;
         void controller.deleteAdminProvider(provider.name, { shared: provider.class === "shared" });
     };
     const applySystemDefault = async () => {
@@ -18210,6 +18178,9 @@ export function AdminModelProvidersSection({ controller, view, onAddPersonal, on
         providers.error || (providers.mutation?.error && !sheetOpen)
             ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
                 (!sheetOpen && providers.mutation?.error) || providers.error)
+            : null,
+        !providers.error && !providers.mutation?.error && providers.mutation?.notice
+            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" }, providers.mutation.notice)
             : null,
         sharedPage ? sharedProvidersPage : myPage);
 }

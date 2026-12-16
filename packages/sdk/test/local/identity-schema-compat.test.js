@@ -145,7 +145,7 @@ describe("identity schema compatibility", () => {
         }
     }, 120_000);
 
-    it("keeps migrated 0112 identity state protected after identity creation is turned off", async () => {
+    it("keeps migrated 0113 identity state protected after identity creation is turned off", async () => {
         const env = getEnv();
         process.env[FLAG] = "1";
         const migrated = await PgSessionCatalog.create(env.store, env.cmsSchema);
@@ -164,7 +164,7 @@ describe("identity schema compatibility", () => {
             await expect(reopened.getSessionIdentity(userSessionId)).resolves.toEqual({
                 mode: "user", provider: OWNER.provider, subject: OWNER.subject, rootSessionId: userSessionId,
                 incarnation: expect.any(String),
-                // Migration 0115: a create that names no identity (here, the catalog directly) stores the legacy sentinel.
+                // Migration 0116: a create that names no identity (here, the catalog directly) stores the legacy sentinel.
                 identity: "@legacy-user",
             });
             await verifyWorkflowRoundTrip(env, reopened);

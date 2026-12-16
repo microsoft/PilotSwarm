@@ -92,6 +92,17 @@ test("0106 publishes copilot.sdk_v2 and quote-escapes the schema identifier", ()
     assert.ok(!quoted106?.sql.includes('"pilot"swarm"'), "0106 must not write the schema name unescaped");
 });
 
+test("0111 quote-escapes the schema name and keeps cms_provider_delete's signature", () => {
+    const m111 = CMS_MIGRATIONS('pilot"swarm').find(migration => migration.version === "0111");
+    assert.ok(m111, "migration 0111 must be registered");
+    assert.equal(m111.name, "provider_delete_moves_sessions");
+    assert.ok(m111.sql.includes('"pilot""swarm".'), "0111 must write the schema as \"pilot\"\"swarm\"");
+    assert.ok(!m111.sql.includes('"pilot"swarm"'), "0111 must not write the schema name unescaped");
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN\s*\) RETURNS BIGINT/);
+    // A caller without a model catalog still calls it with three arguments.
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete_moving_sessions\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN, p_runnable JSONB DEFAULT NULL\s*\) RETURNS JSONB/);
+});
+
 // Extract the RETURNS TABLE column list of a named function from a SQL blob.
 // Matches the LAST definition in the blob (later migrations win).
 function returnsTableColumns(sql, fnName) {
@@ -146,7 +157,7 @@ test("every CMS migration runs on every deployment, Run-as-me's included: no ide
     const all = migrations.map((m) => `${m.version}:${m.name}`);
     assert.ok(all.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs");
     assert.ok(all.includes("0110:session_events_after_seq_zero"), "main's 0110 runs");
-    for (const name of ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop", "0114:identity_runasme_eligibility"]) {
+    for (const name of ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility"]) {
         assert.ok(all.includes(name), `${name} runs on every deployment`);
     }
 });

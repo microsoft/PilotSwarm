@@ -1,6 +1,6 @@
 /**
  * Security review of identity sessions, item 1 "Session discovery" — CMS group procedures,
- * migration 0111 (identity sessions: group discovery), failing-first.
+ * migration 0112 (identity sessions: group discovery), failing-first.
  *
  * Group aggregates, group membership and placement answers must not reveal that an identity session
  * exists to anyone but its identity: not to a direct (unscoped) caller, not to an admin, not to the
@@ -26,7 +26,7 @@ const viewer = (p, isAdmin = false) => ({ provider: p.provider, subject: p.subje
 let seq = 0;
 const sid = (tag) => `idsdisc-${tag}-${Date.now().toString(36)}-${++seq}`;
 
-describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session groups (migration 0111)", () => {
+describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session groups (migration 0112)", () => {
     let catalog, pool, savedGate;
     let idRoot, idChild, mAlice, mBob;
     let gDirect, gBob, gAlice;
@@ -69,11 +69,11 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
         }
     });
 
-    it("S8-00 the registered identity migration 0115 is the last one applied", async () => {
+    it("S8-00 the registered identity migration 0116 is the last one applied", async () => {
         const registered = CMS_MIGRATIONS(SCHEMA).map((m) => m.version);
-        expect(registered.at(-1)).toBe("0115");
+        expect(registered.at(-1)).toBe("0116");
         const { rows } = await q(`SELECT version FROM ${S}.schema_migrations ORDER BY version DESC LIMIT 1`);
-        expect(rows[0]?.version).toBe("0115");
+        expect(rows[0]?.version).toBe("0116");
     });
 
     it("S8-01 direct (unscoped) group aggregates leave identity sessions and their trees out", async () => {

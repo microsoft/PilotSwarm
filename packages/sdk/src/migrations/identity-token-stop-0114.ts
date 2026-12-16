@@ -1,12 +1,12 @@
 /**
- * Migration 0113 — the operator's emergency stop of user tokens (Run-as-me).
+ * Migration 0114 — the operator's emergency stop of user tokens (Run-as-me).
  *
  * One row (id 1): while `stopped` is true no user token is handed over, released or sent, and workers abort the
  * calls made as users that are in flight. `generation` moves on with every change, so a worker acts once per stop.
  * `last_stop_generation` is the generation of the last stop (0 before any) and a resume keeps it, so a worker that reads
  * only the resumed state still acts on a stop that began and ended between two of its reads.
  * The row names who changed it, when and why (at most 200 characters). Seeded not stopped. Only the token store
- * writes it. Like the generation tables of 0111, the row holds no token and is not under the release fence.
+ * writes it. Like the generation tables of 0112, the row holds no token and is not under the release fence.
  *
  * Every statement is idempotent. The ALTER adds last_stop_generation to a table made before the column was part of
  * this migration.

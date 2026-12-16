@@ -70,7 +70,7 @@ export function isIdentityBindError(error: unknown): error is IdentitySessionErr
 export const IDENTITY_ID_PATTERN = /^[a-z0-9-]{1,40}$/;
 const REFUSAL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
 
-/** Legacy row sentinels written by migration 0115; never registrable (ids have no "@"). */
+/** Legacy row sentinels written by migration 0116; never registrable (ids have no "@"). */
 export const LEGACY_MANAGED_IDENTITY = "@legacy-managed";
 export const LEGACY_USER_IDENTITY = "@legacy-user";
 export const LEGACY_IDENTITY_SENTINELS = Object.freeze([LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY] as const);
@@ -242,7 +242,7 @@ export interface SealedIdentityRegistry {
         opts?: { settings?: Pick<UserSessionSettings, "interaction"> }): InteractionDecision;
 }
 
-/** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0115 pin rule). */
+/** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0116 pin rule). */
 export type LegacyIdentityPins = Readonly<Partial<Record<LegacyIdentitySentinel, string | null>>>;
 
 function invalid(message: string): IdentitySessionError {

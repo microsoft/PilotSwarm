@@ -971,11 +971,33 @@ export class ProviderStore {
         return { name: r.name, typeId: r.type_id, class: r.class };
     }
 
-    /** Returns how many sessions now name a provider that no longer exists. */
+    /**
+     * Delete a provider. Its sessions move to their default model, as in
+     * `deleteProviderMovingSessions`. Returns how many live sessions had no
+     * usable default and now name a provider that no longer exists.
+     */
     async deleteProvider(name: string, actor: number | null, isAdmin: boolean): Promise<number> {
+        return (await this.deleteProviderMovingSessions(name, actor, isAdmin)).waiting;
+    }
+
+    /**
+     * Delete a provider and move every session that names it to its first
+     * usable default, in one transaction. `runnable` lists the chat models of
+     * each provider type ({type id: [model names]}, see `runnableModelsByType`);
+     * a default whose model is not listed is skipped. Without it, that check is
+     * skipped. `moved` counts the sessions that moved; `waiting` counts the
+     * live sessions that had no usable default and now name a provider that no
+     * longer exists.
+     */
+    async deleteProviderMovingSessions(
+        name: string, actor: number | null, isAdmin: boolean,
+        runnable: Record<string, string[]> | null = null,
+    ): Promise<{ moved: number; waiting: number }> {
         const rows = await this.call(
-            `SELECT ${this.fn("cms_provider_delete")}($1,$2,$3) AS waiting`, [name, actor, isAdmin]);
-        return Number(rows[0]?.waiting ?? 0);
+            `SELECT ${this.fn("cms_provider_delete_moving_sessions")}($1,$2,$3,$4::jsonb) AS result`,
+            [name, actor, isAdmin, runnable ? JSON.stringify(runnable) : null]);
+        const result = rows[0]?.result ?? {};
+        return { moved: Number(result.moved ?? 0), waiting: Number(result.waiting ?? 0) };
     }
 
     async clearRoutingDependencies(

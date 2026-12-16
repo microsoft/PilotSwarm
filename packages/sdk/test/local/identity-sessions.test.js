@@ -1,5 +1,5 @@
 /**
- * Identity sessions — CMS model (migration 0111), failing-first.
+ * Identity sessions — CMS model (migration 0112), failing-first.
  *
  * An identity session (identity_mode='user') is bound to its owner's identity
  * at creation and never changes; it cannot be shared (visibility, targeted
@@ -54,7 +54,7 @@ async function expectIdentityRefusal(promise) {
     expect(`${err.code ?? ""} ${err.message ?? ""}`).toMatch(/IDENTITY_SESSION/);
 }
 
-describe.skipIf(!DATABASE_URL)("identity sessions (migration 0111)", () => {
+describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
     let catalog, pool, savedGate;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;

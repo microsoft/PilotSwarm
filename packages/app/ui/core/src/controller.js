@@ -398,6 +398,25 @@ function groupModelsByProvider(models = []) {
     return groups;
 }
 
+/** The question before a provider delete: what will happen to the sessions that use it. */
+export function providerDeleteConfirmText(name) {
+    return `Delete ${name}? Sessions that use it will move to their default model. `
+        + "A session without a usable default will wait until you switch its model.";
+}
+
+/** The status line after a provider delete: what happened to the sessions that used it. */
+function providerDeletedStatusText(name, result) {
+    const moved = Number(result?.movedSessions ?? 0);
+    const waiting = Number(result?.waitingSessions ?? 0);
+    const parts = [`Deleted ${name}.`];
+    if (moved > 0) parts.push(`${moved} ${moved === 1 ? "session" : "sessions"} moved to the default model.`);
+    if (waiting > 0) {
+        parts.push(`${waiting} ${waiting === 1 ? "session has" : "sessions have"} no usable default model and `
+            + `${waiting === 1 ? "waits" : "wait"} for a provider named ${name}.`);
+    }
+    return parts.join(" ");
+}
+
 /**
  * Where the model picker lands.
  *
@@ -4411,7 +4430,13 @@ export class PilotSwarmUiController {
         if (typeof this.transport[op] !== "function") {
             return { ok: false, result: null, error: "Provider deletion is not available on this transport." };
         }
-        return this._runAdminModelProviderMutation("delete", () => this.transport[op](name));
+        const outcome = await this._runAdminModelProviderMutation("delete", () => this.transport[op](name));
+        if (outcome.ok) {
+            const text = providerDeletedStatusText(name, outcome.result);
+            this.dispatch({ type: "admin/modelProviders/notice", notice: text });
+            this.dispatch({ type: "ui/status", text });
+        }
+        return outcome;
     }
 
     async setAdminProviderSystemUse(provider, enabled) {
@@ -4650,7 +4675,7 @@ export class PilotSwarmUiController {
             modal: {
                 type: "confirm",
                 title: "Delete Model Provider",
-                message: `Delete ${selected.name}? Sessions using it will wait until that provider name exists again.`,
+                message: providerDeleteConfirmText(selected.name),
                 confirmLabel: "Delete Provider",
                 action: "deleteAdminProvider",
                 previousFocus: FOCUS_REGIONS.ADMIN,
@@ -6230,8 +6255,9 @@ export class PilotSwarmUiController {
      * Delete a provider. Which door it goes through follows the provider's
      * own class, read from the table already on screen: a shared provider is
      * an admin's to remove, a personal one is its owner's. The result carries
-     * `waitingSessions` — how many sessions now wait on a name that no longer
-     * resolves — which the sheet says out loud before it is confirmed.
+     * `movedSessions` — how many sessions moved to their default model — and
+     * `waitingSessions` — how many had no default and now wait on a name that
+     * no longer resolves.
      */
     async deleteProvider(name, { shared = null } = {}) {
         const known = (this.getState().budget?.grid || [])
