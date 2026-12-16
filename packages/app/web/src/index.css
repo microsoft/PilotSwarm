@@ -4559,7 +4559,7 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 
 .ps-identity-label {
-  color: var(--ps-modal-text, inherit);
+  color: var(--ps-modal-foreground);
 }
 
 .ps-identity-helper,
