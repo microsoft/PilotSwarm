@@ -928,10 +928,10 @@ export class WebhookRuntime {
             recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
             return;
         }
-        // Re-evaluate live admin status via canonical evaluateRoleObservation (12h freshness +
-        // anonymous-principal guard) so demoted or offboarded admins lose privileged dispatch.
+        // Verify admin authority has not been explicitly revoked (demoted to 'user' or forged 'anonymous')
+        // while keeping unattended admin-only connectors working overnight/weekends and in direct/no-auth mode.
         const effectiveAdmin = binding.createdByAdmin
-            ? await this.store.isUserCurrentlyAdmin(binding.owner)
+            ? await this.store.isBindingAdminAuthorityActive(binding.owner)
             : false;
         guard();
 

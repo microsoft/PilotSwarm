@@ -259,12 +259,14 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                                 ? h(
                                     "div",
                                     { className: "ps-admin-actions" },
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn",
-                                        disabled: busy,
-                                        onClick: () => setDialog({ kind: "editBinding", item: b }),
-                                    }, "Edit"),
+                                    (isAdmin || !b.createdByAdmin)
+                                        ? h("button", {
+                                            type: "button",
+                                            className: "ps-btn",
+                                            disabled: busy,
+                                            onClick: () => setDialog({ kind: "editBinding", item: b }),
+                                        }, "Edit")
+                                        : null,
                                     h("button", {
                                         type: "button",
                                         className: "ps-btn",

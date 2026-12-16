@@ -385,19 +385,33 @@ export class WebhookStore {
         return res.rows[0]?.allowed === true;
     }
 
-    async isUserCurrentlyAdmin(principal: WebhookPrincipal): Promise<boolean> {
+    async isBindingAdminAuthorityActive(principal: WebhookPrincipal): Promise<boolean> {
+        // Direct SDK and auth-disabled (PORTAL_AUTH_PROVIDER=none) deployments use synthetic
+        // principals that never receive interactive portal sign-in rows in `users`.
+        if ((principal.provider === "local" && principal.subject === "default")
+            || (principal.provider === "none" && principal.subject === "unknown")) {
+            return true;
+        }
         const res = await this.pool.query(
             `SELECT role, role_seen_at FROM ${this.s}.cms_get_user_role($1, $2)`,
             [principal.provider, principal.subject],
         );
         const row = res.rows[0];
-        if (!row) return false;
+        // No interactive sign-in role recorded (e.g. direct SDK / MCP admin with custom principal):
+        // retain creation-time admin authority unless an explicit demotion is observed.
+        if (!row || !row.role) return true;
+        // Unattended webhooks must survive overnight/weekend portal inactivity (>12h), so pass
+        // maxAgeMs: Infinity while still enforcing explicit demotion ('user') and the
+        // anonymous-principal guard via canonical evaluateRoleObservation.
         const seenAt = row.role_seen_at instanceof Date
             ? row.role_seen_at
-            : (row.role_seen_at ? new Date(row.role_seen_at) : null);
+            : (row.role_seen_at ? new Date(row.role_seen_at) : new Date(0));
         return evaluateRoleObservation(
-            { role: row.role ?? null, seenAt },
-            { principal: { provider: principal.provider, subject: principal.subject } },
+            { role: row.role, seenAt },
+            {
+                principal: { provider: principal.provider, subject: principal.subject },
+                maxAgeMs: Number.POSITIVE_INFINITY,
+            },
         ).isAdmin;
     }
 

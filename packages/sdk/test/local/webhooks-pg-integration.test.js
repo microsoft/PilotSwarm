@@ -555,20 +555,19 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
 
         // Admin-created binding: live admin check reflects demotion, and demoted owner cannot edit admin binding
         await catalog.webhooks.updateConnector(ADMIN, connector.connectorId, { allowUserBindings: true });
+        // Direct SDK / no-auth principals and >12h unattended admin sightings MUST stay active
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive({ provider: "local", subject: "default" })).toBe(true);
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive({ provider: "none", subject: "unknown" })).toBe(true);
         await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'admin')`, [
             ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
         ]);
-        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(true);
-        // Stale admin observation (>12h) MUST fail closed via evaluateRoleObservation!
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive(ADMIN.principal)).toBe(true);
+        // Unattended webhooks MUST survive >12h of portal inactivity (overnight/weekends)!
         await pool.query(
-            `UPDATE "${schema}".users SET role_seen_at = now() - interval '13 hours' WHERE provider = $1 AND subject = $2`,
+            `UPDATE "${schema}".users SET role_seen_at = now() - interval '72 hours' WHERE provider = $1 AND subject = $2`,
             [ADMIN.principal.provider, ADMIN.principal.subject],
         );
-        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
-        // Refresh fresh admin sighting, create admin binding, then demote to 'user'
-        await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'admin')`, [
-            ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
-        ]);
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive(ADMIN.principal)).toBe(true);
         const adminBinding = await catalog.webhooks.createBinding(ADMIN, {
             connectorId: connector.connectorId,
             name: "Admin binding",
@@ -576,15 +575,16 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
             actionKind: "create_session",
             actionConfig: { templateId: tplEnabled.templateId },
         });
+        // Explicit demotion to 'user' immediately revokes admin dispatch authority!
         await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'user')`, [
             ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
         ]);
-        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive(ADMIN.principal)).toBe(false);
         // Non-auth-disabled principal with forged 'anonymous' role MUST fail closed!
         await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'anonymous')`, [
             ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
         ]);
-        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
+        expect(await catalog.webhooks.isBindingAdminAuthorityActive(ADMIN.principal)).toBe(false);
         const demotedAdmin = { principal: ADMIN.principal, isAdmin: false };
         await expect(catalog.webhooks.updateBinding(demotedAdmin, adminBinding.bindingId, {
             name: "Demoted edit",
