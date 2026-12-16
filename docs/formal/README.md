@@ -101,6 +101,14 @@ tests plus eight distinct guide checks at `69f78ea6`; the compiled old `a8a2e2fc
 reader/activity refuses version-2 fixtures from a stubbed store before entry.
 This is bounded evidence, not an implementation proof.
 
+The later storage-depth fix at `f7f18066994414698a7b90e6fc4ebe70909b2a46`
+preserves the legacy fixture-list depth budget across version-2 serialization
+and persisted reads. Its unit and PostgreSQL regressions are separate from
+TLC: JSON depth/size remain outside the model. See the
+[depth correspondence](workflow/test-fixtures/CORRESPONDENCE.md#storage-depth-follow-up).
+The executable model packet and call-number/selector semantics did not change;
+TLC was not rerun for this fix.
+
 ### Workflow custom-tool callback lifetime (2026-12-07)
 
 [`workflow/tool-invocation/`](workflow/tool-invocation/README.md) complements

@@ -59,6 +59,35 @@ admissions, not a migration of ambiguous pre-release test data.
 
 ## Abstractions and limits
 
+### Storage-depth follow-up
+
+The serialization/read boundary is updated at
+`f7f18066994414698a7b90e6fc4ebe70909b2a46`, after the code binding above.
+`test-mode.ts:191-195` encodes the validated canonical fixture list before
+adding the fixed version-2 envelope. `store.ts:9522-9541` validates that
+envelope's list at the same root depth; only the exact supported envelope
+gets this treatment. Common JSON limits and the public request digest are
+unchanged. SQL NULL and JSON `null` retain their historical normalization.
+
+A fixture response with 61 singleton arrays around a scalar reaches depth 64
+from the list root. It must round-trip through legacy and version-2 storage;
+62 arrays remain invalid. The unit regressions in
+`workflow-definition-test-gaps.test.mjs` cover both boundaries, malformed
+envelopes and the unchanged 256 KiB fixture-list cap. The PostgreSQL/runtime
+regression in `workflow-test-mode.test.js` checks admission, idempotent retry,
+stored reads and the exact script/interception response, including escaped
+NUL and lone-surrogate text. At the follow-up binding, the SDK build/typecheck,
+68 targeted units (five files) and 18 native PostgreSQL/runtime tests (two
+files) passed. Before the fix, the two new units and the new native case
+failed with `nesting exceeds 64 levels`.
+
+This is code-level serialization evidence, not a new model claim. The
+executed packet remains `3e39a2bac9417d8563368dd892ed3792b7c0f80b`; its
+inputs and call-number/selector transition semantics are unchanged, so TLC
+was not rerun. The table above retains its historical code binding.
+
+### Model bounds
+
 `Mode=selection` enumerates 16 specificity ceilings and 32 fixture entries
 (two distinguishable answers per tier). Query domains are `arg`, `visit`,
 `call` in `0..2` (absent, matching, different) and `state`, `tool` in `1..2`
