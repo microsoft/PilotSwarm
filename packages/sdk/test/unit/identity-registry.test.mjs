@@ -514,3 +514,16 @@ test("description: an unavailable row carries its description next to the fixed 
         id: "user", label: "As Me", default: false, description: "Tools act as you.", available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
     });
 });
+
+test("description is display text, not configuration: registries that differ only in description share one fingerprint", () => {
+    const seal = (description) => {
+        fresh();
+        registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true,
+            ...(description !== undefined ? { description } : {}) });
+        declareNoInteractionPolicy();
+        return sealIdentityRegistry({ env: {} }).fingerprint;
+    };
+    const none = seal(undefined);
+    assert.equal(seal("Tools use the deployment's own credentials."), none, "adding a description");
+    assert.equal(seal("Different words."), none, "changing a description");
+});
