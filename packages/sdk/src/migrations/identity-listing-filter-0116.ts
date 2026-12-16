@@ -26,7 +26,7 @@
  *
  * Identity names (WO-457-IDENTITY-MODEL step A): sessions and Workflow runs gain `identity`, the one identity name a
  * session runs under. Rows written before this migration, and rows an older writer inserts during a rolling upgrade,
- * carry a legacy sentinel ('@legacy-managed', '@legacy-user'; '@legacy-unbound-orphan' for a user row without a complete
+ * carry a legacy sentinel ('@legacy-default', '@legacy-user'; '@legacy-unbound-orphan' for a user row without a complete
  * owner binding, which never resolves). PilotSwarm pins each sentinel once to a registered identity (identity_legacy_pins)
  * and never remaps it while rows carry it. Names never change (trigger). Workflow runs copy their session's name and
  * owner binding at insert.
@@ -96,13 +96,13 @@ BEGIN
        AND sess.deleted_at IS NULL
        -- no viewer here, so no identity session (nor any row of an identity tree) is counted:
        -- a managed row whose canonical root is a live root row, managed under the same identity name.
-       AND sess.identity_mode = 'managed'
+       AND sess.identity_mode = 'default'
        AND EXISTS (
             SELECT 1 FROM ${s}.sessions rr
              WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
                AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
                AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
-               AND rr.identity_mode = 'managed'
+               AND rr.identity_mode = 'default'
                AND rr.identity = sess.identity
        )
        -- no viewer: only an identity that is currently open (not private, not owner-bound) is counted.
@@ -200,12 +200,12 @@ BEGIN
        )
        -- another identity's session (an admin's or legacy placement) is never counted.
        AND (
-            (sess.identity_mode = 'managed' AND ir.session_id IS NULL AND EXISTS (
+            (sess.identity_mode = 'default' AND ir.session_id IS NULL AND EXISTS (
             SELECT 1 FROM ${s}.sessions rr
              WHERE rr.session_id = COALESCE(sess.root_session_id, sess.session_id)
                AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
                AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
-               AND rr.identity_mode = 'managed'
+               AND rr.identity_mode = 'default'
                AND rr.identity = sess.identity
        )
             -- the identity's current registered visibility, as a scoped page applies it: open, or private and the
@@ -297,12 +297,12 @@ BEGIN
         SELECT 1 FROM ${s}.sessions ix
          WHERE ix.session_id = sess.session_id
            AND (
-               (ix.identity_mode IS NOT DISTINCT FROM 'managed' AND EXISTS (
+               (ix.identity_mode IS NOT DISTINCT FROM 'default' AND EXISTS (
                     SELECT 1 FROM ${s}.sessions rr
                      WHERE rr.session_id = COALESCE(ix.root_session_id, ix.session_id)
                        AND rr.parent_session_id IS NULL AND rr.deleted_at IS NULL
                        AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
-                       AND rr.identity_mode = 'managed'
+                       AND rr.identity_mode = 'default'
                        AND rr.identity = ix.identity
                )
                AND (v_vis IS NULL OR ix.identity = ANY(v_open)
@@ -341,7 +341,7 @@ UPDATE ${s}.sessions
    SET identity = CASE
         WHEN identity_mode = 'user' AND identity_provider IS NOT NULL AND identity_subject IS NOT NULL THEN '@legacy-user'
         WHEN identity_mode = 'user' THEN '@legacy-unbound-orphan'
-        ELSE '@legacy-managed'
+        ELSE '@legacy-default'
    END
  WHERE identity IS NULL;
 
@@ -350,7 +350,7 @@ ALTER TABLE ${s}.sessions ALTER COLUMN identity SET NOT NULL;
 DO $$ BEGIN
     ALTER TABLE ${s}.sessions ADD CONSTRAINT sessions_identity_name_check CHECK (
         identity ~ '^[a-z0-9-]{1,40}$'
-        OR (identity = '@legacy-managed' AND identity_mode = 'managed')
+        OR (identity = '@legacy-default' AND identity_mode = 'default')
         OR (identity = '@legacy-user' AND identity_mode = 'user')
         OR (identity = '@legacy-unbound-orphan' AND identity_mode = 'user')
     );
@@ -387,7 +387,7 @@ BEGIN
     IF v_req <> '' AND split_part(v_req, chr(31), 2) = NEW.session_id AND v_id ~ '^[a-z0-9-]{1,40}$' THEN
         NEW.identity := v_id;
     ELSE
-        NEW.identity := CASE WHEN NEW.identity_mode = 'user' THEN '@legacy-user' ELSE '@legacy-managed' END;
+        NEW.identity := CASE WHEN NEW.identity_mode = 'user' THEN '@legacy-user' ELSE '@legacy-default' END;
     END IF;
     RETURN NEW;
 END;
@@ -420,11 +420,11 @@ CREATE TRIGGER cms_identity_sessions_name_bu
 -- Pin once: the registered identity each legacy sentinel maps to, recorded at the first startup after 0116. A pin is
 -- never changed; it is removed only when no row carries its sentinel any more.
 CREATE TABLE IF NOT EXISTS ${s}.identity_legacy_pins (
-    sentinel      TEXT PRIMARY KEY CHECK (sentinel IN ('@legacy-managed', '@legacy-user')),
+    sentinel      TEXT PRIMARY KEY CHECK (sentinel IN ('@legacy-default', '@legacy-user')),
     identity_id   TEXT NOT NULL CHECK (identity_id ~ '^[a-z0-9-]{1,40}$'),
     provider_kind TEXT NOT NULL CHECK (provider_kind IN ('ambient', 'owner-token-broker')),
     pinned_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK ((sentinel = '@legacy-managed') = (provider_kind = 'ambient'))
+    CHECK ((sentinel = '@legacy-default') = (provider_kind = 'ambient'))
 );
 
 CREATE OR REPLACE FUNCTION ${s}.cms_identity_legacy_pins_guard()

@@ -568,7 +568,7 @@ function authoritySessionFrom(row: Row): AuthoritySession {
 }
 /** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
 function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "identity" | "rootSessionId"> {
-    const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "managed" ? "managed" as const : null;
+    const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "default" ? "default" as const : null;
     const provider = strOrNull(row, "identity_provider");
     const subject = strOrNull(row, "identity_subject");
     return {
@@ -2153,7 +2153,7 @@ export class WorkflowStore {
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
                     CASE WHEN to_jsonb(s) ? 'identity_mode'
                          THEN to_jsonb(s) ->> 'identity_mode'
-                         ELSE 'managed'
+                         ELSE 'default'
                     END AS identity_mode,
                     to_jsonb(s) ->> 'identity_provider' AS identity_provider,
                     to_jsonb(s) ->> 'identity_subject' AS identity_subject,
@@ -7164,7 +7164,7 @@ export class WorkflowStore {
         const sessionIds = [...new Set([recipientSessionId, ...messages.map((row: Row) => str(row, "workflow_session_id"))])];
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
-                    CASE WHEN to_jsonb(s) ? 'identity_mode' THEN to_jsonb(s) ->> 'identity_mode' ELSE 'managed' END AS identity_mode,
+                    CASE WHEN to_jsonb(s) ? 'identity_mode' THEN to_jsonb(s) ->> 'identity_mode' ELSE 'default' END AS identity_mode,
                     to_jsonb(s) ->> 'identity_provider' AS identity_provider,
                     to_jsonb(s) ->> 'identity_subject' AS identity_subject,
                     to_jsonb(s) ->> 'identity' AS identity,

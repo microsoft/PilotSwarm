@@ -30,6 +30,7 @@ import {
     retiredSessionOrchestrationError,
     checkSessionInteraction,
     userSessionSettings,
+    DEFAULT_IDENTITY_MODE,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
@@ -1655,7 +1656,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" || identityMode === "managed" ? { identityMode } : {}),
+            ...(identityMode === "user" || identityMode === DEFAULT_IDENTITY_MODE ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });
@@ -1688,7 +1689,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" || identityMode === "managed" ? { identityMode } : {}),
+            ...(identityMode === "user" || identityMode === DEFAULT_IDENTITY_MODE ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });

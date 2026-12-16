@@ -1,7 +1,7 @@
 /**
  * Identity sessions: a relay that lets a deployment MCP server process act as the session's owner.
  *
- * A deployment `.mcp.json` server with `identityContexts` including "me" and a `credentialTarget` runs in a Run-as-me
+ * A deployment `.mcp.json` server with `identityContexts` including "user" and a `credentialTarget` runs in a Run-as-me
  * session as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
  * per (session, server) in a directory only the worker user can enter (0700), and gives the process the socket path and
  * a single-use ticket in its environment. The process connects, presents the ticket as its first line, then sends
@@ -280,7 +280,7 @@ export function identityMcpRelayApprovalWaitMs(timeoutMs: unknown): number {
 }
 
 /**
- * A copy of a "me" session's MCP servers in which each server with a credential target carries the relay's socket and
+ * A copy of a "user" session's MCP servers in which each server with a credential target carries the relay's socket and
  * a new single-use ticket in its environment. A server the relay cannot open is dropped (fail closed). The input is
  * not changed.
  */

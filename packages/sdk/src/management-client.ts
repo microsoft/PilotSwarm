@@ -631,7 +631,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
-        identityMode: row.identityMode === "user" ? "user" : "managed",
+        identityMode: row.identityMode === "user" ? "user" : "default",
         identityOwner: row.identityMode === "user" ? (row.identity ?? null) : null,
         ...boundIdentityFields(row),
     };
@@ -702,7 +702,7 @@ export interface PilotSwarmSessionView {
     /** Denormalized session-tree root id (self for top-level sessions). */
     rootSessionId?: string;
     /** Identity sessions: "user" = bound to its owner's identity, never shared. */
-    identityMode?: "managed" | "user";
+    identityMode?: "default" | "user";
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identityOwner?: { provider: string; subject: string } | null;
     /** The registered identity the session runs under (absent when its stored name cannot be resolved). */
@@ -1117,7 +1117,7 @@ function identityRowShownTo(viewerProvider: string, viewerSubject: string): (row
     return (row: any): boolean => {
         if (row?.identityRootAgrees === false) return false;
         if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
-        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "managed"));
+        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "default"));
         if (!entry) return false;
         if (!entry.ownerBound && entry.sharing !== "private") return true;
         return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
@@ -1977,7 +1977,7 @@ export class PilotSwarmManagementClient {
             splash: row.splash ?? undefined,
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,
-            identityMode: row.identityMode === "user" ? "user" : "managed",
+            identityMode: row.identityMode === "user" ? "user" : "default",
             ...boundIdentityFields(row),
             status: liveStatus,
             orchestrationStatus: orchStatus,
@@ -5505,7 +5505,7 @@ export class PilotSwarmManagementClient {
         for (const sid of ids) {
             const mode = identities.get(sid)?.mode;
             if (!mode) refuse("IDENTITY_TARGET_UNKNOWN", "the target session is unknown.");
-            if (mode !== "managed" && !(mode === "user" && userSessionSettings().facts === "on")) {
+            if (mode !== "default" && !(mode === "user" && userSessionSettings().facts === "on")) {
                 refuse("IDENTITY_FACTS_DISABLED", "facts are disabled for the target session.");
             }
         }

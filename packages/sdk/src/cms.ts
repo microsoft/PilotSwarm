@@ -28,6 +28,7 @@ import { canonicalJson } from "./workflow/json.js";
 import { createPgIdentityTokenStore, IDENTITY_TOKEN_RELEASE_EPOCH, IDENTITY_TOKEN_RELEASE_SETTING, type IdentityTokenStore } from "./identity-token-store.js";
 import { IDENTITY_TOKEN_LIVE_ENV } from "./identity-token-crypto.js";
 import {
+    DEFAULT_IDENTITY_MODE,
     IDENTITY_REQUEST_GUC,
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
@@ -1260,8 +1261,8 @@ export interface SessionCatalog {
          */
         refuseDeleted?: boolean;
         /**
-         * Identity sessions (migration 0112): "user" creates a ROOT bound to `owner`'s identity (gate
-         * PILOTSWARM_IDENTITY_SESSIONS). Children never pass it: they inherit their parent's identity.
+         * Identity sessions (migration 0112): "user" creates a ROOT bound to `owner`'s identity (only when
+         * the sealed identity registry lists Run-as-me). Children never pass it: they inherit their parent's identity.
          */
         identityMode?: SessionIdentityMode;
         /** The registered identity a new ROOT binds to (migration 0116), already bind-checked; children inherit. */
@@ -1920,8 +1921,8 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        // Every migration runs on every deployment, the identity ones (0112-0116) included; PILOTSWARM_IDENTITY_SESSIONS
-        // gates behaviour, never the schema (cms-migrator.ts).
+        // Every migration runs on every deployment, the identity ones (0112-0116) included; the identity
+        // registry gates behaviour, never the schema (cms-migrator.ts).
         await runCmsMigrations(this.pool, this.sql.schema);
         await this.pinLegacyIdentities();
         this.initialized = true;
@@ -1929,7 +1930,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /**
      * Migration 0116's pin rule. Each legacy sentinel maps to one registered identity, recorded the first time a
-     * compatible one exists ('@legacy-managed' to an identity on the genuine ambient provider, '@legacy-user' to the
+     * compatible one exists ('@legacy-default' to an identity on the genuine ambient provider, '@legacy-user' to the
      * owner-bound owner-token broker identity) and never changed while rows carry it. A pinned identity that is gone or
      * now has another provider maps to nothing: its sentinel rows refuse; they never rebind. Moving the default changes
      * only new roots.
@@ -2958,7 +2959,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 displayName: row.owner_display_name ?? null,
             }
             : null;
-        const identityMode: SessionIdentityMode = row.identity_mode === "user" ? "user" : "managed";
+        const identityMode: SessionIdentityMode = row.identity_mode === "user" ? "user" : DEFAULT_IDENTITY_MODE;
         const identityOwner = identityMode === "user" && row.identity_provider && row.identity_subject
             ? { provider: String(row.identity_provider), subject: String(row.identity_subject) }
             : null;
@@ -3618,7 +3619,7 @@ export class PgSessionCatalog implements SessionCatalog {
             `SELECT l.session_id, l.slot
                FROM "${this.sql.schema}".canvas_share_links l
                JOIN "${this.sql.schema}".sessions s ON s.session_id = l.session_id
-              WHERE l.token_hash = $1 AND s.identity_mode = 'managed' AND s.deleted_at IS NULL`,
+              WHERE l.token_hash = $1 AND s.identity_mode = 'default' AND s.deleted_at IS NULL`,
             [hash],
         );
         return rows.length > 0 ? { sessionId: String(rows[0].session_id), slot: Number(rows[0].slot) } : null;
@@ -4885,7 +4886,7 @@ function identityListingVisibility(): { open: string[]; private: string[] } {
     const open: string[] = [];
     const privateNames: string[] = [];
     for (const name of [...registry.ids(), ...LEGACY_IDENTITY_SENTINELS]) {
-        const entry = registry.get(resolveSessionIdentityId(name, "managed"));
+        const entry = registry.get(resolveSessionIdentityId(name, DEFAULT_IDENTITY_MODE));
         if (!entry) continue;
         (!entry.ownerBound && entry.sharing !== "private" ? open : privateNames).push(name);
     }
@@ -4894,7 +4895,7 @@ function identityListingVisibility(): { open: string[]; private: string[] } {
 
 function rowToSessionIdentity(row: any): SessionIdentity | null {
     // Only an explicit catalog mode counts; anything else is treated as unknown (callers fail closed).
-    if (row.identity_mode !== "user" && row.identity_mode !== "managed") return null;
+    if (row.identity_mode !== "user" && row.identity_mode !== DEFAULT_IDENTITY_MODE) return null;
     const mode: SessionIdentityMode = row.identity_mode;
     return {
         mode,
@@ -4956,7 +4957,7 @@ function rowToSessionRow(row: any): SessionRow {
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
     };
     if (Object.hasOwn(row, "identity_mode")) {
-        session.identityMode = row.identity_mode === "user" ? "user" : "managed";
+        session.identityMode = row.identity_mode === "user" ? "user" : DEFAULT_IDENTITY_MODE;
         session.identity = row.identity_mode === "user" && row.identity_provider && row.identity_subject
             ? { provider: row.identity_provider, subject: row.identity_subject }
             : null;

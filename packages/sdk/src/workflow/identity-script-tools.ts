@@ -87,7 +87,7 @@ async function identityOf(catalog: IdentityScriptCallContext["catalog"], session
 
 function asAuthority(identity: SessionIdentity) {
     return {
-        identityMode: identity.mode === "user" || identity.mode === "managed" ? identity.mode : null,
+        identityMode: identity.mode === "user" || identity.mode === "default" ? identity.mode : null,
         identityId: identity.identity ?? null,
         identity: { provider: identity.provider, subject: identity.subject },
         rootSessionId: identity.rootSessionId,

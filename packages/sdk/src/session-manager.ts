@@ -103,7 +103,7 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags } from "./identity-sessions.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
@@ -535,8 +535,8 @@ export interface WorkerDefaults {
      */
     mcpAllowedAgents?: Map<string, Set<string>>;
     /**
-     * Deployment servers' `identityContexts` (server name → "cluster" and/or "me"). A server without an entry serves
-     * "cluster" only. Held BY REFERENCE from the worker.
+     * Deployment servers' `identityContexts` (server name → "default" and/or "user"). A server without an entry serves
+     * "default" only. Held BY REFERENCE from the worker.
      */
     mcpIdentityContexts?: Map<string, Set<string>>;
     /** Deployment servers' `credentialTarget` (server name → identity token target). Held BY REFERENCE. */
@@ -718,7 +718,7 @@ function mcpToolLimitNames(server: string, tool: string): string[] {
 }
 
 /**
- * The MCP part of an identity session's CLI tool list. The session holds only the servers that serve "me", so without
+ * The MCP part of an identity session's CLI tool list. The session holds only the servers that serve "user", so without
  * a Workflow limit every tool of those servers is offered (`mcp:*`); under a limit, only the limit's MCP entries.
  */
 export function identityMcpToolAllowlist(servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
@@ -1337,14 +1337,14 @@ export function pinWorkflowWorkspaceConfig(
 
 /**
  * Whether a Run-as-me session may use `server` from `sourceId`: a static (deployment) source exports it, no other
- * capability source exports the same name, and the deployment serves it to the "me" context. The worker keeps one
+ * capability source exports the same name, and the deployment serves it to the "user" context. The worker keeps one
  * identityContexts entry per name, so an approval is bound to a definition only when the name has exactly one.
  */
 export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId: string, server: string,
     contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): boolean {
     const exporters = sources.filter(source => Object.hasOwn(source.mcpServers ?? {}, server));
     return exporters.length === 1 && exporters[0].id === sourceId && exporters[0].source === "static"
-        && mcpIdentityContextAdmits(contexts, server, "me");
+        && mcpIdentityContextAdmits(contexts, server, "user");
 }
 
 /**
@@ -1614,7 +1614,7 @@ export class SessionManager {
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
     /** Identity sessions: a session's identity mode never changes once created, so it is read once. */
-    private sessionIdentityModes = new Map<string, "managed" | "user">();
+    private sessionIdentityModes = new Map<string, SessionIdentityMode>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
@@ -3382,57 +3382,69 @@ export class SessionManager {
 
     /**
      * Identity sessions: the immutable identity mode of a session (cached), or
-     * null with no catalog or no row. A catalog that cannot report identity
-     * (legacy double) or a failed lookup throws, so the turn fails closed.
+     * null with no catalog, no row or an unknown mode. A failed lookup throws, so
+     * the turn fails closed. A catalog that cannot report identity is accepted
+     * only while the sealed registry is { default } (every session is then
+     * default); with Run-as-me registered it refuses the turn. Only an
+     * authoritative answer is remembered (the catalog's own "default" or
+     * "user", a catalog without the identity schema, or the sealed registry's
+     * answer for a catalog without a lookup): an unknown, missing or unreadable
+     * mode is never cached, so a later turn asks again and sees the row then.
      */
-    private async _identityModeOf(sessionId: string): Promise<"managed" | "user" | null> {
+    private async _identityModeOf(sessionId: string): Promise<SessionIdentityMode | null> {
         const cached = this.sessionIdentityModes.get(sessionId);
         if (cached) return cached;
         if (!this.sessionCatalog) return null;
         if (typeof this.sessionCatalog.identitySchemaAvailable === "function"
             && !this.sessionCatalog.identitySchemaAvailable()) {
-            this.sessionIdentityModes.set(sessionId, "managed");
-            return "managed";
+            this.sessionIdentityModes.set(sessionId, DEFAULT_IDENTITY_MODE);
+            return DEFAULT_IDENTITY_MODE;
         }
         if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
-            if (!identityFlagOn(process.env)) {
-                this.sessionIdentityModes.set(sessionId, "managed");
-                return "managed";
+            if (!runAsMeRegistered()) {
+                this.sessionIdentityModes.set(sessionId, DEFAULT_IDENTITY_MODE);
+                return DEFAULT_IDENTITY_MODE;
             }
             throw new IdentitySessionError(
                 `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
                 IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
         }
         const identity = await this.sessionCatalog.getSessionIdentity(sessionId);
-        if (!identity) return null;
-        this.sessionIdentityModes.set(sessionId, identity.mode);
-        return identity.mode;
+        let stored: unknown;
+        try { stored = (identity as { mode?: unknown } | null)?.mode; } catch { stored = undefined; }
+        if (stored !== DEFAULT_IDENTITY_MODE && stored !== "user") return null;
+        this.sessionIdentityModes.set(sessionId, stored);
+        return stored;
     }
 
     /**
      * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
-     * positive evidence of a managed session: the catalog's stored identity for this session says "managed", or the
-     * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and
-     * identity sessions off keeps the retry, as before. A restricted config, a Run-as-me or unknown row, a catalog that
-     * cannot report identity, or a failed lookup is never resumed that way; an inferred or cached "managed" is not
+     * positive evidence of a default session: the catalog's stored identity for this session says "default", or the
+     * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and a
+     * { default } registry keeps the retry, as before. A restricted config, a Run-as-me or unknown row, a catalog that
+     * cannot report identity, or a failed lookup is never resumed that way; an inferred or cached "default" is not
      * evidence (TEARDOWN-01).
      */
     private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
         if (this.sessionConfigs.get(sessionId)?.identityRestricted === true) return false;
         const catalog = this.sessionCatalog;
-        if (!catalog) return !identityFlagOn(process.env);
+        if (!catalog) return !runAsMeRegistered();
         try {
             if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return true;
             if (typeof catalog.getSessionIdentity !== "function") return false;
-            return (await catalog.getSessionIdentity(sessionId))?.mode === "managed";
+            const identity = await catalog.getSessionIdentity(sessionId);
+            // The mode on its own, in try/catch: a getter that throws is unknown, never a default session.
+            let mode: unknown;
+            try { mode = (identity as { mode?: unknown } | null)?.mode; } catch { return false; }
+            return mode === DEFAULT_IDENTITY_MODE;
         } catch {
             return false;
         }
     }
 
     /**
-     * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
-     * identity session does not run. Nor does it run when the
+     * Identity sessions: with no Run-as-me identity in the sealed registry, an
+     * existing identity session does not run. Nor does it run when the
      * platform uses managed identity (Entra) database auth (env, or as the
      * catalog reports it).
      * Returns true for an identity session (which then runs only the identity
@@ -3440,7 +3452,7 @@ export class SessionManager {
      */
     private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
         const mode = await this._identityModeOf(sessionId);
-        if (mode === "managed" || (!this.sessionCatalog && mode === null)) return false;
+        if (mode === DEFAULT_IDENTITY_MODE || (!this.sessionCatalog && mode === null)) return false;
         if (mode !== "user") {
             throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
         }
@@ -3464,7 +3476,7 @@ export class SessionManager {
 
     /**
      * Identity sessions: whether a Workflow agent step runs as Run-as-me. Fail closed: the step's own identity and its
-     * Workflow session's identity must both be known ("managed" or "user"); a lookup that fails, returns nothing or an
+     * Workflow session's identity must both be known ("default" or "user"); a lookup that fails, returns nothing or an
      * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it Run-as-me. A step
      * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the cluster identity.
      */
@@ -3479,11 +3491,11 @@ export class SessionManager {
                 if (error instanceof IdentitySessionError) throw error;
                 throw refuse("its identity could not be looked up");
             }
-            if (mode !== "managed" && mode !== "user") throw refuse(`the identity of session ${id} is unknown`);
+            if (mode !== DEFAULT_IDENTITY_MODE && mode !== "user") throw refuse(`the identity of session ${id} is unknown`);
             return mode;
         };
         const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
-        if (stepMode === "managed" && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
+        if (stepMode === DEFAULT_IDENTITY_MODE && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
         if (stepMode !== "user" && workflowMode !== "user") return false;
         await this._identityRestrictedSession(stepMode === "user" ? sessionId : workflowSessionId);
         return true;
@@ -4226,9 +4238,9 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
-        // A session keeps only the servers that serve its identity context ("me" runs as its owner, "cluster" as the
+        // A session keeps only the servers that serve its identity context ("user" runs as its owner, "default" as the
         // deployment). An identity session gets no capability attachment.
-        const mcpContext: McpIdentityContext = identityRestricted ? "me" : "cluster";
+        const mcpContext: McpIdentityContext = identityRestricted ? "user" : DEFAULT_IDENTITY_MODE;
         const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
         // Each admitted server paired with the credential target it was admitted with (undefined: no relay) and with its
         // catalog definition. The relay opens later, after a warm teardown, and the worker's catalog may change meanwhile
@@ -4250,8 +4262,8 @@ export class SessionManager {
         const keepContextMcpServers = () => {
             for (const server of Object.keys(effectiveMcpServers)) {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
-                // A "me" server that needs the owner's credential runs only through the relay: without it, none.
-                else if (mcpContext === "me" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
+                // A "user" server that needs the owner's credential runs only through the relay: without it, none.
+                else if (mcpContext === "user" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
                     delete effectiveMcpServers[server];
                 } else {
@@ -4286,7 +4298,7 @@ export class SessionManager {
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
         // A Run-as-me session binds only its own selections' MCP servers that a static (deployment) source serves to the
-        // "me" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
+        // "user" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
         // bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
         const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
@@ -4643,11 +4655,11 @@ export class SessionManager {
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
-        // The CLI's copy: a "me" server with a credential target gets the relay's socket and a single-use ticket, never a
+        // The CLI's copy: a "user" server with a credential target gets the relay's socket and a single-use ticket, never a
         // token. Its relay is opened right before each create or resume (withLiveRelays): discarding a warm session
         // below (rebind, epoch start, runtime loss, turn-0 reset) closes this session's relays, so a socket opened here
         // could already be gone. Until then the copy holds no such server (fail closed).
-        const meRelay = mcpContext === "me" && mcpRelay ? mcpRelay : null;
+        const meRelay = mcpContext === "user" && mcpRelay ? mcpRelay : null;
         const cliMcpServers = meRelay
             ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => admittedMcpTargets.has(name) && admittedMcpTargets.get(name) === undefined))
             : effectiveMcpServers;
@@ -4863,7 +4875,7 @@ export class SessionManager {
             } : {}),
         };
         if (identityRestricted) {
-            // An identity session gets only the MCP servers that serve "me" (kept above), no custom agent, no file
+            // An identity session gets only the MCP servers that serve "user" (kept above), no custom agent, no file
             // hook, and its permission requests are refused unless they name an allowlisted PilotSwarm tool or a
             // listed tool of a kept MCP server. Anything else is denied.
             sessionConfig.customAgents = [];
@@ -4978,7 +4990,7 @@ export class SessionManager {
                 await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
             } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)
-                || (mcpContext === "me" && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
+                || (mcpContext === "user" && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
                 // A relayed MCP server that answered sign-in pending was dropped by the CLI: resume, so it connects again.
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
@@ -5555,7 +5567,7 @@ export class SessionManager {
                                     agentId: config.agentIdentity ?? null,
                                     // Fail closed when the identity mode cannot be read. A user tree's facts follow PILOTSWARM_USER_SESSION_FACTS.
                                     factsDisabled: (config.identityRestricted === true || await this._identityModeOf(sessionId)
-                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== "managed", () => true))
+                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== DEFAULT_IDENTITY_MODE, () => true))
                                         && !(userSessionSettings().facts === "on" && await this._identityModeOf(sessionId).then(mode => mode === "user", () => false)),
                                 }));
                             }
@@ -6483,7 +6495,7 @@ export class SessionManager {
         agent: WorkflowAgentDefinition | null, capturedOwner?: WorkflowToolBinding["owner"] | null): Promise<WorkflowAgentToolOffer> {
         const owner = capturedOwner !== undefined ? capturedOwner
             : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), callerSessionId) : null;
-        const mcpContext: McpIdentityContext = (await this._identityModeOf(callerSessionId)) === "user" ? "me" : "cluster";
+        const mcpContext: McpIdentityContext = (await this._identityModeOf(callerSessionId)) === "user" ? "user" : DEFAULT_IDENTITY_MODE;
         const contextAdmits = (server: string) => mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext);
         const config: SerializableSessionConfig = agent ? {
             boundAgentName: agent.name, ...(agent.packageId ? { boundAgentPackageId: agent.packageId } : {}),

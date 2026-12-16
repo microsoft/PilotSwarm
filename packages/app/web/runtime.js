@@ -2,7 +2,7 @@ import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
 import { isRestrictedClient } from "./auth/client-restriction.js";
-import { identityRegistry, sealIdentityRegistry, legacyIdentityPins } from "pilotswarm-sdk";
+import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
@@ -45,18 +45,19 @@ function packageSelectorParams(params, opts = {}) {
 const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
 const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set([...IDENTITY_CANVAS_KV_METHODS, "canvasWorkspace"]);
 
-function assertManagedOnlyCreate(identityMode) {
-    if (identityMode == null || identityMode === "managed") return;
+function assertDefaultOnlyCreate(identityMode) {
+    if (identityMode == null || identityMode === DEFAULT_IDENTITY_MODE) return;
     throw Object.assign(new Error("Run as me sessions cannot use this create option."), { code: "IDENTITY_SESSION_DENIED", status: 400 });
 }
 
-/** The identity mode a create asks for: null (managed) or "user"; anything else is a bad request. */
-function requestedIdentityMode(value) {
-    const mode = value == null || value === "managed" ? null : value;
-    if (mode !== null && mode !== "user") {
-        throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
-    }
-    return mode;
+/**
+ * The identity-mode input of a create, checked first (before any compatibility default, admission, provider lookup or
+ * transport call): omitted, "default" or "user". Anything else, the retired managed included, is a bad request; it is
+ * never read as another mode.
+ */
+function assertIdentityModeInput(value) {
+    if (value == null || value === DEFAULT_IDENTITY_MODE || value === "user") return;
+    throw Object.assign(new Error("identityMode must be default | user"), { code: "INVALID_REQUEST", status: 400 });
 }
 
 function normalizeParams(params) {
@@ -650,9 +651,12 @@ export class PortalRuntime {
             provider: owner?.provider ?? "",
             subject: owner?.subject ?? "",
         });
-        // A snapshot that does not say whether the row is an identity row cannot gate one.
-        if (snapshot && snapshot.identityMode !== "user" && snapshot.identityMode !== "managed") {
-            throw identityTransportIncompatibleError();
+        // A snapshot that does not say whether the row is an identity row cannot gate one: an unknown, missing or
+        // unreadable mode (the retired managed included) refuses the request, never allows it.
+        if (snapshot) {
+            let mode;
+            try { mode = snapshot.identityMode; } catch { throw identityTransportIncompatibleError(); }
+            if (mode !== "user" && mode !== DEFAULT_IDENTITY_MODE) throw identityTransportIncompatibleError();
         }
         return snapshot;
     }
@@ -1537,7 +1541,7 @@ export class PortalRuntime {
     _resolveIdentitySelection(params, owner, ctx) {
         const selectors = {
             ...(params?.identityId !== undefined ? { identityId: params.identityId } : {}),
-            ...(params?.identityMode === "managed" || params?.identityMode === "user" ? { identityMode: params.identityMode } : {}),
+            ...(params?.identityMode === DEFAULT_IDENTITY_MODE || params?.identityMode === "user" ? { identityMode: params.identityMode } : {}),
         };
         const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
         const registry = identityRegistry();
@@ -1555,10 +1559,7 @@ export class PortalRuntime {
      * owner-bound one, a signed-in non-anonymous owner and the worker fence.
      */
     async _prepareIdentityCreate(params, owner, role, ctx) {
-        if (params?.identityId === undefined && params?.identityMode != null
-            && params.identityMode !== "managed" && params.identityMode !== "user") {
-            throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
-        }
+        assertIdentityModeInput(params?.identityMode);
         const requireOwner = () => {
             if (!owner) throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
             if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
@@ -2168,6 +2169,7 @@ export class PortalRuntime {
             case "getExecutionHistory":
                 return this.transport.getExecutionHistory(safeParams.sessionId, safeParams.executionId);
             case "createSession": {
+                assertIdentityModeInput(safeParams.identityMode);
                 // Identity sessions: bound to the AUTHENTICATED caller
                 // (never to params). The identity is resolved here for every create, the default included, so its route
                 // rules apply; the selectors go to the writer unchanged, which checks them again.
@@ -2192,6 +2194,7 @@ export class PortalRuntime {
                 return identityRegistry().listBindable(principal, { surface: "portal", route: "discovery", ...restriction });
             }
             case "createSessionForAgent": {
+                assertIdentityModeInput(safeParams.identityMode);
                 // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
                 // decides; the worker checks again when it binds the agent. Every create resolves its identity here, the
                 // default included; the selectors go to the writer unchanged.
@@ -2234,10 +2237,11 @@ export class PortalRuntime {
                 // A Workflow does not run as you: a Workflow create takes no identity mode, and no owner-bound identity,
                 // the default included. A restricted calling client is withheld first, so it gets the unknown-identity 403
                 // for any selector that names or defaults to an owner-bound identity, before any route-specific refusal.
+                assertIdentityModeInput(safeParams.identityMode);
                 const withheld = restrictedClient ? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction }) : null;
-                assertManagedOnlyCreate(safeParams.identityMode);
+                assertDefaultOnlyCreate(safeParams.identityMode);
                 const prepared = withheld ?? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction });
-                assertManagedOnlyCreate(prepared.mode);
+                assertDefaultOnlyCreate(prepared.mode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });

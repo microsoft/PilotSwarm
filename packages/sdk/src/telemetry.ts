@@ -1,7 +1,7 @@
 import { telemetryConfig } from "./telemetry-config.js";
 import { createTelemetryShutdown } from "./telemetry-shutdown.js";
 import { createRedactingSpanExporter, createRedactingSpanProcessor } from "./identity-secret-redaction.js";
-import { identityFlagOn } from "./identity-sessions.js";
+import { runAsMeConfigured } from "./identity-registry.js";
 
 const config = telemetryConfig();
 // Third-party SDKs loaded after this preload can honor the shared endpoint
@@ -69,7 +69,7 @@ if (config && telemetryEnabled) {
             const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-http");
             const provider = new BasicTracerProvider({
                 resource,
-                spanProcessors: identityFlagOn(process.env)
+                spanProcessors: runAsMeConfigured()
                     ? [createRedactingSpanProcessor(new BatchSpanProcessor(createRedactingSpanExporter(new OTLPTraceExporter({
                         url: `${config.endpoint}/v1/traces`,
                         headers: config.headers,

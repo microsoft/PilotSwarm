@@ -9732,7 +9732,7 @@ function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visi
     return React.createElement(HtmlSourceText, { text, theme, notice: IDENTITY_HTML_SOURCE_NOTICE });
 }
 
-const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "managed" });
+const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "default" });
 
 function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null, framePolicy = SCRIPTED_FRAME_POLICY }) {
     const panelKeyRef = React.useRef(onPanelKey); panelKeyRef.current = onPanelKey;

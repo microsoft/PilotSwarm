@@ -5,22 +5,24 @@
  * can only be reached by its owner (portal) or from its own spawn tree
  * (agent tools). Children inherit the identity.
  *
- * Gate: PILOTSWARM_IDENTITY_SESSIONS ("1" | "true") enables CREATING identity
- * sessions, unless the platform refuses identity mode (managed
- * identity database auth, or a facts store outside the session catalog's
- * database; see identityPlatformRefusal). Isolation of rows that already are identity sessions applies
- * regardless of the gate (fail closed).
+ * Gate: the sealed identity registry. Identity sessions exist only when it lists
+ * a Run-as-me identity (an owner-bound identity on the owner-token broker,
+ * registered by the deployment), unless the platform refuses identity mode
+ * (managed identity database auth; see identityPlatformRefusal). Isolation of
+ * rows that already are identity sessions applies regardless (fail closed).
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
-    identityRegistry, LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY,
+    identityRegistry, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
 } from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export * from "./identity-base.js";
-import { IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_ENV, IdentitySessionError, identityFlagOn, identityPlatformRefusal, type SessionIdentityMode } from "./identity-base.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IdentitySessionError, identityPlatformRefusal, type SessionIdentityMode } from "./identity-base.js";
+// Whether Run-as-me sessions exist is the sealed registry's answer.
+export { identitySessionsDisabledReason, identitySessionsEnabled, runAsMeRegistered } from "./identity-registry.js";
 
 export interface SessionIdentity {
     mode: SessionIdentityMode;
@@ -46,7 +48,7 @@ export function legacyIdentityPins(): LegacyIdentityPins | null {
 }
 
 function isSentinel(value: string): value is LegacyIdentitySentinel {
-    return value === LEGACY_MANAGED_IDENTITY || value === LEGACY_USER_IDENTITY;
+    return value === LEGACY_DEFAULT_IDENTITY || value === LEGACY_USER_IDENTITY;
 }
 
 /**
@@ -58,7 +60,7 @@ export function resolveSessionIdentityId(stored: string | null | undefined, mode
     const registry = identityRegistry();
     const name = typeof stored === "string" && stored
         ? stored
-        : mode === "user" ? LEGACY_USER_IDENTITY : mode === "managed" ? LEGACY_MANAGED_IDENTITY : null;
+        : mode === "user" ? LEGACY_USER_IDENTITY : mode === DEFAULT_IDENTITY_MODE ? LEGACY_DEFAULT_IDENTITY : null;
     if (!name) return null;
     if (isSentinel(name)) {
         const pinned = legacyPins && Object.hasOwn(legacyPins, name) ? legacyPins[name] : undefined;
@@ -194,7 +196,7 @@ export async function dropIdentitySessionFacts<T>(
         const sid = sessionOf(row);
         if (!sid) return true;
         const identity = identities.get(sid);
-        return identity?.mode === "managed";
+        return identity?.mode === DEFAULT_IDENTITY_MODE;
     });
 }
 

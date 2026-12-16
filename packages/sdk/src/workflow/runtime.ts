@@ -1,6 +1,5 @@
 import {
-    WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS_VARIABLE, workflowStepKindAllowed, workflowStepKindModeOf, workflowStepKindOf,
-    workflowStepKindRefusalText, type WorkflowStepKindPolicy,
+    WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindOf, workflowStepKindRefusal, type WorkflowStepKindPolicy,
 } from "./step-kind-policy.js";
 import { createIdentityScriptToolCaller, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
@@ -2325,13 +2324,14 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     });
 
     const stepKindRefusalOf = async (run: WorkflowRunRow, node: { id: string; type: string }): Promise<NodeResultInput | null> => {
-        const policy = deps.stepKinds?.() ?? null;
         const kind = workflowStepKindOf(node);
-        if (!policy || !kind) return null;
-        const mode = await workflowStepKindModeOf(deps.catalog, run.workflowSessionId);
-        if (workflowStepKindAllowed(policy, mode, kind)) return null;
-        return runtimeError("unavailable", workflowStepKindRefusalText(kind, mode, [node.id]),
-            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, mode, state: node.id, setting: WORKFLOW_STEP_KINDS_VARIABLE });
+        if (!kind) return null;
+        // One check before every governed effect: a session bound to an identity the sealed registry does not list is
+        // refused with or without a policy; then the policy, if any (step-kind-policy.ts).
+        const refusal = await workflowStepKindRefusal(deps.stepKinds?.() ?? null, deps.catalog, run.workflowSessionId, kind, [node.id]);
+        if (!refusal) return null;
+        return runtimeError("unavailable", refusal.text,
+            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, mode: refusal.mode, state: node.id, setting: refusal.setting });
     };
 
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
@@ -3483,7 +3483,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (kindRefusal) return { kind: "result", result: kindRefusal };
         // Scripts run in identity session trees too, but never with the worker's credentials. Each
         // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
-        // entry is stored or any process starts: an explicit "managed" answer, as always; "user" (an identity tree), credential-
+        // entry is stored or any process starts: an explicit "default" answer, as always; "user" (an identity tree), credential-
         // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, no answer or a failed lookup refuses this run only.
         const identityClass = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
         if (identityClass.kind === "refused") return { kind: "result", result: runtimeError("unavailable", identityClass.message) };

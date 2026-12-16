@@ -45,7 +45,7 @@ import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-prov
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
-import { admitIdentityRoot, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
@@ -245,8 +245,9 @@ export class PilotSwarmClient {
         refuseDeleted?: boolean;
         /**
          * Identity sessions: "user" binds a new ROOT session to `owner`'s identity for good; it can never be
-         * shared. Requires an authenticated owner and PILOTSWARM_IDENTITY_SESSIONS. Children inherit it; never pass it
-         * with parentSessionId.
+         * shared. Requires an authenticated owner and a deployment that registers Run-as-me (the identity registry).
+         * "default" is the deployment's default identity; any other value (the retired managed included) is refused
+         * first (IDENTITY_SELECTOR_INVALID). Children inherit it; never pass it with parentSessionId.
          */
         identityMode?: SessionIdentityMode;
         /**
@@ -265,6 +266,8 @@ export class PilotSwarmClient {
         /** Set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
         [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<PilotSwarmSession> {
+        // The identity-mode input first: an old or unknown value refuses before any default, admission or lookup.
+        assertIdentityModeInput(config?.identityMode);
         // ── Policy enforcement (client-side) ─────────────────
         let stepParent: WorkflowStepParent | null = null;
         if (config?.parentSessionId) {
@@ -301,7 +304,7 @@ export class PilotSwarmClient {
             const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
             const ctx: IdentityBindContext = config?.identityBindContext
                 ?? { surface: "sdk", route: config?.agentId ? "agent" : "generic", ...(config?.agentId ? { agentName: config.agentId } : {}) };
-            const legacyMode = config?.identityMode === "user" || config?.identityMode === "managed" ? config.identityMode : undefined;
+            const legacyMode = config?.identityMode === "user" || config?.identityMode === "default" ? config.identityMode : undefined;
             const bound = registry.resolveCreate({
                 ...(config?.identityId !== undefined ? { identityId: config.identityId } : {}),
                 ...(legacyMode ? { identityMode: legacyMode } : {}),
@@ -502,6 +505,8 @@ export class PilotSwarmClient {
         /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
         identityBindContext?: IdentityBindContext;
     }): Promise<PilotSwarmSession> {
+        // The identity-mode input first: an old or unknown value refuses before the agent, a default or any lookup.
+        assertIdentityModeInput(opts?.identityMode);
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
         if (!allowed.includes(agentName)) {
@@ -792,7 +797,7 @@ export class PilotSwarmClient {
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
             rootSessionId: row.rootSessionId ?? row.sessionId,
-            identityMode: row.identityMode === "user" ? "user" as const : "managed" as const,
+            identityMode: row.identityMode === "user" ? "user" as const : "default" as const,
         } as PilotSwarmSessionInfo, SESSION_IDENTITY_ROW, {
             // The stored name and binding, for the identity filter only (a hidden symbol: never serialized or copied).
             value: Object.freeze({ identityId: row.identityId ?? null, identity: row.identity ?? null }),

@@ -14,7 +14,7 @@
  */
 import crypto from "node:crypto";
 import util from "node:util";
-import { identityFlagOn } from "./identity-sessions.js";
+import { runAsMeConfigured } from "./identity-registry.js";
 
 export const REDACTED = "[REDACTED]";
 
@@ -232,9 +232,12 @@ export function installIdentityRedaction(): () => void {
     };
 }
 
-/** Install process-level redaction only when identity sessions are on. */
-export function maybeInstallIdentityRedaction(env: Record<string, string | undefined> = process.env): (() => void) | null {
-    return identityFlagOn(env) ? installIdentityRedaction() : null;
+/**
+ * Install process-level redaction only when this process's identity registry lists Run-as-me (registered by the
+ * deployment before startup). `env` is no longer read: no setting turns Run-as-me on or off.
+ */
+export function maybeInstallIdentityRedaction(_env: Record<string, string | undefined> = process.env): (() => void) | null {
+    return runAsMeConfigured() ? installIdentityRedaction() : null;
 }
 
 // ── traces ──────────────────────────────────────────────────────────────

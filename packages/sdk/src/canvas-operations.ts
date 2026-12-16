@@ -26,7 +26,7 @@ import { CANVAS_LIVE_STATE_MAX_BYTES, CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NA
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { checkSessionInteraction, IDENTITY_SESSION_DENIED, identityFlagOn } from "./identity-sessions.js";
+import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
@@ -218,23 +218,27 @@ function workflowHasNoCanvas(sessionId: string): string {
  */
 /**
  * Identity protection is active when the catalog can read session identities
- * or the identity-sessions flag is on. Then every lineage link and identity
- * must be known: a missing one refuses instead of passing as managed.
+ * or the sealed registry lists Run-as-me. Then every lineage link and identity
+ * must be known: a missing one refuses instead of passing as default.
  */
-export function canvasIdentityProtectionActive(catalog: unknown, env: Record<string, string | undefined> = process.env): boolean {
-    return typeof (catalog as any)?.getSessionIdentity === "function" || identityFlagOn(env);
+export function canvasIdentityProtectionActive(catalog: unknown): boolean {
+    return typeof (catalog as any)?.getSessionIdentity === "function" || runAsMeRegistered();
 }
 
 /**
- * The canvas identity class, like Workflows: "managed", a well-formed "user" (provider and subject set), or null for
- * a missing, malformed or unknown identity, which refuses.
+ * The canvas identity class, like Workflows: "default", a well-formed "user" (provider and subject set), or null for
+ * a missing, malformed or unknown identity, which refuses. The mode is read first, on its own and in try/catch: a known
+ * "user" whose provider or subject cannot be read refuses, and so does a mode that cannot be read.
  */
-export function canvasIdentityClass(identity: unknown): "managed" | "user" | null {
+export function canvasIdentityClass(identity: unknown): SessionIdentityMode | null {
     if (!identity || typeof identity !== "object") return null;
-    const { mode, provider, subject } = identity as { mode?: unknown; provider?: unknown; subject?: unknown };
-    if (mode === "managed") return "managed";
-    if (mode === "user" && typeof provider === "string" && provider && typeof subject === "string" && subject) return "user";
-    return null;
+    let mode: unknown;
+    try { mode = (identity as { mode?: unknown }).mode; } catch { return null; }
+    if (mode === DEFAULT_IDENTITY_MODE) return DEFAULT_IDENTITY_MODE;
+    if (mode !== "user") return null;
+    let provider: unknown, subject: unknown;
+    try { ({ provider, subject } = identity as { provider?: unknown; subject?: unknown }); } catch { return null; }
+    return typeof provider === "string" && provider && typeof subject === "string" && subject ? "user" : null;
 }
 
 /** Fail-closed: under identity protection an ancestor with no catalog row cannot be checked for its owner, so it is refused. */
@@ -435,7 +439,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         const identity = await (catalog as any).getSessionIdentity(deps.writerSessionId);
         const kind = canvasIdentityClass(identity);
         if (!kind) throw new Error("writer identity unknown or malformed");
-        if (kind === "managed") return null;
+        if (kind === DEFAULT_IDENTITY_MODE) return null;
         return {
             provider: String(identity.provider ?? ""),
             subject: String(identity.subject ?? ""),

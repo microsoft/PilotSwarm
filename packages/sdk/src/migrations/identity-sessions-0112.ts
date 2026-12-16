@@ -3,7 +3,7 @@
  *
  * Creates the whole identity-session schema in its final form:
  *
- * 1. sessions: identity_mode ('managed' | 'user'), identity_provider and identity_subject, fixed at insert; an
+ * 1. sessions: identity_mode ('default' | 'user'), identity_provider and identity_subject, fixed at insert; an
  *    incarnation that never changes. A child session inherits its root's identity, and a managed session never
  *    joins an identity tree. Identity sessions are never shared, never given co-owners, never published through
  *    canvas share links, and never discovered through session groups.
@@ -46,7 +46,7 @@ CREATE POLICY identity_token_release_fence ON ${s}.${table} FOR ALL
     USING (current_setting('${SETTING}', true) = ${value})
     WITH CHECK (current_setting('${SETTING}', true) = ${value});`).join("\n");
     return `
-ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS identity_mode TEXT NOT NULL DEFAULT 'managed';
+ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS identity_mode TEXT NOT NULL DEFAULT 'default';
 ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS identity_provider TEXT;
 ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS identity_subject TEXT;
 ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS incarnation TEXT NOT NULL DEFAULT gen_random_uuid()::text;
@@ -58,14 +58,14 @@ BEGIN
         WHERE conrelid = '${sessionsLit}'::regclass AND conname = 'sessions_identity_mode_check'
     ) THEN
         ALTER TABLE ${s}.sessions ADD CONSTRAINT sessions_identity_mode_check
-            CHECK (identity_mode IN ('managed', 'user'));
+            CHECK (identity_mode IN ('default', 'user'));
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conrelid = '${sessionsLit}'::regclass AND conname = 'sessions_identity_shape_check'
     ) THEN
         ALTER TABLE ${s}.sessions ADD CONSTRAINT sessions_identity_shape_check CHECK (
-            (identity_mode = 'managed' AND identity_provider IS NULL AND identity_subject IS NULL)
+            (identity_mode = 'default' AND identity_provider IS NULL AND identity_subject IS NULL)
             OR (identity_mode = 'user' AND identity_provider IS NOT NULL AND identity_subject IS NOT NULL)
         );
     END IF;
@@ -97,7 +97,7 @@ BEGIN
             NEW.identity_subject := v_p_subject;
             NEW.root_session_id := v_p_root;
             NEW.visibility := 'private';
-        ELSIF NEW.identity_mode IS DISTINCT FROM 'managed'
+        ELSIF NEW.identity_mode IS DISTINCT FROM 'default'
            OR NEW.identity_provider IS NOT NULL OR NEW.identity_subject IS NOT NULL THEN
             RAISE EXCEPTION 'IDENTITY_SESSION_DENIED: session % cannot be an identity session under a managed parent', NEW.session_id
                 USING ERRCODE = 'P0001';
@@ -334,7 +334,7 @@ BEGIN
         ON sess.group_id = g.group_id
        AND sess.deleted_at IS NULL
        -- no viewer here, so no identity session (nor any row of an identity tree) is counted.
-       AND sess.identity_mode = 'managed'
+       AND sess.identity_mode = 'default'
        AND NOT ${s}.cms_is_identity_session(sess.session_id)
     GROUP BY g.group_id, g.title, g.description, u.user_id, u.provider, u.subject, u.email, u.display_name, g.metadata, g.created_at, g.updated_at
     ORDER BY MAX(sess.summary_updated_at) DESC NULLS LAST, g.updated_at DESC, g.group_id DESC;
@@ -417,7 +417,7 @@ BEGIN
        )
        -- another identity's session (an admin's or legacy placement) is never counted.
        AND (
-            (sess.identity_mode = 'managed' AND NOT ${s}.cms_is_identity_session(sess.session_id))
+            (sess.identity_mode = 'default' AND NOT ${s}.cms_is_identity_session(sess.session_id))
             OR COALESCE(
                 sess.identity_mode = 'user'
                 AND sess.identity_provider = BTRIM(p_provider)
@@ -483,7 +483,7 @@ BEGIN
         FROM ${s}.sessions ix
         LEFT JOIN ${s}.sessions ir ON ir.session_id = ix.root_session_id
         WHERE ix.session_id = sess.session_id
-          AND (ix.identity_mode IS DISTINCT FROM 'managed' OR ir.identity_mode = 'user')
+          AND (ix.identity_mode IS DISTINCT FROM 'default' OR ir.identity_mode = 'user')
           AND NOT COALESCE(
               ix.identity_mode = 'user'
               AND ix.identity_provider = BTRIM(p_placement_provider)
@@ -548,7 +548,7 @@ BEGIN
         -- other caller gets the same not_found as an unknown id.
         SELECT r.is_system,
                CASE
-                   WHEN r.identity_mode = 'managed' THEN
+                   WHEN r.identity_mode = 'default' THEN
                        (p_is_admin
                         OR EXISTS (
                             SELECT 1 FROM ${s}.session_owners so

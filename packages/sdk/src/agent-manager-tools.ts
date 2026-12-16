@@ -32,7 +32,7 @@ import { loadImportPolicy, type ImportPolicy } from "./agent-package-import-poli
 import { parseAgentFqn } from "./agent-fqn.js";
 import { listBundledAgentNames } from "./agent-loader.js";
 import { adminCanAccessResource, type AdminScope } from "../api/src/admin-scope.js";
-import { identityFlagOn } from "./identity-sessions.js";
+import { runAsMeRegistered } from "./identity-registry.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
 
 /**
@@ -300,7 +300,7 @@ function createAgentManagerToolsUnscoped(opts: CreateAgentManagerToolsOptions): 
             mode = await sessionModeLookup;
         } catch {
             sessionModeLookup = undefined;
-            if (!identityFlagOn(process.env)) return null;
+            if (!runAsMeRegistered()) return null;
             mode = "user";
         }
         if (mode !== "user") return null;

@@ -7,7 +7,7 @@
  * Eligible declared tool calls run on the host as the owner, subject to approval. The script receives only the
  * result, never a raw credential. Direct credential requests refuse; there is no fallback to the worker's identity.
  *
- * Security item 3 (most restrictive wins): only an explicit, successful "managed" answer selects normal execution; a
+ * Security item 3 (most restrictive wins): only an explicit, successful "default" answer selects normal execution; a
  * missing, failed or ambiguous identity lookup refuses the run (IDENTITY_LOOKUP_FAILED). And the Node permission model is
  * not an OS boundary, so a scrubbed script also runs under a kernel-enforced Landlock file boundary (util-linux setpriv,
  * inside the unshare'd namespace), confirmed by a per-run preflight before the script starts; no confirmation, no run.
@@ -22,6 +22,7 @@
  * preflight (exported for tests).
  */
 import { spawn } from "node:child_process";
+import { DEFAULT_IDENTITY_MODE } from "../identity-base.js";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -36,7 +37,7 @@ export const IDENTITY_USER_AUTH_UNAVAILABLE = "IDENTITY_USER_AUTH_UNAVAILABLE";
 export const IDENTITY_TOOL_DENIED = "IDENTITY_TOOL_DENIED";
 /**
  * Sub-code (after the IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE prefix) of a run refused because the workflow session's identity
- * lookup was missing, failed, found nothing or answered something unknown. Only an explicit "managed" runs normally.
+ * lookup was missing, failed, found nothing or answered something unknown. Only an explicit "default" runs normally.
  */
 export const IDENTITY_LOOKUP_FAILED = "IDENTITY_LOOKUP_FAILED";
 /** Prefix of a credential request from a script outside an identity tree. */
@@ -85,15 +86,15 @@ export interface ScriptIdentityCatalog {
 }
 
 export type ScriptIdentityClass =
-    | { kind: "managed" }
+    | { kind: "default" }
     | { kind: "user" }
     | { kind: "refused"; message: string };
 
 /**
- * How a script of `workflowSessionId` runs. Most restrictive wins: only an explicit, successful { mode: "managed" } answer
+ * How a script of `workflowSessionId` runs. Most restrictive wins: only an explicit, successful { mode: "default" } answer
  * runs as always; "user" (an identity tree) runs scrubbed; anything else (no lookup, a lookup that throws, null/undefined
  * (no such session), a non-object or an unknown mode) refuses this run only (IDENTITY_LOOKUP_FAILED), never the worker's
- * authority. The real catalog (cms getSessionIdentity) answers { mode: "managed" } for every live session that is not in
+ * authority. The real catalog (cms getSessionIdentity) answers { mode: "default" } for every live session that is not in
  * an identity tree, flag on or off; it answers null only for a missing or deleted session.
  */
 export async function classifyScriptIdentity(catalog: ScriptIdentityCatalog | null | undefined, workflowSessionId: string): Promise<ScriptIdentityClass> {
@@ -103,7 +104,7 @@ export async function classifyScriptIdentity(catalog: ScriptIdentityCatalog | nu
     let lookup: ScriptIdentityCatalog["getSessionIdentity"];
     try { lookup = catalog?.getSessionIdentity; } catch { return refused("the catalog could not be read"); }
     // Neither this process's identity setting nor a store's schema proves what a persisted session is: only the lookup's
-    // answer for this session does. The real catalog answers { mode: "managed" } for every live session on a store
+    // answer for this session does. The real catalog answers { mode: "default" } for every live session on a store
     // without the identity columns, so identity-off deployments run scripts as before.
     if (typeof lookup !== "function") return refused("this server cannot look up session identities");
     let identity: unknown;
@@ -112,7 +113,7 @@ export async function classifyScriptIdentity(catalog: ScriptIdentityCatalog | nu
     if (typeof identity !== "object") return refused("the identity lookup returned an unknown value");
     let mode: unknown;
     try { mode = (identity as { mode?: unknown }).mode; } catch { return refused("the identity lookup returned an unreadable value"); }
-    if (mode === "managed") return { kind: "managed" };
+    if (mode === DEFAULT_IDENTITY_MODE) return { kind: DEFAULT_IDENTITY_MODE };
     if (mode === "user") return { kind: "user" };
     return refused(`unknown identity mode ${JSON.stringify(String(mode)).slice(0, 40)}`);
 }

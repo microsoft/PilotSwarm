@@ -25,11 +25,11 @@ const SCRIPTED = Object.freeze({
 const STATIC = Object.freeze({ restricted: false, rendered: true, sandbox: "", bridges: false, liveData: false });
 
 /**
- * Scripted for a managed session; for a Run as me session scripted when `ui.userSessionCanvasScripts` is true, static
+ * Scripted for a default-identity session; for a Run as me session scripted when `ui.userSessionCanvasScripts` is true, static
  * otherwise; restricted for anything else.
  */
 export function canvasFramePolicy(session, ui) {
-    if (session?.identityMode === "managed") return SCRIPTED;
+    if (session?.identityMode === "default") return SCRIPTED;
     if (session?.identityMode === "user") return ui?.userSessionCanvasScripts === true ? SCRIPTED : STATIC;
     return RESTRICTED;
 }

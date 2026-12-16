@@ -98,7 +98,7 @@ export class WebPilotSwarmClient {
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: { root: string; folder?: string } | null;
         /** "user": a Run-as-me root bound to this agent, if the deployment finds it eligible. */
-        identityMode?: "managed" | "user";
+        identityMode?: "default" | "user";
         /** The registered identity to bind; the server checks it at create. */
         identityId?: string;
         onUserInputRequest?: UserInputHandler;

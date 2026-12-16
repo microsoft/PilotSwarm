@@ -1318,7 +1318,7 @@ export interface PilotSwarmSessionInfo {
     /** Root of this session's spawn tree (worker-side listings). */
     rootSessionId?: string;
     /** Identity sessions: "user" = bound to its owner's identity; reachable only from its own tree. */
-    identityMode?: "managed" | "user";
+    identityMode?: "default" | "user";
 }
 
 export interface CronSchedule {

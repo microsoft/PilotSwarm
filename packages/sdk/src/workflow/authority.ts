@@ -37,10 +37,10 @@ export interface AuthoritySession {
     parentSessionId: string | null;
     owner: { provider?: string | null; subject?: string | null } | null;
     /**
-     * Identity sessions: the session's identity mode as stored. "managed" is a regular session, "user" a
+     * Identity sessions: the session's identity mode as stored. "default" is a regular session, "user" a
      * Run-as-me session; null or absent is unknown and permits nothing.
      */
-    identityMode?: "managed" | "user" | null;
+    identityMode?: "default" | "user" | null;
     /** The stored identity name (CMS 0116), when the row carries one. */
     identityId?: string | null;
     /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
@@ -135,7 +135,7 @@ function authoritySessionOf(row: SessionRow | null): AuthoritySession | null {
         identityId: row.identityId ?? null,
         ...(row.identityMode === "user"
             ? { identityMode: "user" as const, identity: row.identity ?? null, rootSessionId: row.rootSessionId ?? row.sessionId }
-            : { identityMode: "managed" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),
+            : { identityMode: "default" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),
     };
 }
 

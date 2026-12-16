@@ -8277,7 +8277,7 @@ export function registerActivities(
                     mode = "user";
                 }
                 const userFactsOn = known && mode === "user" && userSessionSettings().facts === "on";
-                if (mode !== "managed" && !userFactsOn) {
+                if (mode !== "default" && !userFactsOn) {
                     activityCtx.traceInfo("[loadKnowledgeIndex] identity session: the fact store is off");
                     return { skills: [], asks: [] };
                 }
@@ -8490,7 +8490,7 @@ export function registerActivities(
         input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string },
     ) => {
         if (!catalog) throw new Error("distiller spawn requires the CMS catalog");
-        // A Run-as-me tree gets no distiller session: it would inherit the user identity, keep the tree's "me" MCP
+        // A Run-as-me tree gets no distiller session: it would inherit the user identity, keep the tree's "user" MCP
         // servers and have its pager refused. The orchestration falls back to the deterministic package.
         if (await isIdentityTreeSession(catalog, input.sessionId)) {
             activityCtx.traceInfo(`[runRegenSpawnDistiller] session=${input.sessionId} identity session — deterministic`);

@@ -7,7 +7,7 @@ import {
     type DelegatedCredentialProvider,
     type DelegatedCredentialRegistry,
 } from "../identity-credential-provider.js";
-import { identityFlagOn } from "../identity-sessions.js";
+import { runAsMeRegistered } from "../identity-registry.js";
 import { createEntraDelegatedCredentialProvider, ENTRA_PROVIDER_ID } from "./entra.js";
 
 /** Comma-separated provider ids this process loads. Unset: no delegated provider loads. */
@@ -38,12 +38,12 @@ export function registerBuiltinDelegatedCredentialProviders(
     return registry;
 }
 
-/** Startup parses provider selection only after the deployment enables identity sessions. */
+/** Startup parses provider selection only when the sealed registry lists Run-as-me (the deployment registered it). */
 export function registerBuiltinDelegatedCredentialProvidersForStartup(
     registry: DelegatedCredentialRegistry = delegatedCredentialProviders,
     env: Record<string, string | undefined> = process.env,
 ): DelegatedCredentialRegistry {
-    return identityFlagOn(env) ? registerBuiltinDelegatedCredentialProviders(registry, env) : registry;
+    return runAsMeRegistered() ? registerBuiltinDelegatedCredentialProviders(registry, env) : registry;
 }
 
 export * from "./entra.js";

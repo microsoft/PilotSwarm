@@ -1,5 +1,5 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { sealIdentityRegistry } from "./identity-registry.js";
+import { runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry } from "./identity-registry.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
@@ -42,7 +42,7 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
-import { identityFlagOn, recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
 import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
@@ -189,7 +189,7 @@ export function resolveIdentityToolAudit(
     env: Record<string, string | undefined> = process.env,
 ): IdentityToolAuditMode {
     if (config !== undefined && config !== null) return parseIdentityToolAudit(config);
-    if (!identityFlagOn(env)) return "off";
+    if (!runAsMeRegistered()) return "off";
     return identityToolAuditFromEnv(env);
 }
 
@@ -390,7 +390,7 @@ export class PilotSwarmWorker {
     private _mcpIdentityContexts = new Map<string, Set<McpIdentityContext>>();
     /** Deployment servers' `credentialTarget` (server name → identity token target). Held by reference by the SessionManager. */
     private _mcpCredentialTargets = new Map<string, string>();
-    /** The relay that lets a "me" session's MCP server process act as the owner. Null without user-token delegation. */
+    /** The relay that lets a "user" session's MCP server process act as the owner. Null without user-token delegation. */
     private _identityMcpRelay: IdentityMcpRelayHost | null = null;
     /** The relay host, created only once the stop watcher has its baseline; null before (no relay opens). */
     private _identityMcpRelayWhenReady: () => IdentityMcpRelayHost | null = () => null;
@@ -495,9 +495,10 @@ export class PilotSwarmWorker {
 
     constructor(options: PilotSwarmWorkerOptions) {
         // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*, the userSessionSettings option wins); a bad value or an
-        // unknown setting stops the worker here. The settings are per process.
+        // unknown setting stops the worker here. The settings are per process, and read only when the deployment registers
+        // Run-as-me (the registry sealed below decides; no setting turns it on).
         configureUserSessionSettings(parseUserSessionSettings(
-            identityFlagOn(process.env) ? process.env : {},
+            runAsMeConfigured() ? process.env : {},
             options.userSessionSettings,
         ));
         // The identity registry is sealed here, before plugins, MCP servers or tools load and before any request is
@@ -2192,9 +2193,9 @@ export class PilotSwarmWorker {
             { workerVersion: sdkVersion, computedAt: new Date().toISOString() });
     }
 
-    /** Publish this worker's eligibility snapshot (identity sessions on only). Never throws. */
+    /** Publish this worker's eligibility snapshot (Run-as-me registered only). Never throws. */
     private async _publishRunAsMeEligibility(): Promise<void> {
-        if (!identityFlagOn(process.env)) return;
+        if (!runAsMeRegistered()) return;
         const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
         if (!store) return;
         try {
@@ -2493,15 +2494,17 @@ export class PilotSwarmWorker {
      */
     private _resolveAgentMcpServers(): void {
         const defaults: Record<string, any> = {};
-        const identityEnabled = identityFlagOn(process.env);
+        const identityEnabled = runAsMeRegistered();
         this._mcpAllowedAgents.clear();
         this._mcpIdentityContexts.clear();
         this._mcpCredentialTargets.clear();
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
-            // `identityContexts` — who may use the server. An unknown value throws: the catalog is refused.
-            const contexts = identityEnabled ? mcpIdentityContexts(name, cfg) : new Set<"cluster" | "me">(["cluster"]);
+            // `identityContexts` — who may use the server. An unknown value (the retired cluster and me included) throws: the
+            // catalog is refused, whatever the registry. With no Run-as-me identity registered every session is default.
+            const declared = mcpIdentityContexts(name, cfg);
+            const contexts = identityEnabled ? declared : new Set<McpIdentityContext>([DEFAULT_IDENTITY_MODE]);
             this._mcpIdentityContexts.set(name, contexts);
             if ("identityContexts" in cfg) delete cfg.identityContexts;
             // `credentialTarget` — the owner's token target the server reaches through the identity relay.
@@ -3042,7 +3045,7 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
-                if (identityFlagOn(process.env) && cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
+                if (runAsMeRegistered() && cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
                     const field = "identityContexts" in cfg ? "identityContexts" : "credentialTarget";
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "${field}" is a deployment-catalog field; definition dropped.`);
                     continue;
@@ -3051,7 +3054,7 @@ export class PilotSwarmWorker {
                 this._deploymentMcpNames.add(name);
             }
             source.mcpServers[name] = structuredClone(cfg);
-            if (!identityFlagOn(process.env) && cfg && typeof cfg === "object") {
+            if (!runAsMeRegistered() && cfg && typeof cfg === "object") {
                 delete (cfg as any).identityContexts;
                 delete (cfg as any).credentialTarget;
             }

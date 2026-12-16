@@ -109,7 +109,7 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
     // Selection of this session's own capabilities, narrowed by identityUsePackageRefusal (MCP servers only) and by the
-    // session manager (only deployment servers whose identityContexts include "me"). It never attaches a tool.
+    // session manager (only deployment servers whose identityContexts include "user"). It never attaches a tool.
     "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",
@@ -218,7 +218,7 @@ export function delegatedToolNames(): string[] {
 
 /**
  * The argument check of use_package in a Run-as-me session: a selection names MCP servers only, so any tool is refused
- * with IDENTITY_USER_AUTH_UNAVAILABLE. Which servers may be attached (deployment servers that serve the "me" context) is
+ * with IDENTITY_USER_AUTH_UNAVAILABLE. Which servers may be attached (deployment servers that serve the "user" context) is
  * decided where the deployment's server contexts are known, in the session manager.
  */
 export function identityUsePackageRefusal(args: unknown): { code: string; message: string } | null {

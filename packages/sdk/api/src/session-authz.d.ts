@@ -18,7 +18,7 @@ export interface SessionAccessSnapshot {
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
     /** Identity sessions: "user" = bound to its owner's identity, reachable only by that owner. */
-    identityMode?: "managed" | "user";
+    identityMode?: "default" | "user";
     identityOwner?: { provider: string; subject: string } | null;
     viewerIsIdentityOwner?: boolean;
 }

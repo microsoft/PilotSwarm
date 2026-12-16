@@ -100,7 +100,7 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
         },
         mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
-            if (!(cfg?.identityContexts ?? []).includes("me")) return { ok: false, reason: "serves the cluster identity only" };
+            if (!(cfg?.identityContexts ?? []).includes("user")) return { ok: false, reason: "serves the cluster identity only" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
             return OK;

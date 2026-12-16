@@ -5,7 +5,7 @@ import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identity-guard.js";
-import { identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN } from "pilotswarm-sdk";
+import { identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
 
 /**
  * An identity-selection failure as an MCP tool error: the fixed code, message and fix only, rebuilt from the code (in
@@ -84,13 +84,17 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-                identity_mode: z.enum(["managed", "user"]).optional().describe("MCP supports managed sessions only"),
+                identity_mode: z.enum([DEFAULT_IDENTITY_MODE, "user"]).optional().describe("MCP supports default-identity sessions only"),
                 identity_id: z.string().min(1).max(40).regex(IDENTITY_ID_PATTERN).optional()
                     .describe("A registered identity to bind the new session to (list_bindable_identities); omitted: the default. Owner-bound identities are not available over MCP"),
             },
         },
         async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, identity_mode, identity_id }) => {
             try {
+                // The old mode name (and any value outside the enum) refuses first, before any default, admission or lookup.
+                if (identity_mode !== undefined && identity_mode !== DEFAULT_IDENTITY_MODE && identity_mode !== "user") {
+                    return errorResult(IDENTITY_ERROR_MESSAGES[IDENTITY_SELECTOR_INVALID], { code: IDENTITY_SELECTOR_INVALID });
+                }
                 if (identity_mode === "user") return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
                 if (mcpRefusesIdentity(identity_id)) return identityBindResult(identityBindError(IDENTITY_NOT_BINDABLE))!;
                 const identity = identity_id !== undefined

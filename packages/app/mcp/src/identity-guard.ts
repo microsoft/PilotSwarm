@@ -1,4 +1,5 @@
 import type { ServerContext } from "./context.js";
+import { DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
 import { errorResult } from "./util/respond.js";
 import { SESSION_ID_SHAPE } from "./session-id.js";
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
@@ -66,7 +67,7 @@ export function guardIdentityContact(
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
         // "user", or any identity mode this server does not know (fail closed).
-        return view.identityMode !== "managed";
+        return view.identityMode !== DEFAULT_IDENTITY_MODE;
     };
 
     const unreachableToolResult = () => errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
@@ -109,7 +110,7 @@ export function guardIdentityContact(
     // one shared context, and the wrappers must not stack.
     if (hiddenListings.has(mgmt)) return;
     hiddenListings.add(mgmt);
-    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => r?.identityMode === "managed") : rows;
+    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => r?.identityMode === DEFAULT_IDENTITY_MODE) : rows;
     if (typeof mgmt.listSessions === "function") {
         const listSessions = mgmt.listSessions.bind(mgmt);
         mgmt.listSessions = async (...a: any[]) => hide(await listSessions(...a));
@@ -119,7 +120,7 @@ export function guardIdentityContact(
         mgmt.listSessionsPage = (opts?: any, ...rest: any[]) => visibleSessionsPage(
             (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
             opts,
-            (row: any) => row?.identityMode === "managed",
+            (row: any) => row?.identityMode === DEFAULT_IDENTITY_MODE,
         );
     }
 }

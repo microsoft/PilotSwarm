@@ -5,16 +5,21 @@
  * A deployment calls registerIdentity() once per identity and names its session-interaction rule with
  * registerInteractionPolicy() or declareNoInteractionPolicy(). The worker, the portal and the MCP server seal the
  * registry before they load anything else; a registration after that throws. A deployment that registers nothing gets
- * today's behaviour: one implicit identity ("default", on the worker's own credentials) and, when identity sessions are
- * on, the transitional owner-bound "user" identity with today's interaction rule.
+ * exactly one identity: the implicit "default", on the worker's own credentials. PilotSwarm never registers "user"
+ * itself: a deployment that enables Run-as-me registers it (registerUserIdentity(), the owner-bound identity on the
+ * owner-token broker with today's interaction rule, or its own registerIdentity() of an owner-token-broker identity).
+ * The registry is the only switch: no setting turns Run-as-me on or off.
  *
  * In this version identities are declarations: the registry decides which identity a new root binds to (discovery and
  * create), whether its tree may be shared, and whether two sessions may interact. Credential dispatch is unchanged: an
  * identity whose provider is neither the worker's own credentials nor the owner-token broker cannot be bound yet.
  */
 import { createHash } from "node:crypto";
-import { IdentitySessionError, identityFlagOn, identityPlatformRefusal } from "./identity-base.js";
-import { sessionInteractionPermits, type InteractionParty, type UserSessionSettings, userSessionSettings } from "./user-session-settings.js";
+import { DEFAULT_IDENTITY_MODE, IdentitySessionError, identityPlatformRefusal, type IdentityPlatformStorage, type SessionIdentityMode } from "./identity-base.js";
+import {
+    sessionInteractionPermits, setUserSessionSettingsRunAsMeProbe, type InteractionParty, type UserSessionSettings, userSessionSettings,
+    userSessionSettingsForSeal,
+} from "./user-session-settings.js";
 
 export const IDENTITY_REGISTRY_INVALID = "IDENTITY_REGISTRY_INVALID";
 export const IDENTITY_REGISTRY_SEALED = "IDENTITY_REGISTRY_SEALED";
@@ -61,6 +66,16 @@ export function identityBindError(code: keyof typeof IDENTITY_ERROR_MESSAGES): I
     return error;
 }
 
+/**
+ * The identity-mode input of a create, checked before anything else (no compatibility default, admission, provider
+ * lookup, row, queue or dispatch): omitted (undefined or null), "default" or "user". Any other value, the retired
+ * managed included, is the fixed 400 IDENTITY_SELECTOR_INVALID; it is never read as another mode.
+ */
+export function assertIdentityModeInput(value: unknown): void {
+    if (value === undefined || value === null || value === DEFAULT_IDENTITY_MODE || value === "user") return;
+    throw identityBindError(IDENTITY_SELECTOR_INVALID);
+}
+
 /** True for one of the fixed identity-selection errors above. */
 export function isIdentityBindError(error: unknown): error is IdentitySessionError & { fix?: string } {
     return error instanceof IdentitySessionError && Object.hasOwn(IDENTITY_ERROR_MESSAGES, error.code);
@@ -70,15 +85,15 @@ export function isIdentityBindError(error: unknown): error is IdentitySessionErr
 export const IDENTITY_ID_PATTERN = /^[a-z0-9-]{1,40}$/;
 const REFUSAL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
 
-/** Legacy row sentinels written by migration 0116; never registrable (ids have no "@"). */
-export const LEGACY_MANAGED_IDENTITY = "@legacy-managed";
+/** Legacy row sentinels (migration 0116); never registrable (ids have no "@"). The default one's pin target is "default". */
+export const LEGACY_DEFAULT_IDENTITY = "@legacy-default";
 export const LEGACY_USER_IDENTITY = "@legacy-user";
-export const LEGACY_IDENTITY_SENTINELS = Object.freeze([LEGACY_MANAGED_IDENTITY, LEGACY_USER_IDENTITY] as const);
+export const LEGACY_IDENTITY_SENTINELS = Object.freeze([LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY] as const);
 export type LegacyIdentitySentinel = typeof LEGACY_IDENTITY_SENTINELS[number];
 
 /** Implicit identity of a deployment that registers nothing. */
 export const IMPLICIT_IDENTITY_ID = "default";
-/** The transitional owner-bound identity PilotSwarm registers for today's Run-as-me sessions. */
+/** The owner-bound Run-as-me identity a deployment registers with registerUserIdentity(); PilotSwarm never adds it itself. */
 export const TRANSITIONAL_USER_IDENTITY_ID = "user";
 
 /** What a tool may act as: nothing beyond PilotSwarm storage, the session's credential handle, or the listed identities. */
@@ -216,14 +231,14 @@ export interface ListBindableIdentitiesResult {
 /** Selectors a create request may carry. Only presence counts: an omitted field is not false. */
 export interface IdentitySelection {
     identityId?: unknown;
-    /** @deprecated compatibility selector: "managed" | "user". */
+    /** @deprecated compatibility selector: "default" | "user". Any other value (the old managed included) is refused. */
     identityMode?: unknown;
 }
 
 export interface SealedIdentityRegistry {
     /** sha256 over the sealed configuration, including the callables' source. */
     readonly fingerprint: string;
-    /** True when the deployment registered nothing. */
+    /** True when the deployment registered no identity of its own: the implicit default (and registerUserIdentity's user). */
     readonly implicit: boolean;
     /** rule: a registered rule; none: declared or implicit absence; transitional: today's rule for the transitional user. */
     readonly interactionMode: "rule" | "none" | "transitional";
@@ -232,8 +247,8 @@ export interface SealedIdentityRegistry {
     defaultIdentity(): RegisteredIdentity;
     /** The identity a legacy sentinel maps to before the CMS pin is read; null when there is no single compatible one. */
     legacyCandidate(sentinel: LegacyIdentitySentinel): RegisteredIdentity | null;
-    /** The compatibility projection: owner-token broker identities are "user", everything else "managed". */
-    projectedMode(id: string): "managed" | "user";
+    /** The compatibility projection: owner-token broker identities are "user", everything else "default". */
+    projectedMode(id: string): SessionIdentityMode;
     listBindable(principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): ListBindableIdentitiesResult;
     /**
      * The identity a create binds to, bind-checked. `bindCheck: false` resolves the target only (syntax, unknown,
@@ -262,9 +277,11 @@ type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: Read
 interface PendingState {
     identities: IdentityRegistration[];
     interaction: InteractionDeclaration | null;
+    /** registerUserIdentity(): PilotSwarm's owner-bound "user" next to the implicit default. */
+    user: boolean;
 }
 
-let pending: PendingState = { identities: [], interaction: null };
+let pending: PendingState = { identities: [], interaction: null, user: false };
 let sealed: SealedIdentityRegistry | null = null;
 /** A registration that failed: the startup cannot seal, even if the caller caught the error (latched). */
 let registrationFailure: string | null = null;
@@ -341,6 +358,20 @@ export function registerInteractionPolicy(rule: InteractionRule, opts: { refusal
     });
 }
 
+/**
+ * Enable Run-as-me: register PilotSwarm's owner-bound "user" identity (label "Run as me", the owner-token broker,
+ * private) next to the implicit "default", with today's interaction rule (PILOTSWARM_USER_SESSION_INTERACTION). Trusted
+ * startup code only, once; throws once the registry is sealed. A deployment that registers its own identities with
+ * registerIdentity() registers its owner-token-broker identity there instead (mixing the two refuses at seal).
+ */
+export function registerUserIdentity(): void {
+    if (sealed) throw sealedError();
+    latched(() => {
+        if (pending.user) throw invalid(`identity ${TRANSITIONAL_USER_IDENTITY_ID} is registered twice.`);
+        pending.user = true;
+    });
+}
+
 /** Declare, on purpose, that this deployment has no extra pair rule. Ordinary authorization and F2-F3 still apply. */
 export function declareNoInteractionPolicy(): void {
     if (sealed) throw sealedError();
@@ -412,7 +443,7 @@ function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: I
 }
 
 export interface SealIdentityRegistryOptions {
-    /** Defaults to process.env; the identity flag decides whether the transitional user is registered. */
+    /** Defaults to process.env; the user identity's bind rule reads the platform refusal from it. */
     env?: Record<string, string | undefined>;
     /** The interaction setting the transitional rule reads (today's PILOTSWARM_USER_SESSION_INTERACTION). */
     settings?: Pick<UserSessionSettings, "interaction">;
@@ -427,23 +458,27 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
     const implicit = state.identities.length === 0;
     let registrations = state.identities;
     let interaction: InteractionDeclaration | "transitional";
+    if (state.user && !implicit) {
+        throw invalid(`registerUserIdentity() adds ${TRANSITIONAL_USER_IDENTITY_ID} to the implicit default; a deployment that registers its own identities registers it with registerIdentity().`);
+    }
     if (implicit) {
         if (state.interaction) throw invalid("an interaction rule was declared but no identity was registered.");
+        // Nothing registered: exactly { default }. PilotSwarm adds "user" only when the deployment asked for it.
         registrations = [{ id: IMPLICIT_IDENTITY_ID, label: "Default", provider: AMBIENT_PROVIDER, default: true, policy: { sharing: "allowed" } }];
-        // Rows of today's Run-as-me sessions must keep resolving whatever the flag says (their isolation does not depend
-        // on it), so the transitional user is always registered here; only binding a new root to it needs the flag.
-        registrations.push({
-            id: TRANSITIONAL_USER_IDENTITY_ID,
-            label: "Run as me",
-            provider: OWNER_TOKEN_BROKER_PROVIDER,
-            default: false,
-            policy: {
-                ownerBound: true,
-                sharing: "private",
-                // Today's rule: the identity flag on (and the platform able to keep tokens apart), and a signed-in principal.
-                canBind: (principal) => identityFlagOn(env) && identityPlatformRefusal(env) === null && signedIn(principal),
-            },
-        });
+        if (state.user) {
+            registrations.push({
+                id: TRANSITIONAL_USER_IDENTITY_ID,
+                label: "Run as me",
+                provider: OWNER_TOKEN_BROKER_PROVIDER,
+                default: false,
+                policy: {
+                    ownerBound: true,
+                    sharing: "private",
+                    // Today's rule: the platform able to keep tokens apart, and a signed-in principal.
+                    canBind: (principal) => identityPlatformRefusal(env) === null && signedIn(principal),
+                },
+            });
+        }
         interaction = "transitional";
     } else {
         if (!state.interaction) {
@@ -467,11 +502,12 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
     }
     const byId = new Map(identities.map((identity) => [identity.id, identity] as const));
     const defaultIdentity = defaults[0];
-    const interactionSetting = interaction === "transitional" ? (opts.settings ?? userSessionSettings()).interaction : null;
+    const runAsMe = identities.some((identity) => identity.providerKind === "owner-token-broker");
+    const interactionSetting = interaction === "transitional" ? (opts.settings ?? userSessionSettingsForSeal(runAsMe)).interaction : null;
     const fingerprint = fingerprintOf(identities, interaction, interactionSetting);
     const interactionMode: SealedIdentityRegistry["interactionMode"] = interaction === "transitional" ? "transitional" : interaction.kind;
 
-    const compatibleFor = (sentinel: LegacyIdentitySentinel): RegisteredIdentity[] => identities.filter((identity) => sentinel === LEGACY_MANAGED_IDENTITY
+    const compatibleFor = (sentinel: LegacyIdentitySentinel): RegisteredIdentity[] => identities.filter((identity) => sentinel === LEGACY_DEFAULT_IDENTITY
         ? identity.providerKind === "ambient"
         : identity.providerKind === "owner-token-broker" && identity.ownerBound);
 
@@ -523,7 +559,7 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
         get: (id) => (typeof id === "string" ? byId.get(id) ?? null : null),
         defaultIdentity: () => defaultIdentity,
         legacyCandidate,
-        projectedMode: (id) => (byId.get(id)?.providerKind === "owner-token-broker" ? "user" : "managed"),
+        projectedMode: (id) => (byId.get(id)?.providerKind === "owner-token-broker" ? "user" : DEFAULT_IDENTITY_MODE),
 
         listBindable(principal, ctx) {
             try {
@@ -548,13 +584,13 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
             if (has("identityId") && (typeof selection.identityId !== "string" || !IDENTITY_ID_PATTERN.test(selection.identityId))) {
                 throw identityBindError(IDENTITY_SELECTOR_INVALID);
             }
-            if (has("identityMode") && selection.identityMode !== "managed" && selection.identityMode !== "user") {
+            if (has("identityMode") && selection.identityMode !== DEFAULT_IDENTITY_MODE && selection.identityMode !== "user") {
                 throw identityBindError(IDENTITY_SELECTOR_INVALID);
             }
             const candidates: Array<RegisteredIdentity | null> = [];
             if (has("identityId")) candidates.push(byId.get(selection.identityId as string) ?? null);
             if (has("identityMode")) {
-                const sentinel = selection.identityMode === "user" ? LEGACY_USER_IDENTITY : LEGACY_MANAGED_IDENTITY;
+                const sentinel = selection.identityMode === "user" ? LEGACY_USER_IDENTITY : LEGACY_DEFAULT_IDENTITY;
                 const pinned = resolveOpts?.legacyPins?.[sentinel];
                 candidates.push(pinned !== undefined ? (pinned ? byId.get(pinned) ?? null : null) : legacyCandidate(sentinel));
             }
@@ -607,7 +643,7 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
             if (interaction === "transitional") {
                 const asLegacy = (party: InteractionRuleParty): InteractionParty => party.ownerBound
                     ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
-                    : { identityMode: "managed" };
+                    : { identityMode: DEFAULT_IDENTITY_MODE };
                 // The setting sealed (and fingerprinted) at startup. A registry sealed from the process settings refuses
                 // (fail closed) once the live setting no longer equals it, rather than deciding under a configuration it
                 // did not seal. Explicit seal or per-call settings are in-process test overrides (no production caller).
@@ -651,18 +687,18 @@ export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): Se
         }
     }
     sealed = built;
-    pending = { identities: [], interaction: null };
+    pending = { identities: [], interaction: null, user: false };
     return sealed;
 }
 
 /**
  * The identity a system (platform-started) root binds to: the default when it runs on the worker's own credentials,
- * else the single ambient identity the legacy managed rows map to; null when there is none (the row keeps a sentinel).
+ * else the single ambient identity the legacy default rows map to; null when there is none (the row keeps a sentinel).
  */
 export function systemSessionIdentityId(): string | null {
     const registry = identityRegistry();
     const fallback = registry.defaultIdentity();
-    const ambient = fallback.providerKind === "ambient" ? fallback : registry.legacyCandidate(LEGACY_MANAGED_IDENTITY);
+    const ambient = fallback.providerKind === "ambient" ? fallback : registry.legacyCandidate(LEGACY_DEFAULT_IDENTITY);
     return ambient?.id ?? null;
 }
 
@@ -674,6 +710,47 @@ export function identityRegistry(): SealedIdentityRegistry {
 /** True once this process's registry is sealed. */
 export function identityRegistrySealed(): boolean {
     return sealed !== null;
+}
+
+/**
+ * True when this process's sealed registry lists an owner-bound identity on the owner-token broker: Run-as-me sessions
+ * exist only then. The registry decides; no setting does. The first read seals the registry.
+ */
+export function runAsMeRegistered(registry: SealedIdentityRegistry = identityRegistry()): boolean {
+    return registry.ids().some((id) => registry.get(id)?.providerKind === "owner-token-broker");
+}
+// The Run-as-me settings (PILOTSWARM_USER_SESSION_*) are read only for a registry that lists Run-as-me.
+setUserSessionSettingsRunAsMeProbe(() => runAsMeRegistered());
+
+/**
+ * @internal Startup only (worker, portal, telemetry, redaction): whether this process's registry lists Run-as-me, read
+ * without sealing it. Sealed: the sealed answer. Not yet sealed: whether a pending registration adds an owner-token-broker
+ * identity (registerUserIdentity() or registerIdentity()). It decides nothing the sealed registry does not decide again.
+ */
+export function runAsMeConfigured(): boolean {
+    if (sealed) return runAsMeRegistered(sealed);
+    return pending.user || pending.identities.some((reg) => identityProviderKind(reg.provider) === "owner-token-broker");
+}
+
+/**
+ * Null when identity sessions may be created/started; otherwise the refusal, always containing "identity sessions are
+ * disabled": the sealed registry lists no Run-as-me identity, or the platform cannot keep its tokens apart.
+ */
+export function identitySessionsDisabledReason(
+    env: Record<string, string | undefined> = process.env,
+    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
+): string | null {
+    if (!runAsMeRegistered()) return "identity sessions are disabled (no Run-as-me identity is registered)";
+    const refusal = identityPlatformRefusal(env, opts);
+    return refusal ? `identity sessions are disabled: ${refusal}` : null;
+}
+
+/**
+ * True when creating identity sessions is enabled: the sealed registry lists a Run-as-me identity AND the platform (per
+ * `env`) allows identity mode (no managed-identity database auth).
+ */
+export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+    return runAsMeRegistered() && identityPlatformRefusal(env) === null;
 }
 
 /**
@@ -773,7 +850,7 @@ export function isAdmittedIdentityRoot(admission: unknown, sessionId: string, id
 
 /** @internal Tests only. */
 export function resetIdentityRegistryForTests(): void {
-    pending = { identities: [], interaction: null };
+    pending = { identities: [], interaction: null, user: false };
     sealed = null;
     registrationFailure = null;
     toolScopes.clear();

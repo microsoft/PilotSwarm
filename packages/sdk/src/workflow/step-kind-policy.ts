@@ -1,6 +1,6 @@
 /**
  * Step-kind policy: which Workflow step kinds a session mode may run, set by the deployment. Regular sessions
- * (`managed`) follow PILOTSWARM_WORKFLOW_STEP_KINDS: unset, every kind runs (other gates, such as
+ * (`default`) follow PILOTSWARM_WORKFLOW_STEP_KINDS: unset, every kind runs (other gates, such as
  * PILOTSWARM_WORKFLOW_SCRIPTS, still apply). Run-as-me sessions (`user`) follow PILOTSWARM_USER_SESSION_WORKFLOWS and
  * PILOTSWARM_USER_SESSION_STEP_KINDS (user-session-settings.ts): no kind when Workflows are off, else the listed kinds.
  * The deployment's policy (deploymentStepKindPolicy) therefore always limits `user`, and PILOTSWARM_WORKFLOW_STEP_KINDS
@@ -8,13 +8,17 @@
  * when a definition is saved, tested or started (WORKFLOW_STEP_KIND_NOT_ALLOWED), and the same check before each step
  * starts (runtime.ts), so an older definition or a session whose mode changed cannot run a kind its mode does not allow.
  *
- * Format: `<mode>=<kind>[,<kind>...]` entries separated by `;`, for example `managed=agent,script,decision,spawn;user=script`.
- * Modes are the session identity modes (`managed`: a regular session; `user`: a Run-as-me session). Kinds are the steps that
+ * Format: `<mode>=<kind>[,<kind>...]` entries separated by `;`, for example `default=agent,script,decision,spawn`.
+ * Modes are the session identity modes (`default`: a regular session; `user`: a Run-as-me session). Kinds are the steps that
  * do work: `agent`, `script`, `decision` and `spawn`. Control states (wait, approval, messaging, parallel, terminal) are
  * not governed. A mode the value does not name runs every kind; an empty list (`user=`) runs none. Any other value, a blank
  * one included, is refused at startup (WORKFLOW_STEP_KINDS_INVALID): a malformed policy never falls back to allowing everything.
+ * The retired mode name managed is such a value: it is refused, never read as `default`.
+ *
+ * Before any governed effect (workflowStepKindRefusal), a session bound to an identity the sealed registry does not list
+ * is refused, with or without a policy: it backs up the startup store check.
  */
-import type { SessionIdentity, SessionIdentityMode } from "../identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, resolveSessionIdentityId, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
 import { USER_SESSION_SETTING_VARIABLES, userSessionSettings, type UserSessionSettings } from "../user-session-settings.js";
@@ -25,14 +29,14 @@ export const WORKFLOW_STEP_KINDS_INVALID = "WORKFLOW_STEP_KINDS_INVALID";
 
 export const WORKFLOW_STEP_KINDS = ["agent", "script", "decision", "spawn"] as const;
 export type WorkflowStepKind = typeof WORKFLOW_STEP_KINDS[number];
-export const WORKFLOW_STEP_KIND_MODES: readonly SessionIdentityMode[] = ["managed", "user"];
+export const WORKFLOW_STEP_KIND_MODES: readonly SessionIdentityMode[] = [DEFAULT_IDENTITY_MODE, "user"];
 
 /** The allowed kinds of each mode the setting names; a mode it does not name allows every kind. */
 export interface WorkflowStepKindPolicy {
     readonly modes: Readonly<Partial<Record<SessionIdentityMode, ReadonlySet<WorkflowStepKind>>>>;
 }
 
-const MODE_WORDS: Record<SessionIdentityMode, string> = { managed: "regular", user: "Run-as-me" };
+const MODE_WORDS: Record<SessionIdentityMode, string> = { [DEFAULT_IDENTITY_MODE]: "regular", user: "Run-as-me" };
 
 function invalid(detail: string): Error {
     const error = new Error(`${WORKFLOW_STEP_KINDS_VARIABLE} is malformed: ${detail} Expected <mode>=<kind>[,<kind>...] entries `
@@ -139,14 +143,55 @@ export function workflowStepKindViolation(policy: WorkflowStepKindPolicy | null 
 type IdentityReader = { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined;
 
 /**
- * A session's identity mode for the policy: a catalog without identity bindings has only regular sessions (managed), and so
- * does a Workflow created with no parent session (sessionId null: the catalog creates it managed). A session the catalog
- * has no mode for is null (unknown, held to the strictest mode).
+ * A session's identity mode for the policy: a catalog without identity bindings has only regular sessions (default), and so
+ * does a Workflow created with no parent session (sessionId null: the catalog creates it default). A session the catalog
+ * has no mode for, or an unknown or unreadable mode, is null (unknown, held to the strictest mode).
  */
 export async function workflowStepKindModeOf(catalog: IdentityReader, sessionId: string | null): Promise<SessionIdentityMode | null> {
-    if (typeof catalog?.getSessionIdentity !== "function" || sessionId === null) return "managed";
+    if (typeof catalog?.getSessionIdentity !== "function" || sessionId === null) return DEFAULT_IDENTITY_MODE;
     if (!sessionId) return null;
-    return (await catalog.getSessionIdentity(sessionId))?.mode ?? null;
+    return knownMode(await catalog.getSessionIdentity(sessionId));
+}
+
+function knownMode(identity: unknown): SessionIdentityMode | null {
+    let mode: unknown;
+    try { mode = (identity as { mode?: unknown } | null)?.mode; } catch { return null; }
+    return mode === DEFAULT_IDENTITY_MODE || mode === "user" ? mode : null;
+}
+
+/** The setting a refusal of an unlisted identity names: the identity registry the deployment sealed at startup. */
+export const WORKFLOW_IDENTITY_REGISTRY_SETTING = "the deployment's identity registry";
+
+/**
+ * The check before a governed step of `sessionId` starts its effect (Decision, script, spawn and agent; also on a resume or
+ * a retry): null when it may run, else the mode, the setting that refuses and the words. First the registry: a session
+ * bound to an identity the sealed registry does not list (a Run-as-me row under { default }, a removed identity, or a mode
+ * that does not match its identity) is refused, with or without a policy. Then the policy, if there is one: the session's
+ * mode against it. A failed lookup throws (the caller refuses).
+ */
+export async function workflowStepKindRefusal(policy: WorkflowStepKindPolicy | null | undefined,
+    catalog: IdentityReader, sessionId: string | null, kind: WorkflowStepKind, nodes: readonly string[],
+): Promise<{ mode: SessionIdentityMode | null; setting: string; text: string } | null> {
+    const lookup = typeof catalog?.getSessionIdentity === "function" && sessionId ? catalog : null;
+    const identity = lookup ? await lookup.getSessionIdentity!(sessionId!) : undefined;
+    const states = nodes.slice(0, 5).join(", ");
+    if (identity) {
+        let stored: unknown, storedMode: unknown;
+        try { stored = (identity as { identity?: unknown }).identity; storedMode = (identity as { mode?: unknown }).mode; }
+        catch { stored = undefined; storedMode = undefined; }
+        const listed = typeof storedMode === "string" || storedMode === undefined
+            ? resolveSessionIdentityId(typeof stored === "string" ? stored : null, typeof storedMode === "string" ? storedMode : null)
+            : null;
+        if (!listed) {
+            const mode = knownMode(identity);
+            return { mode, setting: WORKFLOW_IDENTITY_REGISTRY_SETTING, text: `${kind} steps are not allowed in this session: it is bound `
+                + `to an identity this deployment's identity registry does not list, so nothing of it runs (states ${states}).` };
+        }
+    }
+    if (!policy) return null;
+    const mode = lookup ? knownMode(identity) : DEFAULT_IDENTITY_MODE;
+    if (workflowStepKindAllowed(policy, mode, kind)) return null;
+    return { mode, setting: WORKFLOW_STEP_KINDS_VARIABLE, text: workflowStepKindRefusalText(kind, mode, nodes) };
 }
 
 /**

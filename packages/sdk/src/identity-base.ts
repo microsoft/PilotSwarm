@@ -1,14 +1,17 @@
 /**
- * Identity sessions: the error type, the flag and the platform refusal. A leaf module (no imports), so the identity
- * registry and every tool module can use it without an import cycle; identity-sessions.ts re-exports it.
+ * Identity sessions: the error type, the mode names and the platform refusal. A leaf module (no imports), so the identity
+ * registry and every tool module can use it without an import cycle; identity-sessions.ts re-exports it. Whether
+ * Run-as-me sessions exist is the sealed identity registry's answer (identity-registry.ts), never a setting.
  */
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
-export const IDENTITY_SESSIONS_ENV = "PILOTSWARM_IDENTITY_SESSIONS";
 /** The fact store (facts, graph, curated-skill search) is off in identity sessions for the MVP. */
 export const IDENTITY_FACTS_DISABLED = "IDENTITY_FACTS_DISABLED";
 
-export type SessionIdentityMode = "managed" | "user";
+/** The mode of a session that runs as the deployment's default identity (the worker's own credentials). */
+export const DEFAULT_IDENTITY_MODE = "default" as const;
+/** "default": runs as the deployment's default identity. "user": a Run-as-me session, bound to its owner for good. */
+export type SessionIdentityMode = typeof DEFAULT_IDENTITY_MODE | "user";
 
 export class IdentitySessionError extends Error {
     readonly code: string;
@@ -19,12 +22,6 @@ export class IdentitySessionError extends Error {
         this.code = code;
         this.status = status;
     }
-}
-
-/** True when the PILOTSWARM_IDENTITY_SESSIONS flag itself is on ("1" | "true"); see identitySessionsEnabled. */
-export function identityFlagOn(env: Record<string, string | undefined> | null | undefined): boolean {
-    const value = String(env?.[IDENTITY_SESSIONS_ENV] ?? "").trim().toLowerCase();
-    return value === "1" || value === "true";
 }
 
 /**
@@ -110,8 +107,7 @@ export function recordIdentityPlatformRefusal(
 /**
  * Why identity mode cannot run on this platform, or null when the platform
  * allows it. Checks the environment, then the explicit options, then the
- * catalog. Independent of the
- * PILOTSWARM_IDENTITY_SESSIONS flag.
+ * catalog. Independent of the identity registry.
  */
 export function identityPlatformRefusal(
     env: Record<string, string | undefined> = process.env,
@@ -121,26 +117,4 @@ export function identityPlatformRefusal(
         ?? (opts?.useManagedIdentity === true ? IDENTITY_PLATFORM_MI_REASON : null)
         ?? identityPlatformRefusalForStorage(opts?.storage)
         ?? catalogIdentityPlatformRefusal(opts?.catalog);
-}
-
-/**
- * Null when identity sessions may be created/started; otherwise the refusal,
- * always containing "identity sessions are disabled".
- */
-export function identitySessionsDisabledReason(
-    env: Record<string, string | undefined> = process.env,
-    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
-): string | null {
-    if (!identityFlagOn(env)) return `identity sessions are disabled (${IDENTITY_SESSIONS_ENV})`;
-    const refusal = identityPlatformRefusal(env, opts);
-    return refusal ? `identity sessions are disabled: ${refusal}` : null;
-}
-
-/**
- * True when creating identity sessions is enabled: PILOTSWARM_IDENTITY_SESSIONS
- * = "1" | "true" AND the platform (per the environment) allows identity mode
- * (no managed-identity database auth).
- */
-export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
-    return identityFlagOn(env) && identityPlatformRefusal(env) === null;
 }

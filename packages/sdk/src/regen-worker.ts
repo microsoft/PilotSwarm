@@ -21,6 +21,7 @@
  */
 
 import fs from "node:fs";
+import { DEFAULT_IDENTITY_MODE, type SessionIdentityMode } from "./identity-base.js";
 import type { ResponseSchema } from "@microsoft/copilot-sdk";
 import { buildCopilotV2SessionModelConfig, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
@@ -664,16 +665,19 @@ export function parseDistillerResponse(text: string): ResumePackage {
     return normalizePackage(extractJson(text));
 }
 
-/** The trusted identity mode of a session. Unknown bindings are never treated as managed. */
-export async function sessionIdentityMode(catalog: SessionCatalog, sessionId: string): Promise<"managed" | "user"> {
+/** The trusted identity mode of a session. Unknown bindings (an unreadable mode included) are never treated as default. */
+export async function sessionIdentityMode(catalog: SessionCatalog, sessionId: string): Promise<SessionIdentityMode> {
     const supportsIdentity = typeof catalog.identitySchemaAvailable === "function"
         ? catalog.identitySchemaAvailable()
         : typeof catalog.getSessionIdentity === "function";
-    if (!supportsIdentity) return "managed";
+    if (!supportsIdentity) return DEFAULT_IDENTITY_MODE;
     if (typeof catalog.getSessionIdentity !== "function") throw new Error("identity lookup unavailable for regeneration");
     const identity = await catalog.getSessionIdentity(sessionId);
     if (!identity) throw new Error(`unknown session ${sessionId} during regeneration identity lookup`);
-    if (identity.mode === "managed" || identity.mode === "user") return identity.mode;
+    // The mode is read inside try/catch: a getter that throws is an unknown mode, refused like any other.
+    let mode: unknown;
+    try { mode = (identity as { mode?: unknown }).mode; } catch { mode = undefined; }
+    if (mode === DEFAULT_IDENTITY_MODE || mode === "user") return mode;
     throw new Error(`unknown identity mode for session ${sessionId}`);
 }
 
