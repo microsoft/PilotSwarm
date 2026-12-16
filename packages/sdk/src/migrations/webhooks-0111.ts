@@ -846,36 +846,47 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_check_session_write_access(
 ) RETURNS BOOLEAN AS $$
 DECLARE
     v_sess RECORD;
+    v_acc  RECORD;
 BEGIN
-    SELECT sess.deleted_at, sess.is_system, sess.session_kind, sess.visibility, sess.root_session_id,
-           u.provider AS owner_provider, u.subject AS owner_subject
+    SELECT sess.deleted_at, sess.is_system, sess.session_kind
     INTO v_sess
     FROM ${s}.sessions sess
-    LEFT JOIN ${s}.session_owners so ON so.session_id = sess.session_id
-    LEFT JOIN ${s}.users u ON u.user_id = so.user_id
     WHERE sess.session_id = p_session_id;
 
     IF NOT FOUND OR v_sess.deleted_at IS NOT NULL OR COALESCE(v_sess.is_system, FALSE) OR v_sess.session_kind = 'workflow' THEN
         RETURN FALSE;
     END IF;
-    IF v_sess.owner_provider IS NULL AND p_provider = 'session' AND p_subject = p_session_id THEN
+
+    -- Delegate to canonical root-resolved access snapshot (visibility, owner, shares, and
+    -- soft-deleted root checks all live at the root session).
+    SELECT * INTO v_acc
+    FROM ${s}.cms_get_session_access(p_session_id, p_provider, p_subject);
+
+    IF NOT FOUND OR COALESCE(v_acc.is_system, FALSE) THEN
+        RETURN FALSE;
+    END IF;
+
+    -- Self-minted signal endpoint on an unowned session (local/direct SDK or auth-disabled).
+    IF v_acc.owner_provider IS NULL AND p_provider = 'session' AND p_subject = p_session_id THEN
         RETURN TRUE;
     END IF;
-    IF v_sess.owner_provider = p_provider AND v_sess.owner_subject = p_subject THEN
-        RETURN TRUE;
-    END IF;
-    IF v_sess.visibility = 'shared_write' THEN
-        RETURN TRUE;
-    END IF;
-    RETURN EXISTS (
-        SELECT 1
-        FROM ${s}.session_shares sh
-        JOIN ${s}.users u ON u.user_id = sh.user_id
-        WHERE sh.session_id = COALESCE(v_sess.root_session_id, p_session_id)
-          AND u.provider = p_provider
-          AND u.subject = p_subject
-          AND sh.access = 'write'
-    );
+
+    RETURN COALESCE(v_acc.viewer_is_owner, FALSE)
+        OR v_acc.visibility = 'shared_write'
+        OR v_acc.viewer_share_access = 'write';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_is_user_admin(
+    p_provider TEXT,
+    p_subject  TEXT
+) RETURNS BOOLEAN AS $$
+DECLARE
+    v_role TEXT;
+BEGIN
+    SELECT r.role INTO v_role
+    FROM ${s}.cms_get_user_role(p_provider, p_subject) r;
+    RETURN v_role IN ('admin', 'anonymous');
 END;
 $$ LANGUAGE plpgsql;
 

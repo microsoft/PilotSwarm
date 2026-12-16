@@ -168,4 +168,14 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     );
     assert.equal(v6Untrusted.trustedProxyUsed, false);
     assert.equal(v6Untrusted.https, false);
+
+    // Malformed empty CIDR prefix MUST fail closed (never coerce "" to 0 -> ::/0)
+    const v6MalformedCidr = resolveWebhookTransport(
+        { "x-forwarded-proto": "https" },
+        "2001:db9::1",
+        false,
+        ["2001:db8::/", "10.0.0.0/"],
+    );
+    assert.equal(v6MalformedCidr.trustedProxyUsed, false);
+    assert.equal(v6MalformedCidr.https, false);
 });

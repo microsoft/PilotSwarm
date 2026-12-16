@@ -552,5 +552,39 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
         await expect(catalog.webhooks.updateBinding(ALICE, sigBinding.bindingId, {
             name: "Renamed after opt-out",
         })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        // Admin-created binding: live admin check reflects demotion, and demoted owner cannot edit admin binding
+        await catalog.webhooks.updateConnector(ADMIN, connector.connectorId, { allowUserBindings: true });
+        await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'admin')`, [
+            ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
+        ]);
+        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(true);
+        const adminBinding = await catalog.webhooks.createBinding(ADMIN, {
+            connectorId: connector.connectorId,
+            name: "Admin binding",
+            eventTypes: ["pull_request"],
+            actionKind: "create_session",
+            actionConfig: { templateId: tplEnabled.templateId },
+        });
+        await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'user')`, [
+            ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
+        ]);
+        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
+        const demotedAdmin = { principal: ADMIN.principal, isAdmin: false };
+        await expect(catalog.webhooks.updateBinding(demotedAdmin, adminBinding.bindingId, {
+            name: "Demoted edit",
+        })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        // Root-resolved write access: child session with stale shared_write on a private root denies non-owner
+        const childSession = crypto.randomUUID();
+        await catalog.createSession(childSession, {
+            state: "idle",
+            title: "Child of Bob private root",
+            parentSessionId: bobSession,
+            owner: BOB.principal,
+        });
+        await pool.query(`UPDATE "${schema}".sessions SET visibility = 'shared_write' WHERE session_id = $1`, [childSession]);
+        expect(await catalog.webhooks.hasSessionWriteAccess(childSession, ALICE.principal)).toBe(false);
+        expect(await catalog.webhooks.hasSessionWriteAccess(childSession, BOB.principal)).toBe(true);
     });
 });

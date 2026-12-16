@@ -78,20 +78,23 @@ export function createHostWebhookRuntime(transport, opts = {}) {
         async authorizeSessionWrite(sessionId, owner) {
             const session = await transport.mgmt.getSession(sessionId).catch(() => null);
             if (!session || session.isSystem || session.sessionKind === "workflow") return false;
+            // Canonical root-resolved access check (visibility, owner, shares, and soft-deleted
+            // root checks all live at the root session — never trust child visibility directly).
+            if (typeof transport.mgmt.getSessionAccess === "function") {
+                const snap = await transport.mgmt.getSessionAccess(sessionId, owner).catch(() => null);
+                if (!snap || snap.isSystem) return false;
+                if (!snap.owner && owner?.provider === "session" && owner?.subject === sessionId) {
+                    return true;
+                }
+                return Boolean(snap.viewerIsOwner || snap.viewerShareAccess === "write" || snap.visibility === "shared_write");
+            }
             if (!session.owner && owner?.provider === "session" && owner?.subject === sessionId) {
                 return true;
             }
             if (session.owner && session.owner.provider === owner.provider && session.owner.subject === owner.subject) {
                 return true;
             }
-            if (session.visibility === "shared_write") return true;
-            if (typeof transport.mgmt.getSessionAccess === "function") {
-                const snap = await transport.mgmt.getSessionAccess(sessionId, owner).catch(() => null);
-                if (snap?.viewerIsOwner || snap?.viewerShareAccess === "write" || snap?.visibility === "shared_write") {
-                    return true;
-                }
-            }
-            return false;
+            return session.visibility === "shared_write";
         },
 
         async createSessionFromTemplate({ sessionId, template, owner, isAdmin = false, title, prompt, receiptId }) {

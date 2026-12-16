@@ -223,6 +223,14 @@ export class WebhookRuntime {
         }
 
         const nowIso = new Date().toISOString();
+        const rawIdemKey = getHeaderFirst(req.headers, "idempotency-key")?.trim();
+
+        // Exhausted endpoints without an Idempotency-Key MUST return uniform 404 BEFORE
+        // per-endpoint rate-limit or HMAC checks so they are indistinguishable from revoked/unknown tokens.
+        if (endpoint.exhausted && !rawIdemKey) {
+            recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "not_found" }));
+            return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
+        }
 
         // Per-endpoint rate limit BEFORE HMAC/body work so floods cannot burn HMAC or write receipts.
         if (!(await this.store.checkRateLimit(`endpoint:${endpoint.endpointId}`, endpoint.rateLimitPerMin))) {
@@ -236,14 +244,16 @@ export class WebhookRuntime {
             const secret = await this.secretResolver.resolve(endpoint.hmacSecretRef);
             const sig = getHeaderFirst(req.headers, "x-signature-256");
             if (!secret || !verifyHmacSha256(req.rawBody, secret, sig)) {
-                recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: "auth_failed" }));
+                recordMetric(() => ingressCounter.add(1, { kind: "signal_endpoint", outcome: endpoint.exhausted ? "not_found" : "auth_failed" }));
+                if (endpoint.exhausted) {
+                    return { status: 404, body: { ok: false, error: { code: "WEBHOOK_NOT_FOUND", message: "Webhook endpoint not found." } } };
+                }
                 return { status: 401, body: { ok: false, error: { code: "WEBHOOK_AUTH_FAILED", message: "Signature verification failed." } } };
             }
         }
 
-        // If the endpoint reached max_uses, still honor Idempotency-Key network retries with
-        // 202 duplicate; otherwise return uniform 404 (preserving no-oracle behavior).
-        const rawIdemKey = getHeaderFirst(req.headers, "idempotency-key")?.trim();
+        // If the endpoint reached max_uses, still honor authenticated Idempotency-Key network retries
+        // with 202 duplicate; otherwise return uniform 404 (preserving no-oracle behavior).
         if (endpoint.exhausted) {
             if (rawIdemKey) {
                 let retryKey: string | null = null;
@@ -1034,7 +1044,14 @@ export class WebhookRuntime {
             return;
         }
 
-        const authorized = await this.host.authorizeTemplate(template, binding.owner, binding.createdByAdmin);
+        // Re-verify live admin status at dispatch time so demoting an admin immediately
+        // revokes admin template authority instead of honoring a stale creation-time bit.
+        const effectiveAdmin = binding.createdByAdmin
+            ? await this.store.isUserCurrentlyAdmin(binding.owner)
+            : false;
+        guard();
+
+        const authorized = await this.host.authorizeTemplate(template, binding.owner, effectiveAdmin);
         if (!authorized) {
             throw createWebhookError("FORBIDDEN", 403, `Binding owner is not authorized to use template '${template.name}'.`);
         }
@@ -1116,7 +1133,7 @@ export class WebhookRuntime {
             sessionId: targetSessionId,
             template,
             owner: binding.owner,
-            isAdmin: binding.createdByAdmin,
+            isAdmin: effectiveAdmin,
             title,
             prompt,
             receiptId: item.receiptId,

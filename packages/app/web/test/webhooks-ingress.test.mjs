@@ -115,6 +115,7 @@ test("/hooks router enforces disabled 404, HTTPS guard, raw-byte pass-through, 4
 test("createHostWebhookRuntime allows unowned self-minted session endpoints (H1) and propagates isAdmin on admin bindings (L1)", async () => {
     const unownedId = "22222222-2222-4222-8222-222222222222";
     const otherId = "33333333-3333-4333-8333-333333333333";
+    const childStaleId = "55555555-5555-4555-8555-555555555555";
     let capturedHost = null;
     const listCalls = [];
     const createCalls = [];
@@ -124,6 +125,14 @@ test("createHostWebhookRuntime allows unowned self-minted session endpoints (H1)
             async getSession(id) {
                 if (id === unownedId) return { sessionId: unownedId, owner: null, visibility: "private", isSystem: false, sessionKind: "chat" };
                 if (id === otherId) return { sessionId: otherId, owner: { provider: "github", subject: "alice" }, visibility: "private", isSystem: false, sessionKind: "chat" };
+                if (id === childStaleId) return { sessionId: childStaleId, owner: { provider: "github", subject: "bob" }, visibility: "shared_write", isSystem: false, sessionKind: "chat" };
+                return null;
+            },
+            async getSessionAccess(id, viewer) {
+                if (id === unownedId) return { rootSessionId: unownedId, isSystem: false, visibility: "private", owner: null, viewerIsOwner: false, viewerShareAccess: null };
+                if (id === otherId) return { rootSessionId: otherId, isSystem: false, visibility: "private", owner: { provider: "github", subject: "alice" }, viewerIsOwner: viewer?.subject === "alice", viewerShareAccess: null };
+                // Root is private even though child row had stale shared_write:
+                if (id === childStaleId) return { rootSessionId: "root-bob", isSystem: false, visibility: "private", owner: { provider: "github", subject: "bob" }, viewerIsOwner: viewer?.subject === "bob", viewerShareAccess: null };
                 return null;
             },
             createWebhookRuntime(host, config) {
@@ -156,6 +165,9 @@ test("createHostWebhookRuntime allows unowned self-minted session endpoints (H1)
     // H1: cross-session or owned session MUST NOT approve { provider: "session", subject: ... }
     assert.equal(await capturedHost.authorizeSessionWrite(unownedId, { provider: "session", subject: otherId }), false);
     assert.equal(await capturedHost.authorizeSessionWrite(otherId, { provider: "session", subject: otherId }), false);
+    // Root-resolved visibility: child row's stale shared_write MUST NOT override private root!
+    assert.equal(await capturedHost.authorizeSessionWrite(childStaleId, { provider: "github", subject: "alice" }), false);
+    assert.equal(await capturedHost.authorizeSessionWrite(childStaleId, { provider: "github", subject: "bob" }), true);
 
     // L1: admin-created binding propagates isAdmin=true into listCreatableAgents and createSessionForAgent
     const adminTemplate = { config: { agentName: "admin-only-agent", namespace: "app", visibility: "private" } };

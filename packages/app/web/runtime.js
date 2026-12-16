@@ -171,8 +171,9 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
     "copySessionWorkflowDefinition", "updateSessionWorkflowPackage",
-    // Durable signals & capability webhook endpoints: always enforce session ownership/write access.
-    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints"]);
+    // Durable signals & capability webhook endpoints: always enforce session ownership/write access
+    // and fleet-wide metrics admin gate regardless of ownership dark-launch mode.
+    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints", "getWebhookMetrics"]);
 
 // The artifact operations on one session's file. When the file is owner-only (a Workflow agent's base instructions,
 // isOwnerOnlyArtifact; review SF-3), each of them needs session:manage on that session, enforced whatever the ownership
@@ -378,9 +379,9 @@ export class PortalRuntime {
                     decision: this.authz.enforce ? "deny" : "would_deny",
                     reason,
                 });
-                if (this.authz.enforce || access === "fleet:admin") {
-                    // fleet:admin has always been enforced (op.admin) —
-                    // keep it hard regardless of the dark-launch flag.
+                if (this.authz.enforce || access === "fleet:admin" || ENFORCED_NEW_METHODS.has(method)) {
+                    // fleet:admin and newly added sensitive fleet reads are hard-enforced
+                    // regardless of the ownership dark-launch flag.
                     throw forbiddenError(reason);
                 }
             }

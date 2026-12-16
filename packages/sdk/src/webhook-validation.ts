@@ -233,7 +233,9 @@ function ipMatchesRule(ip: string, rule: string): boolean {
         return ip === normalizeIpAddress(cleanRule);
     }
     const base = normalizeIpAddress(cleanRule.slice(0, slash));
-    const prefixLen = Number(cleanRule.slice(slash + 1));
+    const prefixRaw = cleanRule.slice(slash + 1);
+    if (!/^\d{1,3}$/.test(prefixRaw)) return false;
+    const prefixLen = Number(prefixRaw);
     if (!Number.isInteger(prefixLen)) return false;
     if (net.isIPv4(ip) && net.isIPv4(base) && prefixLen >= 0 && prefixLen <= 32) {
         const mask = prefixLen === 0 ? 0 : (~((1 << (32 - prefixLen)) - 1)) >>> 0;

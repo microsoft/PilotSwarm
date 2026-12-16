@@ -384,6 +384,14 @@ export class WebhookStore {
         return res.rows[0]?.allowed === true;
     }
 
+    async isUserCurrentlyAdmin(principal: WebhookPrincipal): Promise<boolean> {
+        const res = await this.pool.query(
+            `SELECT ${this.s}.cms_webhook_is_user_admin($1, $2) AS is_admin`,
+            [principal.provider, principal.subject],
+        );
+        return res.rows[0]?.is_admin === true;
+    }
+
     private async assertTargetSessionWritable(
         viewer: WebhookViewer,
         targetSessionId: string,
@@ -980,6 +988,13 @@ export class WebhookStore {
             throw createWebhookError("NOT_FOUND", 404, `Binding '${bindingId}' was not found.`);
         }
         requireOwnerOrAdmin(viewer, existing.owner, "update this webhook binding");
+        if (existing.createdByAdmin && !viewer.isAdmin) {
+            throw createWebhookError(
+                "FORBIDDEN",
+                403,
+                "Admin-created webhook bindings can only be updated by an administrator.",
+            );
+        }
         if (patch.expectedRevision !== undefined && patch.expectedRevision !== existing.revision) {
             throw createWebhookError("CONFLICT", 409, "Binding revision mismatch.");
         }
@@ -1026,7 +1041,9 @@ export class WebhookStore {
                 throw createWebhookError("NOT_FOUND", 404, `Approved template '${actionConfig.templateId}' was not found or is disabled.`);
             }
         }
-        if ((existing.actionKind === "raise_signal" || existing.actionKind === "enqueue_prompt") && actionConfig.targetSessionId) {
+        if ((existing.actionKind === "raise_signal" || existing.actionKind === "enqueue_prompt")
+            && actionConfig.targetSessionId
+            && (enabled || actionConfig.targetSessionId !== existing.actionConfig.targetSessionId)) {
             await this.assertTargetSessionWritable(viewer, actionConfig.targetSessionId);
         }
         if (existing.actionKind !== "create_session" && patch.coalescing !== undefined && patch.coalescing !== null) {
@@ -1139,6 +1156,9 @@ export class WebhookStore {
         incrementEndpointId?: string;
     }): Promise<WebhookReceiptRecord & { duplicate?: boolean; firstReceiptId?: string; endpointExhausted?: boolean }> {
         const receiptId = input.receiptId ?? `whr_${crypto.randomBytes(16).toString("hex")}`;
+        if (input.deliveryClaims && input.deliveryClaims.length > 1) {
+            throw createWebhookError("WEBHOOK_INVALID_CONFIG", 500, "createReceipt supports at most one atomic deliveryClaim per receipt.");
+        }
         const claim = input.deliveryClaims && input.deliveryClaims.length > 0 ? input.deliveryClaims[0] : null;
         const res = await this.pool.query(
             `SELECT ${this.s}.cms_webhook_create_receipt_atomic(

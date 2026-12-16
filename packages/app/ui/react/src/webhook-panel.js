@@ -128,7 +128,11 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 setMetrics(mRes.value);
                 if (mRes.value.retentionPolicy) setRetentionPolicy(mRes.value.retentionPolicy);
             } else if (mRes.status === "rejected") {
-                errors.push(mRes.reason?.message || String(mRes.reason));
+                const msg = mRes.reason?.message || String(mRes.reason);
+                // Cluster-scoped admins are denied fleet:read metrics by design; do not surface as an error banner.
+                if (mRes.reason?.status !== 403 && !/forbidden|403/i.test(msg)) {
+                    errors.push(msg);
+                }
             }
             if (pRes.status === "fulfilled" && pRes.value) setRetentionPolicy(pRes.value);
             else if (pRes.status === "rejected") errors.push(pRes.reason?.message || String(pRes.reason));
@@ -607,8 +611,10 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             });
         }
         if (dialog.kind === "testBinding" && dialog.item) {
+            const boundConnector = connectors.find((c) => c.connectorId === dialog.item.connectorId) || null;
             return h(TestBindingDialog, {
                 binding: dialog.item,
+                provider: boundConnector?.provider || "github",
                 transport,
                 onClose: () => setDialog(null),
             });
@@ -722,30 +728,37 @@ function CreateEndpointDialog({ sessionId, busy, onClose, onSubmit }) {
     );
 }
 
+function defaultEventsForProvider(provider) {
+    return provider === "ado"
+        ? ["git.pullrequest.created", "git.pullrequest.updated", "build.complete"]
+        : ["pull_request", "workflow_run", "check_run"];
+}
+
 function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
     const [provider, setProvider] = React.useState(existing?.provider || "github");
     const [name, setName] = React.useState(existing?.name || "");
     const [secretRef, setSecretRef] = React.useState(existing?.authConfig?.secretRef || "");
-    const [previousSecretRef, setPreviousSecretRef] = React.useState(existing?.authConfig?.previousSecretRef || "");
-    const [basicUsername, setBasicUsername] = React.useState(existing?.authConfig?.basicUsername || "");
-    const [basicPasswordRef, setBasicPasswordRef] = React.useState(existing?.authConfig?.basicPasswordRef || "");
-    const [allowedEvents, setAllowedEvents] = React.useState((existing?.allowedEvents || ["pull_request", "workflow_run", "check_run"]).join(", "));
+    const [usernameRef, setUsernameRef] = React.useState(existing?.authConfig?.usernameRef || "");
+    const [passwordRef, setPasswordRef] = React.useState(existing?.authConfig?.passwordRef || "");
+    const [allowedEvents, setAllowedEvents] = React.useState(
+        (existing?.allowedEvents || defaultEventsForProvider(existing?.provider || "github")).join(", "),
+    );
     const [allowedRepos, setAllowedRepos] = React.useState((existing?.allowedRepositories || []).join(", "));
     const [allowUserBindings, setAllowUserBindings] = React.useState(Boolean(existing?.allowUserBindings));
     const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 120));
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
 
+    const onProviderChange = (nextProvider) => {
+        setProvider(nextProvider);
+        if (!existing) {
+            setAllowedEvents(defaultEventsForProvider(nextProvider).join(", "));
+        }
+    };
+
     const submit = () => {
         const authConfig = provider === "github"
-            ? {
-                secretRef: secretRef.trim(),
-                ...(previousSecretRef.trim() ? { previousSecretRef: previousSecretRef.trim() } : {}),
-            }
-            : {
-                ...(secretRef.trim() ? { secretRef: secretRef.trim() } : {}),
-                ...(basicUsername.trim() ? { basicUsername: basicUsername.trim() } : {}),
-                ...(basicPasswordRef.trim() ? { basicPasswordRef: basicPasswordRef.trim() } : {}),
-            };
+            ? { secretRef: secretRef.trim() }
+            : { usernameRef: usernameRef.trim(), passwordRef: passwordRef.trim() };
         const payload = {
             ...(existing ? { expectedRevision: existing.revision } : { provider }),
             name: name.trim(),
@@ -759,26 +772,29 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
         void onSubmit(payload);
     };
 
+    const authReady = provider === "github"
+        ? Boolean(secretRef.trim())
+        : Boolean(usernameRef.trim() && passwordRef.trim());
+
     return h(
         PortalModal,
         { title: existing ? `Edit connector ${existing.name}` : "New webhook connector", onClose },
         !existing
             ? h("label", null, "Provider", h(
                 "select",
-                { className: "ps-input", value: provider, onChange: (e) => setProvider(e.target.value) },
+                { className: "ps-input", value: provider, onChange: (e) => onProviderChange(e.target.value) },
                 h("option", { value: "github" }, "GitHub"),
                 h("option", { value: "ado" }, "Azure DevOps"),
             ))
             : null,
-        h("label", null, "Name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "GitHub CI" })),
-        h("label", null, provider === "github" ? "HMAC secret ref" : "Shared secret ref (optional if Basic auth)", h("input", { type: "text", className: "ps-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" })),
+        h("label", null, "Name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: provider === "ado" ? "ADO Pipelines" : "GitHub CI" })),
         provider === "github"
-            ? h("label", null, "Previous secret ref (dual-secret rotation)", h("input", { type: "text", className: "ps-input", value: previousSecretRef, onChange: (e) => setPreviousSecretRef(e.target.value), placeholder: "optional" }))
+            ? h("label", null, "HMAC secret ref", h("input", { type: "text", className: "ps-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" }))
             : h(
                 React.Fragment,
                 null,
-                h("label", null, "Basic username", h("input", { type: "text", className: "ps-input", value: basicUsername, onChange: (e) => setBasicUsername(e.target.value) })),
-                h("label", null, "Basic password ref", h("input", { type: "text", className: "ps-input", value: basicPasswordRef, onChange: (e) => setBasicPasswordRef(e.target.value) })),
+                h("label", null, "Basic username secret ref", h("input", { type: "text", className: "ps-input", value: usernameRef, onChange: (e) => setUsernameRef(e.target.value), placeholder: "ADO_USER" })),
+                h("label", null, "Basic password secret ref", h("input", { type: "text", className: "ps-input", value: passwordRef, onChange: (e) => setPasswordRef(e.target.value), placeholder: "ADO_PASS" })),
             ),
         h("label", null, "Allowed events (comma-separated)", h("input", { type: "text", className: "ps-input", value: allowedEvents, onChange: (e) => setAllowedEvents(e.target.value) })),
         h("label", null, "Allowed repositories (comma-separated, optional)", h("input", { type: "text", className: "ps-input", value: allowedRepos, onChange: (e) => setAllowedRepos(e.target.value), placeholder: "org/repo1, org/repo2" })),
@@ -789,7 +805,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
             "div",
             { className: "ps-modal-actions" },
             h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim(), onClick: submit }, existing ? "Save changes" : "Create connector"),
+            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim() || !authReady, onClick: submit }, existing ? "Save changes" : "Create connector"),
         ),
     );
 }
@@ -807,15 +823,22 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
 
     const submit = () => {
+        // Preserve unedited policy fields (allowedTools, workspace, reasoningEffort, contextTier).
         const config = {
+            ...cfg,
             agentName: agentName.trim(),
             namespace,
-            ...(namespace === "package" && packageName.trim() ? { packageName: packageName.trim() } : {}),
-            ...(model.trim() ? { model: model.trim() } : {}),
             visibility,
-            ...(maxConcurrentSessions.trim() ? { maxConcurrentSessions: Number.parseInt(maxConcurrentSessions, 10) } : {}),
-            ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
         };
+        if (namespace === "package" && packageName.trim()) config.packageName = packageName.trim();
+        else delete config.packageName;
+        if (model.trim()) config.model = model.trim();
+        else delete config.model;
+        if (maxConcurrentSessions.trim()) config.maxConcurrentSessions = Number.parseInt(maxConcurrentSessions, 10);
+        else delete config.maxConcurrentSessions;
+        if (promptTemplate.trim()) config.promptTemplate = promptTemplate.trim();
+        else delete config.promptTemplate;
+
         void onSubmit({
             ...(existing ? { expectedRevision: existing.revision } : {}),
             name: name.trim(),
@@ -859,9 +882,14 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
 }
 
 function BindingDialog({ existing, connectors, templates, defaultSessionId, isAdmin, busy, onClose, onSubmit }) {
-    const [connectorId, setConnectorId] = React.useState(existing?.connectorId || connectors[0]?.connectorId || "");
+    const initialConnectorId = existing?.connectorId || connectors[0]?.connectorId || "";
+    const initialConnector = connectors.find((c) => c.connectorId === initialConnectorId) || null;
+    const defaultEv = initialConnector?.allowedEvents?.[0]
+        || (initialConnector?.provider === "ado" ? "git.pullrequest.created" : "pull_request");
+
+    const [connectorId, setConnectorId] = React.useState(initialConnectorId);
     const [name, setName] = React.useState(existing?.name || "");
-    const [eventTypes, setEventTypes] = React.useState((existing?.eventTypes || ["pull_request"]).join(", "));
+    const [eventTypes, setEventTypes] = React.useState((existing?.eventTypes || [defaultEv]).join(", "));
     const [filterRepo, setFilterRepo] = React.useState(Array.isArray(existing?.filters?.repository) ? existing.filters.repository.join(", ") : (existing?.filters?.repository || ""));
     const [filterBranch, setFilterBranch] = React.useState(Array.isArray(existing?.filters?.branch) ? existing.filters.branch.join(", ") : (existing?.filters?.branch || ""));
     const [filterAction, setFilterAction] = React.useState(Array.isArray(existing?.filters?.action) ? existing.filters.action.join(", ") : (existing?.filters?.action || ""));
@@ -872,38 +900,66 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     const [templateId, setTemplateId] = React.useState(existing?.actionConfig?.templateId || templates[0]?.templateId || "");
     const [promptTemplate, setPromptTemplate] = React.useState(existing?.actionConfig?.promptTemplate || "");
     const [coalesceEnabled, setCoalesceEnabled] = React.useState(Boolean(existing?.coalescing));
-    const [coalesceKey, setCoalesceKey] = React.useState(existing?.coalescing?.key || "pr");
-    const [coalesceMode, setCoalesceMode] = React.useState(existing?.coalescing?.onActiveSession || "enqueue_prompt");
+    const [coalesceKey, setCoalesceKey] = React.useState(existing?.coalescing?.key || "repository_pull_request");
+    const [coalesceOnMatch, setCoalesceOnMatch] = React.useState(existing?.coalescing?.onMatch || "enqueue_prompt");
     const [coalesceSignal, setCoalesceSignal] = React.useState(existing?.coalescing?.signalName || "pr_updated");
+    const [coalesceWake, setCoalesceWake] = React.useState(existing?.coalescing ? Boolean(existing.coalescing.wake) : true);
+    const [coalescePrompt, setCoalescePrompt] = React.useState(existing?.coalescing?.promptTemplate || "");
     const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 60));
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
 
+    const onConnectorChange = (nextId) => {
+        setConnectorId(nextId);
+        if (!existing) {
+            const conn = connectors.find((c) => c.connectorId === nextId);
+            if (conn?.allowedEvents?.length) {
+                setEventTypes(conn.allowedEvents[0]);
+            }
+        }
+    };
+
     const submit = () => {
-        const filters = {};
+        // Preserve unedited filter fields (e.g. conclusion, status, labels, actor, baseBranch).
+        const filters = { ...(existing?.filters || {}) };
         const repos = splitCsv(filterRepo);
         if (repos.length === 1) filters.repository = repos[0];
         else if (repos.length > 1) filters.repository = repos;
+        else delete filters.repository;
         const branches = splitCsv(filterBranch);
         if (branches.length === 1) filters.branch = branches[0];
         else if (branches.length > 1) filters.branch = branches;
+        else delete filters.branch;
         const actions = splitCsv(filterAction);
         if (actions.length === 1) filters.action = actions[0];
         else if (actions.length > 1) filters.action = actions;
+        else delete filters.action;
 
-        const actionConfig = actionKind === "create_session"
-            ? {
-                templateId: templateId.trim(),
-                ...(isAdmin && promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
+        // Preserve unedited actionConfig fields (such as titleTemplate).
+        const baseActionConfig = existing?.actionConfig ? { ...existing.actionConfig } : {};
+        let actionConfig;
+        if (actionKind === "create_session") {
+            actionConfig = { ...baseActionConfig, templateId: templateId.trim() };
+            if (isAdmin) {
+                if (promptTemplate.trim()) actionConfig.promptTemplate = promptTemplate.trim();
+                else delete actionConfig.promptTemplate;
+            } else {
+                delete actionConfig.promptTemplate;
             }
-            : actionKind === "raise_signal"
-                ? { targetSessionId: targetSessionId.trim(), signalName: signalName.trim(), wake }
-                : { targetSessionId: targetSessionId.trim(), ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}) };
+        } else if (actionKind === "raise_signal") {
+            actionConfig = { targetSessionId: targetSessionId.trim(), signalName: signalName.trim(), wake };
+        } else {
+            actionConfig = {
+                targetSessionId: targetSessionId.trim(),
+                ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
+            };
+        }
 
         const coalescing = actionKind === "create_session" && coalesceEnabled
             ? {
                 key: coalesceKey,
-                onActiveSession: coalesceMode,
-                ...(coalesceMode === "raise_signal" ? { signalName: coalesceSignal.trim(), wake: true } : {}),
+                onMatch: coalesceOnMatch,
+                ...(coalesceOnMatch === "raise_signal" ? { signalName: coalesceSignal.trim(), wake: coalesceWake } : {}),
+                ...(isAdmin && coalescePrompt.trim() ? { promptTemplate: coalescePrompt.trim() } : {}),
             }
             : null;
 
@@ -925,7 +981,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
         !existing
             ? h("label", null, "Connector", h(
                 "select",
-                { className: "ps-input", value: connectorId, onChange: (e) => setConnectorId(e.target.value) },
+                { className: "ps-input", value: connectorId, onChange: (e) => onConnectorChange(e.target.value) },
                 connectors.map((c) => h("option", { key: c.connectorId, value: c.connectorId }, `${c.name} (${c.provider})`)),
             ))
             : null,
@@ -955,7 +1011,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
                 isAdmin
                     ? h("label", null, "Prompt template override (admin, optional)", h("textarea", { className: "ps-input", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) }))
                     : null,
-                h("label", null, h("input", { type: "checkbox", checked: coalesceEnabled, onChange: (e) => setCoalesceEnabled(e.target.checked) }), " Coalesce active sessions by key"),
+                h("label", null, h("input", { type: "checkbox", checked: coalesceEnabled, onChange: (e) => setCoalesceEnabled(e.target.checked) }), " Coalesce active sessions by PR"),
                 coalesceEnabled
                     ? h(
                         React.Fragment,
@@ -963,20 +1019,25 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
                         h("label", null, "Coalesce key", h(
                             "select",
                             { className: "ps-input", value: coalesceKey, onChange: (e) => setCoalesceKey(e.target.value) },
-                            h("option", { value: "pr" }, "PR"),
-                            h("option", { value: "branch" }, "Branch"),
-                            h("option", { value: "workflow_run" }, "Workflow run"),
-                            h("option", { value: "repository" }, "Repository"),
+                            h("option", { value: "repository_pull_request" }, "repository_pull_request"),
                         )),
-                        h("label", null, "On active session", h(
+                        h("label", null, "On active session match", h(
                             "select",
-                            { className: "ps-input", value: coalesceMode, onChange: (e) => setCoalesceMode(e.target.value) },
+                            { className: "ps-input", value: coalesceOnMatch, onChange: (e) => setCoalesceOnMatch(e.target.value) },
                             h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
                             h("option", { value: "raise_signal" }, "raise_signal"),
-                            h("option", { value: "drop" }, "drop"),
+                            h("option", { value: "noop" }, "noop"),
                         )),
-                        coalesceMode === "raise_signal"
-                            ? h("label", null, "Coalesced signal name", h("input", { type: "text", className: "ps-input", value: coalesceSignal, onChange: (e) => setCoalesceSignal(e.target.value) }))
+                        coalesceOnMatch === "raise_signal"
+                            ? h(
+                                React.Fragment,
+                                null,
+                                h("label", null, "Coalesced signal name", h("input", { type: "text", className: "ps-input", value: coalesceSignal, onChange: (e) => setCoalesceSignal(e.target.value) })),
+                                h("label", null, h("input", { type: "checkbox", checked: coalesceWake, onChange: (e) => setCoalesceWake(e.target.checked) }), " Wake coalesced session"),
+                            )
+                            : null,
+                        isAdmin && coalesceOnMatch === "enqueue_prompt"
+                            ? h("label", null, "Coalesced prompt template (admin, optional)", h("textarea", { className: "ps-input", rows: 2, value: coalescePrompt, onChange: (e) => setCoalescePrompt(e.target.value) }))
                             : null,
                     )
                     : null,
@@ -1005,9 +1066,24 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     );
 }
 
-function TestBindingDialog({ binding, transport, onClose }) {
-    const [sampleText, setSampleText] = React.useState(JSON.stringify({ action: "opened", repository: { full_name: "org/repo" } }, null, 2));
-    const [eventHeader, setEventHeader] = React.useState(binding.eventTypes?.[0] || "pull_request");
+function TestBindingDialog({ binding, provider = "github", transport, onClose }) {
+    const isAdo = provider === "ado";
+    const defaultEvent = binding.eventTypes?.[0] || (isAdo ? "git.pullrequest.created" : "pull_request");
+    const defaultPayload = isAdo
+        ? {
+            id: "dry-run-delivery-1",
+            eventType: defaultEvent,
+            resource: {
+                pullRequestId: 42,
+                status: "active",
+                sourceRefName: "refs/heads/feature/test",
+                repository: { name: "repo", project: { name: "Project" } },
+            },
+        }
+        : { action: "opened", repository: { full_name: "org/repo" } };
+
+    const [sampleText, setSampleText] = React.useState(JSON.stringify(defaultPayload, null, 2));
+    const [eventHeader, setEventHeader] = React.useState(defaultEvent);
     const [result, setResult] = React.useState(null);
     const [localError, setLocalError] = React.useState(null);
     const [running, setRunning] = React.useState(false);
@@ -1024,9 +1100,8 @@ function TestBindingDialog({ binding, transport, onClose }) {
         }
         setRunning(true);
         try {
-            const res = await transport.testWebhookBinding(binding.bindingId, parsed, {
-                sampleHeaders: { "x-github-event": eventHeader },
-            });
+            const sampleHeaders = isAdo ? {} : { "x-github-event": eventHeader, "x-github-delivery": "dry-run-delivery-1" };
+            const res = await transport.testWebhookBinding(binding.bindingId, parsed, { sampleHeaders });
             setResult(res);
         } catch (err) {
             setLocalError(err?.message || String(err));
@@ -1037,9 +1112,11 @@ function TestBindingDialog({ binding, transport, onClose }) {
 
     return h(
         PortalModal,
-        { title: `Dry-run test: ${binding.name}`, onClose },
+        { title: `Dry-run test (${provider}): ${binding.name}`, onClose },
         localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
-        h("label", null, "Event type header (x-github-event)", h("input", { type: "text", className: "ps-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) })),
+        !isAdo
+            ? h("label", null, "Event type header (x-github-event)", h("input", { type: "text", className: "ps-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) }))
+            : null,
         h("label", null, "Sample JSON payload", h("textarea", { className: "ps-input", rows: 6, value: sampleText, onChange: (e) => setSampleText(e.target.value) })),
         result
             ? h("pre", null, JSON.stringify(result, null, 2))

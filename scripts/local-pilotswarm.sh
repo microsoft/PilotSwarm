@@ -175,13 +175,16 @@ start_portal() {
     if [[ -z "${PS_MODEL_PROVIDERS_PATH:-}" && ! -f "$REPO_ROOT/.model_providers.json" ]]; then
         export PS_MODEL_PROVIDERS_PATH="$REPO_ROOT/deploy/config/model_providers.local-docker.json"
     fi
+    local ambient_webhook_origin="${PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN:-}"
     unset PILOTSWARM_EXTENSION_MODULES PS_WORKSPACE_ROOTS PS_PLAIN_ROOTS PS_HOME_ROOT PS_DEFAULT_EXTRAS \
         REPO_SERVICE_URL PORTAL_WORKSPACE_ROOTS PORTAL_CANVAS_COMMANDS_RUNNER \
         PILOTSWARM_WEBHOOKS_ENABLED PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN
     if [[ "$WEBHOOKS" == on ]]; then
         export PILOTSWARM_WEBHOOKS_ENABLED=true
         export PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true
-        export PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN="${PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN:-http://127.0.0.1:$PORT}"
+        export PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN="${ambient_webhook_origin:-http://${PORTAL_HOST}:$PORT}"
+    else
+        export PILOTSWARM_WEBHOOKS_ENABLED=false
     fi
     export PLUGIN_DIRS="$REPO_ROOT/packages/app/host/plugins"
     if [[ "$WORKSPACES" != off ]]; then
