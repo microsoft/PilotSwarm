@@ -270,6 +270,14 @@ CREATE OR REPLACE FUNCTION ${s}.cms_list_group_sessions(
     visibility         TEXT,
     root_session_id    TEXT
 ) AS $$
+DECLARE
+    -- Security round 5, finding 5: members are enumerated under the same rule as the group's count and a scoped page:
+    -- each stored identity name's current registered visibility (transaction-local pilotswarm.identity_visibility, as
+    -- cms_list_session_groups reads it), open, or private and the placement viewer's own row. A name in neither list is
+    -- not listed. A caller that sets nothing (a writer before this version) keeps the stored-name rule alone.
+    v_vis     JSONB  := NULLIF(current_setting('pilotswarm.identity_visibility', true), '')::jsonb;
+    v_open    TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'open', '[]'::jsonb)));
+    v_private TEXT[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_vis -> 'private', '[]'::jsonb)));
 BEGIN
     RETURN QUERY
     SELECT * FROM ${s}.cms_list_sessions(p_placement_provider, p_placement_subject) sess
@@ -296,7 +304,14 @@ BEGIN
                        AND COALESCE(rr.root_session_id, rr.session_id) = rr.session_id
                        AND rr.identity_mode = 'managed'
                        AND rr.identity = ix.identity
-               ))
+               )
+               AND (v_vis IS NULL OR ix.identity = ANY(v_open)
+                    OR (ix.identity = ANY(v_private) AND EXISTS (
+                        SELECT 1 FROM ${s}.session_owners so3
+                          JOIN ${s}.users vu ON vu.user_id = so3.user_id
+                         WHERE so3.session_id = sess.session_id
+                           AND vu.provider = BTRIM(p_placement_provider)
+                           AND vu.subject = BTRIM(p_placement_subject)))))
                OR COALESCE(ix.identity_mode = 'user'
                    AND ix.identity_provider = BTRIM(p_placement_provider)
                    AND ix.identity_subject = BTRIM(p_placement_subject)

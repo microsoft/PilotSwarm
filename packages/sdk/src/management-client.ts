@@ -1093,6 +1093,23 @@ function normalizeShareSlot(slot: unknown): number {
     return n;
 }
 
+/**
+ * Whether a viewer sees a session row under the identity rules: it agrees with its canonical root, and a row of a private
+ * or owner-bound identity is the viewer's own. Each registered identity's own current policy decides, also between
+ * identities of one provider; a name that is not registered now is never shown.
+ */
+function identityRowShownTo(viewerProvider: string, viewerSubject: string): (row: any) => boolean {
+    const registry = identityRegistry();
+    return (row: any): boolean => {
+        if (row?.identityRootAgrees === false) return false;
+        if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
+        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "managed"));
+        if (!entry) return false;
+        if (!entry.ownerBound && entry.sharing !== "private") return true;
+        return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
+    };
+}
+
 export class PilotSwarmManagementClient {
     private config!: PilotSwarmManagementClientOptions;
     private _catalog: SessionCatalog | null = null;
@@ -1447,18 +1464,7 @@ export class PilotSwarmManagementClient {
         const viewer = opts.viewer ?? null;
         const viewerProvider = String(viewer?.provider ?? "").trim();
         const viewerSubject = String(viewer?.subject ?? "").trim();
-        const registry = identityRegistry();
-        // A viewer sees a row only when it agrees with its canonical root, and a row of a private or owner-bound
-        // identity only when it is the viewer's own: each registered identity's own policy decides, also between
-        // identities of one provider.
-        const shownToViewer = (row: any): boolean => {
-            if (row?.identityRootAgrees === false) return false;
-            if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
-            const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "managed"));
-            if (!entry) return false;
-            if (!entry.ownerBound && entry.sharing !== "private") return true;
-            return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
-        };
+        const shownToViewer = identityRowShownTo(viewerProvider, viewerSubject);
         const shown = (row: any) => !isWorkflowTestBench(row) && (!viewer || shownToViewer(row));
         const shownRows: any[] = [];
         let pageCursorUpdatedAt = cursorUpdatedAt;
@@ -2047,7 +2053,10 @@ export class PilotSwarmManagementClient {
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listGroupSessions(groupId, placement ?? null);
-        return rows.map(sessionViewFromCmsRow);
+        // Security round 5, finding 5: members are shown under the same rule as a scoped page (the catalog's listing
+        // already applies it; this is the backstop). Without a placement viewer the catalog lists none.
+        const shown = identityRowShownTo(String(placement?.provider ?? "").trim(), String(placement?.subject ?? "").trim());
+        return rows.filter((row: any) => !placement || shown(row)).map(sessionViewFromCmsRow);
     }
 
     async updateSessionGroup(groupId: string, patch: { title?: string; description?: string | null; metadataPatch?: Record<string, unknown> }): Promise<SessionGroupRow> {

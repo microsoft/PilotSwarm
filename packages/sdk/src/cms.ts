@@ -3087,13 +3087,26 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
-        const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
-               FROM ${this.sql.fn.listGroupSessions}($1, $2, $3) g
-               JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
-            [groupId, placement?.provider ?? null, placement?.subject ?? null],
-        );
-        return rows.map(rowToSessionRow);
+        // Members apply each stored identity name's current registered visibility, as the group's count and scoped pages
+        // do (migration 0115): set transaction-locally for the listing function.
+        const client = await this.pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query(`SELECT set_config('pilotswarm.identity_visibility', $1, true)`, [JSON.stringify(identityListingVisibility())]);
+            const { rows } = await client.query(
+                `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                   FROM ${this.sql.fn.listGroupSessions}($1, $2, $3) g
+                   JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
+                [groupId, placement?.provider ?? null, placement?.subject ?? null],
+            );
+            await client.query("COMMIT");
+            return rows.map(rowToSessionRow);
+        } catch (error) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
     }
 
     async deleteSessionGroup(groupId: string): Promise<boolean> {

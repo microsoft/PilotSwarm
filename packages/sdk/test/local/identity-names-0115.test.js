@@ -18,6 +18,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
+import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
     ambientProvider, ownerTokenBrokerProvider,
@@ -189,30 +190,45 @@ describe("migration 0115: identity names, legacy pins and Workflow runs", () => 
         expect(S).toBeTruthy();
     });
 
-    it("IDR-GRP-1 group counts apply each identity's current registered visibility, as scoped pages do", { timeout: 120_000 }, async () => {
-        resetIdentityRegistryForTests();
-        registerIdentity({ id: "team", label: "Team", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
-        registerIdentity({ id: "solo", label: "Solo", provider: ambientProvider(), policy: { sharing: "private" } });
-        declareNoInteractionPolicy();
-        sealIdentityRegistry({ env: {} });
+    it("IDR-GRP-1 a group's count, its scoped page and its members apply each identity's current registered visibility, for the owner and a nonowner", { timeout: 120_000 }, async () => {
+        const configure = (withGhost) => {
+            resetIdentityRegistryForTests();
+            registerIdentity({ id: "team", label: "Team", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+            registerIdentity({ id: "solo", label: "Solo", provider: ambientProvider(), policy: { sharing: "private" } });
+            if (withGhost) registerIdentity({ id: "ghost", label: "Ghost", provider: ambientProvider(), policy: { sharing: "allowed" } });
+            declareNoInteractionPolicy();
+            sealIdentityRegistry({ env: {} });
+        };
+        configure(true);
         const schema = newSchema();
         const catalog = await PgSessionCatalog.create(getEnv().store, schema);
         try {
             await catalog.initialize();
             const alice = { provider: "test", subject: `alice-${tag()}` };
             const bob = { provider: "test", subject: `bob-${tag()}` };
-            // Both rows are ACL-readable (shared_read) and placed; only the private identity's row must not count for bob.
+            // Every row is ACL-readable (shared_read) and placed: open (t1), private (s1), and a name that is no longer
+            // registered (g1, written while "ghost" was registered).
             await catalog.createSession("t1", { owner: alice, identityId: "team", visibility: "shared_read" });
             await catalog.createSession("s1", { owner: alice, identityId: "solo", visibility: "shared_read" });
-            const placeAndCount = async (who, groupId) => {
+            await catalog.createSession("g1", { owner: alice, identityId: "ghost", visibility: "shared_read" });
+            configure(false);
+            const mgmt = Object.create(PilotSwarmManagementClient.prototype);
+            mgmt._started = true;
+            mgmt._catalog = catalog;
+            const observe = async (who, groupId) => {
                 await catalog.createSessionGroup({ groupId, title: groupId, owner: who });
                 const viewer = { provider: who.provider, subject: who.subject, isAdmin: false };
-                await catalog.placeSessionsInGroup(viewer, ["t1", "s1"], groupId);
-                const group = (await catalog.listSessionGroups(viewer)).find((g) => g.groupId === groupId);
-                return group?.memberCount;
+                await catalog.placeSessionsInGroup(viewer, ["t1", "s1", "g1"], groupId);
+                const placement = { provider: who.provider, subject: who.subject };
+                const count = (await catalog.listSessionGroups(viewer)).find((g) => g.groupId === groupId)?.memberCount;
+                const page = (await mgmt.listSessionsPage({ limit: 50, viewer: placement, placement })).sessions
+                    .filter((row) => row.viewerGroupId === groupId).map((row) => row.sessionId).sort();
+                const members = (await mgmt.listGroupSessions(groupId, placement)).map((row) => row.sessionId).sort();
+                const catalogMembers = (await catalog.listGroupSessions(groupId, placement)).map((row) => row.sessionId).sort();
+                return { count, page, members, catalogMembers };
             };
-            expect(await placeAndCount(bob, "g-bob")).toBe(1);
-            expect(await placeAndCount(alice, "g-alice")).toBe(2);
+            expect(await observe(bob, "g-bob")).toEqual({ count: 1, page: ["t1"], members: ["t1"], catalogMembers: ["t1"] });
+            expect(await observe(alice, "g-alice")).toEqual({ count: 2, page: ["s1", "t1"], members: ["s1", "t1"], catalogMembers: ["s1", "t1"] });
         } finally { await catalog.close(); resetIdentityRegistryForTests(); }
     });
 });
