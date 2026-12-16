@@ -210,7 +210,8 @@ test("SDK3-F2: the claim's transaction is READ COMMITTED; the check runs after t
     const client = {
         query: async (sql) => {
             calls.push(sql.replace(/\s+/g, " ").trim());
-            return { rows: /cms_create_workflow_session/.test(sql) ? [{ created: true }] : [] };
+            // The parent exists and is live (a missing parent is refused since the identity model's finding 3).
+            return { rows: /cms_create_workflow_session/.test(sql) ? [{ created: true }] : /SELECT deleted_at FROM/.test(sql) ? [{ deleted_at: null }] : [] };
         },
         release: () => calls.push("release"),
     };
