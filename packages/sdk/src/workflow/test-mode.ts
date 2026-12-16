@@ -190,7 +190,8 @@ export function parseTestFixtures(value: unknown, options: { receive?: boolean }
 
 /** New admissions pin call numbering with their immutable fixtures, not with the executing worker. */
 export function testFixturesAdmissionText(fixtures: readonly WorkflowTestFixture[]): string {
-    return canonicalJson({ version: 2, fixtures });
+    // Validate the list at its legacy depth; the storage envelope adds no fixture nesting.
+    return `{"fixtures":${canonicalJson(fixtures)},"version":2}`;
 }
 
 export function storedTestAdmission(value: JsonValue): { fixtures: WorkflowTestFixture[]; callNumbering: "legacy" | "admitted" } {
