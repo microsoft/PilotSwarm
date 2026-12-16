@@ -77,6 +77,22 @@ a condition on the legacy upload, and a reaper and an install that are renames o
 states). The five cases that failed on purpose in batch ss2 pass on the third pass's code, and the same cases on the
 second pass's code (Mode `pass2`) still fail.
 
+### Workflow script test fixtures and admission compatibility (2026-12-16)
+
+[`workflow/test-fixtures/`](workflow/test-fixtures/README.md) binds code
+`c9304a390c33e4a7efff8e6836730557cbb79da4`: immutable legacy/new test
+admissions, refusal numbering, selector priority/reuse, persisted responses,
+crash/redelivery and branch/state/visit isolation. The executed packet is
+`3e39a2bac9417d8563368dd892ed3792b7c0f80b` (same runtime). TLC 2.19 /
+TLA+ 1.7.4: 24 of 24 expectations matched, 14 complete safety passes and
+10 expected comparison/fault/witness violations, no partial/model-error
+results in the final run. Bounds: 16 selector tiers with two entries each,
+one or two node executions, two recorded calls after refusals, one crash;
+largest positive search 5,184 distinct states. Both the pre-fix mismatch and
+silent identical-call answer reuse are reproduced. The folder records exact
+code correspondence, bounds, counts, hashes, rollout limits and the corrected
+initial model error. This is a bounded model check, not an implementation proof.
+
 ### Workflow custom-tool callback lifetime (2026-12-07)
 
 [`workflow/tool-invocation/`](workflow/tool-invocation/README.md) complements

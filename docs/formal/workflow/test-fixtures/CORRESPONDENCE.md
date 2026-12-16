@@ -8,6 +8,13 @@ Line ranges below refer to the code binding, not to this document's commit.
 The model and result commits can therefore follow the code without a
 self-referential hash.
 
+Executed packet: `3e39a2bac9417d8563368dd892ed3792b7c0f80b`, 2026-12-16.
+The [results and bounds](README.md#results) record TLC 2.19 / TLA+ 1.7.4:
+24 of 24 expectations matched (14 safety passes, 10 expected violations,
+no partial/model-error results in the final run). Largest search: 5,184
+distinct states. The index and this note bind the runtime head above, not a
+later documentation-only commit.
+
 | Model boundary | Code at the binding |
 |---|---|
 | Immutable `admitted` | `service.ts:1907-1914,1935-1946`: request digest still hashes the canonical public fixture list; only a new admission stores the versioned container. `store.ts:9483-9517` returns an existing operation receipt before insertion; `store.ts:2622-2627,2670-2678` inserts the fixture text in the run transaction. No fixture-update API exists. |
