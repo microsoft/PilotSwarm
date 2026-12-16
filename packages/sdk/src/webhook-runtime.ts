@@ -931,7 +931,7 @@ export class WebhookRuntime {
         // Re-evaluate live admin status via canonical evaluateRoleObservation (12h freshness +
         // anonymous-principal guard) so demoted or offboarded admins lose privileged dispatch.
         const effectiveAdmin = binding.createdByAdmin
-            ? await this.store.isUserCurrentlyAdmin(binding.owner).catch(() => false)
+            ? await this.store.isUserCurrentlyAdmin(binding.owner)
             : false;
         guard();
 
