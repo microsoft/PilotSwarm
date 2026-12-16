@@ -1455,6 +1455,10 @@ export class NodeSdkTransport {
         return this.mgmt.stopEmbedder(reason);
     }
 
+    async requeueEmbedFailures(codes) {
+        return this.mgmt.requeueEmbedFailures(codes === undefined || codes === null ? {} : { codes });
+    }
+
     async forcePurgeFacts(input) {
         return this.mgmt.forcePurgeFacts(input || {});
     }

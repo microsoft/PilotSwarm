@@ -456,6 +456,7 @@ pending, not refused. `stopped` is true only for `stopped` or `stop_forced`.
 | `similar_facts` | Semantic nearest-neighbours of a known fact |
 | `embedder_status` | Durable embedder lifecycle state |
 | `start_embedder` / `stop_embedder` | Embedder loop control **[admin]** |
+| `requeue_embed_failures` | Put facts whose embedding failed back in the embed queue **[admin]** |
 
 ### Knowledge Graph *(iff deployment reports `graph: true`)*
 

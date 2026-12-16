@@ -1181,6 +1181,8 @@ export class PortalRuntime {
                 return this.transport.startFactsEmbedder({ intervalSeconds: safeParams.intervalSeconds, batch: safeParams.batch });
             case "stopFactsEmbedder":
                 return this.transport.stopFactsEmbedder(safeParams.reason);
+            case "requeueEmbedFailures":
+                return this.transport.requeueEmbedFailures(safeParams.codes);
             case "forcePurgeFacts":
                 return this.transport.forcePurgeFacts(safeParams.input);
 

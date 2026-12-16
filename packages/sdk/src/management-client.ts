@@ -152,7 +152,7 @@ import type {
 import type {
     FactStore, EnhancedFactStore, FactsStatsRow, FactsTombstoneStats, FactRecord, StoreFactInput,
     StoredFactResult, ReadFactsQuery, DeleteFactInput, DeletedFactResult, DeletedFactsResult,
-    SearchOpts, SimilarOpts, SearchResult, FactsCapabilities, AccessContext, ForcePurgeFactsInput,
+    SearchOpts, SimilarOpts, SearchResult, FactsCapabilities, AccessContext, ForcePurgeFactsInput, EmbedderStatus,
 } from "./facts-store.js";
 import { isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
 import type {
@@ -5301,6 +5301,20 @@ export class PilotSwarmManagementClient {
         return this._requireEnhancedFactStore("stopEmbedder").stopEmbedder(reason);
     }
 
+    /**
+     * Put facts whose embedding failed back in the embed queue. Without
+     * `codes`, requeues the retry lane, every retryable code and 1001.
+     */
+    async requeueEmbedFailures(opts?: { codes?: number[] }): Promise<{ requeued: number }> {
+        const store = this._requireEnhancedFactStore("requeueEmbedFailures");
+        if (!store.requeueEmbedFailures) {
+            const err = new EnhancedFactsUnsupportedError("requeueEmbedFailures");
+            (err as any).code = "FACTS_ENHANCED_UNSUPPORTED";
+            throw err;
+        }
+        return store.requeueEmbedFailures(opts);
+    }
+
     async forcePurgeFacts(input: ForcePurgeFactsInput): Promise<number> {
         return this._requireFactStore().forcePurgeFacts(input);
     }
@@ -5326,7 +5340,7 @@ export class PilotSwarmManagementClient {
      * `read_embedder_status` tool and operator dashboards — semantic/hybrid
      * search only returns semantic hits while this is running.
      */
-    async getEmbedderStatus(): Promise<{ supported: boolean; running?: boolean; instanceId?: string; status?: string }> {
+    async getEmbedderStatus(): Promise<{ supported: boolean } & Partial<EmbedderStatus>> {
         this._ensureStarted();
         // Gate ONLY on whether this is an EnhancedFactStore (which guarantees an
         // embedderStatus() method). Do NOT gate on construction-time
@@ -5339,7 +5353,7 @@ export class PilotSwarmManagementClient {
             return { supported: false };
         }
         const st = await this._factStore.embedderStatus();
-        return { supported: true, running: st.running, instanceId: st.instanceId, status: st.status };
+        return { supported: true, ...st };
     }
 
     async pruneDeletedSummaries(olderThan: Date): Promise<number> {

@@ -105,5 +105,25 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
             },
             withToolErrors(async ({ reason }) => jsonResult(await store.stopEmbedder(reason))),
         );
+
+        server.registerTool(
+            "requeue_embed_failures",
+            {
+                title: "Requeue Embed Failures",
+                description:
+                    "Put facts whose embedding failed back in the embed queue. Without codes, requeues the retry lane, "
+                    + "every retryable error code and 1001; name 1400 explicitly to retry rejected input. [admin]",
+                inputSchema: {
+                    codes: z.array(z.number().int()).min(1).optional()
+                        .describe("last_embed_error codes to requeue (for example [1429, 1500])"),
+                },
+            },
+            withToolErrors(async ({ codes }) => {
+                if (!store.requeueEmbedFailures) {
+                    throw new Error("requeue_embed_failures is not supported by this fact store");
+                }
+                return jsonResult(await store.requeueEmbedFailures(codes ? { codes } : {}));
+            }),
+        );
     }
 }

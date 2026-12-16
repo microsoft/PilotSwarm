@@ -163,7 +163,9 @@ export type {
     SimilarOpts,
     ScoredFact,
     SearchResult,
+    SearchDegraded,
     EmbedderStatus,
+    EmbedderLastError,
     EmbedderLoopStatus,
     EmbeddingEndpointConfig,
 } from "./facts-store.js";

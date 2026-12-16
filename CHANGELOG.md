@@ -50,6 +50,38 @@ the child takes its own default. The orchestration's spawn path follows the
 same rule. Sessions that an earlier delete left waiting stay as they are:
 switch them, or create a provider with the old name.
 
+### HorizonDB embedder keeps facts it could not embed (#408)
+
+`pilotswarm-horizon-store` migration 0015 stops a throttled, unauthorized or
+unreachable embedding endpoint from marking facts permanently failed. 401,
+403, 404, 429 and network errors pause both embedder loops, for the
+provider's `Retry-After` or a backoff from 5 seconds to 15 minutes, and leave
+the facts queued. 5xx and malformed responses halve the batch, and a fact that
+keeps failing moves to the retry loop with a per-fact backoff and no attempt
+limit. Only an input the endpoint rejects (1001, 1400) fails once it is
+embedded alone. A 429 whose body mentions a token limit is now a rate limit,
+not `input_too_large`.
+
+On boot, a worker with `HORIZON_EMBED_*` reconciles the loops instead of
+starting them only when none run: a pair started with the same workflow
+version and endpoint is left alone, and a changed workflow, endpoint or key
+restarts both. Upgrading to this version therefore restarts the loops once.
+
+`facts_search` in `semantic` or `hybrid` mode now serves lexical hits when the
+query cannot be embedded, and the result carries `degraded: { reason:
+"embedding_failed", effectiveMode: "lexical" }`. Searches skip the endpoint for
+30 seconds after such a failure. `getEmbedderStatus` / `read_embedder_status`
+add the pause, batch limit, last error and the pending, retry and failed
+counts. The new `requeueEmbedFailures` management operation (`POST
+/api/v1/facts/embedder/requeue`, MCP `requeue_embed_failures`,
+`manage_embedder` action `requeue_failed`) puts failed facts back in the
+queue. The Facts Manager agent is 1.10.0.
+
+Migration 0015 adds two columns to `facts` and an `embedder_state` table and
+replaces `embedder_workflow`; it needs no data change, and facts that 0010–0014
+marked failed with a retryable code can be requeued with
+`requeueEmbedFailures`.
+
 ### Sub-agents can call their MCP servers again
 
 PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP

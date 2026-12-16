@@ -115,6 +115,7 @@ function combinedStore(factStore, graphStore) {
         "getSessionFactsStats", "getFactsStatsForSessions", "getSharedFactsStats",
         "searchFacts", "similarFacts", "readUncrawledFacts", "setFactsCrawled",
         "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus",
+        "requeueEmbedFailures",
     ];
     const GRAPH = [
         "searchGraphNodes", "searchGraphEdges", "graphNeighbourhood",

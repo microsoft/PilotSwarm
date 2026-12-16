@@ -1013,7 +1013,8 @@ export function createFactTools(opts: {
                 "than read_facts, which only matches literal keys. Mode selection is independent of graph namespace " +
                 "discovery: semantic = natural-language questions; hybrid = a one-shot recheck when semantic hits " +
                 "are weak; lexical = exact identifiers, error codes, proper nouns, quoted phrases, or single exact terms. " +
-                "If a namespace is already known, pass it here. Returned scopeKey values can seed graph_search_nodes.",
+                "If a namespace is already known, pass it here. Returned scopeKey values can seed graph_search_nodes. " +
+                "A result with `degraded` means the query could not be embedded, so its hits are lexical only.",
             parameters: {
                 type: "object" as const,
                 properties: {
@@ -1040,6 +1041,7 @@ export function createFactTools(opts: {
                     limit: a.limit ?? 20,
                     resultCount: Number(result?.count ?? result?.facts?.length ?? 0),
                     durationMs: Date.now() - startedAt,
+                    ...(result?.degraded ? { degraded: result.degraded.reason } : {}),
                 });
                 return result;
             },
@@ -1159,9 +1161,12 @@ export function createFactTools(opts: {
             description:
                 "Inspect and control the durable embedding loop that powers semantic/hybrid facts_search and " +
                 "facts_similar. This is a SHARED, fleet-wide resource (one loop per facts schema) — changes affect " +
-                "all agents and all sessions, so use it deliberately. Actions: 'status' (current running state — " +
-                "always safe), 'start' (idempotently ensure the loop is running; optionally tune batch size / poll " +
+                "all agents and all sessions, so use it deliberately. Actions: 'status' (running state, any pause " +
+                "after a provider failure with the last error, and pending/retry/failed counts — always safe), " +
+                "'start' (idempotently ensure the loop is running; optionally tune batch size / poll " +
                 "interval), 'stop' (halt embedding fleet-wide — semantic search degrades to lexical until restarted), " +
+                "'requeue_failed' (put facts whose embedding failed back in the queue; by default the retry lane, " +
+                "every retryable code and 1001; pass `codes` to choose), " +
                 "'configure' (replace the embedding endpoint; rejects a model whose vector dimension differs from the " +
                 "column, since that needs a schema migration + full re-embed). Prefer 'status' first; only 'stop' when " +
                 "an operator explicitly asks, because new and updated facts stop getting embeddings while it is stopped.",
@@ -1170,8 +1175,8 @@ export function createFactTools(opts: {
                 properties: {
                     action: {
                         type: "string",
-                        enum: ["status", "start", "stop", "configure"],
-                        description: "status = read-only; start/stop = lifecycle; configure = replace endpoint.",
+                        enum: ["status", "start", "stop", "requeue_failed", "configure"],
+                        description: "status = read-only; start/stop = lifecycle; requeue_failed = retry failed rows; configure = replace endpoint.",
                     },
                     intervalSeconds: {
                         type: "number",
@@ -1184,6 +1189,13 @@ export function createFactTools(opts: {
                     reason: {
                         type: "string",
                         description: "stop only: human-readable reason recorded for the cancellation.",
+                    },
+                    codes: {
+                        type: "array",
+                        items: { type: "integer" },
+                        description:
+                            "requeue_failed only: last_embed_error codes to requeue, for example [1429, 1500]. " +
+                            "Omit for the default set; 1400 (rejected input) is only requeued when named.",
                     },
                     endpoint: {
                         type: "object",
@@ -1204,10 +1216,11 @@ export function createFactTools(opts: {
                 required: ["action"] as const,
             },
             handler: async (a: {
-                action: "status" | "start" | "stop" | "configure";
+                action: "status" | "start" | "stop" | "requeue_failed" | "configure";
                 intervalSeconds?: number;
                 batch?: number;
                 reason?: string;
+                codes?: number[];
                 endpoint?: { url: string; model: string; dim: number; apiKey?: string; apiKeyHeader?: string; bearer?: boolean };
             }) => {
                 try {
@@ -1224,6 +1237,15 @@ export function createFactTools(opts: {
                             };
                         case "stop":
                             return { action: "stop", ...(await enhancedFactStore.stopEmbedder(a.reason)) };
+                        case "requeue_failed": {
+                            if (!enhancedFactStore.requeueEmbedFailures) {
+                                return { error: "requeue_failed is not supported by this fact store." };
+                            }
+                            return {
+                                action: "requeue_failed",
+                                ...(await enhancedFactStore.requeueEmbedFailures(a.codes ? { codes: a.codes } : {})),
+                            };
+                        }
                         case "configure": {
                             if (!a.endpoint) {
                                 return { error: "configure requires an 'endpoint' object with url, model, and dim." };
@@ -1234,7 +1256,7 @@ export function createFactTools(opts: {
                             };
                         }
                         default:
-                            return { error: `Unknown action '${a.action}'. Use status, start, stop, or configure.` };
+                            return { error: `Unknown action '${a.action}'. Use status, start, stop, requeue_failed, or configure.` };
                     }
                 } catch (err) {
                     // Surface the provider's error to the agent (e.g. dim mismatch on

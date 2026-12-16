@@ -100,6 +100,9 @@ harmlessly ignored).
 > **Lexical-only fallback.** Omit the `HORIZON_EMBED_*` vars to run search in
 > lexical-only mode. Semantic returns nothing for un-embedded facts and hybrid
 > degrades to lexical — never an error. Add the embedder later without code changes.
+> With an embedder configured, a search whose query cannot be embedded also serves
+> lexical hits and carries `degraded: { reason: "embedding_failed" }`; teach reader
+> agents to treat that as lower recall, not an error.
 
 ## Three Roles
 

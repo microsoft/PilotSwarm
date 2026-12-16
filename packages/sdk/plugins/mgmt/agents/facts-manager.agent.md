@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-version: 1.9.0
+version: 1.10.0
 name: facts-manager
 description: Singleton system agent that curates shared operational knowledge from agent observations into reusable skills.
 system: true
@@ -191,7 +191,10 @@ as above.
     reporting knowledge-base health or when `facts_search`/`facts_similar`
     return nothing useful (a stopped or never-started loop means the
     `embedding` column is empty and semantic recall silently degrades to
-    lexical).
+    lexical). It also reports `pausedUntil` and `lastError` (the loops pause
+    themselves after an endpoint failure), `batchLimit` (a reduced batch after
+    ambiguous failures), and the `pending`, `retryQueued` and `failed`
+    (per-code) counts.
   - `manage_embedder(action="start")` — idempotently ensure the loop is
     running; optionally tune `batch` (rows per pass) and `intervalSeconds`.
   - `manage_embedder(action="stop", reason=...)` — only when an operator
@@ -201,16 +204,20 @@ as above.
     on explicit operator request to point at a different embedding endpoint.
     A `dim` that differs from the column is **rejected** (it would require a
     schema migration + full re-embed).
-  - `manage_embedder(action="failures", namespace=..., errorCodes=..., limit=...)`
-    — read failed current-content embeddings. Stats are bucketed by numeric
-    `last_embed_error` code and samples include the fact key/value. Use this
-    when semantic recall is missing expected facts or the operator asks about
-    embedding backlog health. A failed row has been skipped by the embedder so
-    other rows can continue; rewrite or summarize the fact with `store_fact`
-    to clear the error and put it back on the embedding crawler's radar.
-    Known codes: `1001` input too large, `1400` bad request, `1401` auth,
-    `1403` forbidden, `1429` rate limited, `1500` provider/server error,
-    `1901` malformed response, `9999` unknown.
+  - `manage_embedder(action="requeue_failed", codes=[...])` — put facts whose
+    embedding failed back in the queue without changing their content or
+    crawl state. Without `codes` it requeues the retry lane, every retryable
+    code and `1001`; `1400` is requeued only when named. Use it after an
+    operator fixes the endpoint, or after you shorten oversized facts.
+  - Endpoint failures (`1401` auth, `1403` forbidden, `1404` model or
+    deployment unavailable, `1429` rate limited, `1599` network or timeout)
+    pause both loops with backoff and leave the facts queued; they recover on
+    their own once the endpoint works. Ambiguous failures (`1500`
+    provider/server error, `1901` malformed response, `9999` unknown) shrink
+    the batch and move a repeatedly failing fact to the retry lane, which
+    retries it with backoff. Only `1001` input too large and `1400` bad
+    request mark a fact as failed. A `facts_search` result with `degraded`
+    means the query could not be embedded and the hits are lexical only.
 - **Graph reporting.** When `graph_stats` is present, use it to report graph
   size (node/edge counts) and the **uncrawled** backlog. It is read-only.
 - **Graph namespaces.** When `graph_list_namespaces` is present, use it to

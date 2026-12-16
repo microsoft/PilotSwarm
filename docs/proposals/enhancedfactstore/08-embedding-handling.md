@@ -61,70 +61,66 @@ AND (
 )
 ```
 
-`last_embed_error` carries the complete non-vector state:
+`last_embed_error` carries the row's embedding state. Migration 0015 adds two retry-lane columns, `embed_attempts` and `embed_retry_after`, which the write trigger also clears on a content change:
 
 | Value | Meaning | Visibility |
 |---|---|---|
 | `NULL` | Healthy/eligible. If `embedding` is missing or model-mismatched, the batch loop may embed it. | Normal state. |
-| `-1` | Internal retry marker after a failed batch. | Not shown as an operator failure. |
-| `> 0` | Terminal single-row embedding failure. | Reported by `manage_embedder(action="failures")`. |
+| `-1` | Retry lane: the row kept failing at the head of a batch. It is retried alone after `embed_retry_after`, with no attempt limit. | Counted as `retryQueued` by `embedderStatus()`. |
+| `> 0` | Terminal single-row embedding failure (a row class code). | Counted under `failed` by `embedderStatus()`; `requeueEmbedFailures` puts it back. |
 
-Terminal error codes:
+Error codes and their class (`embed_error_class`):
 
-| Code | Label |
-|---:|---|
-| `1001` | `input_too_large` |
-| `1400` | `provider_bad_request` |
-| `1401` | `provider_authentication_failed` |
-| `1403` | `provider_authorization_failed` |
-| `1429` | `provider_rate_limited` |
-| `1500` | `provider_server_error` |
-| `1901` | `provider_malformed_response` |
-| `9999` | `unknown_embedding_error` |
+| Code | Label | Class |
+|---:|---|---|
+| `1001` | `input_too_large` | row |
+| `1400` | `provider_bad_request` | row |
+| `1401` | `provider_authentication_failed` | endpoint |
+| `1403` | `provider_authorization_failed` | endpoint |
+| `1404` | `embedding_model_unavailable` | endpoint |
+| `1429` | `provider_rate_limited` | endpoint |
+| `1500` | `provider_server_error` | ambiguous |
+| `1599` | `provider_transport_error` | endpoint |
+| `1901` | `provider_malformed_response` | ambiguous |
+| `9999` | `unknown_embedding_error` | ambiguous |
 
-Failure diagnostics filter on `last_embed_error > 0`; they must exclude the internal `-1` retry marker.
+The HTTP status decides the code. A 413 is `1001`, and body patterns only refine a 400 or 422 into `1001`, so a 429 whose body mentions a token limit stays `1429`. A missing status, 0 or 408 is `1599`.
+
+- **endpoint**: the endpoint, not the fact, is the problem. Both loops pause until `paused_until` (the provider's `Retry-After`, else an exponential backoff from 5 seconds to 15 minutes) and the rows are not touched.
+- **ambiguous**: the batch loop pauses briefly and halves its batch limit (each success doubles it back, up to the configured batch). A batch of one that fails 3 times in a row on the same head fact moves that fact to the retry lane. The retry lane backs off per fact from 30 seconds to 1 hour.
+- **row**: terminal only once the fact is embedded alone; a larger batch is halved first.
+
+Only rows that can never embed are marked without a call: empty input (`1400`) and input over 8000 characters (`1001`).
+
+Failure diagnostics filter on `last_embed_error > 0`; they must exclude the `-1` retry lane.
 
 ## Durable Embedder Shape
 
-The embedder is two independent pg_durable loops:
+The embedder is two pg_durable loops per schema, labelled `hz-embed-batch-cron:<schema>` and `hz-embed-retry-cron:<schema>`:
 
-1. **Batch loop**: embeds ordinary pending rows in array batches.
-2. **Retry loop**: embeds rows marked `last_embed_error = -1` one row at a time.
+1. **Batch loop**: embeds ordinary pending rows in array batches, up to the current batch limit.
+2. **Retry loop**: embeds one `last_embed_error = -1` row whose `embed_retry_after` has passed.
 
-They can run independently. The batch loop does not wait for or drain retry work; it simply ignores rows whose `last_embed_error` is non-null. The retry loop owns `-1` rows.
+They share the singleton `embedder_state` row: the endpoint pause, the batch limit, the head-failure tracking, one in-flight marker per lane, the last error and the fingerprint of the workflow version and config the loops were started with.
 
-### Batch loop
-
-```text
-sleep(interval)
-select rows where last_embed_error IS NULL and embedding is pending
-if no rows: continue
-if any selected input is DB-classified oversized (>8000 chars):
-  mark selected still-current rows last_embed_error = -1
-  continue
-POST array embedding request
-if response is valid and count matches selected ids:
-  write embedding + embedding_model, clear last_embed_error
-else:
-  mark selected still-current rows last_embed_error = -1
-```
-
-### Retry loop
+### Each pass
 
 ```text
 sleep(interval)
-select one row where last_embed_error = -1
-if no rows: continue
-if selected input is DB-classified oversized (>8000 chars):
-  set last_embed_error = 1001
-  continue
-POST single-row embedding request
-if response is valid:
-  write embedding + embedding_model, clear last_embed_error
-else:
-  classify response and set last_embed_error = positive code
+prepare(lane):
+  if this lane's in-flight marker is older than timeout + 15 s:
+    the previous HTTP step raised (network error, timeout): record 1599
+  if paused: no request
+  select the lane's window; mark empty/oversized rows; set the in-flight marker
+if a request was prepared:
+  POST it (df.http)
+  apply(lane, response):
+    clear the in-flight marker
+    if the response has one vector per input: store them, record success
+    else: classify and record the failure (see the classes above)
 ```
 
+The loop runs with `continue_on_failure` where `df.loop(text, text, boolean)` exists, and `df.sleep` stays first so a failed step cannot spin. On boot a worker with `HORIZON_EMBED_*` compares the stored fingerprint with its own and restarts both loops only when the workflow version or config differs, or a loop is not running.
 Both loops use `updated_at` only as an in-flight write guard:
 
 ```sql

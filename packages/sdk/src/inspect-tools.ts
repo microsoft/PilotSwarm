@@ -1384,8 +1384,12 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
         factsTools.push(defineTool("read_embedder_status", {
             description:
                 "Read the durable embedder status for the facts store: whether the in-database batch-embedding " +
-                "loop is running. Semantic and hybrid facts_search only return semantic hits while it runs; if it " +
-                "is stopped or unsupported, search is lexical-only. Use when diagnosing why semantic search returns nothing.",
+                "loops are running, whether they are paused after a provider failure (pausedUntil, " +
+                "consecutiveFailures, lastError with code and label), the reduced batch size if any, and the " +
+                "pending, retry and failed-by-code counts. Semantic and hybrid facts_search only return semantic " +
+                "hits for embedded facts; if the loops are stopped or unsupported, search is lexical-only, and a " +
+                "search whose query could not be embedded reports `degraded`. Use when diagnosing why semantic " +
+                "search returns nothing or facts stay unembedded.",
             parameters: { type: "object" as const, properties: {} },
             handler: async () => {
                 try {
@@ -1397,8 +1401,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                     if (!isEnhancedFactStore(factStore)) {
                         return { supported: false, note: "facts store has no durable embedder (lexical-only search)." };
                     }
-                    const st = await factStore.embedderStatus();
-                    return { supported: true, running: st.running, instanceId: st.instanceId, status: st.status };
+                    return { supported: true, ...(await factStore.embedderStatus()) };
                 } catch (err: any) {
                     return { error: `read_embedder_status: ${err?.message || String(err)}` };
                 }

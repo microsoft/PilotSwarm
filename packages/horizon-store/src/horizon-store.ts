@@ -22,6 +22,7 @@ import type {
     ReadFactsQuery, ScoredFact, SearchOpts, SearchResult, SimilarOpts,
     StoreFactInput, StoredFactResult,
 } from "./types.js";
+import { createHash } from "node:crypto";
 import type { HorizonFactsConfig } from "./config.js";
 import { resolveConfig, buildPoolConfig } from "./config.js";
 import { EmbeddingClient, toVectorLiteral } from "./embedding-client.js";
@@ -136,6 +137,25 @@ export function toAllowlistedAzureHost(url: string): { url: string; rewritten: b
 
 const EMBED_VAR_SUFFIXES = ["url", "model", "dim", "key", "keyhdr", "bearer", "inputfield", "timeout", "interval", "batch"] as const;
 type EmbedVarSuffix = (typeof EMBED_VAR_SUFFIXES)[number];
+type EmbedVars = Record<EmbedVarSuffix, string>;
+
+const DEFAULT_EMBED_INTERVAL_SECONDS = 5;
+const DEFAULT_EMBED_BATCH = 128;
+/** A search waits at most this long for the query embedding before serving lexical hits. */
+const QUERY_EMBED_TIMEOUT_MS = 10_000;
+/** After a failed query embedding, searches skip the endpoint for this long. */
+const QUERY_EMBED_COOLDOWN_MS = 30_000;
+
+function sha256(text: string): string {
+    return createHash("sha256").update(text).digest("hex");
+}
+
+function positiveInt(name: string, value: unknown): number {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+        throw new Error(`${name} must be a positive integer, got ${value}`);
+    }
+    return value;
+}
 
 export class HorizonDBFactStore implements EnhancedFactStore {
     private pool: any;
@@ -143,6 +163,8 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     /** Snapshot of the configured endpoint (mirrors the durable vars). */
     private embedConfig?: EmbeddingEndpointConfig;
     private queryEmbedder?: EmbeddingClient;
+    /** Time of the last failed query embedding (ms since epoch), for the cooldown. */
+    private queryEmbedFailedAt?: number;
 
     /** Capability descriptor (enhancedfactstore 07 §1.4) — HorizonDB always
      * backs multi-signal search (lexical works with no endpoint). `embedder`
@@ -214,22 +236,20 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         await assertDurableHttpUsable(this.pool);
         this.initialized = true;
         if (this.cfg.embedding) {
-            // Auto-start the eternal embed loop on init. configureEmbedder with
-            // restartIfRunning:false refreshes the durable config vars WITHOUT
-            // bouncing a loop another instance already started, and
-            // startEmbedder is idempotent + advisory-locked, so repeated /
-            // concurrent provider instantiations converge on exactly one
-            // running loop per schema rather than creating duplicates.
+            // Converge on one pair of loops running this configuration. The
+            // reconcile is advisory-locked and keyed on a fingerprint of the
+            // workflow version and the config, so instances that boot with
+            // the same config leave a running pair alone, while an upgrade or
+            // a changed endpoint restarts both loops.
             //
             // NON-FATAL (07 P5): the durable embedder is a best-effort enhancement.
-            // If configure/start fails (endpoint unreachable, df.http hiccup,
+            // If the reconcile fails (endpoint unreachable, df.http hiccup,
             // transient lock contention), the store must still come up so the
             // worker boots — semantic/hybrid search simply degrades to lexical
             // until a later boot or an explicit configureEmbedder() succeeds.
             // `initialized` is already true above, so migrations are never re-run.
             try {
-                await this.configureEmbedder(this.cfg.embedding, { restartIfRunning: false });
-                await this.startEmbedder();
+                await this.reconcileEmbedder(this.cfg.embedding);
             } catch (err: any) {
                 console.error(
                     "[horizon-facts] embedder auto-start failed (non-fatal; search degrades to lexical): " +
@@ -389,24 +409,39 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             doSemantic = false; // hybrid → lexical-only
         }
 
-        if (doLexical) {
+        // An embedder is configured but the query cannot be embedded (endpoint
+        // down, throttled, timed out). Serve lexical hits and flag the result
+        // rather than failing the search; only the embed step is caught, so a
+        // retrieval error still throws.
+        let queryVector: { vec: string; model: string } | null = null;
+        let degraded: SearchResult["degraded"];
+        if (doSemantic) {
+            queryVector = await this.embedQuery(query);
+            if (!queryVector) {
+                degraded = { reason: "embedding_failed", effectiveMode: "lexical" };
+                doSemantic = false;
+            }
+        }
+
+        if (doLexical || degraded) {
             for (const r of await this.lexicalCandidates(normalized, opts, access, pool)) {
                 upsert(r.fact.scope_key, { lexical: r.score }, mapFactRow(r.fact));
             }
         }
-        if (doSemantic) {
-            for (const r of await this.semanticCandidates(query, opts, access, pool)) {
+        if (doSemantic && queryVector) {
+            for (const r of await this.semanticCandidates(queryVector, opts, access, pool)) {
                 upsert(r.fact.scope_key, { semantic: r.score }, mapFactRow(r.fact));
             }
         }
 
-        const fused = fuseWeighted([...byKey.values()], opts.weights).slice(0, limit);
+        const weights = degraded ? { ...opts.weights, lexical: 1, semantic: 0 } : opts.weights;
+        const fused = fuseWeighted([...byKey.values()], weights).slice(0, limit);
         const facts: ScoredFact[] = fused.map((f) => ({
             ...(records.get(f.scopeKey) as FactRecord),
             score: f.score,
             signals: f.signals,
         }));
-        return { count: facts.length, mode, facts };
+        return degraded ? { count: facts.length, mode, facts, degraded } : { count: facts.length, mode, facts };
     }
 
     private aclParams(access: AccessContext, scope: ReadFactsQuery["scope"]): [string | null, string[], boolean, string] {
@@ -427,12 +462,42 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         return rows.map((r: any) => ({ fact: r, score: Number(r.rank) }));
     }
 
-    private async semanticCandidates(query: string, opts: SearchOpts, access: AccessContext, poolN: number) {
+    /**
+     * Embed a search query, or return null when the endpoint fails (or failed
+     * within the cooldown). Resolving the endpoint config is a database read
+     * and is not caught: only the provider call degrades the search.
+     */
+    private async embedQuery(query: string): Promise<{ vec: string; model: string } | null> {
+        if (this.queryEmbedFailedAt !== undefined && Date.now() - this.queryEmbedFailedAt < QUERY_EMBED_COOLDOWN_MS) {
+            return null;
+        }
         const embedder = await this.requireQueryEmbedder();
-        const vec = toVectorLiteral(await embedder.client.embed(query));
+        try {
+            const vec = await embedder.client.embed(query);
+            if (!Array.isArray(vec) || vec.length !== embedder.client.dim || !vec.every((x) => Number.isFinite(x))) {
+                throw new Error(`query embedding is not a ${embedder.client.dim}-dimension vector`);
+            }
+            this.queryEmbedFailedAt = undefined;
+            return { vec: toVectorLiteral(vec), model: embedder.model };
+        } catch (err: any) {
+            this.queryEmbedFailedAt = Date.now();
+            console.warn(
+                "[horizon-facts] query embedding failed; serving lexical results for "
+                + `${QUERY_EMBED_COOLDOWN_MS / 1000}s: ${err?.message || String(err)}`,
+            );
+            return null;
+        }
+    }
+
+    private async semanticCandidates(
+        queryVector: { vec: string; model: string },
+        opts: SearchOpts,
+        access: AccessContext,
+        poolN: number,
+    ) {
         const { rows } = await withDbRetry<{ rows: any[] }>("facts_search_semantic", () => this.pool.query(
             `SELECT * FROM ${this.s}.facts_search_semantic($1::vector, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-            [vec, embedder.model, ...this.aclParams(access, opts.scope),
+            [queryVector.vec, queryVector.model, ...this.aclParams(access, opts.scope),
              namespacePrefix(opts.namespace), opts.tags?.length ? opts.tags : null,
              opts.minSemanticScore ?? 0, poolN],
         ));
@@ -517,8 +582,10 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     //
     // Config lives in durable variables (df.setvar), namespaced per schema.
     // pg_durable captures variables at df.start and they are immutable for the
-    // run, so configureEmbedder RESTARTS a running loop to apply changes —
-    // including key rotation (03-design §3).
+    // run, so a running pair of loops is restarted to apply a change,
+    // including key rotation (03-design §3). embedder_state records a
+    // fingerprint of the workflow version and config the running loops were
+    // started with, so a boot can tell whether its config is already running.
 
     private varName(suffix: EmbedVarSuffix): string {
         return `hz_${this.schema}_${suffix}`;
@@ -536,7 +603,8 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         return { batch: this.embedderLabel("batch"), retry: this.embedderLabel("retry") };
     }
 
-    private async cancelRunningLabel(label: string, reason: string, exec: any = this.pool): Promise<void> {
+    /** Cancel every live instance with `label`, except `keepId` when given. */
+    private async cancelRunningLabel(label: string, reason: string, exec: any = this.pool, keepId?: string): Promise<void> {
         const { rows } = await exec.query(
             `SELECT id FROM df.instances
              WHERE label = $1 AND status IN ('pending', 'running')
@@ -544,15 +612,23 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             [label],
         );
         for (const row of rows) {
+            if (keepId !== undefined && String(row.id) === keepId) continue;
             await exec.query(`SELECT df.cancel($1, $2)`, [row.id, reason]);
         }
+    }
+
+    private async cancelAllLoops(reason: string, exec: any): Promise<void> {
+        const labels = this.embedderLabels;
+        await this.cancelRunningLabel(labels.batch, reason, exec);
+        await this.cancelRunningLabel(labels.retry, reason, exec);
+        await this.cancelRunningLabel(this.legacyEmbedderLabel, reason, exec);
     }
 
     /**
      * Serialize embedder start/restart across processes. Two providers
      * initializing the same schema concurrently must not both df.start (the
-     * design is ONE loop per schema, label hz-embed-cron:<schema>). Reuses the
-     * migrator's advisory-lock pattern: hold a session-level lock on a single
+     * design is ONE pair of loops per schema). Reuses the migrator's
+     * advisory-lock pattern: hold a session-level lock on a single
      * checked-out client for the whole critical section, then release it.
      */
     private async withEmbedderLock<T>(fn: (client: any) => Promise<T>): Promise<T> {
@@ -567,11 +643,15 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         }
     }
 
-    async configureEmbedder(
-        endpoint: EmbeddingEndpointConfig,
-        opts: { restartIfRunning?: boolean } = {},
-    ): Promise<EmbedderStatus> {
-        const restartIfRunning = opts.restartIfRunning ?? true;
+    /**
+     * Validate an endpoint against the vector column and map it to the
+     * durable vars. An absent key is written as '' so that switching an
+     * endpoint from keyed to keyless clears the old key.
+     */
+    private endpointVars(endpoint: EmbeddingEndpointConfig): {
+        vars: Omit<EmbedVars, "interval" | "batch">;
+        config: EmbeddingEndpointConfig;
+    } {
         if (!endpoint?.url || !endpoint?.model) {
             throw new Error("configureEmbedder requires { url, model, dim }");
         }
@@ -582,69 +662,98 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             );
         }
         const { url } = toAllowlistedAzureHost(endpoint.url);
-        const vars: Record<EmbedVarSuffix, string | null> = {
-            url,
-            model: endpoint.model,
-            dim: String(Math.trunc(endpoint.dim)),
-            key: endpoint.apiKey ?? null,            // ⚠ plaintext at rest — accepted incubation TODO (01 §5.4)
-            keyhdr: endpoint.apiKeyHeader ?? "api-key",
-            bearer: endpoint.bearer ? "true" : "false",
-            inputfield: endpoint.inputField ?? "input",
-            timeout: String(Math.max(1, Math.ceil((endpoint.timeoutMs ?? 30_000) / 1000))),
-            interval: null,                          // written by startEmbedder
-            batch: null,
+        return {
+            vars: {
+                url,
+                model: endpoint.model,
+                dim: String(Math.trunc(endpoint.dim)),
+                key: endpoint.apiKey ?? "",              // ⚠ plaintext at rest — accepted incubation TODO (01 §5.4)
+                keyhdr: endpoint.apiKeyHeader ?? "api-key",
+                bearer: endpoint.bearer ? "true" : "false",
+                inputfield: endpoint.inputField ?? "input",
+                timeout: String(Math.max(1, Math.ceil((endpoint.timeoutMs ?? 30_000) / 1000))),
+            },
+            config: { ...endpoint, url },
         };
-        for (const suffix of EMBED_VAR_SUFFIXES) {
-            const v = vars[suffix];
-            if (v === null) continue;
-            await this.pool.query(`SELECT df.setvar($1, $2)`, [this.varName(suffix), v]);
-        }
-        this.embedConfig = { ...endpoint, url };
+    }
+
+    private setEmbedConfig(config: EmbeddingEndpointConfig): void {
+        this.embedConfig = config;
         this.queryEmbedder = undefined;
+        this.queryEmbedFailedAt = undefined;
+    }
 
-        // Restart-on-configure: a running loop never sees new config otherwise
-        // (pg_durable captures vars at df.start). Skipped when restartIfRunning
-        // is false — the auto-start path on initialize() must not bounce a loop
-        // another instance is already running.
-        if (!restartIfRunning) return this.embedderStatus();
-        return this.withEmbedderLock(async (client) => {
-            const st = await this.embedderStatus(client);
-            if (!st.running) return st;
-            for (const loop of st.loops ?? []) {
-                if (loop.running && loop.instanceId) await client.query(`SELECT df.cancel($1, $2)`, [loop.instanceId, "reconfigured"]);
+    /** The durable config vars that are set; '' counts as unset. */
+    private async readEmbedVars(exec: any = this.pool): Promise<Partial<EmbedVars>> {
+        const { rows } = await withDbRetry<{ rows: any[] }>("embedder_getvars", () => exec.query(
+            `SELECT v.suffix, df.getvar($1 || v.suffix) AS value FROM unnest($2::text[]) AS v(suffix)`,
+            [`hz_${this.schema}_`, [...EMBED_VAR_SUFFIXES]],
+        ));
+        const vars: Partial<EmbedVars> = {};
+        for (const row of rows) {
+            if (row.value !== null && row.value !== undefined && row.value !== "") {
+                vars[row.suffix as EmbedVarSuffix] = String(row.value);
             }
-            await this.cancelRunningLabel(this.legacyEmbedderLabel, "reconfigured", client);
-            const interval = await this.getvar("interval");
-            const batch = await this.getvar("batch");
-            return this.startLoops(Number(interval ?? 5), Number(batch ?? 128), client);
-        });
+        }
+        return vars;
     }
 
-    async startEmbedder(opts: { intervalSeconds?: number; batch?: number } = {}): Promise<EmbedderStatus> {
-        const intervalSeconds = opts.intervalSeconds ?? 5;
-        const batch = opts.batch ?? 128;
-        if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1) {
-            throw new Error(`intervalSeconds must be a positive integer, got ${intervalSeconds}`);
+    private async writeVars(vars: Partial<EmbedVars>, exec: any): Promise<void> {
+        for (const suffix of EMBED_VAR_SUFFIXES) {
+            const value = vars[suffix];
+            if (value === undefined) continue;
+            await exec.query(`SELECT df.setvar($1, $2)`, [this.varName(suffix), value]);
         }
-        const url = this.embedConfig?.url ?? (await this.getvar("url"));
-        if (!url) {
-            throw new Error("startEmbedder: embedder not configured — call configureEmbedder(endpoint) first.");
-        }
-        // Advisory-locked check-then-start so concurrent callers can't both
-        // df.start: re-check status UNDER the lock and only start if no loop is
-        // already running (E3 idempotent).
-        return this.withEmbedderLock(async (client) => {
-            const existing = await this.embedderStatus(client);
-            if (existing.running) return existing;
-            return this.startLoops(intervalSeconds, batch, client);
-        });
     }
 
-    private async startLoops(intervalSeconds: number, batch: number, exec: any = this.pool): Promise<EmbedderStatus> {
-        await exec.query(`SELECT df.setvar($1, $2)`, [this.varName("interval"), String(intervalSeconds)]);
-        await exec.query(`SELECT df.setvar($1, $2)`, [this.varName("batch"), String(batch)]);
+    /** Loop pacing from explicit options, else the stored vars, else the defaults. */
+    private loopVars(
+        stored: Partial<EmbedVars>,
+        opts: { intervalSeconds?: number; batch?: number } = {},
+    ): Pick<EmbedVars, "interval" | "batch"> {
+        const parse = (value: string | undefined, fallback: number) => {
+            const n = Number(value);
+            return Number.isInteger(n) && n >= 1 ? n : fallback;
+        };
+        return {
+            interval: String(opts.intervalSeconds ?? parse(stored.interval, DEFAULT_EMBED_INTERVAL_SECONDS)),
+            batch: String(opts.batch ?? parse(stored.batch, DEFAULT_EMBED_BATCH)),
+        };
+    }
+
+    /** Identifies the workflow version and config a pair of loops runs. The key is hashed. */
+    private async embedderFingerprint(vars: Partial<EmbedVars>, exec: any): Promise<string> {
+        const { rows } = await exec.query(`SELECT ${this.s}.embedder_workflow_version() AS v`);
+        return sha256(JSON.stringify({
+            workflow: String(rows[0]?.v ?? ""),
+            provider: "http",
+            url: vars.url ?? "",
+            model: vars.model ?? "",
+            dim: vars.dim ?? "",
+            key: vars.key ? sha256(vars.key) : "",
+            keyhdr: vars.keyhdr ?? "",
+            bearer: vars.bearer ?? "",
+            inputfield: vars.inputfield ?? "",
+            timeout: vars.timeout ?? "",
+            interval: vars.interval ?? "",
+            batch: vars.batch ?? "",
+        }));
+    }
+
+    /**
+     * Cancel every loop, write the config, reset the pause/AIMD state and
+     * start a fresh pair. Callers hold the embedder lock.
+     */
+    private async restartLoops(vars: EmbedVars, reason: string, exec: any): Promise<EmbedderStatus> {
+        await this.cancelAllLoops(reason, exec);
+        await this.writeVars(vars, exec);
+        const fingerprint = await this.embedderFingerprint(vars, exec);
+        await exec.query(`SELECT ${this.s}.embedder_state_reset($1)`, [fingerprint]);
+        return this.startLoops(Number(vars.interval), Number(vars.batch), exec);
+    }
+
+    private async startLoops(intervalSeconds: number, batch: number, exec: any): Promise<EmbedderStatus> {
         const labels = this.embedderLabels;
-        await this.cancelRunningLabel(this.legacyEmbedderLabel, "superseded by two-loop embedder", exec);
         const startSql = `SELECT df.start(${this.s}.embedder_workflow($1, $2, $3), $4, NULL) AS iid`;
         const batchInstanceId = await startDurableWorkflow(
             exec, startSql, ["batch", intervalSeconds, batch, labels.batch]);
@@ -660,21 +769,94 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             }
             throw error;
         }
-        return this.embedderStatus(exec);
+        return this.loopStatus(exec);
+    }
+
+    /**
+     * Boot path: write this instance's config and make sure one pair of loops
+     * runs it. A running pair started with the same workflow version and
+     * config (another instance booted first) is left alone, apart from
+     * cancelling duplicates. Otherwise both loops restart, which is how a
+     * migration that replaces embedder_workflow, or a changed endpoint, takes
+     * effect.
+     */
+    private async reconcileEmbedder(endpoint: EmbeddingEndpointConfig): Promise<EmbedderStatus> {
+        const { vars: endpointVars, config } = this.endpointVars(endpoint);
+        this.setEmbedConfig(config);
+        return this.withEmbedderLock(async (client) => {
+            const vars: EmbedVars = { ...endpointVars, ...this.loopVars(await this.readEmbedVars(client)) };
+            const st = await this.loopStatus(client);
+            const { rows } = await client.query(`SELECT ${this.s}.embedder_state_fingerprint() AS fp`);
+            if (st.running && rows[0]?.fp && rows[0].fp === (await this.embedderFingerprint(vars, client))) {
+                for (const loop of st.loops ?? []) {
+                    await this.cancelRunningLabel(loop.label, "duplicate embedder loop", client, loop.instanceId);
+                }
+                await this.cancelRunningLabel(this.legacyEmbedderLabel, "superseded by two-loop embedder", client);
+                return st;
+            }
+            return this.restartLoops(vars, "reconciled", client);
+        });
+    }
+
+    async configureEmbedder(
+        endpoint: EmbeddingEndpointConfig,
+        opts: { restartIfRunning?: boolean } = {},
+    ): Promise<EmbedderStatus> {
+        const restartIfRunning = opts.restartIfRunning ?? true;
+        const { vars: endpointVars, config } = this.endpointVars(endpoint);
+        this.setEmbedConfig(config);
+        return this.withEmbedderLock(async (client) => {
+            const st = await this.loopStatus(client);
+            // A stopped embedder only records the config; the next start
+            // uses it. A running loop never sees new vars (pg_durable captures
+            // them at df.start), so it is restarted, unless the caller opted out.
+            if (!restartIfRunning || !(st.loops ?? []).some((loop) => loop.running)) {
+                await this.writeVars(endpointVars, client);
+                return st;
+            }
+            const vars: EmbedVars = { ...endpointVars, ...this.loopVars(await this.readEmbedVars(client)) };
+            return this.restartLoops(vars, "reconfigured", client);
+        });
+    }
+
+    async startEmbedder(opts: { intervalSeconds?: number; batch?: number } = {}): Promise<EmbedderStatus> {
+        const intervalSeconds = positiveInt("intervalSeconds", opts.intervalSeconds ?? DEFAULT_EMBED_INTERVAL_SECONDS);
+        const batch = positiveInt("batch", opts.batch ?? DEFAULT_EMBED_BATCH);
+        // Advisory-locked check-then-start so concurrent callers can't both
+        // df.start: re-check status UNDER the lock and only start if the pair
+        // is not already running (E3 idempotent). A half-running pair is
+        // restarted whole.
+        return this.withEmbedderLock(async (client) => {
+            const existing = await this.loopStatus(client);
+            if (existing.running) return existing;
+            const stored = await this.readEmbedVars(client);
+            if (!stored.url || !stored.model) {
+                throw new Error("startEmbedder: embedder not configured — call configureEmbedder(endpoint) first.");
+            }
+            const vars: EmbedVars = {
+                url: stored.url,
+                model: stored.model,
+                dim: stored.dim ?? String(this.cfg.embeddingDim),
+                key: stored.key ?? "",
+                keyhdr: stored.keyhdr ?? "api-key",
+                bearer: stored.bearer ?? "false",
+                inputfield: stored.inputfield ?? "input",
+                timeout: stored.timeout ?? "30",
+                ...this.loopVars(stored, { intervalSeconds, batch }),
+            };
+            return this.restartLoops(vars, "restarted", client);
+        });
     }
 
     async stopEmbedder(reason = "stopped by host"): Promise<EmbedderStatus> {
-        const st = await this.embedderStatus();
-        for (const loop of st.loops ?? []) {
-            if (loop.running && loop.instanceId) {
-                await this.pool.query(`SELECT df.cancel($1, $2)`, [loop.instanceId, reason]);
-            }
-        }
-        await this.cancelRunningLabel(this.legacyEmbedderLabel, reason);
-        return this.embedderStatus();
+        return this.withEmbedderLock(async (client) => {
+            await this.cancelAllLoops(reason, client);
+            return this.loopStatus(client);
+        });
     }
 
-    async embedderStatus(exec: any = this.pool): Promise<EmbedderStatus> {
+    /** Loop state from df.instances: the latest instance per loop label. */
+    private async loopStatus(exec: any = this.pool): Promise<EmbedderStatus> {
         const labels = this.embedderLabels;
         const loops: EmbedderLoopStatus[] = [];
         for (const name of ["batch", "retry"] as const) {
@@ -697,14 +879,43 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         };
     }
 
-    private async getvar(suffix: EmbedVarSuffix): Promise<string | null> {
-        const { rows } = await withDbRetry<{ rows: any[] }>(`embedder_getvar_${suffix}`, () => this.pool.query(`SELECT df.getvar($1) AS v`, [this.varName(suffix)]));
-        return rows[0]?.v ?? null;
+    /**
+     * Loop state plus the shared pause/AIMD state, the last provider error
+     * and the queue counts. The counts scan the facts table, so this is for
+     * operators, not hot paths; if the state read fails the loop state is
+     * still returned.
+     */
+    async embedderStatus(): Promise<EmbedderStatus> {
+        const status = await this.loopStatus();
+        try {
+            const { rows } = await withDbRetry<{ rows: any[] }>("embedder_state_read", () => this.pool.query(
+                `SELECT ${this.s}.embedder_state_read() AS state`,
+            ));
+            const state = rows[0]?.state;
+            if (state) Object.assign(status, mapEmbedderState(state));
+        } catch (err: any) {
+            console.warn(`[horizon-facts] embedder state read failed: ${err?.message || String(err)}`);
+        }
+        return status;
     }
 
-    /** Query-time embedding client, resolved from the configured endpoint
-     * (memory snapshot → durable vars). Throws when semantic search is
-     * attempted with no endpoint configured (02 §6). */
+    /**
+     * Put facts with a failed embedding back in the batch queue. Without
+     * `codes`, requeues the retry lane, every retryable code and 1001; 1400
+     * (rejected input) is only requeued when named.
+     */
+    async requeueEmbedFailures(opts: { codes?: number[] } = {}): Promise<{ requeued: number }> {
+        const { codes } = opts;
+        if (codes !== undefined && (!Array.isArray(codes) || codes.length === 0 || !codes.every((c) => Number.isInteger(c)))) {
+            throw new Error("requeueEmbedFailures: codes must be a non-empty array of integer error codes");
+        }
+        const { rows } = await withDbRetry<{ rows: any[] }>("facts_requeue_embed_failures", () => this.pool.query(
+            `SELECT ${this.s}.facts_requeue_embed_failures($1::int[]) AS n`,
+            [codes ?? null],
+        ));
+        return { requeued: Number(rows[0]?.n ?? 0) };
+    }
+
     /**
      * Whether an embedding endpoint is available to this store — either the
      * in-memory snapshot or the durable config vars written by configureEmbedder
@@ -713,28 +924,29 @@ export class HorizonDBFactStore implements EnhancedFactStore {
      */
     private async hasEmbedder(): Promise<boolean> {
         if (this.embedConfig || this.queryEmbedder) return true;
-        const [url, model, dim] = await Promise.all([
-            this.getvar("url"), this.getvar("model"), this.getvar("dim"),
-        ]);
-        return !!(url && model && dim);
+        const vars = await this.readEmbedVars();
+        return !!(vars.url && vars.model && vars.dim);
     }
 
+    /** Query-time embedding client, resolved from the configured endpoint
+     * (memory snapshot → durable vars). Throws when semantic search is
+     * attempted with no endpoint configured (02 §6). Its timeout is capped so
+     * a slow endpoint cannot hold a search for long. */
     private async requireQueryEmbedder(): Promise<{ client: EmbeddingClient; model: string }> {
         if (!this.queryEmbedder) {
             let cfg = this.embedConfig;
             if (!cfg) {
-                const [url, model, dim, key, keyhdr, bearer, inputfield, timeout] = await Promise.all([
-                    this.getvar("url"), this.getvar("model"), this.getvar("dim"), this.getvar("key"),
-                    this.getvar("keyhdr"), this.getvar("bearer"), this.getvar("inputfield"), this.getvar("timeout"),
-                ]);
-                if (url && model && dim) {
+                const vars = await this.readEmbedVars();
+                if (vars.url && vars.model && vars.dim) {
                     cfg = {
-                        url, model, dim: Number(dim),
-                        apiKey: key ?? undefined,
-                        apiKeyHeader: keyhdr ?? undefined,
-                        bearer: bearer === "true",
-                        inputField: inputfield ?? undefined,
-                        timeoutMs: timeout ? Number(timeout) * 1000 : undefined,
+                        url: vars.url,
+                        model: vars.model,
+                        dim: Number(vars.dim),
+                        apiKey: vars.key,
+                        apiKeyHeader: vars.keyhdr,
+                        bearer: vars.bearer === "true",
+                        inputField: vars.inputfield,
+                        timeoutMs: vars.timeout ? Number(vars.timeout) * 1000 : undefined,
                     };
                     this.embedConfig = cfg;
                 }
@@ -742,7 +954,10 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             if (!cfg) {
                 throw new Error("semantic search requires a configured embedding endpoint — call configureEmbedder(endpoint) first.");
             }
-            this.queryEmbedder = new EmbeddingClient(cfg);
+            this.queryEmbedder = new EmbeddingClient({
+                ...cfg,
+                timeoutMs: Math.min(cfg.timeoutMs ?? QUERY_EMBED_TIMEOUT_MS, QUERY_EMBED_TIMEOUT_MS),
+            });
         }
         return { client: this.queryEmbedder, model: this.embedConfig!.model };
     }
@@ -751,6 +966,28 @@ export class HorizonDBFactStore implements EnhancedFactStore {
 }
 
 // ─── row mapping ─────────────────────────────────────────────────────────────
+
+/** Map the embedder_state_read() jsonb onto the optional EmbedderStatus fields. */
+function mapEmbedderState(state: any): Partial<EmbedderStatus> {
+    const iso = (value: unknown) => (value == null ? null : new Date(String(value)).toISOString());
+    const failed: Record<string, number> = {};
+    for (const [code, count] of Object.entries(state.failed ?? {})) failed[code] = Number(count);
+    return {
+        pausedUntil: iso(state.pausedUntil),
+        consecutiveFailures: Number(state.consecutiveFailures ?? 0),
+        batchLimit: state.batchLimit == null ? null : Number(state.batchLimit),
+        lastError: state.lastErrorCode == null ? null : {
+            code: Number(state.lastErrorCode),
+            label: String(state.lastErrorLabel ?? ""),
+            at: iso(state.lastErrorAt),
+            detail: state.lastErrorDetail == null ? null : String(state.lastErrorDetail),
+        },
+        lastSuccessAt: iso(state.lastSuccessAt),
+        pending: Number(state.pending ?? 0),
+        retryQueued: Number(state.retryQueued ?? 0),
+        failed,
+    };
+}
 
 function mapFactRow(r: any): FactRecord {
     return {

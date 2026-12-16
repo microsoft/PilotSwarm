@@ -297,8 +297,19 @@ export interface ScoredFact extends FactRecord {
 
 export interface SearchResult {
     count: number;
+    /** The mode the caller asked for (see `degraded` for what actually ran). */
     mode: SearchMode;
     facts: ScoredFact[];
+    /**
+     * Present when an embedder is configured but the query could not be
+     * embedded, so the semantic signal was dropped and the hits are lexical.
+     */
+    degraded?: SearchDegraded;
+}
+
+export interface SearchDegraded {
+    reason: "embedding_failed";
+    effectiveMode: "lexical";
 }
 
 export interface EmbedderStatus {
@@ -306,6 +317,26 @@ export interface EmbedderStatus {
     instanceId?: string;
     status?: string;
     loops?: EmbedderLoopStatus[];
+    /** While set and in the future, both loops skip provider calls (rate limit, auth or transport failure). */
+    pausedUntil?: string | null;
+    consecutiveFailures?: number;
+    /** Reduced batch size after ambiguous batch failures; null when the configured batch is in use. */
+    batchLimit?: number | null;
+    lastError?: EmbedderLastError | null;
+    lastSuccessAt?: string | null;
+    /** Live facts waiting for a first or refreshed embedding. */
+    pending?: number;
+    /** Live facts in the single-row retry lane. */
+    retryQueued?: number;
+    /** Live facts with a terminal embedding error, by `last_embed_error` code. */
+    failed?: Record<string, number>;
+}
+
+export interface EmbedderLastError {
+    code: number;
+    label: string;
+    at: string | null;
+    detail: string | null;
 }
 
 export interface EmbedderLoopStatus {
@@ -360,6 +391,12 @@ export interface EnhancedFactStore extends FactStore {
     stopEmbedder(reason?: string): Promise<EmbedderStatus>;
     /** Current lifecycle state. */
     embedderStatus(): Promise<EmbedderStatus>;
+    /**
+     * Put facts with a failed embedding back in the batch queue. Default codes:
+     * the retry lane plus every retryable code and 1001 (not 1400). Does not
+     * change etag or crawl state. Optional: older providers lack it.
+     */
+    requeueEmbedFailures?(opts?: { codes?: number[] }): Promise<{ requeued: number }>;
 }
 
 /**
