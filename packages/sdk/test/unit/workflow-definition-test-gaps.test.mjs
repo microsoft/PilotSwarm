@@ -24,8 +24,8 @@ import {
 } from "../../dist/workflow/definition-test.js";
 import { evaluateBindingTemplate } from "../../dist/workflow/bindings.js";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
-import { canonicalJson } from "../../dist/workflow/json.js";
-import { WORKFLOW_TEST_EPOCH, WORKFLOW_TEST_OPERATIONS } from "../../dist/workflow/store.js";
+import { canonicalJson, parseStoredJson } from "../../dist/workflow/json.js";
+import { WorkflowStore, WORKFLOW_TEST_EPOCH, WORKFLOW_TEST_OPERATIONS } from "../../dist/workflow/store.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "../../dist/workflow/test-bench.js";
 import { WORKFLOW_TOOL_POLICY } from "../../dist/workflow/tool-policy.js";
 import { createWorkflow, previewWorkflowAgentVersions, sendTypedWorkflowInput } from "../../dist/workflow/service.js";
@@ -215,6 +215,52 @@ test("stored test admission keeps legacy lists and validates the explicit new nu
         { version: 3, fixtures }, { version: 2 }, { version: 2, fixtures: null }, { version: 2, fixtures, extra: true }]) {
         assert.throws(() => storedTestAdmission(invalid), { code: "WORKFLOW_STORE_CORRUPT" });
     }
+});
+
+test("test admission serialization preserves the fixture list's exact depth and byte limits", () => {
+    const value = Array.from({ length: 61 }).reduce(value => [value], "leaf\u0000\ud800");
+    const raw = [{ tool: "read_job", response: ok("success", value) }];
+    const fixtures = parseTestFixtures(raw);
+    const legacy = canonicalJson(fixtures);
+    assert.deepEqual(parseStoredJson(legacy), fixtures);
+    assert.equal(testFixturesAdmissionText(fixtures), `{"fixtures":${legacy},"version":2}`);
+    assert.equal(canonicalJson(fixtures), legacy, "admission does not mutate the request digest's list");
+    assert.throws(() => parseTestFixtures([{ ...raw[0], response: ok("success", [value]) }]), /nesting exceeds 64 levels/);
+    assert.throws(() => testFixturesAdmissionText([{ ...fixtures[0], response: ok("success", [value]) }]), /nesting exceeds 64 levels/);
+    assert.throws(() => parseStoredJson(testFixturesAdmissionText(fixtures)), /nesting exceeds 64 levels/,
+        "unrelated stored JSON retains its original limit");
+    const empty = [{ tool: "read_job", response: ok("success", "") }];
+    const remaining = 256 * 1024 - Buffer.byteLength(canonicalJson(parseTestFixtures(empty)));
+    const atLimit = [{ ...empty[0], response: ok("success", "x".repeat(remaining)) }];
+    assert.equal(Buffer.byteLength(canonicalJson(parseTestFixtures(atLimit))), 256 * 1024);
+    assert.throws(() => parseTestFixtures([{ ...empty[0], response: ok("success", "x".repeat(remaining + 1)) }]),
+        /fixtures may be at most 262144 bytes/);
+});
+
+test("the store reads maximum-depth legacy and v2 fixtures without widening other envelopes", async () => {
+    const value = Array.from({ length: 61 }).reduce(value => [value], "leaf\u0000\ud800");
+    const fixtures = parseTestFixtures([{ tool: "read_job", response: ok("success", value) }]);
+    let text;
+    const store = new WorkflowStore({ query: async () => ({ rows: [{ mode: "test", test_fixtures: text }] }) }, "fixture_depth");
+    for (const [stored, callNumbering] of [[fixtures, "legacy"], [{ version: 2, fixtures }, "admitted"]]) {
+        text = JSON.stringify(stored);
+        assert.deepEqual(storedTestAdmission(await store.readTestFixtures("run")), { fixtures, callNumbering });
+    }
+    const tooDeep = [{ ...fixtures[0], response: ok("success", [value]) }];
+    for (const stored of [tooDeep, { version: 2, fixtures: tooDeep }, { version: 3, fixtures },
+        { version: 2, fixtures, extra: true }]) {
+        text = JSON.stringify(stored);
+        await assert.rejects(store.readTestFixtures("run"), /nesting exceeds 64 levels/);
+    }
+    for (const stored of [{}, { version: 3, fixtures: [] }, { version: 2, fixtures: null },
+        { version: 2, fixtures: [], extra: true }]) {
+        text = JSON.stringify(stored);
+        const parsed = await store.readTestFixtures("run");
+        assert.throws(() => storedTestAdmission(parsed), { code: "WORKFLOW_STORE_CORRUPT" });
+    }
+    text = "{";
+    await assert.rejects(store.readTestFixtures("run"), /stored JSON does not parse/);
+    for (text of [null, "null"]) assert.deepEqual(await store.readTestFixtures("run"), []);
 });
 
 for (const generation of ["legacy", "admitted"]) for (const identical of [false, true]) {

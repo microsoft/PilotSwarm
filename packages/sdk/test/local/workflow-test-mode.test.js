@@ -39,7 +39,7 @@ import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { readWorkflowFromTool, readWorkflowView, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowReaderView } from "../../src/workflow/tools.ts";
 import {
-    matchTestFixture, parseTestFixtures, parseTestResponse, testResultFor, WORKFLOW_TEST_NOTICE, WORKFLOW_TEST_REAL_AGENT_NOTICE,
+    matchTestFixture, parseTestFixtures, parseTestResponse, storedTestAdmission, testResultFor, WORKFLOW_TEST_NOTICE, WORKFLOW_TEST_REAL_AGENT_NOTICE,
 } from "../../src/workflow/test-mode.ts";
 import {
     registerWorkflow, sessionQueueTransport, WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId, workflowTestControllerInstanceId,
@@ -339,6 +339,43 @@ const pendingNode = (h, nodeExecutionId) => until(async () => {
 }, `node ${nodeExecutionId} to wait`);
 
 describe("workflow test runs: the controller", () => {
+    it("round-trips maximum-depth legacy and v2 fixtures through PostgreSQL admission and script responses", { timeout: TIMEOUT }, async () => {
+        const h = await harness(getEnv());
+        try {
+            const draft = await draftOf(h, { ...head("fixture-depth"), initial: "read", states: {
+                read: { type: "script", source: 'await setResult("ok", await callTool("read_build", {}));',
+                    transition: { next: { ok: "done", failure: "failed" } } },
+                done: { type: "terminal", outcome: "succeeded" },
+                failed: { type: "terminal", outcome: "failed" },
+            } });
+            const value = Array.from({ length: 61 }).reduce(value => [value], "leaf\u0000\ud800");
+            const rawFixtures = [{ tool: "read_build", response: { kind: "success", value } }];
+            const fixtures = parseTestFixtures(rawFixtures);
+            const fixturesText = canonicalJson(fixtures);
+            const legacyId = randomUUID();
+            await h.store.startTest({
+                workflowSessionId: draft.workflowId, expectedRevision: 1, definitionHash: draft.definitionHash, operationId: "legacy-depth",
+                requestSha256: sha256Hex(canonicalJson({ kind: "test", expectedRevision: 1, definitionHash: draft.definitionHash,
+                    inputs: "{}", agentMode: "mocked", fixtures: fixturesText })),
+                start: { runId: legacyId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(legacyId),
+                    inputsText: "{}", kvText: "{}", testAgentMode: "mocked", controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText },
+            });
+            for (const [operationId, callNumbering] of [["legacy-depth", "legacy"], ["new-depth", "admitted"]]) {
+                const runId = await draft.test(operationId, { fixtures: rawFixtures });
+                if (callNumbering === "legacy") expect(runId).toBe(legacyId);
+                expect(storedTestAdmission(await h.store.readTestFixtures(runId))).toEqual({ fixtures, callNumbering });
+                expect((await ended(h, runId)).status).toBe("completed");
+                expect((await h.store.readNodeExecution(nodeExecutionIdFor(runId, "root", "read", 1))).output).toEqual(value);
+                const interceptions = await h.store.listInterceptions(runId);
+                expect(interceptions).toHaveLength(1);
+                expect(interceptions[0].response.value).toEqual(value);
+                expect(await draft.test(operationId, { fixtures: rawFixtures })).toBe(runId);
+                expect(storedTestAdmission(await h.store.readTestFixtures(runId))).toEqual({ fixtures, callNumbering });
+            }
+            expect(h.opened).toHaveLength(0);
+        } finally { await h.stop(); }
+    });
+
     it("replays legacy admission and persisted identical call-2/call-3 answers; new empty/unscoped tests pin numbering", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {
