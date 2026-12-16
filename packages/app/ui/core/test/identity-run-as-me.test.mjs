@@ -32,7 +32,7 @@ const ALICE = { provider: "dev", subject: "alice", displayName: "Alice" };
 
 // Labels and ids are made up: the portal shows what the server returns. The default is not first on purpose.
 const IDS = [
-    { id: "id-personal", label: "Personal sign-in", default: false },
+    { id: "id-personal", label: "Personal sign-in", default: false, description: "Tools use your own sign-in." },
     { id: "id-base", label: "Base identity", default: true },
     { id: "id-team", label: "Team robot", default: false, available: false, unavailableReason: "Team robot is not set up" },
 ];
@@ -379,4 +379,139 @@ test("R10 the As you tab follows a non-default binding, not the old user mode al
     assert.equal(visible("df"), false, "bound to the default identity");
     assert.equal(visible("lm"), false, "a legacy managed row");
     assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user" }, controller.transport, defaultId), true, "user mode still counts");
+});
+
+const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(check(), "settled");
+};
+
+test("R11 while the list loads the picker says so, Create is off, and Enter creates nothing", async () => {
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const { controller, store, calls } = makeController({ listBindableIdentities: () => pending });
+    const opening = controller.openSessionAgentPicker({});
+    await settle(() => store.getState().ui.modal?.type === "sessionAgentPicker");
+    let view = picker(store).identity;
+    assert.equal(view.status, "loading");
+    assert.equal(view.message, "Loading identities…");
+    assert.deepEqual(view.options, []);
+    assert.equal(view.canCreate, false);
+    select(store, genericIndex(store));
+    await controller.confirmModal();
+    assert.equal(calls.createSession.length + calls.createSessionForAgent.length, 0);
+    assert.equal(store.getState().ui.modal?.type, "sessionAgentPicker");
+    release({ identities: IDS.map((i) => ({ ...i })) });
+    await opening;
+    view = picker(store).identity;
+    assert.equal(view.status, "ready");
+    assert.equal(view.message, null);
+    assert.equal(view.selectedId, "id-base");
+    assert.equal(view.canCreate, true);
+});
+
+test("R12 a failed list says 'Could not load identities.' with Retry; Retry that fails creates nothing, Retry that works creates with the chosen id", async () => {
+    let failing = true;
+    let reads = 0;
+    const { controller, store, calls } = makeController({
+        listBindableIdentities: async () => { reads += 1; if (failing) throw new Error("identities offline"); return { identities: IDS.map((i) => ({ ...i })) }; },
+    });
+    await controller.openSessionAgentPicker({});
+    let view = picker(store).identity;
+    assert.equal(view.status, "error");
+    assert.equal(view.message, "Could not load identities.");
+    assert.equal(view.canRetry, true);
+    assert.equal(view.canCreate, false);
+    assert.equal(typeof controller.retrySessionIdentities, "function");
+    await controller.retrySessionIdentities();
+    assert.equal(reads, 2, "Retry reads the list again");
+    assert.equal(picker(store).identity.status, "error");
+    select(store, genericIndex(store));
+    await controller.confirmModal();
+    assert.equal(calls.createSession.length, 0, "no create while the list fails");
+
+    failing = false;
+    await controller.retrySessionIdentities();
+    view = picker(store).identity;
+    assert.equal(view.status, "ready");
+    assert.equal(view.selectedId, "id-base");
+    assert.equal(view.canCreate, true);
+    setIdentity(controller, "id-personal");
+    await controller.confirmModal();
+    assert.equal(calls.createSession.length, 1);
+    assert.equal(calls.createSession[0].identityId, "id-personal");
+});
+
+test("R13 an empty list says 'No identities are available.', Create is off, and Enter creates nothing", async () => {
+    const { controller, store, calls } = makeController({ listBindableIdentities: async () => ({ identities: [] }) });
+    await controller.openSessionAgentPicker({});
+    const view = picker(store).identity;
+    assert.equal(view.status, "ready");
+    assert.equal(view.message, "No identities are available.");
+    assert.equal(view.canCreate, false);
+    assert.equal(view.selectedId, null);
+    select(store, genericIndex(store));
+    await controller.confirmModal();
+    assert.equal(calls.createSession.length, 0);
+});
+
+test("R14 a single identity is a read-only row, preselected, and Create works", async () => {
+    const { controller, store, calls } = makeController({
+        listBindableIdentities: async () => ({ identities: [{ id: "id-only", label: "Only identity", default: true }] }),
+    });
+    await controller.openSessionAgentPicker({});
+    const view = picker(store).identity;
+    assert.equal(view.readOnly, true);
+    assert.equal(view.selectedId, "id-only");
+    assert.deepEqual(view.options.map((o) => o.label), ["Only identity"]);
+    assert.equal(view.canCreate, true);
+    select(store, genericIndex(store));
+    await controller.confirmModal();
+    assert.equal(calls.createSession[0].identityId, "id-only");
+});
+
+test("R15 each identity carries the API's description as its helper line, and none when the API gives none", async () => {
+    const { controller, store } = makeController();
+    await controller.openSessionAgentPicker({});
+    const byId = Object.fromEntries(picker(store).identity.options.map((o) => [o.id, o]));
+    assert.equal(byId["id-personal"].description, "Tools use your own sign-in.");
+    assert.equal(byId["id-base"].description, null, "no helper line without a description");
+    assert.equal(byId["id-team"].description, null);
+    assert.equal(byId["id-team"].reason, "Team robot is not set up", "an unavailable row keeps the API's reason");
+});
+
+test("R16 an owner-bound identity is never disabled for missing consent, and choosing it requests no token", async () => {
+    const tokenCalls = [];
+    const spy = (name) => async () => { tokenCalls.push(name); return { rows: [], requests: [] }; };
+    const { controller, store, calls } = makeController({
+        listIdentityTokens: spy("listIdentityTokens"),
+        acquireIdentityToken: spy("acquireIdentityToken"),
+        submitIdentityToken: spy("submitIdentityToken"),
+        denyIdentityToken: spy("denyIdentityToken"),
+    });
+    await controller.openSessionAgentPicker({});
+    select(store, genericIndex(store));
+    assert.equal(picker(store).identity.options.find((o) => o.id === "id-personal").enabled, true, "no consent yet, still selectable");
+    setIdentity(controller, "id-personal");
+    await controller.confirmModal();
+    assert.equal(calls.createSession[0].identityId, "id-personal");
+    assert.deepEqual(tokenCalls.filter((n) => n !== "listIdentityTokens"), [], "no token is requested on bind");
+    assert.equal(Object.keys(calls.createSession[0]).some((k) => /token/i.test(k)), false);
+});
+
+test("R17 a created session shows its bound identity read-only, preferring the view's identityLabel", async () => {
+    const { controller, store } = makeController({
+        createSession: async () => ({ sessionId: "c1", title: "Session", status: "idle", identityId: "id-zz", identityLabel: "Label from the view", identityImmutable: true, identityMode: "user" }),
+    });
+    await controller.openSessionAgentPicker({});
+    select(store, genericIndex(store));
+    setIdentity(controller, "id-personal");
+    await controller.confirmModal();
+    const session = store.getState().sessions.byId.c1;
+    assert.equal(ui.sessionIdentityLabel(store.getState(), session), "Label from the view");
+    store.dispatch({ type: "sessions/selected", sessionId: "c1" });
+    assert.equal(selectChatPaneChrome(store.getState()).title.find((r) => r?.role === "identityBadge")?.text.trim(), "Label from the view");
+    store.dispatch({ type: "sessionStats/loaded", sessionId: "c1", summary: {} });
+    store.dispatch({ type: "ui/inspectorTab", inspectorTab: "stats" });
+    assert.match(text(ui.selectInspector(store.getState(), { width: 80 }).lines), /Identity +Label from the view/);
 });

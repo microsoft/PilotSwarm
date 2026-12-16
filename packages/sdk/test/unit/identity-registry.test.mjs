@@ -477,3 +477,40 @@ test("IDR-SEAL-1 a registry sealed from the process settings refuses once the li
     configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
     assert.equal(reg.interaction(managed, userTree, "see").allow, true);
 });
+
+test("description: optional display text, trimmed 1-200 characters without control characters, frozen, listed only when present", () => {
+    for (const description of ["", "   ", "x".repeat(201), "bell\u0007", "two\nlines", "tab\there", "del\u007f", 42, null, {}]) {
+        fresh();
+        assert.equal(code(() => registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true, description }))?.code,
+            "IDENTITY_REGISTRY_INVALID", JSON.stringify(description));
+    }
+    fresh();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true,
+        description: "  Tools use the deployment's own credentials.  " });
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
+    registerIdentity({ id: "edge", label: "Edge", provider: ambientProvider(), description: "y".repeat(200) });
+    declareNoInteractionPolicy();
+    const reg = sealIdentityRegistry({ env: {} });
+    const cluster = reg.get("cluster");
+    assert.equal(cluster.description, "Tools use the deployment's own credentials.", "kept trimmed");
+    assert.ok(Object.isFrozen(cluster));
+    assert.throws(() => { "use strict"; cluster.description = "changed"; });
+    assert.equal(reg.get("user").description, undefined, "absent stays absent");
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities, [
+        { id: "cluster", label: "As Cluster", default: true, description: "Tools use the deployment's own credentials." },
+        { id: "edge", label: "Edge", default: false, description: "y".repeat(200) },
+        { id: "user", label: "As Me", default: false },
+    ]);
+});
+
+test("description: an unavailable row carries its description next to the fixed reason and fix", () => {
+    fresh();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), description: "Tools act as you.",
+        policy: { ownerBound: true, sharing: "private", bindPrerequisite: () => ({ ok: false, code: BIND_SETUP_REQUIRED }) } });
+    declareNoInteractionPolicy();
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities[1], {
+        id: "user", label: "As Me", default: false, description: "Tools act as you.", available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
+    });
+});

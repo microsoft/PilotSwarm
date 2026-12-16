@@ -68,44 +68,94 @@ const render = (controller) => renderToStaticMarkup(
 const ALICE = { provider: "dev", subject: "alice", displayName: "Alice" };
 
 const IDS = [
-    { id: "id-personal", label: "Personal sign-in", default: false },
+    { id: "id-personal", label: "Personal sign-in", default: false, description: "Tools use your own sign-in." },
     { id: "id-base", label: "Base identity", default: true },
-    { id: "id-team", label: "Team robot", default: false, available: false, unavailableReason: "Team robot is not set up" },
+    { id: "id-team", label: "Team robot", default: false, available: false, unavailableReason: "BIND_SETUP_REQUIRED", fix: "Contact your administrator, then refresh." },
 ];
-
-test("RR01 the agent picker footer renders an Identity select with every identity the server returns, the default selected", async () => {
-    const controller = makeController({}, {
-        listBindableIdentities: async () => ({ identities: IDS }),
-        listCreatableAgents: async () => [{ name: "alpha", title: "Alpha" }],
-        getSessionCreationPolicy: () => ({ creation: { allowGeneric: true } }),
-    });
+const pickerTransport = (listBindableIdentities) => ({
+    listBindableIdentities,
+    listCreatableAgents: async () => [{ name: "alpha", title: "Alpha" }],
+    getSessionCreationPolicy: () => ({ creation: { allowGeneric: true } }),
+});
+const openPicker = async (listBindableIdentities) => {
+    const controller = makeController({}, pickerTransport(listBindableIdentities));
     // An ordinary signed-in user, not an admin.
     controller.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     await controller.openSessionAgentPicker({});
+    return controller;
+};
+const section = (html) => html.match(/<section[^>]*ps-identity-section[\s\S]*?<\/section>/)?.[0] ?? "";
+const createButton = (html) => html.match(/<button[^>]*>Create Session<\/button>/)?.[0] ?? "";
+const radios = (html) => [...html.matchAll(/<input([^>]*type="radio"[^>]*)>/g)].map((m) => m[1]);
+
+test("RR01 the picker has an Identity section of radio rows, one per API identity, the default checked, above Create", async () => {
+    const controller = await openPicker(async () => ({ identities: IDS }));
     assert.equal(controller.getState().ui.modal?.type, "sessionAgentPicker");
     const html = render(controller);
     assert.ok(!html.includes("Run as me (beta)"), "the checkbox is gone");
-    assert.match(html, /<select[^>]*ps-identity-select/, "an Identity select");
-    assert.ok(html.includes("You cannot change this later."), "it carries its tooltip");
-    const options = [...html.matchAll(/<option([^>]*)>([^<]*)<\/option>/g)].map((m) => ({ attrs: m[1], label: m[2] }));
-    assert.deepEqual(options.map((o) => o.label), ["Base identity", "Personal sign-in", "Team robot — Team robot is not set up"]);
-    assert.match(options[0].attrs, /value="id-base"/);
-    assert.match(options[0].attrs, /selected/, "the default is selected");
-    assert.doesNotMatch(options[1].attrs, /disabled/, "a non-default identity is offered to a non-admin");
-    assert.match(options[2].attrs, /disabled/, "an unavailable identity is disabled");
+    assert.doesNotMatch(html, /ps-modal-footer[^"]*"[^>]*>[\s\S]*?ps-identity-section/, "not in the footer");
+    const body = section(html);
+    assert.ok(body, "an Identity section");
+    assert.ok(html.indexOf("ps-modal-details") < html.indexOf("ps-identity-section"), "below the agent details");
+    assert.ok(html.indexOf("ps-identity-section") < html.indexOf(">Create Session<"), "above Create");
+    assert.match(body, /Identity/);
+    const rows = radios(body);
+    assert.equal(rows.length, 3, "one native radio per identity");
+    assert.ok(rows.every((attrs) => /name="ps-new-session-identity"/.test(attrs)), "one group name");
+    assert.deepEqual(rows.map((attrs) => attrs.match(/value="([^"]*)"/)[1]), ["id-base", "id-personal", "id-team"]);
+    assert.match(rows[0], /checked/, "the default is checked");
+    assert.doesNotMatch(rows[1], /disabled/, "a non-default identity is offered to a non-admin");
+    assert.match(rows[2], /disabled/, "an unavailable identity is disabled");
+    for (const label of ["Base identity", "Personal sign-in", "Team robot"]) assert.ok(body.includes(label), label);
+    assert.ok(body.includes("BIND_SETUP_REQUIRED") && body.includes("Contact your administrator, then refresh."), "the API's reason and fix");
+    assert.doesNotMatch(createButton(html), /disabled/, "Create is on");
 });
 
-test("RR02 an identity list that cannot be read renders its error instead of a choice", async () => {
-    const controller = makeController({}, {
-        listBindableIdentities: async () => { throw new Error("identities offline"); },
-        listCreatableAgents: async () => [{ name: "alpha", title: "Alpha" }],
-        getSessionCreationPolicy: () => ({ creation: { allowGeneric: true } }),
-    });
-    controller.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
-    await controller.openSessionAgentPicker({});
+test("RR02 a failed list shows 'Could not load identities.' with Retry, and Create is off", async () => {
+    const controller = await openPicker(async () => { throw new Error("identities offline"); });
     const html = render(controller);
-    assert.ok(html.includes("identities offline"), "the error is shown in the picker");
-    assert.doesNotMatch(html, /<option/, "no identity to choose");
+    const body = section(html);
+    assert.ok(body.includes("Could not load identities."));
+    assert.match(body, /<button[^>]*>Retry<\/button>/);
+    assert.equal(radios(body).length, 0);
+    assert.match(createButton(html), /disabled/);
+});
+
+test("RR04 while the list loads: 'Loading identities…' in place of the radios, Create off", async () => {
+    const controller = makeController({}, pickerTransport(() => new Promise(() => {})));
+    controller.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
+    void controller.openSessionAgentPicker({});
+    for (let i = 0; i < 100 && controller.getState().ui.modal?.type !== "sessionAgentPicker"; i += 1) await new Promise((r) => setImmediate(r));
+    const html = render(controller);
+    const body = section(html);
+    assert.ok(body.includes("Loading identities…"));
+    assert.equal(radios(body).length, 0);
+    assert.match(createButton(html), /disabled/);
+});
+
+test("RR05 an empty list: 'No identities are available.', Create off", async () => {
+    const controller = await openPicker(async () => ({ identities: [] }));
+    const html = render(controller);
+    assert.ok(section(html).includes("No identities are available."));
+    assert.equal(radios(section(html)).length, 0);
+    assert.match(createButton(html), /disabled/);
+});
+
+test("RR06 a single identity renders as a read-only row, preselected, Create on", async () => {
+    const controller = await openPicker(async () => ({ identities: [{ id: "id-only", label: "Only identity", default: true }] }));
+    const html = render(controller);
+    const body = section(html);
+    assert.ok(body.includes("Only identity"));
+    assert.equal(radios(body).length, 0, "no choice to make");
+    assert.match(body, /ps-identity-readonly/);
+    assert.doesNotMatch(createButton(html), /disabled/);
+});
+
+test("RR07 the description is the row's helper line when the API gives one, and absent otherwise", async () => {
+    const controller = await openPicker(async () => ({ identities: IDS }));
+    const body = section(render(controller));
+    const helpers = [...body.matchAll(/class="ps-identity-helper"[^>]*>([^<]*)</g)].map((m) => m[1]);
+    assert.deepEqual(helpers, ["Tools use your own sign-in."], "only the row with a description has a helper line");
 });
 
 test("RR03 the session list renders the Run as me badge only for identity sessions; sharing is hidden for them", async () => {
