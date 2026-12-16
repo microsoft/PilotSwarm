@@ -249,12 +249,13 @@ export function buildRuntimeRegistry(
                 resolveQualifiedDecisionProviderCredential(types, inst, entry.name))
             : [];
         if (!hasResolvableChatModel && qualifiedDecisionModels.length === 0) continue;
+        const instanceOverridesBaseUrl = Boolean(inst.baseUrl && !workloadIdentity && inst.baseUrl !== type.baseUrl);
         providers.push({
             ...type,
             id: inst.name,
             providerInstanceId: inst.instanceId,
             ...(type.decisionModels ? { decisionModels: qualifiedDecisionModels } : {}),
-            // A workload-identity provider is PINNED to the endpoint its type
+            // A workload-identity provider is PINNED to the endpoint(s) its type
             // declares; a per-instance override is ignored.
             //
             // Everywhere else an override is harmless, because the row
@@ -267,6 +268,10 @@ export function buildRuntimeRegistry(
             // Anthropic token to it. Only the deployment's own config file
             // may say where this credential is allowed to go.
             ...(inst.baseUrl && !workloadIdentity ? { baseUrl: inst.baseUrl } : {}),
+            // If a non-WIF instance explicitly overrides baseUrl to a different
+            // host (e.g. a personal provider), do not inherit the type's shared
+            // multi-endpoint pool.
+            ...(instanceOverridesBaseUrl ? { endpoints: undefined } : {}),
             ...(workloadIdentity
                 ? {}
                 : type.type === "github" ? { githubToken: secret } : { apiKey: secret }),

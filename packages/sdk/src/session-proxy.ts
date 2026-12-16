@@ -53,6 +53,7 @@ import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
 import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
+import { isRateLimitError, parseRateLimitRetryAfterSeconds } from "./provider-endpoint-pool.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
 import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
 import {
@@ -6669,6 +6670,11 @@ export function registerActivities(
                 throw new Error("runTurn completed without a turn result");
             }
             finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
+            if (finalTurnResult.type === "error" && isRateLimitError(finalTurnResult.message)) {
+                const hintSeconds = parseRateLimitRetryAfterSeconds(finalTurnResult.message);
+                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs).catch(() => {});
+            }
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
@@ -6709,6 +6715,11 @@ export function registerActivities(
                 // Issue 513: a lock that is not acquired ran no record step; the result says only what the input said.
                 finalTurnResult = await withOpeningRecord(withIntakeWitness({ type: "error", message } as TurnResult));
                 return finalTurnResult;
+            }
+            if (isRateLimitError(err?.message || String(err))) {
+                const hintSeconds = parseRateLimitRetryAfterSeconds(err?.message || String(err));
+                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs).catch(() => {});
             }
             turnSpan.recordException(err);
             turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });

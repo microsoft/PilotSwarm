@@ -47,6 +47,7 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
+import { DEFAULT_ENDPOINT_RATE_LIMIT_COOLDOWN_MS, ProviderEndpointPool, type SessionEndpointPin } from "./provider-endpoint-pool.js";
 import { clipDescription } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1508,6 +1509,8 @@ export class SessionManager {
     private _getLineageSessionIds: ((sessionId: string) => Promise<string[]>) | null = null;
     /** Per-session critical sections; protects the SDK session handle and local session.db. */
     private sessionLocks = new Map<string, Promise<void>>();
+    /** Session-sticky multi-endpoint pool for providers with `endpoints[]`. */
+    private readonly endpointPool = new ProviderEndpointPool();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
@@ -3568,7 +3571,7 @@ export class SessionManager {
         const registry = this.workerDefaults.modelProviders;
         const effectiveModel = this.normalizeModelRef(config.model) || "";
         const resolvedProvider = registry?.resolve(effectiveModel);
-        const baseProviderConfig = this._resolveProviderConfig(effectiveModel);
+        const baseProviderConfig = this._resolveProviderConfig(effectiveModel, sessionId);
         const sdkModelName = effectiveModel && registry?.getDescriptor(effectiveModel)?.modelName
             ? registry.getDescriptor(effectiveModel)!.modelName
             : effectiveModel;
@@ -4714,6 +4717,7 @@ export class SessionManager {
         this.workflowParentConfigs.delete(sessionId);
         this.workflowParentAgentTools.delete(sessionId);
         this.sessionAgentCopies.delete(sessionId);
+        this.endpointPool.releaseSession(sessionId);
         this.sessionBindingFingerprints.delete(sessionId);
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
@@ -6825,13 +6829,62 @@ export class SessionManager {
     }
 
     /**
+     * Record an upstream 429 rate-limit error for `sessionId`'s currently
+     * pinned endpoint. Places that endpoint into cooldown and releases the
+     * session's warm handle + pin so the next attempt can land on a healthy
+     * endpoint when the provider has multiple endpoints configured.
+     */
+    async noteSessionRateLimit(
+        sessionId: string,
+        cooldownMs: number = DEFAULT_ENDPOINT_RATE_LIMIT_COOLDOWN_MS,
+    ): Promise<SessionEndpointPin | null> {
+        const pin = this.endpointPool.recordRateLimit(sessionId, cooldownMs);
+        if (!pin) return null;
+        const existingWarm = this.sessions.get(sessionId);
+        if (existingWarm) {
+            try {
+                await this._cancelAndDisconnect(sessionId, existingWarm, "provider rate limit failover");
+            } catch {
+                // Best-effort disconnect; forget the warm handle regardless.
+            }
+            this._forgetWarmSession(sessionId);
+        }
+        return pin;
+    }
+
+    /** Inspect a session's current multi-endpoint pin (for observability/tests). */
+    getSessionEndpointPin(sessionId: string): SessionEndpointPin | null {
+        return this.endpointPool.getPin(sessionId);
+    }
+
+    /**
      * Resolve the provider config for a given model.
      * Prefers ModelProviderRegistry, falls back to legacy single provider.
+     * When `sessionId` is supplied and the provider declares multiple endpoints,
+     * selects an endpoint stickily per warm session (re-evaluated on start and
+     * after dehydrate/evict).
      */
-    private _resolveProviderConfig(model?: string): Record<string, any> {
+    private _resolveProviderConfig(model?: string, sessionId?: string): Record<string, any> {
         // 1. Try the multi-provider registry
         const registry = this.workerDefaults.modelProviders;
         if (registry) {
+            const candidates = sessionId ? registry.resolveEndpoints(model) : [];
+            if (sessionId && candidates.length > 1) {
+                const sdkCandidates = candidates
+                    .filter((c): c is typeof c & { sdkProvider: NonNullable<typeof c.sdkProvider> } => !!c.sdkProvider)
+                    .map((c) => ({ resolved: c, baseUrl: c.sdkProvider.baseUrl }));
+                if (sdkCandidates.length > 0) {
+                    const { candidate } = this.endpointPool.selectForSession(
+                        sessionId,
+                        sdkCandidates[0].resolved.providerId,
+                        sdkCandidates,
+                    );
+                    return {
+                        providerId: candidate.resolved.providerId,
+                        provider: attachWorkloadIdentity(candidate.resolved),
+                    };
+                }
+            }
             const resolved = registry.resolve(model);
             if (resolved) {
                 if (resolved.type === "github") {
