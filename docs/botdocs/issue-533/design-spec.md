@@ -7,7 +7,7 @@
 
 ## Summary
 
-Each in-turn child tool call currently reads every session in the catalog and loads live status for every direct child. Parallel calls on a session with hundreds of children exhaust the worker database pool and cancel the turn. This fix resolves named child tools in one lookup, queries one parent's children and outcomes in bulk, caps read concurrency, and shares in-flight loads.
+Each in-turn child tool call currently reads every session in the catalog and loads live status for every direct child. Parallel calls on a session with hundreds of children exhaust the worker database pool and cancel the turn. This fix resolves named child tools in one lookup, queries one parent's children directly, caps concurrent child reads, and shares in-flight loads.
 
 ## Background
 
@@ -40,7 +40,7 @@ A parent session has 300 idle direct children (`child-0` to `child-299`). The de
 Four design flaws multiply together inside the in-turn child control bridge.
 
 1. **Single-child tools scan every child.** Every call to `delete_agent`, `cancel_agent`, `complete_agent`, `stop_agent_turn`, `message_agent`, and `regenerate_agent` calls `resolveManagedChild`. That helper calls `loadDirectChildSessions`, loads every direct child with four storage reads each, and discards all entries except one.
-2. **Listing direct children scans the entire catalog.** `loadDirectChildSessions` and the `listChildSessions` activity call `listSessions()`, which fetches every non-deleted session in the deployment and filters by `parentSessionId` in memory. Each child enrichment then calls `getSession` again inside `_getSessionInfo` and calls `getChildOutcome` one child at a time.
+2. **Listing direct children scans the entire catalog.** `loadDirectChildSessions` and the `listChildSessions` activity call `listSessions()`, which fetches every non-deleted session in the deployment and filters by `parentSessionId` in memory.
 3. **Waiting on explicit child IDs loads the full list repeatedly.** `resolveWaitForAgents` calls `loadDirectChildSessions()` first, discards the list when `agentIds` is non-empty, and then calls `resolveManagedChild` once per ID.
 4. **Parallel calls do not share in-flight loads or bound concurrency.** Both `loadDirectChildSessions` and the `listChildSessions` activity run unbounded `Promise.all` over all direct children. Parallel calls in one model step each start an independent load.
 
@@ -48,26 +48,25 @@ The exact source lines for each point are listed in the Source References table 
 
 ## The Fix
 
-Single-child tools read only the named child row and check its parent. Multi-child tools query one parent's rows and outcomes in bulk under bounded concurrency and in-flight coalescing.
+Single-child tools read only the named child row and check its parent. Multi-child tools query one parent's direct child rows, preserve per-child `row -> status -> outcome` read order under an 8-slot limiter, and coalesce in-flight loads.
 
 ### Trace 1: Same 30 parallel `delete_agent` calls with the fix
 
 | Step | What happens | Cumulative storage reads |
 |---|---|---|
-| 1 | 30 parallel `delete_agent` calls invoke `resolveManagedChild` with live status enabled. | 0 reads. |
-| 2 | **Changed:** Each call reads only its own row via `getSession(targetId)` and checks `parentSessionId === parent`. | 30 `getSession` calls; 0 `listSessions` calls; 0 extra rows. |
-| 3 | **Changed:** Per-child live reads acquire a turn-local limiter slot (max 8 concurrent) and pass the fetched `cmsRow` to `_getSessionInfo`. | Peak 8 concurrent reads; 0 duplicate `getSession` calls. |
-| 4 | **Changed:** Each call runs `getStatus` and `getValue` for that one child only, with no `getChildOutcome` read. | 30 `getStatus`, 30 `getValue`, 0 `getChildOutcome`. |
-| 5 | Each `delete_agent` inspects its child's status and requests deletion. | 30 targeted lookups instead of 9,000; pool stays healthy. |
+| 1 | 30 parallel `delete_agent` calls invoke `resolveManagedChild` with `includeLiveStatus: true`. | 0 reads. |
+| 2 | **Changed:** Each call reads only its own row via `getSession(targetId)` under the 8-slot limiter and checks `parentSessionId === parent`. | 30 `getSession` calls; 0 `listSessions` calls; 0 extra rows. |
+| 3 | **Changed:** Each valid call invokes `_getSessionInfo(targetId)` under the 8-slot limiter (reading row, status, and response back-to-back) with no `getChildOutcome` read. | Peak 8 concurrent reads; 60 `getSession`, 30 `getStatus`, 30 `getValue`, 0 `getChildOutcome`. |
+| 4 | Each `delete_agent` inspects its child's live status and requests deletion. | 30 targeted lookups instead of 9,000; pool stays healthy. |
 
-### Trace 2: Parallel `check_agents` or `wait_for_agents` with IDs
+### Trace 2: Parallel `check_agents` and `wait_for_agents` with IDs
 
 | Step | What happens | Storage reads |
 |---|---|---|
 | 1 | A model step runs 3 parallel `check_agents` calls on 300 children. | 1 shared in-flight load starts. |
-| 2 | The load calls `listChildSessions(parentId)` and `listChildOutcomes(parentId)`. | 1 indexed child-row query (300 rows, 0 unrelated sessions) and 1 outcome query. |
-| 3 | `_getSessionInfo` runs for each child with `cmsRow` pre-supplied, capped at 8 concurrent reads. | 0 `getSession`, 300 `getStatus`, at most 300 `getValue`, peak concurrency 8. |
-| 4 | In a separate step, `wait_for_agents` passes 10 explicit child IDs. | 1 `listChildSessions(parentId)` query validates all 10 IDs; 0 `getStatus`, 0 `getValue`, 0 `getChildOutcome`. |
+| 2 | The load calls `listChildSessions(parentId)` for only this parent's live direct children. | 1 indexed child-row query (300 rows, 0 unrelated sessions). |
+| 3 | Under the 8-slot limiter, each live child runs `_getSessionInfo(id)` followed by `getChildOutcome(id)`. | Peak concurrency 8; preserves per-child `row -> status -> outcome` ordering. |
+| 4 | In a later step, `wait_for_agents` passes 10 explicit child IDs. | 1 `listChildSessions(parentId)` query validates all 10 IDs; 0 `getStatus`, 0 `getValue`, 0 `getChildOutcome`. |
 
 ### Trace 3: Missing or foreign child ID
 
@@ -81,6 +80,7 @@ Single-child tools read only the named child row and check its parent. Multi-chi
 - **Cross-turn or cross-session concurrency.** The read concurrency cap of 8 is per turn activity (and per `listChildSessions` activity call). For example, if 20 independent parent sessions on one worker all call `check_agents` simultaneously, total concurrent reads across sessions can reach 160.
 - **Unfiltered `list_sessions` tool calls.** Calling `list_sessions` still reads the session catalog through `sdkClient.listSessions()`. For example, a session calling `list_sessions` with no filters on a 10,000-session deployment still fetches all rows.
 - **Stored-procedure migration for `#208`.** This change adds a direct parameterized query on `PgSessionCatalog.listChildSessions` using the existing `idx_<schema>_sessions_parent` index from migration 0088. It does not add a new CMS stored procedure or migration.
+- **Per-child `getSession` and `getChildOutcome` during full child listings.** Each live child in `check_agents` or the `listChildSessions` activity still runs `_getSessionInfo(id)` followed by `getChildOutcome(id)` inside the 8-slot limiter. That preserves row-to-status freshness and terminal outcome visibility.
 - **Downstream `deleteSession` cascade cost.** Deleting an already-terminal child with many grandchildren still runs `getDescendantSessionIds` and deletes each descendant sequentially inside `PilotSwarmClient._deleteSession`.
 
 ## Rejected Alternatives
@@ -88,6 +88,7 @@ Single-child tools read only the named child row and check its parent. Multi-chi
 | Alternative | Why rejected |
 |---|---|
 | Add a new CMS SQL stored procedure migration (`cms_list_child_sessions`) | Violates the no-migration rule and is unnecessary because migration 0088 already created `idx_<schema>_sessions_parent` on `sessions(parent_session_id)`. |
+| Pre-fetch bulk `cmsRow` and `listChildOutcomes` before per-child status reads | Up-front outcomes can miss a Workflow child's terminal outcome written before its status read. `listChildOutcomes` also returns deleted children's outcomes, and stale rows widen the `TurnConsistency.tla` read window. |
 | Cache direct child lists across the whole turn | Stale cache after an earlier `spawn_agent` or `delete_agent` in the same turn would hide newly spawned children or show deleted ones. Coalescing only while in flight avoids stale reads. |
 | Skip `_getSessionInfo` inside `deleteAgent` | `deleteAgent` needs the live merged status (`completed`, `failed`, or `cancelled`) to decide between direct deletion and enqueuing a graceful delete command. |
 | Read from the worker's `catalog` parameter directly instead of `sdkClient._getCatalog()` | Existing tests and isolated client instances configure the session catalog on `PilotSwarmClient`. Reading `sdkClient._getCatalog()` stays consistent with `listSessions()` and `_getSessionInfo()`. |
@@ -95,18 +96,22 @@ Single-child tools read only the named child row and check its parent. Multi-chi
 ## Compatibility and Risks
 
 - **Zero breaking changes.** No public SDK export, tool name, tool argument, tool result string, error message format, event payload, or database schema changes.
-- **Test-double compatibility.** Minimal `PilotSwarmClient` test doubles without `_getCatalog()` fall back to `sdkClient.listSessions()`. Partial catalogs without `listChildSessions` or `listChildOutcomes` fall back to `listSessions` and `getChildOutcome`.
+- **Test-double compatibility.** Minimal `PilotSwarmClient` test doubles without `_getCatalog()` fall back to `sdkClient.listSessions()`. Partial catalogs without `listChildSessions` fall back to `listSessions`.
 - **Single-child status freshness.** `delete_agent` still calls `_getSessionInfo` for its target child. `message_agent`, `complete_agent`, `cancel_agent`, `stop_agent_turn`, and `regenerate_agent` do not use `child.status`, so skipping `_getSessionInfo` for them saves two orchestration reads per call without changing behavior.
-- **Formal model alignment.** `client.ts` carries `TurnConsistency.tla ClientReadRow` on `_getSessionInfo`. Passing an immediately pre-fetched `cmsRow` preserves the exact `ClientReadRow` before `ClientReadStatus` ordering modelled in `TurnConsistency.tla`.
+- **Formal model alignment.** `packages/sdk/src/client.ts` is unchanged. Every `_getSessionInfo` call still performs `TurnConsistency.tla ClientReadRow` immediately before `ClientReadStatus`, and `check-annotations.py` reports 0 differences.
 
 ## What This Adds
 
-| Kind | Addition | Scope |
+| Kind | Exact name | Scope |
 |---|---|---|
-| Optional interface method | `SessionCatalog.listChildSessions?(parentSessionId: string): Promise<SessionRow[]>` | `packages/sdk/src/cms.ts` (implemented on `PgSessionCatalog`) |
-| Optional internal option | `options.cmsRow?: SessionRow \| null` on `PilotSwarmClient._getSessionInfo` | `packages/sdk/src/client.ts` (`@internal`) |
-| Internal helpers | `DIRECT_CHILD_READ_CONCURRENCY = 8`, `createConcurrencyLimiter`, `loadDirectChildRows`, `loadDirectChildSessionsWithClient`, `enrichChildEntry` | `packages/sdk/src/session-proxy.ts` (module-private) |
-| Exports, flags, events, columns | None. | — |
+| Optional interface method | `SessionCatalog.listChildSessions?(parentSessionId: string): Promise<SessionRow[]>` | `packages/sdk/src/cms.ts` |
+| Catalog method | `PgSessionCatalog.listChildSessions(parentSessionId: string): Promise<SessionRow[]>` | `packages/sdk/src/cms.ts` |
+| Internal constant | `DIRECT_CHILD_READ_CONCURRENCY = 8` | `packages/sdk/src/session-proxy.ts` (module-private) |
+| Internal types | `ConcurrencyLimiter`, `RawDirectChildEntry`, `DirectChildSessionEntry` | `packages/sdk/src/session-proxy.ts` (module-private) |
+| Internal helpers | `createConcurrencyLimiter`, `getClientCatalog`, `loadDirectChildRows`, `directChildEntryFromRow`, `enrichDirectChildEntry`, `loadDirectChildSessionsWithClient` | `packages/sdk/src/session-proxy.ts` (module-private) |
+| Turn-local coalescing & helpers | `childReadLimit`, `inFlightDirectChildRows`, `inFlightDirectChildren`, `inFlightManagedChildren` (keyed `live:`/`row:`), `loadDirectChildRowsCoalesced`, `formatKnownChildOrchIds` | `packages/sdk/src/session-proxy.ts` (`runTurn` closure) |
+| Internal option | `opts?: { includeLiveStatus?: boolean }` on `resolveManagedChild` | `packages/sdk/src/session-proxy.ts` (`runTurn` closure) |
+| Public exports, flags, events, stored columns, migrations | None. | — |
 
 ## Rules Relaxed for This Change
 
@@ -124,5 +129,4 @@ None.
 | Inline client borrows the worker's shared provider and catalog pools | `pilotswarm` | `packages/sdk/src/session-proxy.ts:1833-1844` | `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` |
 | `_getSessionInfo` reads `getSession`, `getStatus`, and `_getLatestResponse` (`ClientReadRow` / `ClientReadStatus`) | `pilotswarm` | `packages/sdk/src/client.ts:1432-1458` | `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` |
 | Existing `idx_<schema>_sessions_parent` index on `sessions(parent_session_id)` | `pilotswarm` | `packages/sdk/src/migrations/workflow-0088.ts:855-857` | `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` |
-| Existing `listChildOutcomes` query backed by `idx_<schema>_child_outcomes_parent` | `pilotswarm` | `packages/sdk/src/cms.ts:2853-2858` | `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` |
 | Existing `TurnConsistency.tla` `ClientReadRow` and `ClientReadStatus` actions | `pilotswarm` | `docs/formal/session-consistency/TurnConsistency.tla:1178-1205` | `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` |

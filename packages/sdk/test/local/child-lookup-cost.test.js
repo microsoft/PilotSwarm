@@ -34,6 +34,7 @@ function wireFakeStorage({
     statusDelayMs = 0,
     statusById = null,
     latestResponseById = null,
+    onGetStatus = null,
 }) {
     const byId = new Map(rows.map((row) => [row.sessionId, row]));
 
@@ -71,6 +72,7 @@ function wireFakeStorage({
                         await new Promise((resolve) => setTimeout(resolve, statusDelayMs));
                     }
                     const id = orchId.replace(/^session-/, "");
+                    if (onGetStatus) await onGetStatus(id);
                     if (statusById?.has(id)) return statusById.get(id);
                     return {
                         status: "Running",
@@ -153,7 +155,8 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         for (const result of results) expect(String(result)).toContain("deletion requested");
         expect(reads.listSessionsCalls).toBe(0);
         expect(reads.sessionRowsLoaded).toBe(0);
-        expect(reads.getSession).toBeLessThanOrEqual(CALLS);
+        // 1 parent-check getSession + 1 getSession inside _getSessionInfo per delete_agent call.
+        expect(reads.getSession).toBeLessThanOrEqual(CALLS * 2);
         expect(reads.getStatus).toBeLessThanOrEqual(CALLS);
         expect(reads.getValue).toBeLessThanOrEqual(CALLS);
         expect(reads.getChildOutcome).toBe(0);
@@ -254,7 +257,7 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         expect(reads.getChildOutcome).toBe(0);
     });
 
-    it("parallel check_agents shares one in-flight parent-scoped load with bulk outcomes and bounded concurrency", async () => {
+    it("parallel check_agents shares one in-flight parent-scoped load with bounded concurrency and per-live-child outcomes", async () => {
         const CHILD_COUNT = 60;
         const rows = [
             ...Array.from({ length: CHILD_COUNT }, (_, i) => ({
@@ -270,7 +273,8 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
             })),
         ];
         const outcomes = new Map([
-            ["child-0", { childSessionId: "child-0", parentSessionId: PARENT, summary: "bulk outcome 0", verdict: "success" }],
+            ["child-0", { childSessionId: "child-0", parentSessionId: PARENT, summary: "live outcome 0", verdict: "success" }],
+            ["deleted-child-999", { childSessionId: "deleted-child-999", parentSessionId: PARENT, summary: "deleted outcome", verdict: "success" }],
         ]);
         const { reads, catalogExtras } = wireFakeStorage({
             rows,
@@ -301,26 +305,90 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         expect(results).toHaveLength(5);
         for (const text of results) {
             expect(text).toContain(`Sub-agent status report (${CHILD_COUNT} agents)`);
-            expect(text).toContain("bulk outcome 0");
+            expect(text).toContain("live outcome 0");
         }
         expect(reads.listSessionsCalls).toBe(0);
         expect(reads.listChildSessionsCalls).toBe(1);
         expect(reads.sessionRowsLoaded).toBe(CHILD_COUNT);
-        expect(reads.listChildOutcomesCalls).toBe(1);
-        expect(reads.getChildOutcome).toBe(0);
-        expect(reads.getSession).toBe(0);
+        // Never reads retained outcomes of deleted children via unbounded listChildOutcomes.
+        expect(reads.listChildOutcomesCalls).toBe(0);
+        expect(reads.getChildOutcome).toBe(CHILD_COUNT);
+        expect(reads.getSession).toBe(CHILD_COUNT);
         expect(reads.getStatus).toBe(CHILD_COUNT);
         expect(reads.peakConcurrentStatus).toBeLessThanOrEqual(8);
     });
 
-    it("sequential check_agents calls across steps do not reuse settled in-flight state", async () => {
+    it("preserves row -> status -> outcome order when a Workflow child outcome appears after the row list read", async () => {
+        const rows = [
+            { sessionId: "wf-child", parentSessionId: PARENT, state: "running", sessionKind: "workflow", title: "Release flow" },
+        ];
+        const outcomes = new Map();
+        const statusById = new Map([
+            ["wf-child", { status: "Completed", customStatus: JSON.stringify({ status: "completed" }) }],
+        ]);
+        const { reads, catalogExtras } = wireFakeStorage({
+            rows,
+            outcomes,
+            withListChildSessions: true,
+            withListChildOutcomes: true,
+            statusById,
+            onGetStatus: (id) => {
+                // Simulates a Workflow finishing between listChildSessions and this child's getStatus read:
+                // recordLiveTerminalOutcomeIn commits the outcome before the orchestration finishes.
+                if (id === "wf-child") {
+                    rows[0].state = "completed";
+                    outcomes.set("wf-child", {
+                        childSessionId: "wf-child",
+                        parentSessionId: PARENT,
+                        summary: "workflow-final-summary",
+                        verdict: "succeeded",
+                    });
+                }
+            },
+        });
+
+        let report = "";
+        const h = makeRunTurnHarness({
+            turn: async (opts) => {
+                report = await opts.controlToolBridge.checkAgents({ full: true });
+                return { type: "completed", content: "ok", events: [] };
+            },
+            catalogExtras,
+        });
+        registerActivities(
+            { registerActivity: (name, fn) => { h.handlers[name] = fn; } },
+            h.sessionManager, null, undefined, h.catalog, undefined, "fixture://outcome-order",
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, "worker-1",
+        );
+        await h.runTurn(PARENT);
+
+        expect(report).toContain("Status: completed");
+        expect(report).toContain("Verdict: succeeded");
+        expect(report).toContain("Output: workflow-final-summary");
+        expect(reads.listChildOutcomesCalls).toBe(0);
+
+        // Also verify the listChildSessionsV2 activity path with the same race.
+        outcomes.clear();
+        rows[0].state = "running";
+        const raw = await h.handlers.listChildSessionsV2({ traceInfo() {} }, { parentSessionId: PARENT });
+        const parsed = JSON.parse(raw);
+        expect(parsed).toHaveLength(1);
+        expect(parsed[0]).toMatchObject({
+            sessionId: "wf-child",
+            status: "completed",
+            verdict: "succeeded",
+            result: "workflow-final-summary",
+            resultSource: "child_outcome",
+        });
+    });
+
+    it("sequential check_agents calls do not reuse a settled in-flight load", async () => {
         const rows = [
             { sessionId: "child-0", parentSessionId: PARENT, state: "idle", title: "First" },
         ];
         const { reads, catalogExtras } = wireFakeStorage({
             rows,
             withListChildSessions: true,
-            withListChildOutcomes: true,
         });
 
         let first = "";
@@ -365,7 +433,6 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         const { reads, catalogExtras } = wireFakeStorage({
             rows,
             withListChildSessions: true,
-            withListChildOutcomes: true,
         });
 
         let resolved = [];
@@ -408,7 +475,7 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         expect(reads.getChildOutcome).toBe(0);
     });
 
-    it("listChildSessionsV2 activity uses parent-scoped query, bulk outcomes, and bounded concurrency", async () => {
+    it("listChildSessionsV2 activity uses parent-scoped query and bounded concurrency", async () => {
         const CHILD_COUNT = 40;
         const rows = [
             ...Array.from({ length: CHILD_COUNT }, (_, i) => ({
@@ -452,9 +519,9 @@ describe("child lookup cost of the in-turn child tools (issue #533)", () => {
         expect(parsed[1]).toMatchObject({ sessionId: "child-1", result: "done-via-response", resultSource: "response" });
         expect(reads.listSessionsCalls).toBe(0);
         expect(reads.listChildSessionsCalls).toBe(1);
-        expect(reads.listChildOutcomesCalls).toBe(1);
-        expect(reads.getChildOutcome).toBe(0);
-        expect(reads.getSession).toBe(0);
+        expect(reads.listChildOutcomesCalls).toBe(0);
+        expect(reads.getChildOutcome).toBe(CHILD_COUNT);
+        expect(reads.getSession).toBe(CHILD_COUNT);
         expect(reads.getStatus).toBe(CHILD_COUNT);
         expect(reads.peakConcurrentStatus).toBeLessThanOrEqual(8);
     });

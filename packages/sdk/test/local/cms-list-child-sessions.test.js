@@ -10,7 +10,7 @@ const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
 
 describe("PgSessionCatalog.listChildSessions", () => {
-    it("returns only non-deleted direct children of one parent with full row fields", async () => {
+    it("returns only non-deleted direct children of one parent, newest first, matching getSession parity", async () => {
         const env = getEnv();
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const prefix = `child-list-${Date.now()}`;
@@ -39,35 +39,56 @@ describe("PgSessionCatalog.listChildSessions", () => {
                 await catalog.createSession(`${prefix}-unrelated-${i}`, { model: "gpt-5.4" });
             }
 
-            // Touch childA1 so it is strictly newer than childA2.
-            await catalog.updateSession(childA1, { title: "Child A1" });
+            // Ensure childA1 has a strictly newer updated_at than childA2.
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            await catalog.updateSession(childA1, {
+                title: "Child A1",
+                state: "waiting",
+                waitReason: "waiting for timer",
+                lastError: "transient note",
+            });
 
             expect(typeof catalog.listChildSessions).toBe("function");
             const childrenA = await catalog.listChildSessions(parentA);
             const idsA = childrenA.map((row) => row.sessionId);
 
-            expect(idsA).toHaveLength(2);
-            expect(new Set(idsA)).toEqual(new Set([childA1, childA2]));
+            // Exact newest-first ordering: childA1 was updated strictly after childA2.
+            expect(idsA).toEqual([childA1, childA2]);
             expect(idsA).not.toContain(childADeleted);
             expect(idsA).not.toContain(grandchildA1);
             expect(idsA).not.toContain(childB1);
 
-            const rowA1 = childrenA.find((row) => row.sessionId === childA1);
-            expect(rowA1).toMatchObject({
-                sessionId: childA1,
-                parentSessionId: parentA,
-                title: "Child A1",
-                agentId: "worker-a",
-                isSystem: false,
-                sessionKind: "agent",
-            });
-            expect(rowA1.owner).toMatchObject({ provider: "fixture", subject: "alice" });
+            // Parity check against catalog.getSession (no placement) for every status/routing field.
+            const directRowA1 = await catalog.getSession(childA1);
+            expect(directRowA1).not.toBeNull();
+            const listedRowA1 = childrenA[0];
+            for (const field of [
+                "sessionId",
+                "parentSessionId",
+                "title",
+                "state",
+                "lastError",
+                "waitReason",
+                "sessionKind",
+                "serviceKind",
+                "isSystem",
+                "agentId",
+                "groupId",
+                "activeTurnIndex",
+                "turnHigh",
+                "owner",
+            ]) {
+                expect(listedRowA1[field], `field ${field}`).toEqual(directRowA1[field]);
+            }
+            expect(listedRowA1.groupId).toBeNull();
+            expect(listedRowA1.owner).toMatchObject({ provider: "fixture", subject: "alice" });
 
-            const rowA2 = childrenA.find((row) => row.sessionId === childA2);
-            expect(rowA2).toMatchObject({
+            const listedRowA2 = childrenA[1];
+            expect(listedRowA2).toMatchObject({
                 sessionId: childA2,
                 parentSessionId: parentA,
                 serviceKind: "workflow-test",
+                groupId: null,
             });
 
             const childrenB = await catalog.listChildSessions(parentB);
@@ -75,6 +96,43 @@ describe("PgSessionCatalog.listChildSessions", () => {
 
             const childrenNone = await catalog.listChildSessions(`${prefix}-no-children`);
             expect(childrenNone).toEqual([]);
+        } finally {
+            await catalog.close();
+        }
+    }, TIMEOUT);
+
+    it("returns only target children across 200 unrelated sessions and has a valid parent_session_id index", async () => {
+        const env = getEnv();
+        const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
+        const prefix = `child-idx-${Date.now()}`;
+
+        try {
+            await catalog.initialize();
+
+            const parent = `${prefix}-parent`;
+            const c1 = `${prefix}-c1`;
+            const c2 = `${prefix}-c2`;
+            await catalog.createSession(parent, { model: "gpt-5.4" });
+            await catalog.createSession(c1, { model: "gpt-5.4", parentSessionId: parent });
+            await catalog.createSession(c2, { model: "gpt-5.4", parentSessionId: parent });
+            for (let i = 0; i < 200; i++) {
+                await catalog.createSession(`${prefix}-root-${i}`, { model: "gpt-5.4" });
+            }
+
+            const rows = await catalog.listChildSessions(parent);
+            expect(new Set(rows.map((row) => row.sessionId))).toEqual(new Set([c1, c2]));
+
+            const indexName = `idx_${env.cmsSchema}_sessions_parent`;
+            const { rows: idxRows } = await catalog.pool.query(
+                `SELECT c.relname, i.indisvalid
+                   FROM pg_index i
+                   JOIN pg_class c ON c.oid = i.indexrelid
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = $1 AND c.relname = $2`,
+                [env.cmsSchema, indexName],
+            );
+            expect(idxRows).toHaveLength(1);
+            expect(idxRows[0].indisvalid).toBe(true);
         } finally {
             await catalog.close();
         }

@@ -19,7 +19,7 @@ import {
 import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
-import { resolveEffectiveSpawnOwner, type ChildOutcomeRow, type SessionCatalog, type SessionRow } from "./cms.js";
+import { resolveEffectiveSpawnOwner, type SessionCatalog, type SessionRow } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -856,14 +856,18 @@ function directChildEntryFromRow(row: SessionRow): DirectChildSessionEntry {
 async function enrichDirectChildEntry(
     sdkClient: PilotSwarmClient,
     entry: RawDirectChildEntry,
-    outcome: ChildOutcomeRow | null,
+    catalog: SessionCatalog | null | undefined,
     includeResultSource: boolean,
+    includeOutcome: boolean,
 ): Promise<DirectChildSessionEntry> {
     const sessionId = entry.fromCatalog ? entry.row.sessionId : entry.info.sessionId;
-    const infoOpts = entry.fromCatalog
-        ? (includeResultSource ? { includeResultSource: true, cmsRow: entry.row } : { cmsRow: entry.row })
-        : (includeResultSource ? { includeResultSource: true } : undefined);
-    const info = await sdkClient._getSessionInfo(sessionId, infoOpts);
+    const info = await sdkClient._getSessionInfo(
+        sessionId,
+        includeResultSource ? { includeResultSource: true } : undefined,
+    );
+    const outcome = includeOutcome && catalog && typeof catalog.getChildOutcome === "function"
+        ? await catalog.getChildOutcome(sessionId).catch(() => null)
+        : null;
     const title = entry.fromCatalog ? (entry.row.title ?? undefined) : entry.info.title;
     const iterations = entry.fromCatalog ? entry.row.currentIteration : entry.info.iterations;
     const parentSessionId = entry.fromCatalog ? (entry.row.parentSessionId ?? undefined) : entry.info.parentSessionId;
@@ -905,20 +909,9 @@ async function loadDirectChildSessionsWithClient(
 ): Promise<DirectChildSessionEntry[]> {
     const directChildren = await loadRows();
     if (directChildren.length === 0) return [];
-    let bulkOutcomes: Map<string, ChildOutcomeRow> | null = null;
-    if (catalog && typeof catalog.listChildOutcomes === "function") {
-        const rows = await catalog.listChildOutcomes(parentSessionId).catch(() => null);
-        bulkOutcomes = new Map(Array.isArray(rows) ? rows.map((row) => [row.childSessionId, row]) : []);
-    }
-    return await Promise.all(directChildren.map((entry) => limitRun(async () => {
-        const sessionId = entry.fromCatalog ? entry.row.sessionId : entry.info.sessionId;
-        const outcome = bulkOutcomes !== null
-            ? (bulkOutcomes.get(sessionId) ?? null)
-            : (catalog && typeof catalog.getChildOutcome === "function"
-                ? await catalog.getChildOutcome(sessionId).catch(() => null)
-                : null);
-        return await enrichDirectChildEntry(sdkClient, entry, outcome, includeResultSource);
-    })));
+    return await Promise.all(directChildren.map((entry) => limitRun(() =>
+        enrichDirectChildEntry(sdkClient, entry, catalog, includeResultSource, true),
+    )));
 }
 
 export function buildResultJson(resultInput: unknown, child: { sessionId: string; parentSessionId?: string }, contractJson: Record<string, unknown> | null, existingResultJson: Record<string, unknown> | null, fallbackVerdict: string, missingResultCode?: string): { resultJson: Record<string, unknown>; verdict: string; summary: string; violations: Array<Record<string, unknown>>; strictBlocked: boolean } {
@@ -3769,7 +3762,7 @@ export function registerActivities(
                         return directChildEntryFromRow(row);
                     }
                     const enriched = await childReadLimit(() =>
-                        enrichDirectChildEntry(sdkClient, { fromCatalog: true, row }, null, false),
+                        enrichDirectChildEntry(sdkClient, { fromCatalog: true, row }, catalog, false, false),
                     );
                     if (enriched.isSystem) {
                         throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);

@@ -2422,7 +2422,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 sess.state,
                 sess.model,
                 sess.reasoning_effort,
-                sess.group_id,
+                NULL::text AS group_id,
                 sess.short_summary,
                 sess.summary_state,
                 sess.summary_updated_at,
