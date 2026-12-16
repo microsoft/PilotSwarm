@@ -393,8 +393,6 @@ function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: I
         identities: identities.map((identity) => ({
             id: identity.id,
             label: identity.label,
-            // Display text, part of the configuration like the label; absent leaves an existing fingerprint unchanged.
-            ...(identity.description !== undefined ? { description: identity.description } : {}),
             default: identity.default,
             provider: identity.providerKind === "custom" ? ["custom", identity.provider.id, fnSource(identity.provider.getToken)] : [identity.providerKind],
             ownerBound: identity.ownerBound,
