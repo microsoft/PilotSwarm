@@ -928,8 +928,15 @@ export class WebhookRuntime {
             recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
             return;
         }
+        // Re-evaluate live admin status via canonical evaluateRoleObservation (12h freshness +
+        // anonymous-principal guard) so demoted or offboarded admins lose privileged dispatch.
+        const effectiveAdmin = binding.createdByAdmin
+            ? await this.store.isUserCurrentlyAdmin(binding.owner).catch(() => false)
+            : false;
+        guard();
+
         // Re-enforce current connector subscription & source scope at dispatch (and replay) time!
-        if (!connector.allowUserBindings && !binding.createdByAdmin) {
+        if (!connector.allowUserBindings && !effectiveAdmin) {
             await this.store.finishOutboxSuccess({
                 outboxId: item.outboxId,
                 receiptId: item.receiptId,
@@ -1043,13 +1050,6 @@ export class WebhookRuntime {
             recordMetric(() => routingCounter.add(1, { outcome: "disabled" }));
             return;
         }
-
-        // Re-verify live admin status at dispatch time so demoting an admin immediately
-        // revokes admin template authority instead of honoring a stale creation-time bit.
-        const effectiveAdmin = binding.createdByAdmin
-            ? await this.store.isUserCurrentlyAdmin(binding.owner)
-            : false;
-        guard();
 
         const authorized = await this.host.authorizeTemplate(template, binding.owner, effectiveAdmin);
         if (!authorized) {

@@ -893,6 +893,9 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     const [filterRepo, setFilterRepo] = React.useState(Array.isArray(existing?.filters?.repository) ? existing.filters.repository.join(", ") : (existing?.filters?.repository || ""));
     const [filterBranch, setFilterBranch] = React.useState(Array.isArray(existing?.filters?.branch) ? existing.filters.branch.join(", ") : (existing?.filters?.branch || ""));
     const [filterAction, setFilterAction] = React.useState(Array.isArray(existing?.filters?.action) ? existing.filters.action.join(", ") : (existing?.filters?.action || ""));
+    const [repoDirty, setRepoDirty] = React.useState(false);
+    const [branchDirty, setBranchDirty] = React.useState(false);
+    const [actionDirty, setActionDirty] = React.useState(false);
     const [actionKind, setActionKind] = React.useState(existing?.actionKind || "raise_signal");
     const [targetSessionId, setTargetSessionId] = React.useState(existing?.actionConfig?.targetSessionId || defaultSessionId || "");
     const [signalName, setSignalName] = React.useState(existing?.actionConfig?.signalName || "pr_opened");
@@ -919,20 +922,26 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     };
 
     const submit = () => {
-        // Preserve unedited filter fields (e.g. conclusion, status, labels, actor, baseBranch).
+        // Preserve untouched filter fields verbatim (including comma-bearing or empty-string literals).
         const filters = { ...(existing?.filters || {}) };
-        const repos = splitCsv(filterRepo);
-        if (repos.length === 1) filters.repository = repos[0];
-        else if (repos.length > 1) filters.repository = repos;
-        else delete filters.repository;
-        const branches = splitCsv(filterBranch);
-        if (branches.length === 1) filters.branch = branches[0];
-        else if (branches.length > 1) filters.branch = branches;
-        else delete filters.branch;
-        const actions = splitCsv(filterAction);
-        if (actions.length === 1) filters.action = actions[0];
-        else if (actions.length > 1) filters.action = actions;
-        else delete filters.action;
+        if (!existing || repoDirty) {
+            const repos = splitCsv(filterRepo);
+            if (repos.length === 1) filters.repository = repos[0];
+            else if (repos.length > 1) filters.repository = repos;
+            else delete filters.repository;
+        }
+        if (!existing || branchDirty) {
+            const branches = splitCsv(filterBranch);
+            if (branches.length === 1) filters.branch = branches[0];
+            else if (branches.length > 1) filters.branch = branches;
+            else delete filters.branch;
+        }
+        if (!existing || actionDirty) {
+            const actions = splitCsv(filterAction);
+            if (actions.length === 1) filters.action = actions[0];
+            else if (actions.length > 1) filters.action = actions;
+            else delete filters.action;
+        }
 
         // Preserve unedited actionConfig fields (such as titleTemplate).
         const baseActionConfig = existing?.actionConfig ? { ...existing.actionConfig } : {};
@@ -963,12 +972,13 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             }
             : null;
 
+        const filtersChanged = !existing || repoDirty || branchDirty || actionDirty;
         void onSubmit({
             ...(existing ? { expectedRevision: existing.revision } : { connectorId, actionKind }),
             name: name.trim(),
             enabled,
             eventTypes: splitCsv(eventTypes),
-            filters,
+            ...(filtersChanged ? { filters } : {}),
             actionConfig,
             ...(actionKind === "create_session" ? { coalescing } : {}),
             rateLimitPerMin: Number.parseInt(rateLimitPerMin, 10) || 60,
@@ -987,9 +997,9 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             : null,
         h("label", null, "Binding name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Signal Binding" })),
         h("label", null, "Events (comma-separated)", h("input", { type: "text", className: "ps-input", value: eventTypes, onChange: (e) => setEventTypes(e.target.value) })),
-        h("label", null, "Filter: repositories (optional)", h("input", { type: "text", className: "ps-input", value: filterRepo, onChange: (e) => setFilterRepo(e.target.value), placeholder: "org/repo" })),
-        h("label", null, "Filter: branches (optional)", h("input", { type: "text", className: "ps-input", value: filterBranch, onChange: (e) => setFilterBranch(e.target.value), placeholder: "main" })),
-        h("label", null, "Filter: actions (optional)", h("input", { type: "text", className: "ps-input", value: filterAction, onChange: (e) => setFilterAction(e.target.value), placeholder: "opened, synchronize" })),
+        h("label", null, "Filter: repositories (optional)", h("input", { type: "text", className: "ps-input", value: filterRepo, onChange: (e) => { setFilterRepo(e.target.value); setRepoDirty(true); }, placeholder: "org/repo" })),
+        h("label", null, "Filter: branches (optional)", h("input", { type: "text", className: "ps-input", value: filterBranch, onChange: (e) => { setFilterBranch(e.target.value); setBranchDirty(true); }, placeholder: "main" })),
+        h("label", null, "Filter: actions (optional)", h("input", { type: "text", className: "ps-input", value: filterAction, onChange: (e) => { setFilterAction(e.target.value); setActionDirty(true); }, placeholder: "opened, synchronize" })),
         !existing
             ? h("label", null, "Action kind", h(
                 "select",

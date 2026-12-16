@@ -877,19 +877,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION ${s}.cms_webhook_is_user_admin(
-    p_provider TEXT,
-    p_subject  TEXT
-) RETURNS BOOLEAN AS $$
-DECLARE
-    v_role TEXT;
-BEGIN
-    SELECT r.role INTO v_role
-    FROM ${s}.cms_get_user_role(p_provider, p_subject) r;
-    RETURN v_role IN ('admin', 'anonymous');
-END;
-$$ LANGUAGE plpgsql;
-
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_create_signal_endpoint(
     p_endpoint_id        TEXT,
     p_token_hash         TEXT,

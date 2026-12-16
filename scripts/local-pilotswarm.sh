@@ -182,7 +182,12 @@ start_portal() {
     if [[ "$WEBHOOKS" == on ]]; then
         export PILOTSWARM_WEBHOOKS_ENABLED=true
         export PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true
-        export PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN="${ambient_webhook_origin:-http://${PORTAL_HOST}:$PORT}"
+        local default_origin="http://127.0.0.1:$PORT"
+        case "$PORTAL_HOST" in
+            127.0.0.1|localhost) default_origin="http://${PORTAL_HOST}:$PORT" ;;
+            ::1) default_origin="http://[::1]:$PORT" ;;
+        esac
+        export PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN="${ambient_webhook_origin:-$default_origin}"
     else
         export PILOTSWARM_WEBHOOKS_ENABLED=false
     fi

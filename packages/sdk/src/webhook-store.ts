@@ -7,6 +7,7 @@
  */
 import crypto from "node:crypto";
 import type pg from "pg";
+import { evaluateRoleObservation } from "../api/src/session-authz.js";
 import {
     ADO_WEBHOOK_EVENTS,
     GITHUB_WEBHOOK_EVENTS,
@@ -386,10 +387,18 @@ export class WebhookStore {
 
     async isUserCurrentlyAdmin(principal: WebhookPrincipal): Promise<boolean> {
         const res = await this.pool.query(
-            `SELECT ${this.s}.cms_webhook_is_user_admin($1, $2) AS is_admin`,
+            `SELECT role, role_seen_at FROM ${this.s}.cms_get_user_role($1, $2)`,
             [principal.provider, principal.subject],
         );
-        return res.rows[0]?.is_admin === true;
+        const row = res.rows[0];
+        if (!row) return false;
+        const seenAt = row.role_seen_at instanceof Date
+            ? row.role_seen_at
+            : (row.role_seen_at ? new Date(row.role_seen_at) : null);
+        return evaluateRoleObservation(
+            { role: row.role ?? null, seenAt },
+            { principal: { provider: principal.provider, subject: principal.subject } },
+        ).isAdmin;
     }
 
     private async assertTargetSessionWritable(

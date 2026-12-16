@@ -559,6 +559,16 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
             ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
         ]);
         expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(true);
+        // Stale admin observation (>12h) MUST fail closed via evaluateRoleObservation!
+        await pool.query(
+            `UPDATE "${schema}".users SET role_seen_at = now() - interval '13 hours' WHERE provider = $1 AND subject = $2`,
+            [ADMIN.principal.provider, ADMIN.principal.subject],
+        );
+        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
+        // Refresh fresh admin sighting, create admin binding, then demote to 'user'
+        await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'admin')`, [
+            ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
+        ]);
         const adminBinding = await catalog.webhooks.createBinding(ADMIN, {
             connectorId: connector.connectorId,
             name: "Admin binding",
@@ -567,6 +577,11 @@ describe("webhooks PostgreSQL integration (migration 0111)", () => {
             actionConfig: { templateId: tplEnabled.templateId },
         });
         await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'user')`, [
+            ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
+        ]);
+        expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
+        // Non-auth-disabled principal with forged 'anonymous' role MUST fail closed!
+        await pool.query(`SELECT "${schema}".cms_set_user_role($1, $2, $3, $4, 'anonymous')`, [
             ADMIN.principal.provider, ADMIN.principal.subject, ADMIN.principal.email ?? null, ADMIN.principal.displayName ?? null,
         ]);
         expect(await catalog.webhooks.isUserCurrentlyAdmin(ADMIN.principal)).toBe(false);
