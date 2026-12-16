@@ -235,7 +235,6 @@ that output in a Decision fixture.
   same numbers. For `read_job`, `audit`, then an identical `read_job`,
   use `{ tool: read_job, state: prepare, call: 1,
   response: { kind: success, value: null } }` and `call: 3` with the later value.
-  Omit `call` from a generated fixture to reuse its answer.
   Omit `state` or `call` to match any; `call: null` also means any.
   Fixtures are reusable, never consumed. These two selectors apply to
   script calls, not real-agent tool calls.

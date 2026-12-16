@@ -264,6 +264,63 @@ test("script runtime uses per-execution call identities for state/visit selectio
     assert.match(missing.result.valueText, /no delegated tool grant/);
 });
 
+test("a caught admitted fixture error consumes call 1; an identical retry needs its own call 2 answer", async () => {
+    for (const answerRetry of [true, false]) {
+        const activities = new Map(), records = new Map();
+        let executorOpenings = 0;
+        const node = { id: "prepare", type: "script", outcomes: ["done"], timeoutSeconds: 10,
+            source: 'let caught = null;\ntry { await callTool("read_job", { id: 7 }); }\n'
+                + 'catch (error) { caught = error.message; }\n'
+                + 'if (caught !== "execution_failed: fixture failed") throw new Error("unexpected first answer: " + caught);\n'
+                + 'const second = await callTool("read_job", { id: 7 });\nawait setResult("done", { caught, second });' };
+        const fixtures = parseTestFixtures([
+            { tool: "read_job", state: "prepare", arguments: { id: 7 }, call: 1,
+                response: ok("error", { code: "execution_failed", message: "fixture failed" }) },
+            ...(answerRetry ? [{ tool: "read_job", state: "prepare", arguments: { id: 7 }, call: 2,
+                response: ok("success", { status: "recovered" }) }] : []),
+        ]);
+        const store = {
+            readNodeExecution: async () => ({ nodeExecutionId: "execution", nodeId: "prepare", ordinal: 1, scopeId: "root",
+                runId: "run", nodeType: "script", state: "pending", kvRevision: null, input: {} }),
+            readRun: async () => ({ runId: "run", workflowSessionId: "workflow", mode: "test", status: "running",
+                revision: 1, irSha256: "a".repeat(64), inputs: {} }),
+            readRevisionIr: async () => ({ name: "test", version: "1", nodes: { prepare: node }, schemaDefs: {} }),
+            readDefinition: async () => ({ parentSessionId: "parent" }),
+            readTestFixtures: async () => JSON.parse(canonicalJson(fixtures)),
+            recordSessionEvents: async () => {}, isNodePending: async () => true,
+            enterScript: async (_id, start) => { start(1); return { entered: true }; },
+            interceptToolCall: async input => {
+                const key = `${input.nodeExecutionId}/call-${input.call}`;
+                assert.equal(input.tool, "read_job");
+                assert.deepEqual(JSON.parse(input.argumentsText), { id: 7 });
+                assert.ok(input.fixture, `missing fixture for ${key}`);
+                assert.equal(records.has(key), false, "the retry must have a distinct durable identity");
+                const record = { interceptionId: key, state: "responded",
+                    response: { kind: input.fixture.kind, value: JSON.parse(input.fixture.valueText) } };
+                records.set(key, record);
+                return { record, inserted: true, mismatch: false };
+            },
+        };
+        registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
+            store, catalog: {}, enabled: () => true, resolveToolBinding: async () => null,
+            openToolExecutor: async () => { executorOpenings += 1; assert.fail("test opened a live tool executor"); },
+        });
+        const { result } = await activities.get(WORKFLOW_ACTIVITIES.runScript)({ isCancelled: () => false, traceWarn: () => {} },
+            { runId: "run", nodeExecutionId: "execution", controllerInstanceId: "controller" });
+        assert.equal(executorOpenings, 0);
+        assert.deepEqual([...records.keys()], answerRetry ? ["execution/call-1", "execution/call-2"] : ["execution/call-1"]);
+        assert.deepEqual(records.get("execution/call-1").response, ok("error", { code: "execution_failed", message: "fixture failed" }));
+        if (answerRetry) {
+            assert.deepEqual(records.get("execution/call-2").response, ok("success", { status: "recovered" }));
+            assert.equal(result.outcome, "done", JSON.stringify(result));
+            assert.deepEqual(JSON.parse(result.valueText), { caught: "execution_failed: fixture failed", second: { status: "recovered" } });
+        } else {
+            assert.equal(result.resultKind, "runtime_error");
+            assert.match(result.valueText, /no delegated tool grant/, "missing call 2 fails closed instead of reusing call 1's error");
+        }
+    }
+});
+
 test("an unanswered script fixture skeleton names its state, visit and durable call number", () => {
     const skeleton = definitionTestFixtureSkeleton({
         operation: "tool.call", tool: "read_job", arguments: { id: 7 }, interceptionId: "execution/call-3",

@@ -119,7 +119,7 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
   `call` (1-100) selects its n-th admitted call across all tools.
   Pre-interception refusals do not count. Visits/branches start at 1;
   replay keeps numbers. Omitted selectors (`call: null` too) match any.
-  Fixtures are reused, not consumed; not for real agents.
+  Fixtures are reused, not consumed.
 - Priority: exact arguments + visit, arguments, visit, neither. Within each
   tier: state, call, list order. Mismatched selectors never answer.
 - `receive`: put the message in `response.value` (no `arguments`; for a
@@ -136,7 +136,7 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
   Requires an eligible Cluster Decision Default; eligible `decision_models`
   or legacy Decision `agent_models` override their node. Agent model entries
   are refused. No live provider call, budget charge or inference.
-  Unavailable/stale defaults refuse tests; unmatched fixtures stay unanswered.
+  Unavailable/stale defaults refuse tests; unmatched calls stay unanswered.
 - Test sends return `{ mocked: true, interceptionId, recipientSessionId,
   contract, value }`; default receipt fields (`${input.exchangeId ?? null}`).
 - `kind: error` takes `{ code, message }` (a runtime code such as
@@ -152,7 +152,7 @@ A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 
 A fixture answers a missing script tool without calling it;
 `needsToolAtRunTime` lists what a live run needs. Without a fixture it fails.
-Control tools such as `spawn_agent` are always refused. Canvas draws nothing.
+Control tools such as `spawn_agent` are always refused. Canvas uses fixtures and draws nothing.
 
 `expect` names a terminal state id or outcome (`succeeded`, `blocked`,
 `failed`, `cancelled`); default `succeeded`. An invalid `expect` is refused
@@ -164,8 +164,8 @@ fail with the needed shape. The report gives `path`
 (each step's `visit`, outcome and output; `enteredBy`: prior step and route;
 `branch`: named branch or `item N` of a For each; `input`: preview),
 first error, `answeredCalls`, `needsToolAtRunTime` and time used.
-For `unanswered`, add the exact `fixture` from the report, replacing its
-`<...>` value. Report what failed. Fix the definition or fixtures, save, and
+For `unanswered`, add its `fixture`, replacing `<...>` (drop `call` to reuse).
+Report what failed. Fix the definition or fixtures, save, and
 retest only if asked. Say only what you fixed, saved or ran. The report is
 the answer; no later notification. If still running, read again by `test_id`.
 
