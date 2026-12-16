@@ -63,6 +63,10 @@ function drive(generator, recheck) {
         else if (call?.kind === "utcNow") answer = 1_000;
         else if (call?.kind === "newGuid") answer = "00000000-0000-0000-0000-000000000000";
         else if (call?.kind === "recheckSessionMessage") answer = recheck(call.input, n++);
+        // Round 6: the final release decides every protected input of the dispatch in one call, item by item.
+        else if (call?.kind === "releaseSessionMessages") {
+            answer = { decisions: call.input.items.map(item => recheck({ ...item, stage: "release", recipientSessionId: call.input.recipientSessionId }, n++)) };
+        }
         else if (call?.kind === "session.runTurn") answer = { type: "completed", content: "ok" };
         next = generator.next(answer);
     }
@@ -70,7 +74,8 @@ function drive(generator, recheck) {
     return calls;
 }
 
-const rechecks = calls => calls.filter(call => call?.kind === "recheckSessionMessage").map(call => call.input);
+const rechecks = calls => calls.flatMap(call => (call?.kind === "recheckSessionMessage" ? [call.input]
+    : call?.kind === "releaseSessionMessages" ? call.input.items.map(item => ({ ...item, stage: "release" })) : []));
 const turns = calls => calls.filter(call => call?.kind === "session.runTurn");
 const recipientEvents = calls => calls.filter(call => call?.kind === "recordSessionEvent");
 const fifoItems = values => [...values.entries()].filter(([key]) => key.startsWith("fifo.")).flatMap(([, raw]) => JSON.parse(raw));
@@ -158,7 +163,7 @@ test("R5-FINAL: the final recheck runs after the last wait of the preparation, i
     const { runtime } = fakeRuntime();
     const calls = drive(processPrompt(runtime, HEADER, false, undefined, ids, undefined, SENDER), () => ({ allow: true }));
     const kinds = calls.map(call => call?.kind);
-    const recheckAt = kinds.indexOf("recheckSessionMessage");
+    const recheckAt = kinds.indexOf("releaseSessionMessages");
     const dispatchAt = kinds.indexOf("session.runTurn");
     assert.ok(kinds.indexOf("loadKnowledgeIndex") >= 0 && recheckAt > kinds.lastIndexOf("loadKnowledgeIndex"), `recheck after the preparation (${kinds.join(",")})`);
     // Between the recheck and the dispatch: no activity, timer or event (with a store, only the recorded turn key).
@@ -167,7 +172,7 @@ test("R5-FINAL: the final recheck runs after the last wait of the preparation, i
     const refused = fakeRuntime();
     const none = drive(processPrompt(refused.runtime, HEADER, false, undefined, ids, undefined, SENDER), () => REFUSED);
     assert.deepEqual(turns(none), []);
-    assert.equal(none.some(call => sent(call).includes(SECRET) && call.kind !== "recheckSessionMessage"), false);
+    assert.equal(none.some(call => sent(call).includes(SECRET) && !/^(recheckSessionMessage|releaseSessionMessages)$/.test(call.kind)), false);
 });
 
 test("R5-WAKE: a follow-up queued behind a carried message survives its refusal, once, without the refused text", () => {

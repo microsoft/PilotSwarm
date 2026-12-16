@@ -672,6 +672,9 @@ export function buildContinueInput(
             ? { clientMessageIds: [...state.pendingClientMessageIds] }
             : {}),
         ...(promptForInput && state.pendingSender ? { sender: state.pendingSender } : {}),
+        // 1.0.89: every follow-up was kept apart from a queued message; an older execution's carry stays marked.
+        ...(promptForInput || (state.budgetStash && state.budgetStash.length > 0) ? { queuedMessagesSeparated: true } : {}),
+        ...(promptForInput && carriedPrompt === state.pendingPrompt && state.pendingPromptOlderCarry ? { pendingPromptOlderCarry: true } : {}),
         ...(carriedRequiredTool ? { requiredTool: carriedRequiredTool } : {}),
         ...(carriedCycleOrigin ? { cycleOrigin: carriedCycleOrigin } : {}),
         ...(promptForInput && bootstrapForInput !== undefined ? { bootstrapPrompt: bootstrapForInput } : {}),

@@ -329,6 +329,13 @@ Workflow message without being a person's own words, such as a header with no
 sender or two messages merged into one item by an older execution. A
 quarantined item is never released and never treated as ordinary input.
 
+Readable text is queued only for a recipient that rechecks it at its release: a
+session message is sent only to a 1.0.89 session, and a Workflow send outside
+the durable intake or a request state's request fails `unsupported_contract` for
+an older or unknown recipient, before anything is queued (`releaseCheckedVersion`).
+Nothing is added to such an item's text on arrival (no timer note, resume note or
+child digest), so the item's decision covers all of it.
+
 In 1.0.89 the recipient rechecks each such item in the `recheckSessionMessage`
 activity, each time a fresh call, so an earlier allow is never reused:
 
@@ -339,6 +346,11 @@ activity, each time a fresh call, so an earlier allow is never reused:
   preparation and immediately before the turn is dispatched. This covers the
   turn's own prompt (also a carried pending prompt) and each prompt the budget or
   workspace gate held (`budgetStash`), at every dispatch that would fold them in.
+  They are decided together at one release boundary (`releaseSessionMessages`,
+  `decideQueuedRelease`), each with its own allow or deny: every party is read in
+  one statement before and after the Workflow messages' outbox checks, a change in
+  between decides again, and the decisions are then made synchronously on that
+  read, so no allow waits on another item's check.
 
 The check reads the catalog then: both sessions live, the configuration the
 same as the admitting one, and the interaction rule for the message's
@@ -355,7 +367,12 @@ traced on the worker. A follow-up queued behind a carried message
 (`queueFollowup`, a workspace wake) is kept as the next turn's note instead of
 being merged into the message, so a refusal at the final release drops only
 the message's text: the turn still runs once for the note, the held prompts and
-any invocation it carries, as a system-only turn. A failed check refuses. TLA+:
+any invocation it carries, as a system-only turn. Every note derived from a
+refused item (a `[SYSTEM: ...]` block in its text) is dropped with it, and a
+queued item's text is never traced. A queued message an older execution carried
+(an input without `queuedMessagesSeparated`) may hold merged follow-ups: it is
+quarantined, and one fixed wake (`OLDER_CARRY_WAKE_PROMPT`) runs in place of a
+pending one. A failed check refuses. TLA+:
 `docs/formal/session-messaging/QueuedSessionMessage.tla`.
 
 ### Prompt timer-interrupt augmentation

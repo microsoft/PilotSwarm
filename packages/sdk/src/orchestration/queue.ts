@@ -37,6 +37,7 @@ import {
     MAX_DRAIN_PER_TURN,
     MAX_PREDISPATCH_SWEEP,
     NON_BLOCKING_TIMER_MS,
+    OLDER_CARRY_WAKE_PROMPT,
     PREDISPATCH_CANCEL_SWEEP_MS,
     addCancelledMessageIds,
     touchRecentClientMessageIds,
@@ -1298,6 +1299,15 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 };
             }
 
+            // 1.0.89 (Security round 6): nothing is added to a session or Workflow message's text, so its recheck decides
+            // the whole item and a refusal drops nothing independent. The timer note stays out (the released timer keeps
+            // its saved time, as for a prompt too large for its note), the resume note stays pending, and the child
+            // digest stays buffered for a later turn. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla KeepWake
+            const queuedMessage = sessionMessageCheckNeeded(msg, runtime.input.sessionId);
+            if (queuedMessage && userPrompt !== msg.prompt) {
+                userPrompt = msg.prompt;
+                state.pendingRehydrationMessage = rehydrationMessageBefore;
+            }
             // 1.0.82 (defect E): a timer note must not push a prompt that fits
             // over the item cap. Without the note the prompt is queued as
             // sent; the released timer keeps its saved time either way.
@@ -1308,7 +1318,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
 
             let carriedDigest: PendingChildDigest | undefined;
-            if (state.pendingChildDigest?.updates.length) {
+            if (!queuedMessage && state.pendingChildDigest?.updates.length) {
                 const digestBefore = state.pendingChildDigest;
                 let withDigest: string;
                 if (msg.carriedSteersWake === true) {
@@ -1709,6 +1719,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         const pendingAttachments = state.pendingAttachments;
         const pendingClientMessageIds = state.pendingClientMessageIds;
         const pendingSender = state.pendingSender;
+        const pendingOlderCarry = state.pendingPromptOlderCarry === true;
+        state.pendingPromptOlderCarry = false;
         state.pendingPrompt = undefined;
         state.bootstrapPrompt = false;
         state.pendingRequiredTool = undefined;
@@ -1716,6 +1728,15 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         state.pendingAttachments = undefined;
         state.pendingClientMessageIds = undefined;
         state.pendingSender = undefined;
+        // 1.0.89 (Security round 6, limit 4): a queued message an older execution carried as its pending prompt may hold
+        // follow-ups merged into it, and cannot be split: it is quarantined, never released, and one fixed wake runs in
+        // its place (from trusted state: no text of it). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla
+        // ReleasePending (OlderComposite)
+        if (pendingOlderCarry && sessionMessageCheckNeeded({ prompt, sender: pendingSender, clientMessageIds: pendingClientMessageIds }, runtime.input.sessionId)) {
+            ctx.traceInfo("[decide] an older execution's carried queued message was quarantined; one wake runs in its place");
+            yield* processPrompt(runtime, OLDER_CARRY_WAKE_PROMPT, true, requiredTool);
+            return true;
+        }
         // 1.0.89: a carried session message is rechecked by processPrompt's final release, after its last wait. A follow-up
         // queued behind it is kept apart (lifecycle queueFollowup: pendingSystemPrompt), so a refusal drops only the
         // message's own text and the turn still runs for the follow-up.

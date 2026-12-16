@@ -1513,7 +1513,16 @@ export interface OrchestrationInput {
      * epoch boundary. Each was durably recorded as a user.message at stash
      * time; the next turn that actually runs replays them. v1.0.70+.
      */
-    budgetStash?: Array<{ prompt: string; clientMessageIds?: string[]; requiredTool?: string; attachments?: PromptAttachmentRef[]; sender?: import("./message-sender.js").MessageSender }>;
+    budgetStash?: Array<{ prompt: string; clientMessageIds?: string[]; requiredTool?: string; attachments?: PromptAttachmentRef[]; sender?: import("./message-sender.js").MessageSender; olderCarry?: boolean }>;
+    /**
+     * 1.0.89 (identity model step A, Security round 6): written by every 1.0.89 continue-as-new. Its pending prompt and
+     * held prompts were carried with every follow-up kept apart from a queued session or Workflow message. An input
+     * without it comes from an older execution, which merged follow-ups into such a message: that message cannot be
+     * split, so it is quarantined (never released) and one generic wake runs in its place.
+     */
+    queuedMessagesSeparated?: boolean;
+    /** 1.0.89: the pending prompt is still an older execution's (not yet consumed); see queuedMessagesSeparated. */
+    pendingPromptOlderCarry?: boolean;
     /**
      * Session turn control (1.0.81+): steers accepted too late for their turn,
      * carried into the next turn that uses them. Already recorded; never

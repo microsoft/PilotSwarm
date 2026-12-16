@@ -1048,6 +1048,28 @@ WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused'
 (Prefix the table with the deployment's Workflow schema.) Then stop every
 worker, deploy the older release, and start them. The `0104` columns stay.
 
+### Upgrading to orchestration 1.0.89 (queued messages rechecked at release)
+
+Session orchestration 1.0.89 rechecks each queued session message and Workflow
+message at its release (identity model step A). The release deploys like any
+other orchestration version release: existing sessions keep replaying on the
+frozen 1.0.88 and move to 1.0.89 after their next turn. While a session is still
+on an older version:
+
+- a session message to it is refused at the sender (send again after its next
+  turn);
+- a Workflow send (outside the durable intake) or a request state's request to
+  it fails `unsupported_contract`, with words that say to send the session a
+  message and start the Workflow again;
+- a session message queued for it before the upgrade without an admission is
+  dropped when it is drained.
+
+No drain step is needed before the upgrade. A queued message that an older
+execution carried as its pending prompt, or held for the budget or workspace
+gate, may have follow-ups merged into its text and cannot be split. 1.0.89
+quarantines it (it is never released) and runs one fixed wake in place of a
+pending one, so the agent continues its task without that text.
+
 ### Rolling Update
 
 Use a rolling update only for a release that keeps the default session

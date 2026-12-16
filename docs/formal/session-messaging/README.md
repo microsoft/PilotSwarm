@@ -18,7 +18,10 @@ identity configuration or a party's liveness changes between any two steps
 | `ReleaseStash` | `processPrompt`: each held prompt rechecked before the dispatch that folds it in |
 | `Carry`, `ReleasePending` | a message carried as the pending prompt with a follow-up wake behind it; `lifecycle.ts` `queueFollowup` keeps the wake apart |
 | `Fail`, `Retry` | a released message's turn fails; `decide`'s owed retry rechecks it again |
-| check | `session-proxy.ts` activity `recheckSessionMessage`; `session-messages.ts` `recheckQueuedSessionMessage`, `recheckQueuedWorkflowMessage`; the class from `queuedMessageClassOf` |
+| `PreDecideStash` | only under the `SplitDecision` fault: a held prompt decided on its own, before the release that uses it |
+| (constants) `OldRecipient`, `FenceWorkflow` | a recipient without the release recheck; `workflow/runtime.ts` `releaseCheckedVersion` queues nothing for it |
+| (constants) `OlderComposite`, `OlderWake` | an older execution's pending prompt with a follow-up merged into it: quarantined in `decide`, one fixed wake (`OLDER_CARRY_WAKE_PROMPT`) runs in its place |
+| check | `session-proxy.ts` activities `recheckSessionMessage` and `releaseSessionMessages`; `session-messages.ts` `decideQueuedRelease` (every item of a dispatch at one boundary), `recheckQueuedSessionMessage`, `recheckQueuedWorkflowMessage`; the class from `queuedMessageClassOf` |
 
 Safety:
 
@@ -30,14 +33,17 @@ Safety:
 - `NoRecipientTrace`: a refused message leaves nothing on the recipient (no
   duplicate-window entry, no suppression record).
 - `NoLostWake`: a follow-up wake queued behind a carried message survives that
-  message's refusal.
+  message's refusal (for an older composite: one fixed wake in its place).
+- `NoOlderCompositeRelease`: an older execution's composite pending prompt is
+  never released.
 
 Run `./run-tlc.sh` with `TLA2TOOLS` naming `tla2tools.jar`; it writes the cfg
 files (git-ignored) and prints each case.
 
 | Case | Expected | Meaning |
 |---|---|---|
-| `main`, `main_legacy` | PASS | the 1.0.89 code; `main_legacy` with an item a 1.0.88 execution left in the FIFO and a carried item with no trusted origin |
+| `main`, `main_legacy` | PASS | the 1.0.89 code; `main_legacy` with an item a 1.0.88 execution left in the FIFO, a carried item with no trusted origin and an older composite pending prompt |
+| `main_old_recipient` | PASS | a recipient without the release recheck: nothing is queued for it |
 | `arrival_only` | VIOLATED | checked only on arrival: a change while it waits is not seen |
 | `v1088_nocheck` | VIOLATED | 1.0.88: no recheck at all |
 | `reuse_allow` | VIOLATED | a release trusts the arrival's answer |
@@ -50,11 +56,18 @@ files (git-ignored) and prints each case.
 | `drop_wake` | VIOLATED | a refusal drops the follow-up merged into the message |
 | `dedup_first` | VIOLATED | duplicate suppression runs before the recheck |
 | `window_on_refusal` | VIOLATED | a refused id enters the duplicate window |
+| `workflow_no_fence` | VIOLATED | a Workflow message is queued for a recipient without the release recheck |
+| `keep_derived_note` | VIOLATED | a note derived from a refused item reaches the model |
+| `split_decision` | VIOLATED | a held prompt's allow is taken before, and apart from, the dispatch's release |
+| `trust_older_composite` | VIOLATED | an older composite pending prompt is released |
+| `no_older_wake` | VIOLATED | the quarantined older composite's wake is lost |
 | `witness_*` | VIOLATED | non-vacuity: an exposure, a drop after a change, a released legacy item, a released retry, a released held prompt, a released Workflow message and a delivered wake are reachable |
 
 ## Last run
 
-2026-12-16 (TLC 1.8.0 `tla2tools.jar` sha256 `23fd7a13...d091d`, OpenJDK 21, `MaxMsgs = 2`, `MaxChanges = 2`), bound
-to this change: 21 of 21 as expected. `main` PASS (39,076 distinct states), `main_legacy` PASS (42,804); the twelve
-faults violate their rule (67 to 5,622 distinct states); the seven witnesses are reached. The covered code carries
-`// TLA+:` comments naming `QueuedSessionMessage.tla` and its action.
+2026-12-16 (TLC2 Version 2026.12.16.022133 rev 7c00e6c, the v1.8.0 release asset, `tla2tools.jar` sha256
+`b6cd3c35...6da6f7`; OpenJDK 21; `MaxMsgs = 2`, `MaxChanges = 2`), bound to this change: 27 of 27 as expected. `main`
+PASS (39,076 distinct states), `main_legacy` PASS (272,946), `main_old_recipient` PASS (9: nothing is queued); the
+seventeen faults violate their rule; the seven witnesses are reached. The script reports the final state count of each
+case (before round 6 it took TLC's first progress line). The covered code carries `// TLA+:` comments naming
+`QueuedSessionMessage.tla` and its action.

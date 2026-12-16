@@ -104,6 +104,7 @@ function harness(overrides = {}) {
             case "manager.getOrchestrationStats": return { historySizeBytes: 0 };
             // 1.0.89: the recipient's recheck of a queued session message; this harness's parties are always allowed.
             case "manager.recheckSessionMessage": return { allow: true };
+            case "manager.releaseSessionMessages": return { decisions: (effect.args?.[0]?.items ?? []).map(() => ({ allow: true })) };
             default: return undefined;
         }
     }
