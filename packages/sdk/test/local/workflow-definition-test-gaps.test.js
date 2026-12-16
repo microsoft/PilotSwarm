@@ -147,6 +147,8 @@ describe("an agent's test of a revision: receive fixtures, visits, tools the ses
             for (const granted of [true, false]) {
                 const report = await h.tool({ name: "oversize-read", fixtures, expect: "done" }, { granted });
                 expect(report, JSON.stringify(report)).toMatchObject({ status: "passed", run: { terminalState: "done" } });
+                expect(await h.store.readTestFixtures(report.runId)).toMatchObject({ version: 2,
+                    fixtures: [{ operation: "tool.call", tool: "read_build", state: "poll", call: 1 }] });
                 const output = JSON.parse(report.path.find(step => step.step === "poll").output);
                 expect(output.value).toBe("first admitted");
                 expect(output.refused).toMatch(granted

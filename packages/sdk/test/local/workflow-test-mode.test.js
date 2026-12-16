@@ -339,11 +339,15 @@ const pendingNode = (h, nodeExecutionId) => until(async () => {
 }, `node ${nodeExecutionId} to wait`);
 
 describe("workflow test runs: the controller", () => {
-    it("replays a legacy test admission without changing its request digest or fixture bytes; new tests pin numbering", { timeout: TIMEOUT }, async () => {
+    it("replays legacy admission and persisted identical call-2/call-3 answers; new empty/unscoped tests pin numbering", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {
             const doc = { ...head("test-admission-version"), initial: "read", states: {
-                read: { type: "script", source: 'await setResult("ok", await callTool("read_build", {}));',
+                read: { type: "script", source:
+                    'try { await callTool("read_build", { payload: "x".repeat(300 * 1024) }); }\n'
+                    + 'catch (error) { if (!error.message.includes("the limit is 262144")) throw error; }\n'
+                    + 'const first = await callTool("read_build", {});\n'
+                    + 'const second = await callTool("read_build", {});\nawait setResult("ok", { first, second });',
                     transition: { next: { ok: "done", failure: "failed" } } },
                 done: { type: "terminal", outcome: "succeeded", output: "${input}" },
                 failed: { type: "terminal", outcome: "failed" },
@@ -360,14 +364,36 @@ describe("workflow test runs: the controller", () => {
                 start: { runId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(runId),
                     inputsText: "{}", kvText: "{}", testAgentMode: "mocked", controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText },
             });
+            await h.store.beginRun(runId);
+            const execution = nodeExecutionIdFor(runId, "root", "read", 1);
+            expect(await h.store.enterNode({
+                runId, nodeExecutionId: execution, scopeId: "root", nodeId: "read", ordinal: 1, nodeType: "script",
+                predecessorId: null, arrivalRoute: null, inputText: "null", kvRevision: 1, waitSeconds: null, immediate: null,
+            })).toMatchObject({ admitted: true, inserted: true });
+            // Persist the old worker's replies, then redeliver the script with the new worker after its lost result.
+            for (const [call, value] of [[2, "X"], [3, "Y"]]) {
+                expect(await h.store.interceptToolCall({ runId, nodeExecutionId: execution, call, tool: "read_build",
+                    argumentsText: "{}", fixture: { kind: "success", valueText: JSON.stringify(value) } }))
+                    .toMatchObject({ inserted: true, mismatch: false });
+            }
             expect(await draft.test("legacy-test", { fixtures: rawFixtures })).toBe(runId);
             expect((await ended(h, runId)).status).toBe("completed");
             expect(canonicalJson(await h.store.readTestFixtures(runId))).toBe(fixturesText);
+            expect((await h.store.readNodeExecution(execution)).output).toEqual({ first: "X", second: "Y" });
+            expect((await h.store.listInterceptions(runId)).map(row => [row.interceptionId, row.response.value]))
+                .toEqual([[`${execution}/call-2`, "X"], [`${execution}/call-3`, "Y"]]);
             const newId = await draft.test("new-test", { fixtures: rawFixtures });
             expect(newId).not.toBe(runId);
             expect((await ended(h, newId)).status).toBe("completed");
             expect(await h.store.readTestFixtures(newId)).toEqual({ version: 2, fixtures });
             expect(await draft.test("new-test", { fixtures: rawFixtures })).toBe(newId);
+            expect((await h.store.listInterceptions(newId)).map(row => row.interceptionId.split("/").at(-1)))
+                .toEqual(["call-1", "call-2"]);
+            const emptyDraft = await draftOf(h, { ...head("empty-admission"), initial: "done",
+                states: { done: { type: "terminal", outcome: "succeeded" } } });
+            const emptyId = await emptyDraft.test("empty-test", { fixtures: [] });
+            expect((await ended(h, emptyId)).status).toBe("completed");
+            expect(await h.store.readTestFixtures(emptyId)).toEqual({ version: 2, fixtures: [] });
             expect(h.opened).toHaveLength(0);
         } finally { await h.stop(); }
     });
