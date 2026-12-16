@@ -1,5 +1,5 @@
 /**
- * Migration 0111 — Durable signal endpoints, provider webhook connectors,
+ * Migration 0112 — Durable signal endpoints, provider webhook connectors,
  * trusted bindings, approved session templates, atomic coalescing, durable
  * receipts/outbox, sliding-window rate limits, retention policy, and audit log.
  *
@@ -17,7 +17,7 @@
 export function webhooksMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, "\"\"")}"`;
     return `
--- 0111_webhooks
+-- 0112_webhooks
 
 SET LOCAL lock_timeout = '5s';
 

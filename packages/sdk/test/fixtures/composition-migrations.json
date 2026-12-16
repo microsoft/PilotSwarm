@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "bde5fa159c43e157536ce74f56c95316aeb1ea32"
+    "blob": "43aa5bd397a4465b28298c246656df7ccd59650c"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -277,7 +277,11 @@
   },
   {
     "path": "src/migrations/0111_diff.md",
-    "blob": "ad2e22fa2168160e4d01b4a0aacfa747ce3577d9"
+    "blob": "23013d83a360edad44e9fc98f32ef0f1ec5f510d"
+  },
+  {
+    "path": "src/migrations/0112_diff.md",
+    "blob": "f273c23d2dfdeca1eb9ecfaffc34eb9988689635"
   },
   {
     "path": "src/migrations/base-agent-v2-0079.ts",
@@ -356,6 +360,10 @@
     "blob": "b7ff174c449e0dffa8911f5bbdd93d6977470be4"
   },
   {
+    "path": "src/migrations/provider-delete-moves-sessions-0111.ts",
+    "blob": "067bba8d3da1839876ce5b97052033b26d9e7cbf"
+  },
+  {
     "path": "src/migrations/provider-inference-latency-0101.ts",
     "blob": "53b592a79ea0870d4c9a1ff0e93b540af205ec35"
   },
@@ -392,8 +400,8 @@
     "blob": "1074e6a96cfa5fa1b1cbbb14f3561ef2b029375f"
   },
   {
-    "path": "src/migrations/webhooks-0111.ts",
-    "blob": "0b3abf8b330cc93c5393e3523c97dec7a321e5c2"
+    "path": "src/migrations/webhooks-0112.ts",
+    "blob": "a1687efc4aa975b37c21daf196d005ba4fa5d0cc"
   },
   {
     "path": "src/migrations/workflow-0088.ts",

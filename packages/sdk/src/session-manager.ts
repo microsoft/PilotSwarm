@@ -70,6 +70,7 @@ import { createGraphTools } from "./graph-tools.js";
 import { createInspectTools, NO_VIEWER, type InspectViewer } from "./inspect-tools.js";
 import { holdsManagerBundle } from "./agent-manager-tools.js";
 import { createProviderTools, holdsProviderTools } from "./provider-tools.js";
+import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
@@ -1691,6 +1692,9 @@ export class SessionManager {
         const currentTier = current?.contextTier as import("./model-providers.js").ContextTier | null | undefined;
         const effortIsCompatible = currentEffort != null && supportedEfforts.includes(currentEffort);
         const tierIsCompatible = currentTier != null && supportedTiers.includes(currentTier);
+        // A provider delete moved only the catalog row (CMS 0111); the orchestration
+        // keeps the deleted model's settings for an omitted value. Send the catalog's.
+        const sendsCatalogSettings = current?.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
         const result: {
             model: string;
             reasoningEffort?: import("./model-providers.js").ReasoningEffort | null;
@@ -1702,6 +1706,8 @@ export class SessionManager {
             result.reasoningEffort = descriptor?.defaultReasoningEffort ?? null;
         } else if (!current && descriptor?.defaultReasoningEffort) {
             result.reasoningEffort = descriptor.defaultReasoningEffort;
+        } else if (sendsCatalogSettings) {
+            result.reasoningEffort = currentEffort ?? null;
         }
         if (contextTier !== undefined) {
             result.contextTier = contextTier;
@@ -1709,6 +1715,8 @@ export class SessionManager {
             result.contextTier = descriptor?.defaultContextTier ?? null;
         } else if (!current && descriptor?.defaultContextTier) {
             result.contextTier = descriptor.defaultContextTier;
+        } else if (sendsCatalogSettings) {
+            result.contextTier = currentTier ?? null;
         }
         return result;
     }
@@ -3538,17 +3546,20 @@ export class SessionManager {
                 );
                 config.model = catalogModel;
                 this.sessionConfigs.set(sessionId, config);
-                try {
-                    await this.sessionCatalog.recordEvents(sessionId, [{
-                        eventType: "session.model_mismatch",
-                        data: {
-                            catalogModel,
-                            configuredModel: configuredModel || null,
-                            action: "catalog_model_adopted",
-                            message: "Runtime session config disagreed with the session catalog model; the catalog is authoritative and its model was adopted for this turn.",
-                        },
-                    }]);
-                } catch { /* observability only — never fails the create */ }
+                // A provider delete moved this session (catalog row only): expected, not an event.
+                if (catalogRow?.modelResolutionSource !== PROVIDER_REMOVED_MODEL_SOURCE) {
+                    try {
+                        await this.sessionCatalog.recordEvents(sessionId, [{
+                            eventType: "session.model_mismatch",
+                            data: {
+                                catalogModel,
+                                configuredModel: configuredModel || null,
+                                action: "catalog_model_adopted",
+                                message: "Runtime session config disagreed with the session catalog model; the catalog is authoritative and its model was adopted for this turn.",
+                            },
+                        }]);
+                    } catch { /* observability only — never fails the create */ }
+                }
             }
         }
 

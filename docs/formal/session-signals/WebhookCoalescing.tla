@@ -1,5 +1,5 @@
 ---- MODULE WebhookCoalescing ----
-(* Bounded TLA+ model of PilotSwarm Migration 0111 atomic webhook coalescing:
+(* Bounded TLA+ model of PilotSwarm Migration 0112 atomic webhook coalescing:
  * - Pre-assigned session_id stored under row lock
  * - Creator retry after markCoalescingReady returns 'creator_done' (never self-follows; Opus P1-3)
  * - Dead-creator takeover reuses live session row (zero orphans)

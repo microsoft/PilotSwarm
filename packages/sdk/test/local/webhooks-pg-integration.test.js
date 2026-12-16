@@ -1,6 +1,6 @@
 /**
- * Live PostgreSQL integration suite for Migration 0111, WebhookStore, and WebhookRuntime:
- * - Migration 0111 idempotency & upgrade parity
+ * Live PostgreSQL integration suite for Migration 0112, WebhookStore, and WebhookRuntime:
+ * - Migration 0112 idempotency & upgrade parity
  * - Capability signal endpoints (mint, uniform 404, HMAC, terminal/deleted -> 410, dedupe, rate limit, explicit disposition)
  * - GitHub & ADO signed connectors, ping ack, per-binding rate-limit isolation, dry-run test
  * - Atomic pre-assigned-sessionId coalescing: concurrent creator/follower, zero-burn follower deferral, dead-creator takeover (zero orphaned sessions)
@@ -25,7 +25,7 @@ function signGitHub(rawBody, secret) {
     return `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
 }
 
-describe("webhooks PostgreSQL integration (migration 0111)", () => {
+describe("webhooks PostgreSQL integration (migration 0112)", () => {
     let schema;
     let pool;
     let catalog;

@@ -1,6 +1,6 @@
 # Formal Validation — Durable Signals & Webhook Coalescing
 
-Bounded TLA+ / TLC models for PilotSwarm orchestration `1.0.89` durable signals (`SignalWait.tla`) and Migration `0111` atomic webhook coalescing (`WebhookCoalescing.tla`).
+Bounded TLA+ / TLC models for PilotSwarm orchestration `1.0.89` durable signals (`SignalWait.tla`) and Migration `0112` atomic webhook coalescing (`WebhookCoalescing.tla`).
 
 ## Scope & Bounds
 
