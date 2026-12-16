@@ -389,8 +389,11 @@ describe("workflow test runs: the controller", () => {
             expect(await draft.test("new-test", { fixtures: rawFixtures })).toBe(newId);
             expect((await h.store.listInterceptions(newId)).map(row => row.interceptionId.split("/").at(-1)))
                 .toEqual(["call-1", "call-2"]);
-            const emptyDraft = await draftOf(h, { ...head("empty-admission"), initial: "done",
-                states: { done: { type: "terminal", outcome: "succeeded" } } });
+            const emptyDraft = await draftOf(h, { ...head("empty-admission"), initial: "empty",
+                states: {
+                    empty: { type: "script", source: 'await setResult("ok", null);', transition: { next: { ok: "done" } } },
+                    done: { type: "terminal", outcome: "succeeded" },
+                } });
             const emptyId = await emptyDraft.test("empty-test", { fixtures: [] });
             expect((await ended(h, emptyId)).status).toBe("completed");
             expect(await h.store.readTestFixtures(emptyId)).toEqual({ version: 2, fixtures: [] });
