@@ -580,7 +580,7 @@ test("MODE-02 Run-as-me session with a token: the tool sends the owner's delegat
     const r = await guarded.handler({ path: "items/42" }, {
         sessionId: "sdk-internal", toolName: "spoofed_name", identity: { mode: "user", userFetch: "spoofed" },
     });
-    assert.deepEqual(ctxKeys, { keys: ["mode", "userFetch"], frozen: true });
+    assert.deepEqual(ctxKeys, { keys: ["getToken", "identity", "mode", "userFetch"], frozen: true });
     assert.equal(calls.mi.length, 1, "only the regular call used the stamp credential");
     assert.equal(s.calls.broker.length, 1);
     assert.equal(s.calls.broker[0].call.toolName, TOOL, "the tool's own name is bound, not the invocation's");
