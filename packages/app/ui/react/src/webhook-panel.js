@@ -334,12 +334,22 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 "div",
                 { className: "ps-wh-card-title" },
                 h("h4", null, "Approved session templates"),
-                h("span", { className: "ps-admin-console__hint" }, "Pre-approved agent configurations that bindings may spawn on incoming events."),
+                h(
+                    "span",
+                    { className: "ps-admin-console__hint" },
+                    "Used only by ",
+                    h("code", { className: "ps-wh-code" }, "create_session"),
+                    " bindings to spawn new agent sessions on incoming events. Not needed for ",
+                    h("code", { className: "ps-wh-code" }, "raise_signal"),
+                    " or ",
+                    h("code", { className: "ps-wh-code" }, "enqueue_prompt"),
+                    " bindings.",
+                ),
             ),
             isAdmin ? h("button", { type: "button", className: "ps-mini-button is-primary", onClick: () => setDialog({ kind: "createTemplate" }) }, "New template") : null,
         ),
         templates.length === 0
-            ? h("div", { className: "ps-wh-empty" }, "No approved webhook session templates configured.")
+            ? h("div", { className: "ps-wh-empty" }, "No approved session templates configured. Create one when you want a create_session binding to spawn new sessions.")
             : h(
                 "div",
                 { className: "ps-wh-table-wrap" },
