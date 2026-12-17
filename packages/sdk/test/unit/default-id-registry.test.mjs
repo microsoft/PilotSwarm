@@ -461,3 +461,124 @@ test("DID-14 workflowStepKindRefusal: an admitted Decision or spawn of a session
     assert.deepEqual(ghost.reached, []);
     assert.equal(ghost.details?.code, "WORKFLOW_STEP_KIND_NOT_ALLOWED");
 });
+
+// ── (5) the default label seam (plan rev 7, gate 3) ────────────────
+
+/** The SDK's public configureDefaultIdentity (index.ts), called like a deployment's startup code. */
+function configureDefault(arg) {
+    assert.equal(typeof sdk.configureDefaultIdentity, "function", "configureDefaultIdentity is exported from the SDK");
+    return sdk.configureDefaultIdentity(arg);
+}
+
+test("DID-15 configureDefaultIdentity({ label }) labels the implicit default in discovery rows and lookups", (t) => {
+    fresh(t);
+    configureDefault({ label: "  As Cluster  " });
+    const reg = sealIdentityRegistry();
+    assert.equal(reg.get("default").label, "As Cluster", "the label is trimmed");
+    assert.equal(reg.defaultIdentity().label, "As Cluster");
+    for (const principal of [ANDREW, null]) {
+        assert.deepEqual(reg.listBindable(principal, LIST).identities, [{ id: "default", label: "As Cluster", default: true }]);
+    }
+    // With registerUserIdentity() too: only the implicit default changes; user keeps its own label.
+    fresh();
+    configureDefault({ label: "As Cluster" });
+    registerUser();
+    const both = sealIdentityRegistry().listBindable(ANDREW, LIST).identities.map((row) => [row.id, row.label]);
+    assert.deepEqual(both, [["default", "As Cluster"], ["user", "Run as me"]]);
+    // Without it PilotSwarm keeps the neutral label.
+    fresh();
+    assert.equal(sealIdentityRegistry().get("default").label, "Default");
+});
+
+test("DID-16 configureDefaultIdentity refuses an invalid label, a second call, and a deployment that registers its own identities", (t) => {
+    fresh(t);
+    for (const bad of [undefined, null, "As Cluster", {}, { label: 7 }, { label: "" }, { label: "   " }, { label: "x".repeat(81) },
+        { label: "As\nCluster" }, { label: "As\u0007Cluster" }, { label: "As\u009fCluster" }]) {
+        fresh();
+        assert.equal(code(() => configureDefault(bad)), "IDENTITY_REGISTRY_INVALID", JSON.stringify(bad) ?? String(bad));
+        // A refused configuration is latched: the startup cannot seal even if the caller caught it.
+        assert.equal(code(() => sealIdentityRegistry()), "IDENTITY_REGISTRY_INVALID", `latched ${JSON.stringify(bad) ?? String(bad)}`);
+    }
+    fresh();
+    configureDefault({ label: "x".repeat(80) });
+    assert.equal(sealIdentityRegistry().get("default").label, "x".repeat(80), "80 characters is allowed");
+    fresh();
+    configureDefault({ label: "A" });
+    assert.equal(code(() => configureDefault({ label: "B" })), "IDENTITY_REGISTRY_INVALID", "configured twice");
+    // It labels only the implicit default: with the deployment's own identities it refuses, in either order.
+    fresh();
+    registerIdentity({ id: "service", label: "As Service", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    assert.equal(code(() => configureDefault({ label: "As Cluster" })), "IDENTITY_REGISTRY_INVALID", "after registerIdentity");
+    fresh();
+    configureDefault({ label: "As Cluster" });
+    registerIdentity({ id: "service", label: "As Service", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    assert.equal(code(() => sealIdentityRegistry()), "IDENTITY_REGISTRY_INVALID", "before registerIdentity: refused at seal");
+});
+
+test("DID-17 configureDefaultIdentity after the registry sealed (explicitly or by a first read) is IDENTITY_REGISTRY_SEALED", (t) => {
+    fresh(t);
+    sealIdentityRegistry();
+    assert.equal(code(() => configureDefault({ label: "As Cluster" })), "IDENTITY_REGISTRY_SEALED");
+    assert.equal(registryModule.identityRegistry().get("default").label, "Default", "the sealed label is unchanged");
+    fresh();
+    registryModule.identityRegistry();
+    assert.equal(code(() => configureDefault({ label: "As Cluster" })), "IDENTITY_REGISTRY_SEALED", "the first read sealed it");
+});
+
+test("DID-18 changing only the default label changes no bind or visibility decision", (t) => {
+    fresh(t);
+    const RESTRICTED = Object.freeze({ ...LIST, restrictedClient: true });
+    const RESTRICTED_REST = Object.freeze({ ...REST, restrictedClient: true });
+    const selections = [{}, { identityId: "default" }, { identityId: "user" }, { identityId: "ghost" }, { identityId: "BAD" },
+        { identityMode: "default" }, { identityMode: "user" }, { identityMode: "managed" }, { identityId: "default", identityMode: "user" }];
+    const decisions = (label, withUser) => {
+        fresh();
+        if (label !== undefined) configureDefault({ label });
+        if (withUser) registerUser();
+        const reg = sealIdentityRegistry({ env: {}, settings: { interaction: "same-owner" } });
+        const out = { ids: reg.ids(), implicit: reg.implicit, interactionMode: reg.interactionMode, default: reg.defaultIdentity().id };
+        out.rows = [];
+        for (const principal of [ANDREW, null]) {
+            for (const ctx of [LIST, RESTRICTED]) {
+                out.rows.push(reg.listBindable(principal, ctx).identities.map(({ label: _label, ...row }) => row));
+            }
+        }
+        out.creates = [];
+        for (const principal of [ANDREW, null]) {
+            for (const ctx of [REST, RESTRICTED_REST]) {
+                for (const selection of selections) {
+                    let result;
+                    try { result = reg.resolveCreate(selection, principal, ctx).id; } catch (error) { result = error.code; }
+                    out.creates.push(result);
+                }
+            }
+        }
+        const party = (identity, principal) => ({ identity, rootSessionId: `root-${identity}`, principal, sessionId: `s-${identity}` });
+        out.interactions = [];
+        for (const kind of ["see", "send", "spawn"]) {
+            for (const [a, b] of [["default", "default"], ["default", "user"], ["user", "default"]]) {
+                out.interactions.push(reg.interaction(party(a, ANDREW), party(b, ANDREW), kind).allow);
+            }
+        }
+        out.projected = reg.ids().map((id) => reg.projectedMode(id));
+        out.label = reg.defaultIdentity().label;
+        out.fingerprint = reg.fingerprint;
+        return out;
+    };
+    for (const withUser of [false, true]) {
+        const neutral = decisions(undefined, withUser);
+        const labelled = decisions("As Cluster", withUser);
+        const other = decisions("Something else", withUser);
+        assert.equal(neutral.label, "Default");
+        assert.equal(labelled.label, "As Cluster", "the label seam took effect");
+        for (const changed of [labelled, other]) {
+            const { label: _l1, fingerprint: f1, ...a } = neutral;
+            const { label: _l2, fingerprint: f2, ...b } = changed;
+            assert.deepEqual(b, a, `withUser=${withUser}: same ids, rows, creates, interactions and projections`);
+            // Like a registered identity's label, the default label is part of the configuration fingerprint.
+            assert.notEqual(f2, f1, "the label is part of the sealed configuration (consistent with registered identities)");
+        }
+    }
+});
