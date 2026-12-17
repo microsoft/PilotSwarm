@@ -76,6 +76,7 @@ import {
     sessionListHighlightedId,
 } from "./selectors.js";
 import { findArtifactEntry } from "./state.js";
+import { isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
     selectWorkflowTabContext, workflowActiveChildIds, workflowAttentionChildIds, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowHighlightedSessionId, workflowNumberOf, workflowOwnerId,
@@ -3132,6 +3133,11 @@ export class PilotSwarmUiController {
         this.sessionOrchestrationStatsLoads.clear();
         this.detachActiveSession();
         this.detachLogStream();
+        for (const entry of this._canvasArtifactSubscriptions?.values() || []) {
+            entry.listeners.clear();
+            try { entry.unsubscribe?.(); } catch { /* already gone */ }
+        }
+        this._canvasArtifactSubscriptions?.clear();
         await this.transport.stop();
     }
 
@@ -8356,6 +8362,75 @@ export class PilotSwarmUiController {
             set.delete(callback);
             if (set.size === 0) this._canvasKvListeners.delete(sessionId);
         };
+    }
+
+    /**
+     * Changes to a session's artifacts, for canvas pages that watch them: `callback({ filename, sha256 })` for each
+     * file whose bytes changed, and at once for each file already known. One "artifacts" live subscription serves
+     * every listener of a session; the last listener to leave ends it. A cached file preview of a changed file is
+     * read again (when it is the one shown) or dropped.
+     */
+    subscribeCanvasArtifacts(sessionId, callback) {
+        if (!sessionId || typeof callback !== "function") return () => {};
+        if (typeof this.transport?.subscribeArtifactUpdates !== "function") return () => {};
+        if (!this._canvasArtifactSubscriptions) this._canvasArtifactSubscriptions = new Map();
+        let entry = this._canvasArtifactSubscriptions.get(sessionId);
+        if (entry) {
+            entry.listeners.add(callback);
+            const known = [...entry.shas];
+            queueMicrotask(() => {
+                if (!entry.listeners.has(callback)) return;
+                for (const [filename, sha256] of known) {
+                    try { callback({ filename, sha256 }); } catch { /* the listener's problem */ }
+                }
+            });
+        } else {
+            entry = { listeners: new Set([callback]), shas: new Map(), unsubscribe: null };
+            this._canvasArtifactSubscriptions.set(sessionId, entry);
+            const current = entry;
+            let unsubscribe;
+            try {
+                unsubscribe = this.transport.subscribeArtifactUpdates(sessionId, (update) => {
+                    if (this._canvasArtifactSubscriptions?.get(sessionId) !== current) return;
+                    this.applyCanvasArtifactUpdate(sessionId, current, update);
+                });
+            } catch (error) {
+                this._canvasArtifactSubscriptions.delete(sessionId);
+                throw error;
+            }
+            current.unsubscribe = typeof unsubscribe === "function" ? unsubscribe : null;
+        }
+        let active = true;
+        return () => {
+            if (!active) return;
+            active = false;
+            entry.listeners.delete(callback);
+            if (entry.listeners.size > 0 || this._canvasArtifactSubscriptions?.get(sessionId) !== entry) return;
+            this._canvasArtifactSubscriptions.delete(sessionId);
+            try { entry.unsubscribe?.(); } catch { /* already gone */ }
+        };
+    }
+
+    applyCanvasArtifactUpdate(sessionId, entry, update) {
+        const data = update?.data;
+        if (!data || typeof data !== "object") return;
+        for (const [filename, sha256] of Object.entries(data)) {
+            if (typeof sha256 !== "string" || !sha256) continue;
+            if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) continue;
+            if (entry.shas.get(filename) === sha256) continue;
+            entry.shas.set(filename, sha256);
+            const files = this.getState().files?.bySessionId?.[sessionId];
+            if (files?.previews && filename in files.previews) {
+                if (files.selectedFilename === filename) {
+                    this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
+                } else {
+                    this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
+                }
+            }
+            for (const listener of [...entry.listeners]) {
+                try { listener({ filename, sha256 }); } catch { /* the listener's problem */ }
+            }
+        }
     }
 
     applyCanvasDataEvent(sessionId, event) {

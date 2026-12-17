@@ -1,0 +1,226 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createArtifactTools } from "../../dist/artifact-tools.js";
+import { FilesystemArtifactStore } from "../../dist/session-store.js";
+
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+
+function makeHarness({ publishLive } = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-art-live-ws-"));
+    const store = new FilesystemArtifactStore(path.join(root, "store"));
+    const published = [];
+    const catalog = publishLive === undefined
+        ? {
+            publishLive: async (sessionId, topic, input, updatedBy) => {
+                published.push({ sessionId, topic, input, updatedBy });
+                return { seq: published.length, sizeBytes: 64, payload: input.patch || {} };
+            },
+        }
+        : { publishLive };
+    const tools = createArtifactTools({ blobStore: store, catalog });
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const call = async (name, params, context = { durableSessionId: "sess-1" }) =>
+        JSON.parse(String(await byName[name].handler(params, context)));
+    return {
+        root,
+        store,
+        published,
+        call,
+        cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+    };
+}
+
+test("write_artifact publishes artifacts live patch for content, fromFile, and fromArtifact", async () => {
+    const h = makeHarness();
+    try {
+        const inlineRes = await h.call("write_artifact", { filename: "overview.md", content: "# Overview\n" });
+        assert.equal(inlineRes.success, true);
+
+        const srcFile = path.join(h.root, "notes.md");
+        fs.writeFileSync(srcFile, "from file body\n", "utf8");
+        const fileRes = await h.call("write_artifact", { fromFile: srcFile, filename: "from-file.md" });
+        assert.equal(fileRes.success, true);
+
+        const copyRes = await h.call("write_artifact", {
+            fromArtifact: { sessionId: "sess-1", filename: "overview.md", expectedSha256: inlineRes.sha256 },
+            filename: "copied.md",
+        });
+        assert.equal(copyRes.success, true);
+
+        assert.deepEqual(h.published, [
+            {
+                sessionId: "sess-1",
+                topic: "artifacts",
+                input: { patch: { "overview.md": inlineRes.sha256 } },
+                updatedBy: "artifact-store",
+            },
+            {
+                sessionId: "sess-1",
+                topic: "artifacts",
+                input: { patch: { "from-file.md": fileRes.sha256 } },
+                updatedBy: "artifact-store",
+            },
+            {
+                sessionId: "sess-1",
+                topic: "artifacts",
+                input: { patch: { "copied.md": copyRes.sha256 } },
+                updatedBy: "artifact-store",
+            },
+        ]);
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("write_artifact skips live publish for reserved canvas shells, owner-only files, and sha mismatch", async () => {
+    const h = makeHarness();
+    try {
+        for (const name of ["canvas.html", "canvas2.html", "canvas10.html", "CANVAS.HTML"]) {
+            const res = await h.call("write_artifact", { filename: name, content: "<html></html>" });
+            assert.equal(res.success, true);
+        }
+        const ownerOnly = await h.call("write_artifact", {
+            filename: "base-instructions-0123456789abcdef.md",
+            content: "secret",
+        });
+        assert.equal(ownerOnly.error, "ARTIFACT_OWNER_ONLY");
+
+        const seed = await h.call("write_artifact", { filename: "seed.txt", content: "v1" });
+        assert.equal(seed.success, true);
+        assert.equal(h.published.length, 1);
+
+        const badCopy = await h.call("write_artifact", {
+            fromArtifact: { sessionId: "sess-1", filename: "seed.txt", expectedSha256: "0".repeat(64) },
+            filename: "bad-copy.txt",
+        });
+        assert.equal(badCopy.error, "SHA_MISMATCH");
+        assert.equal(h.published.length, 1, "mismatch must not publish a live update");
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("write_artifact swallows publishLive rejection and synchronous errors", async () => {
+    const hReject = makeHarness({
+        publishLive: async () => {
+            throw new Error("live_state unavailable");
+        },
+    });
+    const hThrow = makeHarness({
+        publishLive: () => {
+            throw new Error("sync failure");
+        },
+    });
+    try {
+        const r1 = await hReject.call("write_artifact", { filename: "a.md", content: "hello" });
+        assert.equal(r1.success, true);
+        assert.equal(r1.sha256, sha(Buffer.from("hello")));
+
+        const r2 = await hThrow.call("write_artifact", { filename: "b.md", content: "world" });
+        assert.equal(r2.success, true);
+        assert.equal(r2.sha256, sha(Buffer.from("world")));
+    } finally {
+        hReject.cleanup();
+        hThrow.cleanup();
+    }
+});
+
+test("fromFile and toFile allow calling session attached workspace roots and block outside roots and symlinks", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const jailDir = path.join(h.root, "default-jail");
+    const wsWork = path.join(h.root, "ws-work");
+    const wsExtra = path.join(h.root, "ws-extra");
+    const outside = path.join(h.root, "outside");
+    fs.mkdirSync(jailDir, { recursive: true });
+    fs.mkdirSync(path.join(wsWork, "report"), { recursive: true });
+    fs.mkdirSync(wsExtra, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+
+    const workFile = path.join(wsWork, "report", "overview.md");
+    const extraFile = path.join(wsExtra, "shared.md");
+    const outsideFile = path.join(outside, "secret.txt");
+    fs.writeFileSync(workFile, "# Work Overview\n", "utf8");
+    fs.writeFileSync(extraFile, "# Shared Extra\n", "utf8");
+    fs.writeFileSync(outsideFile, "do not read\n", "utf8");
+
+    const escapingLink = path.join(wsWork, "escape.txt");
+    fs.symlinkSync(outsideFile, escapingLink);
+
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = jailDir;
+    try {
+        // Without workspace roots, wsWork is rejected by the configured jail.
+        const deniedNoCtx = await h.call("write_artifact", { fromFile: workFile, filename: "denied.md" });
+        assert.equal(deniedNoCtx.error, "PATH_OUTSIDE_WORKDIR");
+
+        const ctx = {
+            durableSessionId: "sess-1",
+            workingDirectory: wsWork,
+            workspaceFileRoots: [wsWork, wsExtra],
+        };
+
+        // Absolute path inside attached working folder succeeds.
+        const okWork = await h.call("write_artifact", { fromFile: workFile, filename: "work.md" }, ctx);
+        assert.equal(okWork.success, true);
+        assert.equal(okWork.sha256, sha(Buffer.from("# Work Overview\n")));
+
+        // Absolute path inside extra attached folder succeeds.
+        const okExtra = await h.call("write_artifact", { fromFile: extraFile, filename: "extra.md" }, ctx);
+        assert.equal(okExtra.success, true);
+
+        // Paths outside session roots remain refused.
+        const deniedOutside = await h.call("write_artifact", { fromFile: outsideFile, filename: "bad.txt" }, ctx);
+        assert.equal(deniedOutside.error, "PATH_OUTSIDE_WORKDIR");
+
+        // Symlink inside workspace pointing outside remains refused.
+        const deniedSymlink = await h.call("write_artifact", { fromFile: escapingLink, filename: "sym.txt" }, ctx);
+        assert.equal(deniedSymlink.error, "PATH_OUTSIDE_WORKDIR");
+
+        // read_artifact toFile inside session workspace (absolute and relative) succeeds.
+        const destAbs = path.join(wsExtra, "pulled.md");
+        const readAbs = await h.call("read_artifact", { sessionId: "sess-1", filename: "work.md", toFile: destAbs }, ctx);
+        assert.equal(readAbs.success, true);
+        assert.equal(fs.readFileSync(destAbs, "utf8"), "# Work Overview\n");
+
+        const destNested = path.join(wsWork, "out", "pulled.md");
+        const readNested = await h.call("read_artifact", { sessionId: "sess-1", filename: "work.md", toFile: destNested }, ctx);
+        assert.equal(readNested.success, true);
+        assert.equal(fs.readFileSync(destNested, "utf8"), "# Work Overview\n");
+
+        // read_artifact toFile outside roots or via escaping leaf symlink is refused.
+        const readOutside = await h.call("read_artifact", {
+            sessionId: "sess-1",
+            filename: "work.md",
+            toFile: path.join(outside, "pwn.md"),
+        }, ctx);
+        assert.equal(readOutside.error, "PATH_OUTSIDE_WORKDIR");
+
+        const readLeafSymlink = await h.call("read_artifact", {
+            sessionId: "sess-1",
+            filename: "work.md",
+            toFile: escapingLink,
+        }, ctx);
+        assert.equal(readLeafSymlink.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.readFileSync(outsideFile, "utf8"), "do not read\n", "outside file must remain untouched");
+
+        // A dangling link inside the workspace would create its target outside: refused.
+        const dangling = path.join(wsWork, "dangling.md");
+        fs.symlinkSync(path.join(outside, "created.md"), dangling);
+        const readDangling = await h.call("read_artifact", { sessionId: "sess-1", filename: "work.md", toFile: dangling }, ctx);
+        assert.equal(readDangling.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.existsSync(path.join(outside, "created.md")), false);
+
+        // A filesystem root or a relative path is never taken as a session folder.
+        const rootCtx = { durableSessionId: "sess-1", workingDirectory: "/", workspaceFileRoots: ["/", "relative/dir"] };
+        const deniedRoot = await h.call("write_artifact", { fromFile: outsideFile, filename: "root.txt" }, rootCtx);
+        assert.equal(deniedRoot.error, "PATH_OUTSIDE_WORKDIR");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});

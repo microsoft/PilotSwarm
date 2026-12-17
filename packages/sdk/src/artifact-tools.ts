@@ -34,7 +34,9 @@ import { extractCanvasAppManifest, normalizeCanvasResponseContract } from "./can
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
+import type { SessionCatalog } from "./cms.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
+import { isReservedCanvasArtifact } from "../api/src/canvas-slots.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
 
 const INLINE_READ_DEFAULT_BYTES = 65_536;
@@ -67,15 +69,22 @@ function ownerOnlyRefusal(filename: string): string {
 /**
  * Worker-local paths handed to fromFile/toFile are jailed to a set of allowed
  * roots (default: the process working directory and the OS temp dir, where
- * session `bash` work lands). Symlink escapes are rejected via realpath.
+ * session `bash` work lands), plus the calling session's own folders (its
+ * working directory and attached workspace folders). Symlink escapes are
+ * rejected via realpath.
  */
-function allowedFileRoots(): string[] {
+function allowedFileRoots(sessionRoots: readonly unknown[] = []): string[] {
     const configured = (process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS || "")
         .split(path.delimiter)
         .map((entry) => entry.trim())
         .filter(Boolean);
     const roots = configured.length > 0 ? configured : [process.cwd(), os.tmpdir()];
-    return roots.map((root) => {
+    // A session folder is an absolute path and never a filesystem root: a root of "/" would end the jail.
+    const own = sessionRoots
+        .filter((root): root is string => typeof root === "string" && path.isAbsolute(root))
+        .map((root) => path.resolve(root))
+        .filter((root) => root !== path.parse(root).root);
+    const resolvedRoots = [...roots, ...own].map((root) => {
         const resolved = path.resolve(root);
         try {
             return fs.realpathSync(resolved);
@@ -83,6 +92,35 @@ function allowedFileRoots(): string[] {
             return resolved;
         }
     });
+    return [...new Set(resolvedRoots)];
+}
+
+/** The calling session's own folders, as the session runtime puts them on the tool invocation. */
+function sessionFileRoots(context: any): unknown[] {
+    const roots = Array.isArray(context?.workspaceFileRoots) ? [...context.workspaceFileRoots] : [];
+    if (context?.workingDirectory) roots.push(context.workingDirectory);
+    return roots;
+}
+
+/**
+ * Tell live viewers that an artifact's bytes changed: the "artifacts" live topic holds `{ [filename]: sha256 }`.
+ * Best effort: the write already succeeded, so a live plane that is missing or failing changes nothing. A canvas
+ * slot's document and an owner-only artifact are never announced.
+ */
+async function announceArtifactChange(
+    catalog: Pick<SessionCatalog, "publishLive"> | null | undefined,
+    sessionId: string,
+    filename: unknown,
+    sha256: unknown,
+): Promise<void> {
+    if (typeof catalog?.publishLive !== "function") return;
+    if (typeof filename !== "string" || !filename || typeof sha256 !== "string" || !sha256) return;
+    if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
+    try {
+        await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+    } catch {
+        // The live plane is a hint; the artifact is stored.
+    }
 }
 
 /**
@@ -97,7 +135,7 @@ function artifactDestinationName(filename: unknown, fallback: string | null): st
     return fallback ? path.basename(String(fallback).trim()).trim() : "";
 }
 
-function resolveJailedPath(candidate: string, mustExist: boolean): { path?: string; error?: string } {
+function resolveJailedPath(candidate: string, mustExist: boolean, sessionRoots: readonly unknown[] = []): { path?: string; error?: string } {
     const resolved = path.resolve(String(candidate || ""));
     // realpath the deepest existing ancestor so symlinks can't tunnel out.
     let probe = mustExist ? resolved : path.dirname(resolved);
@@ -112,8 +150,24 @@ function resolveJailedPath(candidate: string, mustExist: boolean): { path?: stri
     } catch {
         return { error: `Path is not accessible: ${candidate}` };
     }
-    const effective = mustExist ? real : path.join(real, path.relative(probe, resolved));
-    const roots = allowedFileRoots();
+    let effective = mustExist ? real : path.join(real, path.relative(probe, resolved));
+    // A destination that is already a link is written through: check where it leads.
+    if (!mustExist) {
+        let isLink = false;
+        try {
+            isLink = fs.lstatSync(effective).isSymbolicLink();
+        } catch {
+            // Absent: it will be created where the parent's check says.
+        }
+        if (isLink) {
+            try {
+                effective = fs.realpathSync(effective);
+            } catch {
+                return { error: `Path is a link to nothing: ${candidate}` };
+            }
+        }
+    }
+    const roots = allowedFileRoots(sessionRoots);
     const inJail = roots.some((root) => effective === root || effective.startsWith(root + path.sep));
     if (!inJail) {
         return { error: `Path is outside the allowed roots (${roots.join(", ")}): ${candidate}` };
@@ -131,8 +185,10 @@ function resolveJailedPath(candidate: string, mustExist: boolean): { path?: stri
  */
 export function createArtifactTools(opts: {
     blobStore: ArtifactStore;
+    /** When given, each write announces `{ [filename]: sha256 }` on the session's "artifacts" live topic. */
+    catalog?: Pick<SessionCatalog, "publishLive"> | null;
 }): Tool<any>[] {
-    const { blobStore } = opts;
+    const { blobStore, catalog } = opts;
 
     // ── write_artifact ─────────────────────────────────────────
 
@@ -233,7 +289,7 @@ export function createArtifactTools(opts: {
 
             try {
                 if (params.fromFile) {
-                    const jailed = resolveJailedPath(params.fromFile, true);
+                    const jailed = resolveJailedPath(params.fromFile, true, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     // Review DSS-001, DS2-001: the name the store writes, after the path is resolved (a link's target names it,
                     // and a blank filename falls back to it).
@@ -242,6 +298,7 @@ export function createArtifactTools(opts: {
                     const metadata = await blobStore.uploadArtifactFromFile(
                         sessionId, filename, jailed.path!, contentType, { pinned },
                     );
+                    await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                     return JSON.stringify({
                         success: true,
                         sessionId,
@@ -268,6 +325,7 @@ export function createArtifactTools(opts: {
                             "The source artifact is not the bytes you believed. Re-verify the source with read_artifact({metaOnly: true}).",
                         );
                     }
+                    await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                     return JSON.stringify({
                         success: true,
                         sessionId,
@@ -288,6 +346,7 @@ export function createArtifactTools(opts: {
                     sessionId, filename, params.content!, contentType,
                     { encoding: params.encoding, pinned },
                 );
+                await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                 return JSON.stringify({
                     success: true,
                     sessionId,
@@ -361,7 +420,7 @@ export function createArtifactTools(opts: {
             encoding?: "utf-8" | "base64";
             maxBytes?: number;
             offset?: number;
-        }) => {
+        }, context?: any) => {
             if (isOwnerOnlyArtifact(params.filename)) return ownerOnlyRefusal(params.filename);
             if ([params.metaOnly, params.manifestOnly, params.toFile].filter(Boolean).length > 1) {
                 return toolError(
@@ -411,7 +470,7 @@ export function createArtifactTools(opts: {
                 }
 
                 if (params.toFile) {
-                    const jailed = resolveJailedPath(params.toFile, false);
+                    const jailed = resolveJailedPath(params.toFile, false, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     const result = await blobStore.downloadArtifact(params.sessionId, params.filename);
                     fs.mkdirSync(path.dirname(jailed.path!), { recursive: true });

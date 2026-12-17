@@ -260,7 +260,7 @@ published. Republishing the same name replaces the card and the artifact.
 A canvas app can read and change the session's files, and run commands you
 declare, with no turn of yours: a git history viewer, a notes editor, a
 test-log browser. It is for the session's **owner** only; for anyone else
-every call fails.
+every call fails (to share a document, see canvas-artifact below).
 
 Declare the access in the manifest. The server checks every call against
 this block, read from the document you drew; the page cannot widen it.
@@ -360,6 +360,52 @@ A link in a canvas opens in a new tab, never in the canvas frame. A page
 that sends itself elsewhere (`location.href = ...`) loses the session: the
 page it loads gets no answers, and the portal offers to show the canvas
 again.
+
+## Session artifacts (canvas-artifact)
+
+`canvas-ws` is private to the owner. When people the session is shared
+with must see a document, put it in an artifact and have the page read it
+with `canvas-artifact`: anyone who may read the session may read the
+session's text artifacts by exact name, nothing else. Keep the default
+private: copy a file to an artifact only when the person asks to share
+(`write_artifact({ fromFile, filename: "mdv-01-overview.md", pin: true })`;
+`fromFile` takes paths in the session's own folders). No manifest block is
+needed. The page cannot list artifacts or name another session: keep the
+names in the KV (`app/doc/<id>` with `artifact`).
+
+```js
+function CanvasArtifact() {
+  const waiting = new Map(); let n = 0; const listeners = [];
+  const ask = (msg, tries = 20) => new Promise((res, rej) => {
+    const id = ++n; waiting.set(id, { res, rej, msg, tries });
+    parent.postMessage({ type: "canvas-artifact", id, ...msg }, "*");
+  });
+  window.addEventListener("message", (e) => {
+    const m = e.data || {};
+    if (m.type === "canvas-artifact-change") { listeners.forEach((f) => f(m)); return; }
+    if (m.type !== "canvas-artifact-result") return;
+    const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id);
+    if (!m.ok && m.code === "NOT_READY" && w.tries > 0) { setTimeout(() => ask(w.msg, w.tries - 1).then(w.res, w.rej), 250); return; }
+    m.ok ? w.res(m.result) : w.rej(Object.assign(new Error(m.error || "failed"), { code: m.code }));
+  });
+  return {
+    readText: (filename) => ask({ op: "read", filename }),     // → { filename, text, sha256, sizeBytes }
+    onChange: (f) => { listeners.push(f); },                    // f({ filename, sha256 })
+    watch: (f) => { if (f) listeners.push(f); return ask({ op: "watch" }); },   // → { watching: true }
+  };
+}
+```
+
+After `watch`, the page hears `{ filename, sha256 }` for each artifact
+already known and for each later write (the agent's `write_artifact` or a
+portal upload), within about a second. Read a file again when its `sha256`
+differs from the one `readText` gave. Codes: `INVALID_REQUEST` (not one flat
+name), `FORBIDDEN` (`canvas*.html`, a Workflow agent's base instructions,
+or no access), `NOT_FOUND`, `ARTIFACT_IS_BINARY` (text only), `NOT_READY`
+(the helper retries), `UNAVAILABLE` (no artifact store, or no live changes
+on this deployment). A link view (`?canvasShare=`) has no session access:
+keep its text in the KV. Reading another session's artifacts is a planned
+v2 step; today the page reads only its own session.
 
 ## Where html-visuals differs
 

@@ -884,6 +884,27 @@ export class HttpApiTransport {
         };
     }
 
+    /**
+     * The session's artifact changes, from the "artifacts" live topic: `{ [filename]: sha256 }` as a snapshot (the
+     * whole map) or a patch (the files that changed). Subscribed only while a caller holds it, never by
+     * subscribeSession. Returns the unsubscribe function.
+     */
+    subscribeArtifactUpdates(sessionId, handler) {
+        if (!sessionId || typeof handler !== "function") return () => {};
+        return this.api.subscribeLive(sessionId, "artifacts", (message) => {
+            if (message?.kind !== "snapshot" && message?.kind !== "patch") return;
+            const data = message.data;
+            if (!data || typeof data !== "object" || Array.isArray(data)) return;
+            handler({
+                sessionId,
+                kind: message.kind,
+                seq: Number(message.seq) || 0,
+                updatedAt: message.updatedAt,
+                data,
+            });
+        });
+    }
+
     startLogTail(handler) {
         return this.api.subscribeLogs(handler);
     }

@@ -3805,6 +3805,9 @@ export class ManagedSession {
                     const augmented = {
                         ...invocation,
                         durableSessionId,
+                        // This turn's own folders: the artifact tools accept file paths inside them.
+                        workspaceFileRoots: this.workspaceFileRoots(),
+                        ...(this.config.workingDirectory ? { workingDirectory: this.config.workingDirectory } : {}),
                         workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
@@ -5998,6 +6001,15 @@ export class ManagedSession {
             return;
         } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
         fallbackKill();
+    }
+
+    /** The folders this turn attached (working folder first, then extra folders), as the provider gave their paths. */
+    private workspaceFileRoots(): string[] {
+        const attach = this.config.workspaceAttach;
+        if (!attach) return [];
+        const paths = attachedFoldersOf(attach).map((folder) => folder.path);
+        if (attach.realPath) paths.push(attach.realPath);
+        return [...new Set(paths.filter((entry) => typeof entry === "string" && entry.length > 0))];
     }
 
     /** Session workspaces: this session's workspace and its last attach on this worker. */

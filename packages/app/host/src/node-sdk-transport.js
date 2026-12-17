@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -29,7 +30,7 @@ import {
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 import { guessArtifactContentType as guessSharedArtifactContentType } from "pilotswarm/ui-core";
-import { artifactUri } from "pilotswarm-sdk/api";
+import { artifactUri, isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 
 const EXPORTS_DIR = path.resolve(
     expandUserPath(process.env.PILOTSWARM_EXPORT_DIR || path.join(os.homedir(), "pilotswarm-exports")),
@@ -2069,12 +2070,17 @@ export class NodeSdkTransport {
             safeContent = typeof content === "string" ? content : String(content || "");
         }
 
-        await this.artifactStore.uploadArtifact(
+        const stored = await this.artifactStore.uploadArtifact(
             safeSessionId,
             safeFilename,
             safeContent,
             contentType || guessArtifactContentType(safeFilename),
             { ifAbsent: ifAbsent === true },
+        );
+        await this._announceArtifactChange(
+            safeSessionId,
+            stored?.filename || safeFilename,
+            stored?.sha256 || crypto.createHash("sha256").update(safeContent).digest("hex"),
         );
 
         return {
@@ -2090,6 +2096,23 @@ export class NodeSdkTransport {
 
     getArtifactExportDirectory() {
         return EXPORTS_DIR;
+    }
+
+    /**
+     * Tell live viewers (canvas pages that watch the session's artifacts) that a file changed: the "artifacts" live
+     * topic holds `{ [filename]: sha256 }`. Best effort: the upload already succeeded. A canvas slot's document and an
+     * owner-only artifact are never announced.
+     */
+    async _announceArtifactChange(sessionId, filename, sha256) {
+        if (!sessionId || !filename || !sha256) return;
+        if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
+        try {
+            const catalog = this.mgmt?._sharedClientStorage?.()?.catalog;
+            if (typeof catalog?.publishLive !== "function") return;
+            await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+        } catch {
+            // The live plane is a hint; the artifact is stored.
+        }
     }
 
     async saveArtifactDownload(sessionId, filename) {

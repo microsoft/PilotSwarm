@@ -4463,6 +4463,22 @@ function baseReducer(state, action) {
             };
         }
 
+        case "files/invalidatePreview": {
+            // One file's bytes changed: drop its cached preview so the next view reads it again.
+            const current = state.files.bySessionId[action.sessionId];
+            if (!current?.previews || !action.filename || !(action.filename in current.previews)) return state;
+            const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
+            const { [action.filename]: _dropped, ...previews } = current.previews;
+            bySessionId[action.sessionId] = { ...current, previews };
+            return {
+                ...state,
+                files: {
+                    ...state.files,
+                    bySessionId,
+                },
+            };
+        }
+
         case "files/sessionLoading": {
             const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
             const current = bySessionId[action.sessionId] || {

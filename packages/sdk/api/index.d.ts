@@ -136,6 +136,8 @@ export {
     isCanvasSlot,
     normalizeCanvasSlot,
     canvasArtifactFilename,
+    RESERVED_CANVAS_ARTIFACT_PATTERN,
+    isReservedCanvasArtifact,
 } from "./src/canvas-slots.js";
 export * from "./src/admin-diagnostics.js";
 
@@ -146,6 +148,11 @@ export declare class HttpApiTransport {
     start(): Promise<void>;
     stop(): Promise<void>;
     getLive(sessionId: string, topics?: string[]): Promise<LiveStateRow[]>;
+    /** The session's artifact changes (`{ [filename]: sha256 }`) from the "artifacts" live topic, while subscribed. */
+    subscribeArtifactUpdates(
+        sessionId: string,
+        handler: (update: { sessionId: string; kind: "snapshot" | "patch"; seq: number; updatedAt?: string; data: Record<string, string | null> }) => void,
+    ): () => void;
     /**
      * Workflow support the server advertised in its bootstrap (design 04, D11), or null from a server that advertises none
      * (no field, or null); a `workflows` that is not an object rejects WORKFLOW_CAPABILITIES_MALFORMED.
