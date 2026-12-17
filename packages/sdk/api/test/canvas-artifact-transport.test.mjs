@@ -79,6 +79,7 @@ test("HttpApiTransport.subscribeArtifactUpdates subscribes on demand without alt
     liveHandler({ kind: "patch", seq: 3, updatedAt: "2026-12-17T00:00:01Z", data: { "b.md": "sha2" } });
 
     assert.deepEqual(seen, [
+        { sessionId: "s1", kind: "unavailable", seq: 0, data: null },
         { sessionId: "s1", kind: "snapshot", seq: 2, updatedAt: "2026-12-17T00:00:00Z", data: { "a.md": "sha1" } },
         { sessionId: "s1", kind: "patch", seq: 3, updatedAt: "2026-12-17T00:00:01Z", data: { "b.md": "sha2" } },
     ]);

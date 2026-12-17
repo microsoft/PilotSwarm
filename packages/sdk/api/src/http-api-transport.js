@@ -886,12 +886,17 @@ export class HttpApiTransport {
 
     /**
      * The session's artifact changes, from the "artifacts" live topic: `{ [filename]: sha256 }` as a snapshot (the
-     * whole map) or a patch (the files that changed). Subscribed only while a caller holds it, never by
-     * subscribeSession. Returns the unsubscribe function.
+     * whole map) or a patch (the files that changed), and `{ kind: "unavailable", data: null }` when the server has no
+     * live plane for it. Subscribed only while a caller holds it, never by subscribeSession. Returns the unsubscribe
+     * function.
      */
     subscribeArtifactUpdates(sessionId, handler) {
         if (!sessionId || typeof handler !== "function") return () => {};
         return this.api.subscribeLive(sessionId, "artifacts", (message) => {
+            if (message?.kind === "unavailable") {
+                handler({ sessionId, kind: "unavailable", seq: 0, data: null });
+                return;
+            }
             if (message?.kind !== "snapshot" && message?.kind !== "patch") return;
             const data = message.data;
             if (!data || typeof data !== "object" || Array.isArray(data)) return;

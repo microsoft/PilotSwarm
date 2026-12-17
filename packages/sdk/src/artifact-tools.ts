@@ -135,6 +135,36 @@ function artifactDestinationName(filename: unknown, fallback: string | null): st
     return fallback ? path.basename(String(fallback).trim()).trim() : "";
 }
 
+/**
+ * Where a write to `start` lands: through any chain of links (a link to a file not yet there creates it there), with
+ * the existing part of the path resolved. `start` itself when it is no link.
+ */
+function linkDestination(start: string): { path?: string; error?: string } {
+    let current = start;
+    for (let hops = 0; ; hops++) {
+        let stat: fs.Stats;
+        try {
+            stat = fs.lstatSync(current);
+        } catch {
+            break;
+        }
+        if (!stat.isSymbolicLink()) break;
+        if (hops >= 40) return { error: "Too many levels of links" };
+        current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+    }
+    let probe = current;
+    while (!fs.existsSync(probe)) {
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+    }
+    try {
+        return { path: path.join(fs.realpathSync(probe), path.relative(probe, current)) };
+    } catch {
+        return { error: "Path is not accessible" };
+    }
+}
+
 function resolveJailedPath(candidate: string, mustExist: boolean, sessionRoots: readonly unknown[] = []): { path?: string; error?: string } {
     const resolved = path.resolve(String(candidate || ""));
     // realpath the deepest existing ancestor so symlinks can't tunnel out.
@@ -150,25 +180,17 @@ function resolveJailedPath(candidate: string, mustExist: boolean, sessionRoots: 
     } catch {
         return { error: `Path is not accessible: ${candidate}` };
     }
-    let effective = mustExist ? real : path.join(real, path.relative(probe, resolved));
-    // A destination that is already a link is written through: check where it leads.
+    const effective = mustExist ? real : path.join(real, path.relative(probe, resolved));
+    // A destination that is already a link is written through: the jail check applies to where the bytes land.
+    // The answer still names the path as given, as before.
+    let lands = effective;
     if (!mustExist) {
-        let isLink = false;
-        try {
-            isLink = fs.lstatSync(effective).isSymbolicLink();
-        } catch {
-            // Absent: it will be created where the parent's check says.
-        }
-        if (isLink) {
-            try {
-                effective = fs.realpathSync(effective);
-            } catch {
-                return { error: `Path is a link to nothing: ${candidate}` };
-            }
-        }
+        const target = linkDestination(effective);
+        if (target.error) return { error: `${target.error}: ${candidate}` };
+        lands = target.path!;
     }
     const roots = allowedFileRoots(sessionRoots);
-    const inJail = roots.some((root) => effective === root || effective.startsWith(root + path.sep));
+    const inJail = roots.some((root) => lands === root || lands.startsWith(root + path.sep));
     if (!inJail) {
         return { error: `Path is outside the allowed roots (${roots.join(", ")}): ${candidate}` };
     }

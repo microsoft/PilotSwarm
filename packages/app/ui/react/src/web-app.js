@@ -22,7 +22,7 @@ import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
 import { TWO_FINGER_SWIPE_EVENT, classifyTwoFinger, useSwipeNavigation } from "./swipe-navigation.js";
 import { WORKSPACE_CHANGED_EVENT, announceWorkspaceChange, downloadBase64, workspaceToolActivity } from "./workspace-events.js";
-import { handleCanvasArtifactMessage } from "./canvas-artifact-bridge.js";
+import { createCanvasArtifactWatches, handleCanvasArtifactMessage } from "./canvas-artifact-bridge.js";
 // createPortal is only invoked by browser-only surfaces (tooltips, toolbar
 // slots, and viewport-level dialogs); the import itself is side-effect-free
 // and react-dom is a dependency wherever this file loads, so it is safe in the
@@ -9633,15 +9633,6 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
     const stagingIframeElRef = React.useRef(null);
     // canvas-ws: the page windows that asked to watch, and a download in flight.
     const canvasWatchersRef = React.useRef(new WeakSet());
-    // canvas-artifact: the page windows that asked to watch the session's artifacts, the latest sha256 of each file
-    // heard, and whether any page asked (the live subscription starts then and lasts while this session is shown).
-    const artifactWatchersRef = React.useRef(new WeakSet());
-    const artifactShasRef = React.useRef(new Map());
-    const [artifactWatchWanted, setArtifactWatchWanted] = React.useState(false);
-    React.useEffect(() => {
-        artifactShasRef.current = new Map();
-        setArtifactWatchWanted(false);
-    }, [sessionId]);
     // Review CANVAS-1: each canvas document's answer port (CANVAS_ANSWER_PORT), by the frame window it was handed from.
     // Answers and later events go through it, so they reach that document only, never a page the frame moved to.
     const answerPortsRef = React.useRef(new WeakMap());
@@ -9654,6 +9645,17 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         try { frameWindow.postMessage(message, "*"); } catch { /* frame mid-teardown */ }
     }, []);
     const canvasDownloadRef = React.useRef(false);
+    // canvas-artifact: the page windows that watch the session's artifacts, each while it is the live canvas document.
+    const artifactWatches = React.useMemo(() => createCanvasArtifactWatches({
+        controller,
+        sessionId,
+        post: postToCanvas,
+        isCurrent: (frameWindow) => {
+            const el = liveIframeElRef.current;
+            return Boolean(el && el.contentWindow === frameWindow && !el.dataset.leftPage);
+        },
+    }), [controller, sessionId, postToCanvas]);
+    React.useEffect(() => () => artifactWatches.releaseAll(), [artifactWatches]);
     // canvas-ws: why the server refused this app's manifest, shown until a redraw.
     // A page shows only its own guess; the owner needs the real reason.
     const [brokenManifest, setBrokenManifest] = React.useState(null);
@@ -9907,13 +9909,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                     fromLive,
                     controller,
                     post: (message) => postToCanvas(source, message),
-                    onWatch: () => {
-                        artifactWatchersRef.current.add(source);
-                        setArtifactWatchWanted(true);
-                        for (const [filename, sha256] of artifactShasRef.current) {
-                            postToCanvas(source, { type: "canvas-artifact-change", filename, sha256 });
-                        }
-                    },
+                    onWatch: () => artifactWatches.watch(source),
                 });
                 return;
             }
@@ -9979,7 +9975,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-    }, [controller, sessionId, slot, postToCanvas]);
+    }, [controller, sessionId, slot, postToCanvas, artifactWatches]);
 
     // canvas-ws watch: tell a page that asked when the session's files may
     // have changed — an agent tool call finished, or someone changed files
@@ -10015,23 +10011,12 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         };
     }, [sessionId, tellWatchers]);
 
-    // Artifact changes → the watching live page, as `canvas-artifact-change`.
+    // canvas-artifact: a watch belongs to one live canvas document. A replacement revision, or the page leaving
+    // for another one, ends the old document's watch (and, with the last one, the live subscription).
     React.useEffect(() => {
-        if (!artifactWatchWanted || !controller || !sessionId || typeof controller.subscribeCanvasArtifacts !== "function") return undefined;
-        let unsubscribe = () => {};
-        try {
-            unsubscribe = controller.subscribeCanvasArtifacts(sessionId, ({ filename, sha256 }) => {
-                artifactShasRef.current.set(filename, sha256);
-                if (liveIframeElRef.current?.dataset.leftPage) return;
-                const frameWindow = liveIframeElRef.current?.contentWindow;
-                if (!frameWindow || !artifactWatchersRef.current.has(frameWindow)) return;
-                postToCanvas(frameWindow, { type: "canvas-artifact-change", filename, sha256 });
-            });
-        } catch {
-            // No live plane here: reads still work, the page just hears no changes.
-        }
-        return unsubscribe;
-    }, [artifactWatchWanted, controller, sessionId, postToCanvas]);
+        const el = liveIframeElRef.current;
+        artifactWatches.releaseExcept(el && !leftPage && !el.dataset.leftPage ? el.contentWindow : null);
+    }, [artifactWatches, live?.url, leftPage]);
 
     // Live KV changes for this slot → the page, as `canvas-kv-change`. A
     // pointer-only ping (value too big for the notify) fetches that one key.

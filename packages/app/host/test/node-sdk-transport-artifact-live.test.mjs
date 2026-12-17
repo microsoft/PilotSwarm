@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { FilesystemArtifactStore } from "pilotswarm-sdk";
 import { NodeSdkTransport } from "../src/node-sdk-transport.js";
+import { handleCanvasArtifactMessage } from "../../ui/react/src/canvas-artifact-bridge.js";
 
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
@@ -75,14 +76,19 @@ test("uploadArtifactContent skips live publish for reserved canvas shells and ow
             await h.transport.uploadArtifactContent("sess-9", name, "content", "text/plain");
         }
         assert.deepEqual(h.published, []);
+        // Positive control: the same transport publishes an ordinary name.
+        await h.transport.uploadArtifactContent("sess-9", "canvas-notes.md", "content", "text/markdown");
+        assert.deepEqual(h.published.map((p) => Object.keys(p.input.patch)), [["canvas-notes.md"]]);
     } finally {
         h.cleanup();
     }
 });
 
 test("uploadArtifactContent swallows publishLive failures and keeps upload succeeding", async () => {
+    const attempts = [];
     const h = makeTransport({
-        publishLive: async () => {
+        publishLive: async (sessionId, topic, input) => {
+            attempts.push({ sessionId, topic, input });
             throw new Error("live plane down");
         },
     });
@@ -90,6 +96,7 @@ test("uploadArtifactContent swallows publishLive failures and keeps upload succe
         const res = await h.transport.uploadArtifactContent("sess-9", "ok.md", "fine", "text/markdown");
         assert.equal(res.filename, "ok.md");
         assert.equal(res.sizeBytes, 4);
+        assert.deepEqual(attempts, [{ sessionId: "sess-9", topic: "artifacts", input: { patch: { "ok.md": sha(Buffer.from("fine")) } } }]);
     } finally {
         h.cleanup();
     }
@@ -97,11 +104,47 @@ test("uploadArtifactContent swallows publishLive failures and keeps upload succe
 
 test("uploadArtifactContent keeps working when the management client has no shared storage", async () => {
     const h = makeTransport();
-    h.transport.mgmt = { _sharedClientStorage: () => { throw new Error("not started"); } };
+    const working = h.transport.mgmt;
+    let storageReads = 0;
+    h.transport.mgmt = { _sharedClientStorage: () => { storageReads += 1; throw new Error("not started"); } };
     try {
         const res = await h.transport.uploadArtifactContent("sess-9", "plain.md", "text", "text/markdown");
         assert.equal(res.filename, "plain.md");
+        assert.equal(storageReads, 1, "the publish was attempted");
         assert.deepEqual(h.published, []);
+        // Positive control: once storage is there, the next upload publishes.
+        h.transport.mgmt = working;
+        await h.transport.uploadArtifactContent("sess-9", "plain.md", "text v2", "text/markdown");
+        assert.deepEqual(h.published.map((p) => p.input.patch), [{ "plain.md": sha(Buffer.from("text v2")) }]);
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("canvas-artifact read of a missing file through the real store answers NOT_FOUND", async () => {
+    const h = makeTransport();
+    try {
+        const replies = [];
+        await handleCanvasArtifactMessage({
+            payload: { type: "canvas-artifact", id: 1, op: "read", filename: "missing.md" },
+            sessionId: "sess-9",
+            fromLive: true,
+            controller: { transport: h.transport },
+            post: (message) => replies.push(message),
+        });
+        assert.equal(replies.length, 1);
+        assert.equal(replies[0].ok, false);
+        assert.equal(replies[0].code, "NOT_FOUND");
+
+        await h.transport.uploadArtifactContent("sess-9", "present.md", "# Here", "text/markdown");
+        await handleCanvasArtifactMessage({
+            payload: { type: "canvas-artifact", id: 2, op: "read", filename: "present.md" },
+            sessionId: "sess-9",
+            fromLive: true,
+            controller: { transport: h.transport },
+            post: (message) => replies.push(message),
+        });
+        assert.deepEqual(replies[1].result, { filename: "present.md", text: "# Here", sha256: sha(Buffer.from("# Here")), sizeBytes: 6 });
     } finally {
         h.cleanup();
     }

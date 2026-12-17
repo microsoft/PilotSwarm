@@ -10,10 +10,11 @@ import {
 import {
     validateCanvasArtifactFilename,
     sha256HexUtf8,
-    sha256HexFallback,
     mapCanvasArtifactError,
     handleCanvasArtifactMessage,
+    createCanvasArtifactWatches,
 } from "../../react/src/canvas-artifact-bridge.js";
+import { sha256Hex } from "../src/sha256.js";
 
 const nodeSha = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -138,8 +139,7 @@ test("validateCanvasArtifactFilename enforces flat basename, reserved canvas she
     assert.deepEqual(validateCanvasArtifactFilename("report.md"), { ok: true, filename: "report.md" });
     assert.deepEqual(validateCanvasArtifactFilename("  mdv-01-overview.md  "), { ok: true, filename: "mdv-01-overview.md" });
 
-    assert.deepEqual(validateCanvasArtifactFilename("v1..2.md"), { ok: true, filename: "v1..2.md" });
-    for (const invalid of ["", "   ", null, 123, "a/b.md", "a\\b.md", "../b.md", "..", ".", "a\0b.md"]) {
+    for (const invalid of ["", "   ", null, 123, "a/b.md", "a\\b.md", "../b.md", "..", ".", "v1..2.md", "a\0b.md"]) {
         const res = validateCanvasArtifactFilename(invalid);
         assert.equal(res.ok, false, `expected invalid: ${String(invalid)}`);
         assert.equal(res.code, "INVALID_REQUEST");
@@ -159,7 +159,7 @@ test("validateCanvasArtifactFilename enforces flat basename, reserved canvas she
     }
 });
 
-test("sha256HexUtf8 and pure-JS fallback match Node crypto across empty, ASCII, UTF-8, and multi-block inputs", async () => {
+test("sha256HexUtf8 and the portal's plain JavaScript digest match Node crypto across empty, ASCII, UTF-8, and multi-block inputs", async () => {
     for (const sample of [
         "",
         "hello world",
@@ -171,7 +171,7 @@ test("sha256HexUtf8 and pure-JS fallback match Node crypto across empty, ASCII, 
     ]) {
         const expected = nodeSha(sample);
         assert.equal(await sha256HexUtf8(sample), expected);
-        assert.equal(sha256HexFallback(new TextEncoder().encode(sample)), expected);
+        assert.equal(sha256Hex(sample), expected);
     }
 });
 
@@ -292,6 +292,26 @@ test("handleCanvasArtifactMessage pins sessionId, supports staging reads, gates 
     });
     assert.equal(replies.at(-1).code, "INVALID_REQUEST");
 
+    // An untyped store error is NOT_FOUND only when the metadata route says the file is not there.
+    const untyped = (meta) => ({
+        transport: {
+            downloadArtifact: async () => { throw Object.assign(new Error("Artifact not found: gone.md"), { status: 400, code: "INVALID_REQUEST" }); },
+            getArtifactMetadata: async () => meta,
+            subscribeArtifactUpdates: () => () => {},
+        },
+        subscribeCanvasArtifacts: () => () => {},
+    });
+    await handleCanvasArtifactMessage({
+        payload: { type: "canvas-artifact", id: 12, op: "read", filename: "gone.md" },
+        sessionId: "bound-session", fromLive: true, controller: untyped(null), post: (msg) => replies.push(msg),
+    });
+    assert.equal(replies.at(-1).code, "NOT_FOUND");
+    await handleCanvasArtifactMessage({
+        payload: { type: "canvas-artifact", id: 13, op: "read", filename: "gone.md" },
+        sessionId: "bound-session", fromLive: true, controller: untyped({ filename: "gone.md" }), post: (msg) => replies.push(msg),
+    });
+    assert.equal(replies.at(-1).code, "ERROR");
+
     // Traversal never reaches the transport.
     const before = downloaded.length;
     await handleCanvasArtifactMessage({
@@ -359,4 +379,175 @@ test("files/invalidatePreview drops only the named preview and keeps state when 
     assert.equal(next.files.bySessionId.s1.entries.length, 2);
     assert.equal(appReducer(next, { type: "files/invalidatePreview", sessionId: "s1", filename: "a.md" }), next);
     assert.equal(appReducer(next, { type: "files/invalidatePreview", sessionId: "missing", filename: "a.md" }), next);
+});
+
+function makeLiveTransport() {
+    const live = { subscribes: 0, unsubscribes: 0, emit: null };
+    return {
+        live,
+        transport: {
+            subscribeArtifactUpdates: (_sessionId, handler) => {
+                live.subscribes += 1;
+                live.emit = handler;
+                return () => { live.unsubscribes += 1; };
+            },
+            downloadArtifact: async () => "text",
+        },
+    };
+}
+
+test("a watch registers before it answers, and a failing registration answers an error and can be retried", async () => {
+    const replies = [];
+    let fail = true;
+    const controller = {
+        transport: { subscribeArtifactUpdates: () => () => {} },
+        subscribeCanvasArtifacts: () => {
+            if (fail) throw new Error("At most 16 live topics per session are supported");
+            return () => {};
+        },
+    };
+    const page = {};
+    const watches = createCanvasArtifactWatches({ controller, sessionId: "s1", post: () => {}, isCurrent: () => true });
+    const ask = (id) => handleCanvasArtifactMessage({
+        payload: { type: "canvas-artifact", id, op: "watch" },
+        sessionId: "s1", fromLive: true, controller,
+        post: (msg) => replies.push(msg),
+        onWatch: () => watches.watch(page),
+    });
+    await ask(1);
+    assert.equal(replies.at(-1).ok, false);
+    assert.equal(replies.at(-1).code, "ERROR");
+    assert.equal(watches.has(page), false, "a failed watch leaves nothing registered");
+    fail = false;
+    await ask(2);
+    assert.deepEqual(replies.at(-1), { type: "canvas-artifact-result", id: 2, ok: true, result: { watching: true } });
+    assert.equal(watches.has(page), true);
+});
+
+test("an unavailable live plane ends the watch with canvas-artifact-error, and a new watch subscribes again", async () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport);
+    const page = {};
+    const posted = [];
+    const watches = createCanvasArtifactWatches({ controller, sessionId: "s1", post: (w, m) => posted.push(m), isCurrent: () => true });
+    watches.watch(page);
+    assert.equal(live.subscribes, 1);
+    live.emit({ sessionId: "s1", kind: "unavailable", seq: 0, data: null });
+    assert.deepEqual(posted, [{ type: "canvas-artifact-error", code: "UNAVAILABLE", error: "artifact changes are not available right now; watch again later" }]);
+    assert.equal(watches.has(page), false);
+    assert.equal(live.unsubscribes, 1, "the last watcher released the live topic");
+    watches.watch(page);
+    assert.equal(live.subscribes, 2);
+    live.emit({ sessionId: "s1", kind: "patch", seq: 1, data: { "doc.md": "sha-x" } });
+    assert.deepEqual(posted.at(-1), { type: "canvas-artifact-change", filename: "doc.md", sha256: "sha-x" });
+});
+
+test("a replaced or navigated canvas document releases its watch; a read-only replacement opens no subscription", () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport);
+    const oldPage = {};
+    const newPage = {};
+    let current = oldPage;
+    const posted = [];
+    const watches = createCanvasArtifactWatches({ controller, sessionId: "s1", post: (w, m) => posted.push({ w, m }), isCurrent: (w) => w === current });
+    watches.watch(oldPage);
+    assert.equal(live.subscribes, 1);
+    // Revision 2 replaces the page and never watches: the old watch ends and the live topic is released.
+    current = newPage;
+    watches.releaseExcept(newPage);
+    assert.equal(watches.size, 0);
+    assert.equal(live.unsubscribes, 1);
+    live.emit?.({ sessionId: "s1", kind: "patch", seq: 2, data: { "doc.md": "sha-late" } });
+    assert.deepEqual(posted, [], "nothing reaches a replaced document");
+    // The new page watches, then navigates away: releaseExcept(null) ends it.
+    watches.watch(newPage);
+    assert.equal(live.subscribes, 2);
+    watches.releaseExcept(null);
+    assert.equal(live.unsubscribes, 2);
+    // Unmount with nothing watching is harmless.
+    watches.releaseAll();
+    assert.equal(live.unsubscribes, 2);
+});
+
+function deferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+}
+
+test("a preview read started before a change never overwrites the newer read or a dropped preview", async () => {
+    const pending = [];
+    const { live, transport } = makeLiveTransport();
+    transport.downloadArtifact = () => { const d = deferred(); pending.push(d); return d.promise; };
+    const controller = makeController(transport, "doc.md");
+    controller.subscribeCanvasArtifacts("s1", () => {});
+
+    // Shown file: change A starts read A, change B starts read B; B finishes first, then A.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 1, data: { "doc.md": "sha-a" } });
+    await new Promise((r) => setTimeout(r, 0));
+    live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "doc.md": "sha-b" } });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pending.length, 2);
+    pending[1].resolve("version B");
+    await new Promise((r) => setTimeout(r, 0));
+    pending[0].resolve("version A");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(controller.getState().files.bySessionId.s1.previews["doc.md"].content, "version B");
+
+    // A stale failure is ignored too.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 3, data: { "doc.md": "sha-c" } });
+    await new Promise((r) => setTimeout(r, 0));
+    live.emit({ sessionId: "s1", kind: "patch", seq: 4, data: { "doc.md": "sha-d" } });
+    await new Promise((r) => setTimeout(r, 0));
+    pending[3].resolve("version D");
+    await new Promise((r) => setTimeout(r, 0));
+    pending[2].reject(new Error("late failure"));
+    await new Promise((r) => setTimeout(r, 0));
+    const shown = controller.getState().files.bySessionId.s1.previews["doc.md"];
+    assert.equal(shown.content, "version D");
+    assert.equal(shown.error, null);
+
+    // Unshown file: a read in flight when the file changes does not bring the dropped preview back.
+    const unshown = controller.ensureFilePreview("s1", "other.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    live.emit({ sessionId: "s1", kind: "patch", seq: 5, data: { "other.md": "sha-o2" } });
+    pending.at(-1).resolve("stale other");
+    assert.equal(await unshown, null);
+    assert.equal(controller.getState().files.bySessionId.s1.previews["other.md"], undefined);
+});
+
+test("a changed file is read with fresh metadata, so a binary replaced by text under the same name shows the text", async () => {
+    const { live, transport } = makeLiveTransport();
+    const downloads = [];
+    transport.downloadArtifact = async (sessionId, filename) => { downloads.push(filename); return "# Now text"; };
+    transport.getArtifactMetadata = async (sessionId, filename) => ({
+        filename, sizeBytes: 10, contentType: "text/markdown", isBinary: false, uploadedAt: "2026-12-17T20:00:00.000Z",
+    });
+    let state = createInitialState();
+    state = appReducer(state, { type: "sessions/loaded", sessions: [{ sessionId: "s1", title: "S", status: "running" }] });
+    state = appReducer(state, {
+        type: "files/sessionLoaded", sessionId: "s1",
+        entries: [{ filename: "pic.md", sizeBytes: 5000, contentType: "image/png", isBinary: true, uploadedAt: "2026-12-01T00:00:00.000Z" }],
+    });
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: { listSessions: async () => [], subscribeSession: () => () => {}, stop: async () => {}, ...transport },
+    });
+    await controller.ensureFilePreview("s1", "pic.md");
+    assert.equal(controller.getState().files.bySessionId.s1.previews["pic.md"].isBinary, true);
+    assert.deepEqual(downloads, [], "a binary entry is not downloaded");
+
+    controller.subscribeCanvasArtifacts("s1", () => {});
+    live.emit({ sessionId: "s1", kind: "patch", seq: 1, data: { "pic.md": "sha-text" } });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const files = controller.getState().files.bySessionId.s1;
+    assert.deepEqual(downloads, ["pic.md"]);
+    assert.equal(files.previews["pic.md"].content, "# Now text");
+    assert.equal(files.previews["pic.md"].isBinary, false);
+    const entry = files.entries.find((item) => item.filename === "pic.md");
+    assert.equal(entry.sizeBytes, 10);
+    assert.equal(entry.isBinary, false);
+    assert.equal(entry.uploadedAt, "2026-12-17T20:00:00.000Z");
 });

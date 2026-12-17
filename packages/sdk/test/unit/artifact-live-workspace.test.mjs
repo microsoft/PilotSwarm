@@ -105,13 +105,16 @@ test("write_artifact skips live publish for reserved canvas shells, owner-only f
 });
 
 test("write_artifact swallows publishLive rejection and synchronous errors", async () => {
+    const attempts = [];
     const hReject = makeHarness({
-        publishLive: async () => {
+        publishLive: async (sessionId, topic, input) => {
+            attempts.push({ how: "reject", topic, input });
             throw new Error("live_state unavailable");
         },
     });
     const hThrow = makeHarness({
-        publishLive: () => {
+        publishLive: (sessionId, topic, input) => {
+            attempts.push({ how: "throw", topic, input });
             throw new Error("sync failure");
         },
     });
@@ -123,6 +126,11 @@ test("write_artifact swallows publishLive rejection and synchronous errors", asy
         const r2 = await hThrow.call("write_artifact", { filename: "b.md", content: "world" });
         assert.equal(r2.success, true);
         assert.equal(r2.sha256, sha(Buffer.from("world")));
+
+        assert.deepEqual(attempts, [
+            { how: "reject", topic: "artifacts", input: { patch: { "a.md": r1.sha256 } } },
+            { how: "throw", topic: "artifacts", input: { patch: { "b.md": r2.sha256 } } },
+        ], "both failing publishers were called");
     } finally {
         hReject.cleanup();
         hThrow.cleanup();
@@ -218,6 +226,40 @@ test("fromFile and toFile allow calling session attached workspace roots and blo
         const rootCtx = { durableSessionId: "sess-1", workingDirectory: "/", workspaceFileRoots: ["/", "relative/dir"] };
         const deniedRoot = await h.call("write_artifact", { fromFile: outsideFile, filename: "root.txt" }, rootCtx);
         assert.equal(deniedRoot.error, "PATH_OUTSIDE_WORKDIR");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("toFile through a link inside the allowed roots keeps its old answer and creation behavior", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const jail = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "jail-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = jail;
+    try {
+        const seed = await h.call("write_artifact", { filename: "doc.md", content: "# Doc\n" });
+        assert.equal(seed.success, true);
+
+        // A link to an existing file in the root: written through, and the answer names the link as given.
+        const target = path.join(jail, "target.md");
+        fs.writeFileSync(target, "old\n", "utf8");
+        const link = path.join(jail, "link.md");
+        fs.symlinkSync(target, link);
+        const viaLink = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: link });
+        assert.equal(viaLink.success, true);
+        assert.equal(viaLink.path, link);
+        assert.equal(fs.readFileSync(target, "utf8"), "# Doc\n");
+
+        // A link to a file not yet there, in the root: the write creates it, as before.
+        const pending = path.join(jail, "pending.md");
+        const dangling = path.join(jail, "dangling.md");
+        fs.symlinkSync(pending, dangling);
+        const viaDangling = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: dangling });
+        assert.equal(viaDangling.success, true);
+        assert.equal(viaDangling.path, dangling);
+        assert.equal(fs.readFileSync(pending, "utf8"), "# Doc\n");
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;

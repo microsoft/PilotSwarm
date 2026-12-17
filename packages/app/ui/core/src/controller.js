@@ -6308,7 +6308,13 @@ export class PilotSwarmUiController {
 
         const current = this.getState().files.bySessionId[sessionId];
         const preview = current?.previews?.[filename];
-        let entry = findArtifactEntry(current?.entries, filename);
+        // A live artifact change (noteArtifactChanged) supersedes every read started before it, and makes the
+        // cached metadata stale.
+        const changeKey = `${sessionId}\u0000${filename}`;
+        const generation = this._artifactPreviewGenerations?.get(changeKey) || 0;
+        const superseded = () => (this._artifactPreviewGenerations?.get(changeKey) || 0) !== generation;
+        const staleEntry = this._staleArtifactEntries?.has(changeKey) === true;
+        let entry = staleEntry ? null : findArtifactEntry(current?.entries, filename);
         if (!force && preview?.loading) return preview;
         if (!force && preview && (preview.content !== undefined || preview.error)) {
             return preview;
@@ -6319,6 +6325,11 @@ export class PilotSwarmUiController {
                 entry = await this.transport.getArtifactMetadata(sessionId, filename);
             } catch {
                 entry = null;
+            }
+            if (superseded()) return null;
+            if (staleEntry && entry) {
+                this._staleArtifactEntries.delete(changeKey);
+                this.dispatch({ type: "files/entryRefreshed", sessionId, entry });
             }
         }
 
@@ -6332,6 +6343,7 @@ export class PilotSwarmUiController {
                     entry?.contentType || "",
                     entry,
                 );
+            if (superseded()) return null;
             this.dispatch({
                 type: "files/previewLoaded",
                 sessionId,
@@ -6340,6 +6352,7 @@ export class PilotSwarmUiController {
             });
             return previewPayload;
         } catch (error) {
+            if (superseded()) return null;
             this.dispatch({
                 type: "files/previewError",
                 sessionId,
@@ -8412,6 +8425,14 @@ export class PilotSwarmUiController {
     }
 
     applyCanvasArtifactUpdate(sessionId, entry, update) {
+        if (update?.kind === "unavailable") {
+            // The live plane stopped (or never started) for this session: listeners end their watches.
+            entry.shas.clear();
+            for (const listener of [...entry.listeners]) {
+                try { listener({ unavailable: true }); } catch { /* the listener's problem */ }
+            }
+            return;
+        }
         const data = update?.data;
         if (!data || typeof data !== "object") return;
         for (const [filename, sha256] of Object.entries(data)) {
@@ -8419,17 +8440,29 @@ export class PilotSwarmUiController {
             if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) continue;
             if (entry.shas.get(filename) === sha256) continue;
             entry.shas.set(filename, sha256);
-            const files = this.getState().files?.bySessionId?.[sessionId];
-            if (files?.previews && filename in files.previews) {
-                if (files.selectedFilename === filename) {
-                    this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
-                } else {
-                    this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
-                }
-            }
+            this.noteArtifactChanged(sessionId, filename);
             for (const listener of [...entry.listeners]) {
                 try { listener({ filename, sha256 }); } catch { /* the listener's problem */ }
             }
+        }
+    }
+
+    /**
+     * A file's bytes changed: every preview read already started for it is stale, and so is its cached metadata (its
+     * type, size and time may all differ now). The shown file is read again; any other cached preview is dropped.
+     */
+    noteArtifactChanged(sessionId, filename) {
+        const key = `${sessionId}\u0000${filename}`;
+        if (!this._artifactPreviewGenerations) this._artifactPreviewGenerations = new Map();
+        if (!this._staleArtifactEntries) this._staleArtifactEntries = new Set();
+        this._artifactPreviewGenerations.set(key, (this._artifactPreviewGenerations.get(key) || 0) + 1);
+        this._staleArtifactEntries.add(key);
+        const files = this.getState().files?.bySessionId?.[sessionId];
+        if (!files?.previews || !(filename in files.previews)) return;
+        if (files.selectedFilename === filename) {
+            this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
+        } else {
+            this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
         }
     }
 

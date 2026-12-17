@@ -151,7 +151,7 @@ export declare class HttpApiTransport {
     /** The session's artifact changes (`{ [filename]: sha256 }`) from the "artifacts" live topic, while subscribed. */
     subscribeArtifactUpdates(
         sessionId: string,
-        handler: (update: { sessionId: string; kind: "snapshot" | "patch"; seq: number; updatedAt?: string; data: Record<string, string | null> }) => void,
+        handler: (update: { sessionId: string; kind: "snapshot" | "patch" | "unavailable"; seq: number; updatedAt?: string; data: Record<string, string | null> | null }) => void,
     ): () => void;
     /**
      * Workflow support the server advertised in its bootstrap (design 04, D11), or null from a server that advertises none
