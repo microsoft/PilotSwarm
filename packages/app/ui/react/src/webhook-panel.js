@@ -761,6 +761,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         if (dialog.kind === "createTemplate" || dialog.kind === "editTemplate") {
             return h(TemplateDialog, {
                 existing: dialog.item || null,
+                transport,
                 busy,
                 error: dialogError,
                 onClose: () => setDialog(null),
@@ -1046,10 +1047,45 @@ function ConnectorDialog({ existing, busy, error = null, onClose, onSubmit }) {
     );
 }
 
-function TemplateDialog({ existing, busy, error = null, onClose, onSubmit }) {
+function agentOptionKey(namespace, agentName, packageName) {
+    return namespace === "package"
+        ? `package:${packageName || ""}:${agentName || ""}`
+        : `app::${agentName || ""}`;
+}
+
+function normalizeModelChoices(raw) {
+    const top = Array.isArray(raw)
+        ? raw
+        : (Array.isArray(raw?.providers) ? raw.providers : (Array.isArray(raw?.models) ? raw.models : []));
+    const flat = top.flatMap((entry) => (
+        Array.isArray(entry?.models)
+            ? entry.models.map((m) => ({
+                ...m,
+                providerId: m.providerId || entry.providerId || "",
+            }))
+            : [entry]
+    ));
+    const seen = new Set();
+    const out = [];
+    for (const m of flat) {
+        if (!m) continue;
+        const qualified = typeof m.qualifiedName === "string" && m.qualifiedName.trim()
+            ? m.qualifiedName.trim()
+            : (m.providerId && m.modelName ? `${m.providerId}:${m.modelName}` : (m.modelName || ""));
+        if (!qualified || seen.has(qualified)) continue;
+        seen.add(qualified);
+        out.push({
+            value: qualified,
+            label: m.displayName && m.displayName !== qualified ? `${m.displayName} (${qualified})` : qualified,
+        });
+    }
+    return out;
+}
+
+function TemplateDialog({ existing, transport, busy, error = null, onClose, onSubmit }) {
     const cfg = existing?.config || {};
     const [name, setName] = React.useState(existing?.name || "");
-    const [agentName, setAgentName] = React.useState(cfg.agentName || "pilotswarm");
+    const [agentName, setAgentName] = React.useState(cfg.agentName || "");
     const [namespace, setNamespace] = React.useState(cfg.namespace || "app");
     const [packageName, setPackageName] = React.useState(cfg.packageName || "");
     const [model, setModel] = React.useState(cfg.model || "");
@@ -1059,8 +1095,77 @@ function TemplateDialog({ existing, busy, error = null, onClose, onSubmit }) {
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
     const [localError, setLocalError] = React.useState(null);
 
+    const [agentOptions, setAgentOptions] = React.useState([]);
+    const [modelOptions, setModelOptions] = React.useState([]);
+    const [catalogLoaded, setCatalogLoaded] = React.useState(false);
+
+    React.useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            const [agentsRes, modelsRes] = await Promise.allSettled([
+                typeof transport?.listCreatableAgents === "function" ? transport.listCreatableAgents() : Promise.resolve([]),
+                typeof transport?.listModels === "function" ? transport.listModels() : Promise.resolve([]),
+            ]);
+            if (cancelled) return;
+            const rawAgents = agentsRes.status === "fulfilled" && Array.isArray(agentsRes.value) ? agentsRes.value : [];
+            const normalizedAgents = rawAgents
+                .filter((a) => a && typeof a.name === "string" && a.name.trim())
+                .map((a) => {
+                    const ns = a.source === "package" ? "package" : "app";
+                    const pkg = ns === "package" ? String(a.packageName || "").trim() : "";
+                    const nm = a.name.trim();
+                    const title = typeof a.title === "string" && a.title.trim() ? a.title.trim() : nm;
+                    return {
+                        key: agentOptionKey(ns, nm, pkg),
+                        namespace: ns,
+                        agentName: nm,
+                        packageName: pkg,
+                        title,
+                        description: typeof a.description === "string" ? a.description.trim() : "",
+                        label: ns === "package"
+                            ? `${title}${title !== nm ? ` (${nm})` : ""} — ${pkg}`
+                            : `${title}${title !== nm ? ` (${nm})` : ""}`,
+                    };
+                });
+            setAgentOptions(normalizedAgents);
+            setModelOptions(modelsRes.status === "fulfilled" ? normalizeModelChoices(modelsRes.value) : []);
+            setCatalogLoaded(true);
+
+            // Auto-select the first available agent for brand-new templates.
+            if (!existing && normalizedAgents.length > 0) {
+                setAgentName((prev) => {
+                    if (prev) return prev;
+                    const first = normalizedAgents[0];
+                    setNamespace(first.namespace);
+                    setPackageName(first.packageName);
+                    return first.agentName;
+                });
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [transport, existing]);
+
+    const appAgents = agentOptions.filter((a) => a.namespace === "app");
+    const pkgAgents = agentOptions.filter((a) => a.namespace === "package");
+    const selectedKey = agentName ? agentOptionKey(namespace, agentName, packageName) : "";
+    const selectedAgent = agentOptions.find((a) => a.key === selectedKey) || null;
+    const hasCustomSavedAgent = Boolean(agentName && catalogLoaded && !selectedAgent);
+    const hasCustomSavedModel = Boolean(model && catalogLoaded && !modelOptions.some((m) => m.value === model));
+
+    const onSelectAgent = (nextKey) => {
+        const picked = agentOptions.find((a) => a.key === nextKey);
+        if (!picked) return;
+        setAgentName(picked.agentName);
+        setNamespace(picked.namespace);
+        setPackageName(picked.packageName);
+    };
+
     const submit = () => {
         setLocalError(null);
+        if (!agentName.trim()) {
+            setLocalError("Select an agent for this template.");
+            return;
+        }
         if (namespace === "package" && !packageName.trim()) {
             setLocalError("Package name is required when namespace is 'package'.");
             return;
@@ -1103,24 +1208,75 @@ function TemplateDialog({ existing, busy, error = null, onClose, onSubmit }) {
             ),
         },
         h("label", { className: "ps-wh-field" }, h("span", null, "Template name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Reviewer Template" })),
+        agentOptions.length > 0
+            ? h(
+                "label",
+                { className: "ps-wh-field" },
+                h("span", null, "Agent"),
+                h(
+                    "select",
+                    { className: "ps-wh-select", value: selectedKey, onChange: (e) => onSelectAgent(e.target.value) },
+                    hasCustomSavedAgent
+                        ? h("option", { value: selectedKey }, `${agentName} (${namespace === "package" ? `${packageName} · ` : ""}${namespace} — current)`)
+                        : null,
+                    appAgents.length > 0
+                        ? h(
+                            "optgroup",
+                            { label: "App agents" },
+                            appAgents.map((a) => h("option", { key: a.key, value: a.key }, a.label)),
+                        )
+                        : null,
+                    pkgAgents.length > 0
+                        ? h(
+                            "optgroup",
+                            { label: "Package agents" },
+                            pkgAgents.map((a) => h("option", { key: a.key, value: a.key }, a.label)),
+                        )
+                        : null,
+                ),
+                h(
+                    "small",
+                    { className: "ps-admin-console__hint" },
+                    selectedAgent
+                        ? `${selectedAgent.namespace === "package" ? `Package: ${selectedAgent.packageName}` : "App agent"} · ${selectedAgent.agentName}${selectedAgent.description ? ` — ${selectedAgent.description}` : ""}`
+                        : (agentName ? `${namespace}${packageName ? ` · ${packageName}` : ""} · ${agentName}` : "Loading available agents…"),
+                ),
+            )
+            : h(
+                React.Fragment,
+                null,
+                h(
+                    "div",
+                    { className: "ps-wh-field-grid" },
+                    h("label", { className: "ps-wh-field" }, h("span", null, "Agent name"), h("input", { type: "text", className: "ps-wh-input", value: agentName, onChange: (e) => setAgentName(e.target.value), placeholder: catalogLoaded ? "pilotswarm" : "Loading agents…" })),
+                    h("label", { className: "ps-wh-field" }, h("span", null, "Namespace"), h(
+                        "select",
+                        { className: "ps-wh-select", value: namespace, onChange: (e) => setNamespace(e.target.value) },
+                        h("option", { value: "app" }, "App"),
+                        h("option", { value: "package" }, "Package"),
+                    )),
+                ),
+                namespace === "package"
+                    ? h("label", { className: "ps-wh-field" }, h("span", null, "Package name"), h("input", { type: "text", className: "ps-wh-input", value: packageName, onChange: (e) => setPackageName(e.target.value) }))
+                    : null,
+            ),
         h(
             "div",
             { className: "ps-wh-field-grid" },
-            h("label", { className: "ps-wh-field" }, h("span", null, "Agent name"), h("input", { type: "text", className: "ps-wh-input", value: agentName, onChange: (e) => setAgentName(e.target.value) })),
-            h("label", { className: "ps-wh-field" }, h("span", null, "Namespace"), h(
-                "select",
-                { className: "ps-wh-select", value: namespace, onChange: (e) => setNamespace(e.target.value) },
-                h("option", { value: "app" }, "App"),
-                h("option", { value: "package" }, "Package"),
-            )),
-        ),
-        namespace === "package"
-            ? h("label", { className: "ps-wh-field" }, h("span", null, "Package name"), h("input", { type: "text", className: "ps-wh-input", value: packageName, onChange: (e) => setPackageName(e.target.value) }))
-            : null,
-        h(
-            "div",
-            { className: "ps-wh-field-grid" },
-            h("label", { className: "ps-wh-field" }, h("span", null, "Model (optional)"), h("input", { type: "text", className: "ps-wh-input", value: model, onChange: (e) => setModel(e.target.value), placeholder: "provider:model" })),
+            modelOptions.length > 0
+                ? h(
+                    "label",
+                    { className: "ps-wh-field" },
+                    h("span", null, "Model (optional)"),
+                    h(
+                        "select",
+                        { className: "ps-wh-select", value: model, onChange: (e) => setModel(e.target.value) },
+                        h("option", { value: "" }, "Default model"),
+                        hasCustomSavedModel ? h("option", { value: model }, `${model} (current)`) : null,
+                        modelOptions.map((m) => h("option", { key: m.value, value: m.value }, m.label)),
+                    ),
+                )
+                : h("label", { className: "ps-wh-field" }, h("span", null, "Model (optional)"), h("input", { type: "text", className: "ps-wh-input", value: model, onChange: (e) => setModel(e.target.value), placeholder: "provider:model" })),
             h("label", { className: "ps-wh-field" }, h("span", null, "Visibility"), h(
                 "select",
                 { className: "ps-wh-select", value: visibility, onChange: (e) => setVisibility(e.target.value) },
