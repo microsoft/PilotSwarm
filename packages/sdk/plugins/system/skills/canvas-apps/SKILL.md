@@ -382,7 +382,7 @@ function CanvasArtifact() {
   });
   window.addEventListener("message", (e) => {
     const m = e.data || {};
-    if (m.type === "canvas-artifact-change") { listeners.forEach((f) => f(m)); return; }
+    if (m.type === "canvas-artifact-change" || m.type === "canvas-artifact-error") { listeners.forEach((f) => f(m)); return; }
     if (m.type !== "canvas-artifact-result") return;
     const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id);
     if (!m.ok && m.code === "NOT_READY" && w.tries > 0) { setTimeout(() => ask(w.msg, w.tries - 1).then(w.res, w.rej), 250); return; }
@@ -390,7 +390,7 @@ function CanvasArtifact() {
   });
   return {
     readText: (filename) => ask({ op: "read", filename }),     // → { filename, text, sha256, sizeBytes }
-    onChange: (f) => { listeners.push(f); },                    // f({ filename, sha256 })
+    onChange: (f) => { listeners.push(f); },                    // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
     watch: (f) => { if (f) listeners.push(f); return ask({ op: "watch" }); },   // → { watching: true }
   };
 }
@@ -399,9 +399,11 @@ function CanvasArtifact() {
 After `watch`, the page hears `{ filename, sha256 }` for each artifact
 already known and for each later write (the agent's `write_artifact` or a
 portal upload), within about a second. Read a file again when its `sha256`
-differs from the one `readText` gave. Codes: `INVALID_REQUEST` (not one flat
-name), `FORBIDDEN` (`canvas*.html`, a Workflow agent's base instructions,
-or no access), `NOT_FOUND`, `ARTIFACT_IS_BINARY` (text only), `NOT_READY`
+differs from the one `readText` gave. A `canvas-artifact-error` with
+`UNAVAILABLE` ends the watch: watch again later. Codes: `INVALID_REQUEST`
+(not one flat name, or one holding `..`), `FORBIDDEN` (`canvas*.html`, a
+Workflow agent's base instructions, or no access), `NOT_FOUND`,
+`ARTIFACT_IS_BINARY` (text only), `NOT_READY`
 (the helper retries), `UNAVAILABLE` (no artifact store, or no live changes
 on this deployment). A link view (`?canvasShare=`) has no session access:
 keep its text in the KV. Reading another session's artifacts is a planned

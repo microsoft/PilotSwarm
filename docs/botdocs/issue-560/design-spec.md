@@ -51,7 +51,7 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | 1 | **Changed:** Agent calls `write_artifact({ fromFile: "<working folder>/report/overview.md", filename: "overview.md", pin: true })`. | `resolveJailedPath` accepts the session's own folder. The file streams to storage and publishes the `"artifacts"` patch `{ "overview.md": sha1 }`. |
 | 2 | Owner shares the session (`read` or `write`) with a colleague. | Colleague opens the session and loads the canvas frame. |
 | 3 | **Changed:** Colleague's canvas posts `{ type: "canvas-artifact", id: 1, op: "read", filename: "overview.md" }`. | `CanvasFrame` validates the flat filename, ignores any forged `sessionId`, calls `downloadArtifact`, and replies with `{ filename, text, sha256, sizeBytes }`. |
-| 4 | **Changed:** Colleague's live frame posts `{ type: "canvas-artifact", id: 2, op: "watch" }`. | `CanvasFrame` subscribes via `controller.subscribeCanvasArtifacts(sessionId, cb)` and replies `{ watching: true }`. The page then hears `{ "overview.md": sha1 }`, which matches its copy. |
+| 4 | **Changed:** Colleague's live frame posts `{ type: "canvas-artifact", id: 2, op: "watch" }`. | `CanvasFrame` registers this page document through `controller.subscribeCanvasArtifacts(sessionId, cb)` first. Only then does it reply `{ watching: true }`. The page then hears `{ "overview.md": sha1 }`, which matches its copy. |
 | 5 | **Changed:** Agent later overwrites `overview.md` through `write_artifact` or portal upload (`sha2`). | **Right result:** the live update pushes `canvas-artifact-change { filename, sha256: sha2 }`. The page reads the file again. A cached file-pane preview of it is read again or dropped. |
 
 ### Second Path: Staging Frame Calls `watch`
@@ -60,6 +60,15 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 |---|---|---|
 | 1 | Staging iframe posts `{ type: "canvas-artifact", id: 1, op: "watch" }` before promotion. | `CanvasFrame` sees `fromLive === false` and replies `{ ok: false, code: "NOT_READY" }`. |
 | 2 | Staging iframe is promoted to live and retries `op: "watch"`. | `CanvasFrame` sees `fromLive === true`, attaches the watcher, and replies `{ ok: true, result: { watching: true } }`. |
+
+### Third Path: The Watch Ends
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | The agent draws revision 2 of the canvas, which never calls `watch`. | The revision 1 page's watch ends. With no watcher left, the portal leaves the `"artifacts"` topic. |
+| 2 | A page that watches navigates to another page, or the frame unmounts. | Its watch ends the same way. |
+| 3 | The server reports that the live plane is unavailable. | The page gets `{ type: "canvas-artifact-error", code: "UNAVAILABLE" }`. Its watch ends, and a later `watch` subscribes again. |
+| 4 | Registration throws (for example, 16 live topics already open). | The page gets `{ ok: false, code: "ERROR" }` and nothing stays registered. A later `watch` tries again. |
 
 ---
 
@@ -99,7 +108,8 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | Zero breaking changes | All new methods, message types, reducer actions, and options are additive. Existing `subscribeSession`, `write_artifact` / `read_artifact` parameter schemas, and `NodeSdkTransport.uploadArtifactContent` return values stay unchanged. |
 | Security boundaries | `canvas-artifact` enforces flat basename validation, refuses traversal, NUL, `canvas*.html`, and `base-instructions-*.md`, ignores caller `sessionId`, and relies on server-side `session:read`. Workspace path resolution still uses `realpathSync` to block symlink escapes outside the calling session's own roots. |
 | Session roots | Only absolute paths count as session roots. A filesystem root such as `/` is never a root, so a session whose working directory is `/` cannot end the jail. |
-| One stricter case | A `toFile` destination that is already a link now resolves the link before the jail check. A link that leads outside the roots, or to nothing, is refused. Before this change, the write went through the link. |
+| One stricter case | A `toFile` destination that is already a link is now checked where the bytes land. A link that leads outside the roots is refused; before this change, the write went through it. A link inside the roots works as before: the answer names the link, and a link to a missing file creates that file. |
+| Preview reads | A live change supersedes every preview read started before it, so an older read never replaces a newer one or brings back a dropped preview. Reads with no live change behave as before. |
 | New invocation fields | Every worker tool invocation now carries `workspaceFileRoots` and, when set, `workingDirectory`. Tools that ignore them see no change. |
 | Live-plane resilience | `publishLive` runs best-effort and swallows failures so artifact uploads succeed even when `live_state` is unavailable. |
 | Browser SHA-256 fallback | If `crypto.subtle` is absent in a non-HTTPS browser context, a pure-JS SHA-256 fallback computes the hex digest identically. |
@@ -114,8 +124,44 @@ None.
 
 ## What This Adds
 
+### Surfaces
+
 | Kind | Name | Location |
 |---|---|---|
+| Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
+| Transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
+| Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
+| Invocation context fields | `workspaceFileRoots` (string array), `workingDirectory` (string, when set) on every worker tool invocation | `packages/sdk/src/managed-session.ts` |
+| Live topic | `"artifacts"` on the existing `UNLOGGED` `live_state` table: payload `{ [filename]: sha256 }`, written as a `patch`, writer value `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
+| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
+| Reducer actions | `"files/invalidatePreview"` `{ sessionId, filename }`; `"files/entryRefreshed"` `{ sessionId, entry }` | `packages/app/ui/core/src/reducer.js` |
+| React helper module | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, `createCanvasArtifactWatches` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
+| Skill and proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
+
+### Message and Callback Fields
+
+| Message or callback | Fields and values |
+|---|---|
+| Page to portal `canvas-artifact` | `type`, `id`, `op` (`"read"` or `"watch"`), `filename` (read only). Any `sessionId` is ignored. |
+| Portal to page `canvas-artifact-result` | `type`, `id`, `ok`; on success `result` is `{ filename, text, sha256, sizeBytes }` or `{ watching: true }`; on failure `error` and `code` (`INVALID_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, `ARTIFACT_IS_BINARY`, `NOT_READY`, `UNAVAILABLE`, `ERROR`). |
+| Portal to page `canvas-artifact-change` | `type`, `filename`, `sha256` (64 lowercase hex digits). |
+| Portal to page `canvas-artifact-error` | `type`, `code` (`"UNAVAILABLE"`), `error`. The watch has ended. |
+| `subscribeArtifactUpdates` handler | `{ sessionId, kind, seq, updatedAt, data }`; `kind` is `"snapshot"`, `"patch"` or `"unavailable"` (then `seq` is 0 and `data` is null). |
+| `subscribeCanvasArtifacts` callback | `{ filename, sha256 }` for each known and each changed file, or `{ unavailable: true }`. |
+
+### New Reads and Writes
+
+| Read or write | Trigger | Cost |
+|---|---|---|
+| `publishLive` on `"artifacts"` | Each successful `write_artifact` and portal `uploadArtifactContent`, except owner-only and canvas slot names | One unlogged row update and one notify |
+| Text download of one artifact | Each `canvas-artifact` `read` | One `downloadArtifact` call, gated by `session:read` |
+| Metadata read of one artifact | A failed `read` with an untyped error, to tell `NOT_FOUND` apart | One `getArtifactMetadata` call |
+| Live subscription and its snapshot | The first `watch` for a session in this portal; ends with the last watching document | One `subscribeLive` and the server's snapshot burst |
+| Forced preview reread with fresh metadata | A live change to the file shown in the file pane | One `getArtifactMetadata` and one `downloadArtifact` |
+| Metadata refresh on next view | The next preview of a changed file that was not shown | One `getArtifactMetadata` |
+| `lstat`, `readlink` and `realpath` on the destination | Each `read_artifact` with `toFile` | Local filesystem calls on the worker |
+
+---|---|---|
 | Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
 | Transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
 | Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |

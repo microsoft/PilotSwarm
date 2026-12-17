@@ -20,7 +20,7 @@ This specification lists the ordered file and function edits for issue `#560`. E
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `packages/sdk/api/src/http-api-transport.js` | `subscribeArtifactUpdates(sessionId, handler)` | Return a no-op for a missing session or handler. Otherwise call `this.api.subscribeLive(sessionId, "artifacts", ...)`. Forward only `snapshot` and `patch` messages with object data as `{ sessionId, kind, seq, updatedAt, data }`. `subscribeSession` does not change. |
+| `packages/sdk/api/src/http-api-transport.js` | `subscribeArtifactUpdates(sessionId, handler)` | Return a no-op for a missing session or handler. Otherwise call `this.api.subscribeLive(sessionId, "artifacts", ...)`. Forward `snapshot` and `patch` messages with object data as `{ sessionId, kind, seq, updatedAt, data }`, and `unavailable` as `{ sessionId, kind: "unavailable", seq: 0, data: null }`. `subscribeSession` does not change. |
 | `packages/sdk/api/index.d.ts` | `HttpApiTransport` | Declare the method. |
 
 ### Step 3 — Artifact Tools (`packages/sdk/src/artifact-tools.ts`)
@@ -29,7 +29,8 @@ This specification lists the ordered file and function edits for issue `#560`. E
 |---|---|
 | `allowedFileRoots(sessionRoots)` | Add the session roots to the configured or default roots. Keep only absolute paths that are not a filesystem root. Realpath and deduplicate. |
 | `sessionFileRoots(context)` | New. Read `context.workspaceFileRoots` and `context.workingDirectory`. |
-| `resolveJailedPath(candidate, mustExist, sessionRoots)` | Pass the session roots to `allowedFileRoots`. For a destination (`mustExist === false`) that is already a link, resolve the link first; refuse a link to nothing. Relative paths still resolve against the process directory. |
+| `linkDestination(start)` | New. Follow a chain of links (at most 40) to where a write lands, and resolve the existing part of that path. |
+| `resolveJailedPath(candidate, mustExist, sessionRoots)` | Pass the session roots to `allowedFileRoots`. For a destination (`mustExist === false`), check `linkDestination` against the roots, and still answer the path as given. Relative paths still resolve against the process directory. |
 | `announceArtifactChange(catalog, sessionId, filename, sha256)` | New. Skip owner-only and reserved names. Call `catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store")` and swallow every error. |
 | `createArtifactTools({ blobStore, catalog })` | Accept an optional `catalog`. Announce after a successful `content`, `fromFile` or `fromArtifact` write (after the `expectedSha256` check). Pass the session roots for `fromFile` and `toFile`. |
 
@@ -54,15 +55,19 @@ This specification lists the ordered file and function edits for issue `#560`. E
 |---|---|---|
 | `reducer.js` | `"files/invalidatePreview"` | Drop `previews[filename]` for the session. Return the same state when nothing is cached. |
 | `controller.js` | `subscribeCanvasArtifacts(sessionId, callback)` | One transport subscription per session, shared by every listener. A later listener hears the known files at once. The last listener to leave ends the subscription. |
-| `controller.js` | `applyCanvasArtifactUpdate(sessionId, entry, update)` | For each new or changed `sha256` (not owner-only, not reserved): read the shown preview again, or drop a cached one; then call each listener with `{ filename, sha256 }`. |
+| `controller.js` | `applyCanvasArtifactUpdate(sessionId, entry, update)` | On `unavailable`, forget the known files and call each listener with `{ unavailable: true }`. For each new or changed `sha256` (not owner-only, not reserved), call `noteArtifactChanged`, then each listener with `{ filename, sha256 }`. |
+| `controller.js` | `noteArtifactChanged(sessionId, filename)` | New. Bump the file's read generation and mark its metadata stale. Read the shown preview again, or drop a cached one. |
+| `controller.js` | `ensureFilePreview` | For a stale file, fetch metadata instead of the cached entry and dispatch `files/entryRefreshed`. Drop any answer (success or error) from a read whose generation a later change replaced. |
+| `reducer.js` | `"files/entryRefreshed"` | Replace the named entry's fields with the fresh metadata. |
 | `controller.js` | `stop()` | End every artifact subscription. |
 
 ### Step 7 — `canvas-artifact` Bridge (`packages/app/ui/react/src`)
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `canvas-artifact-bridge.js` | `validateCanvasArtifactFilename`, `sha256HexFallback`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage` | New browser-safe module. `read` checks the name, downloads with the frame's session, and answers `{ filename, text, sha256, sizeBytes }`. `watch` needs the live frame and a transport with `subscribeArtifactUpdates`. |
-| `web-app.js` | `CanvasFrame` | Route `canvas-artifact` messages to the module. On `watch`, remember the asking window and send it the known files. Subscribe through `controller.subscribeCanvasArtifacts` once any page asked, and forward `canvas-artifact-change` to the watching live frame. |
+| `canvas-artifact-bridge.js` | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage` | New browser-safe module. Names with `/`, `\`, NUL or `..` are refused. `read` downloads with the frame's session and answers `{ filename, text, sha256, sizeBytes }`; an untyped failure is `NOT_FOUND` when `getArtifactMetadata` answers null. `watch` needs the live frame, registers first, and answers only when that worked. The digest falls back to `ui/core/src/sha256.js`. |
+| `canvas-artifact-bridge.js` | `createCanvasArtifactWatches` | New. One controller subscription per watching page window; `release`, `releaseExcept`, `releaseAll`; an `unavailable` change posts `canvas-artifact-error` and ends that watch. |
+| `web-app.js` | `CanvasFrame` | Route `canvas-artifact` messages to the module. Keep one watch registry per controller and session. Release every window except the live document when the live revision or `leftPage` changes, and release all on unmount. |
 
 ### Step 8 — Documentation
 

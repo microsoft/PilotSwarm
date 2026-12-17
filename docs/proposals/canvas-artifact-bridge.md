@@ -222,6 +222,13 @@ type CanvasArtifactChange = {
   filename: string;
   sha256: string;
 };
+
+// Parent -> Watching Live Iframe (the live plane is unavailable; the watch has ended and may be requested again)
+type CanvasArtifactError = {
+  type: "canvas-artifact-error";
+  code: "UNAVAILABLE";
+  error: string;
+};
 ```
 
 ### 7.2 Ephemeral Live Topic `"artifacts"` (`UNLOGGED` `live_state`)
@@ -374,11 +381,12 @@ The `v1` bridge and transport signatures are shaped to grow into a **many-sessio
 
 | Claim | Repository | File & Line Anchor | Commit |
 |---|---|---|---|
-| `session:files` restricts `canvas-ws` to `viewerIsOwner` only | `microsoft/PilotSwarm` | `packages/sdk/api/src/session-authz.js:76-88` | `f4e27c69d` |
-| `downloadArtifact` uses `session:read` while blocking `base-instructions-*.md` | `microsoft/PilotSwarm` | `packages/sdk/api/src/protocol.js:101`, `packages/app/web/runtime.js:135,1514,1823` | `f4e27c69d` |
-| `downloadArtifactText` rejects binary blobs with `ARTIFACT_IS_BINARY` | `microsoft/PilotSwarm` | `packages/sdk/src/session-store.ts:1223-1231` | `f4e27c69d` |
-| `CanvasFrame` bridges `canvas-action`, `canvas-kv`, and `canvas-ws` only | `microsoft/PilotSwarm` | `packages/app/ui/react/src/web-app.js:8997-9119` | `f4e27c69d` |
-| `live_state` (`0073`) and `cms_publish_live` (`0074`) are `UNLOGGED` + `pg_notify` | `microsoft/PilotSwarm` | `packages/sdk/src/cms-migrations.ts:14645-14722` | `f4e27c69d` |
-| `HttpApiTransport` exposes `api.subscribeLive` per topic | `microsoft/PilotSwarm` | `packages/sdk/api/src/http-api-transport.js:845-875` | `f4e27c69d` |
-| `createArtifactTools` jails `fromFile` to `/app` + `/tmp` without session workspace roots | `microsoft/PilotSwarm` | `packages/sdk/src/artifact-tools.ts:68-125`, `packages/sdk/src/managed-session.ts:1037,3805` | `f4e27c69d` |
-| Artifact overwrites are atomic whole-file replacements without `ifMatch` CAS | `microsoft/PilotSwarm` | `packages/sdk/src/blob-store.ts:804-863`, `packages/sdk/src/session-store.ts:1187-1214` | `f4e27c69d` |
+| `session:files` restricts `canvas-ws` to `viewerIsOwner` only | `microsoft/PilotSwarm` | `packages/sdk/api/src/session-authz.js:68-88` | `f4e27c69d` |
+| `downloadArtifact` uses `session:read` while blocking `base-instructions-*.md` | `microsoft/PilotSwarm` | `packages/sdk/api/src/protocol.js:102`, `packages/app/web/runtime.js:178,415,1938-1942` | `f4e27c69d` |
+| `downloadArtifactText` rejects binary artifacts with `ARTIFACT_IS_BINARY` | `microsoft/PilotSwarm` | `packages/sdk/src/session-store.ts:1494-1506` | `f4e27c69d` |
+| The filesystem store throws an untyped "Artifact not found" error | `microsoft/PilotSwarm` | `packages/sdk/src/session-store.ts:1484` | `f4e27c69d` |
+| `CanvasFrame` bridges `canvas-action`, `canvas-kv`, and `canvas-ws` only | `microsoft/PilotSwarm` | `packages/app/ui/react/src/web-app.js:9724-9951` | `f4e27c69d` |
+| `live_state` and `cms_publish_live` are `UNLOGGED` with `pg_notify` | `microsoft/PilotSwarm` | `packages/sdk/src/cms-migrations.ts:14800-14884` | `f4e27c69d` |
+| `HttpApiTransport` exposes `api.subscribeLive` per topic | `microsoft/PilotSwarm` | `packages/sdk/api/src/http-api-transport.js:845-871` | `f4e27c69d` |
+| `createArtifactTools` jails `fromFile` to the process directory and the temp folder, without session roots | `microsoft/PilotSwarm` | `packages/sdk/src/artifact-tools.ts:72-125`, `packages/sdk/src/managed-session.ts:1037,3805` | `f4e27c69d` |
+| Artifact overwrites are atomic whole-file replacements without `ifMatch` CAS | `microsoft/PilotSwarm` | `packages/sdk/src/blob-store.ts:906-930`, `packages/sdk/src/session-store.ts:1360-1361,1448-1479` | `f4e27c69d` |
