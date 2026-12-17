@@ -984,7 +984,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
                 "label",
                 { className: "ps-wh-field" },
                 h("span", null, "HMAC secret ref"),
-                h("input", { type: "text", className: "ps-wh-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "e.g. MY_GITHUB_HOOK" }),
+                h("input", { type: "text", className: "ps-wh-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "e.g. GITHUB" }),
                 h("small", { className: "ps-admin-console__hint" }, `Server reads env var PILOTSWARM_WEBHOOK_SECRET_${secretRef.trim() || "<REF>"}.`),
             )
             : h(
