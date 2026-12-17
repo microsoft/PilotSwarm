@@ -279,9 +279,18 @@ interface PendingState {
     interaction: InteractionDeclaration | null;
     /** registerUserIdentity(): PilotSwarm's owner-bound "user" next to the implicit default. */
     user: boolean;
+    /** configureDefaultIdentity(): the implicit default's display label (trimmed); null keeps the neutral label. */
+    defaultLabel: string | null;
 }
 
-let pending: PendingState = { identities: [], interaction: null, user: false };
+/** The implicit default's label when the deployment does not configure one. */
+export const IMPLICIT_IDENTITY_LABEL = "Default";
+
+function emptyPending(): PendingState {
+    return { identities: [], interaction: null, user: false, defaultLabel: null };
+}
+
+let pending: PendingState = emptyPending();
 let sealed: SealedIdentityRegistry | null = null;
 /** A registration that failed: the startup cannot seal, even if the caller caught the error (latched). */
 let registrationFailure: string | null = null;
@@ -334,6 +343,39 @@ export function registerIdentity(reg: IdentityRegistration): void {
         if (pending.identities.some((existing) => existing.id === reg.id)) throw invalid(`identity ${reg.id} is registered twice.`);
         pending.identities.push({ ...reg, policy: reg.policy ? { ...reg.policy } : undefined });
     });
+}
+
+export interface DefaultIdentityConfiguration {
+    /** Display label of the implicit default identity: trimmed, 1-80 characters, no control characters. */
+    label: string;
+}
+
+/**
+ * Set the display label of the implicit "default" identity (for example "As Cluster"). Trusted startup code only, once,
+ * before the registry seals; a call after that throws IDENTITY_REGISTRY_SEALED. Display only: it confers no authority and
+ * changes no bind, visibility or interaction decision. Like a registered identity's label it is part of the configuration
+ * fingerprint. Without it the label is "Default".
+ *
+ * It labels only the implicit default: a deployment that registers its own identities with registerIdentity() gives its
+ * default identity a label there, and calling this as well refuses (IDENTITY_REGISTRY_INVALID, now or at seal). An invalid
+ * label is IDENTITY_REGISTRY_INVALID and, like a failed registration, stops the startup from sealing.
+ */
+export function configureDefaultIdentity(config: DefaultIdentityConfiguration): void {
+    if (sealed) throw sealedError();
+    latched(() => {
+        const label = config && typeof config === "object" && !Array.isArray(config) && typeof config.label === "string" ? config.label.trim() : null;
+        // eslint-disable-next-line no-control-regex
+        if (label === null || label.length < 1 || label.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(label)) {
+            throw invalid("configureDefaultIdentity() needs { label }: text of 1-80 characters without control characters.");
+        }
+        if (pending.defaultLabel !== null) throw invalid("the default identity label is configured twice.");
+        if (pending.identities.length > 0) throw implicitOnlyLabel();
+        pending.defaultLabel = label;
+    });
+}
+
+function implicitOnlyLabel(): IdentitySessionError {
+    return invalid("configureDefaultIdentity() labels only the implicit default identity; a deployment that registers its own identities sets its default's label with registerIdentity().");
 }
 
 /**
@@ -458,13 +500,14 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
     const implicit = state.identities.length === 0;
     let registrations = state.identities;
     let interaction: InteractionDeclaration | "transitional";
+    if (state.defaultLabel !== null && !implicit) throw implicitOnlyLabel();
     if (state.user && !implicit) {
         throw invalid(`registerUserIdentity() adds ${TRANSITIONAL_USER_IDENTITY_ID} to the implicit default; a deployment that registers its own identities registers it with registerIdentity().`);
     }
     if (implicit) {
         if (state.interaction) throw invalid("an interaction rule was declared but no identity was registered.");
         // Nothing registered: exactly { default }. PilotSwarm adds "user" only when the deployment asked for it.
-        registrations = [{ id: IMPLICIT_IDENTITY_ID, label: "Default", provider: AMBIENT_PROVIDER, default: true, policy: { sharing: "allowed" } }];
+        registrations = [{ id: IMPLICIT_IDENTITY_ID, label: state.defaultLabel ?? IMPLICIT_IDENTITY_LABEL, provider: AMBIENT_PROVIDER, default: true, policy: { sharing: "allowed" } }];
         if (state.user) {
             registrations.push({
                 id: TRANSITIONAL_USER_IDENTITY_ID,
@@ -687,7 +730,7 @@ export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): Se
         }
     }
     sealed = built;
-    pending = { identities: [], interaction: null, user: false };
+    pending = emptyPending();
     return sealed;
 }
 
@@ -850,7 +893,7 @@ export function isAdmittedIdentityRoot(admission: unknown, sessionId: string, id
 
 /** @internal Tests only. */
 export function resetIdentityRegistryForTests(): void {
-    pending = { identities: [], interaction: null, user: false };
+    pending = emptyPending();
     sealed = null;
     registrationFailure = null;
     toolScopes.clear();

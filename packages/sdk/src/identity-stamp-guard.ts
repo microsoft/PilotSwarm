@@ -6,8 +6,12 @@
  * calls assertNoStampCredentialInIdentityTree() before it reads a credential, so such a read throws instead of
  * silently mixing identities. The broker's user token is the only credential a tool call in the tree may use.
  *
- * Out of scope by design (platform, not tool calls): model inference for the turn itself, the session store
- * (PostgreSQL pool) and the artifact blob store. They run outside the tool-handler async context.
+ * The service credential (configureServiceCredential, else DefaultAzureCredential) is read through serviceCredential(),
+ * which runs this guard first; the PostgreSQL pool's AAD password callback and Foundry's token provider also run it before
+ * every token request.
+ *
+ * Out of scope by design (platform, not tool calls): model inference for the turn itself, and the token requests the
+ * artifact blob store's storage pipeline makes after the store was built. They serve platform I/O, not the tool call.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 

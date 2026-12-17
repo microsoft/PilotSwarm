@@ -14,8 +14,9 @@
  * - **Managed identity (opt-in, bicep-deploy flow)**: set
  *   `PILOTSWARM_USE_MANAGED_IDENTITY=1` *and*
  *   `AZURE_STORAGE_ACCOUNT_URL=https://<account>.blob.core.windows.net`.
- *   The factory uses {@link DefaultAzureCredential} (workload-identity in
- *   AKS, `az login`/env creds locally). No shared key is available, so
+ *   The factory uses the service credential (`configureServiceCredential`),
+ *   else `DefaultAzureCredential` (workload-identity in AKS, `az login`/env
+ *   creds locally). No shared key is available, so
  *   `generateArtifactSasUrl()` throws with
  *   `code = "NotSupportedInManagedIdentityMode"` and callers must stream
  *   artifacts through the worker (see portal proxy paths) rather
@@ -34,7 +35,8 @@ import {
     BlobSASPermissions,
     SASProtocol,
 } from "@azure/storage-blob";
-import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
+import type { TokenCredential } from "@azure/identity";
+import { serviceCredential } from "./service-credential.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -1254,11 +1256,16 @@ export interface SessionBlobStoreEnv {
  *   1. MI flag truthy + `AZURE_STORAGE_ACCOUNT_URL` → managed-identity
  *      mode. The MI flag is `PILOTSWARM_BLOB_USE_MANAGED_IDENTITY` when
  *      set (blob-specific, wins even when explicitly falsy), else the
- *      legacy shared `PILOTSWARM_USE_MANAGED_IDENTITY`. Uses
- *      {@link DefaultAzureCredential}, which picks up the
- *      workload-identity token in AKS or `az login` / env-var creds
- *      locally. SAS URL minting will throw — callers must proxy
- *      downloads.
+ *      legacy shared `PILOTSWARM_USE_MANAGED_IDENTITY`. Uses the
+ *      service credential (`configureServiceCredential`), else
+ *      `DefaultAzureCredential`, which picks up the workload-identity
+ *      token in AKS or `az login` / env-var creds locally. The user-tree
+ *      guard runs when the factory obtains the credential: building the
+ *      store from a Run-as-me tool call throws
+ *      IDENTITY_STAMP_CREDENTIAL_REFUSED. Token requests made later by the
+ *      storage pipeline are platform artifact I/O and are not re-guarded
+ *      (see identity-stamp-guard.ts). SAS URL minting will throw —
+ *      callers must proxy downloads.
  *   2. `AZURE_STORAGE_CONNECTION_STRING` set → legacy connection-string
  *      mode. Identical to pre-MI behaviour. Used by the existing
  *      `scripts/deploy-aks.sh` flow, local Docker storage, CI, and any
@@ -1292,7 +1299,8 @@ export function createSessionBlobStore(
                 "Set AZURE_STORAGE_ACCOUNT_URL to https://<account>.blob.core.windows.net (the bicep-deploy worker-env ConfigMap wires this automatically).",
             );
         }
-        const credential: TokenCredential = new DefaultAzureCredential();
+        // The service credential (configureServiceCredential), else DefaultAzureCredential; the user-tree guard runs first.
+        const credential: TokenCredential = serviceCredential("blob store service credential");
         const blobService = new BlobServiceClient(accountUrl, credential);
         const containerClient = blobService.getContainerClient(containerName);
         return new SessionBlobStore({

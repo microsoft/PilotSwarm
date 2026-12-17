@@ -371,6 +371,50 @@ and `identityImmutable: true`. Rows written before CMS migration 0116 keep a leg
 compatible registered identity (`identity_legacy_pins`); if that identity is later removed or changes provider, those
 sessions refuse instead of rebinding.
 
+### Default identity label
+
+A deployment that registers no identities of its own can give the implicit `default` identity its picker label:
+
+```js
+import { configureDefaultIdentity } from "pilotswarm-sdk";
+
+configureDefaultIdentity({ label: "As Cluster" }); // startup code, before the worker, portal or MCP server starts
+```
+
+The label is display text only: it confers no authority and changes no bind, visibility or interaction decision. It is
+trimmed and must be 1-80 characters without control characters; anything else, or a second call, is
+`IDENTITY_REGISTRY_INVALID` and stops startup. A call after the registry sealed is `IDENTITY_REGISTRY_SEALED`. It
+applies only to the implicit default: a deployment that registers its own identities with `registerIdentity()` labels
+its default there, and calling `configureDefaultIdentity()` as well is `IDENTITY_REGISTRY_INVALID`. Like a registered
+label, it is part of the configuration fingerprint, so roll it out like any other identity configuration change.
+Without it the label is `Default`.
+
+### Service credential
+
+PilotSwarm's own Azure service sites, the managed-identity artifact blob store (`PILOTSWARM_BLOB_USE_MANAGED_IDENTITY`),
+the PostgreSQL AAD password callback (`PILOTSWARM_USE_MANAGED_IDENTITY`) and Azure AI Foundry (`foundry-wif`)
+providers, use `DefaultAzureCredential` unless startup code hands them a credential:
+
+```js
+import { WorkloadIdentityCredential } from "@azure/identity";
+import { configureServiceCredential } from "pilotswarm-sdk";
+
+configureServiceCredential(new WorkloadIdentityCredential({ tenantId, clientId, tokenFilePath }));
+```
+
+The argument must be a `TokenCredential` (an object with a `getToken` function), else `SERVICE_CREDENTIAL_INVALID`;
+a second call is also `SERVICE_CREDENTIAL_INVALID`. It is startup only: once any of the three sites has obtained its
+credential (a managed-identity pool or blob store is built, or Foundry requests its first token), a call is
+`SERVICE_CREDENTIAL_SEALED`. The user-tree guard (`assertNoStampCredentialInIdentityTree`) runs before every read of
+the credential and before each PostgreSQL and Foundry token request: from a Run-as-me tool call it refuses with
+`IDENTITY_STAMP_CREDENTIAL_REFUSED` and the credential is never asked for a token. The duroxide orchestration store's
+Entra path uses duroxide's own credential chain and is not covered by this setting.
+
+### Migrate-only step
+
+`runCmsMigrations(pool, schema)` applies the pending session catalog (CMS) migrations to `schema` with a `pg` pool and
+returns; it starts no worker. A runbook can use it to migrate the database before rolling out a release.
+
 ## PostgreSQL Setup
 
 ### Worker Runtime Tuning

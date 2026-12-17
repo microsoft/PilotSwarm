@@ -170,6 +170,7 @@ export {
 // Logical identities: registered by trusted startup code, sealed before plugins, MCP servers or requests load.
 export {
     registerIdentity,
+    configureDefaultIdentity,
     registerInteractionPolicy,
     declareNoInteractionPolicy,
     registerUserIdentity,
@@ -218,7 +219,15 @@ export type {
     ListBindableIdentitiesResult,
     SealedIdentityRegistry,
     SealIdentityRegistryOptions,
+    DefaultIdentityConfiguration,
 } from "./identity-registry.js";
+// The credential PilotSwarm's service sites (managed-identity blob store, PostgreSQL AAD auth, Foundry) use instead of
+// DefaultAzureCredential. Startup only.
+export {
+    configureServiceCredential, ServiceCredentialError, SERVICE_CREDENTIAL_INVALID, SERVICE_CREDENTIAL_SEALED,
+} from "./service-credential.js";
+// Migrate-only runbook step: apply pending CMS (session catalog) migrations to a schema without starting a worker.
+export { runCmsMigrations } from "./cms-migrator.js";
 // What Run-as-me (user-mode) sessions may use: the PILOTSWARM_USER_SESSION_* settings.
 export {
     DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTING_VARIABLES, USER_SESSION_SETTINGS_INVALID,
