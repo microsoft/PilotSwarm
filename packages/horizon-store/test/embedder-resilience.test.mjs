@@ -256,6 +256,29 @@ test("reconfiguring the endpoint during the cooldown clears it", async () => {
     assert.equal(result.degraded, undefined);
 });
 
+test("a query embed already in flight when another fails does not cancel the cooldown", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+    const store = await storeWith(db);
+    let release;
+    const slow = new Promise((resolve) => { release = resolve; });
+    stubFetch(async () => {
+        if (fetchCalls > 1) return throttled();
+        await slow;
+        return vectorOf(DIM);
+    });
+
+    const inFlight = store.searchFacts("slow", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(fetchCalls, 1));
+    const failed = await store.searchFacts("fails", { mode: "semantic" });
+    assert.equal(failed.degraded?.reason, "embedding_failed");
+    release();
+    assert.equal((await inFlight).degraded, undefined, "the in-flight query still succeeds");
+
+    const next = await store.searchFacts("next", { mode: "semantic" });
+    assert.equal(fetchCalls, 2, "the failure's cooldown still skips the endpoint");
+    assert.equal(next.degraded?.reason, "embedding_failed");
+});
+
 test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
     const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
     const store = await storeWith(db);
@@ -785,6 +808,27 @@ test("managed query embeds hold at most half the pool; searches over the limit s
     const after = await store.searchFacts("q5", { mode: "semantic" });
     assert.equal(after.degraded, undefined, "the slot is free again");
     assert.equal(db.count("facts_search_semantic_text"), 2);
+});
+
+test("a managed search already in flight when another fails does not cancel the cooldown", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, lexicalRows: [factRow("a", { rank: 0.9 })], managedRows: [factRow("m", { sim: 0.7 })] });
+    let open;
+    db.gate = new Promise((resolve) => { open = resolve; });
+    const store = await storeWith(db);
+
+    const inFlight = store.searchFacts("q0", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(db.count("facts_search_semantic_text"), 1));
+    db.failOn.facts_search_semantic_text = Object.assign(new Error("query embedding failed: RateLimitReached"), { code: "HZE01" });
+    const failed = await store.searchFacts("q1", { mode: "semantic" });
+    assert.equal(failed.degraded?.effectiveMode, "lexical");
+    delete db.failOn.facts_search_semantic_text;
+    open();
+    assert.equal((await inFlight).degraded, undefined, "the in-flight search still succeeds");
+
+    db.gate = undefined;
+    const next = await store.searchFacts("q2", { mode: "semantic" });
+    assert.equal(db.count("facts_search_semantic_text"), 2, "the failure's cooldown still skips the managed embed");
+    assert.equal(next.degraded?.effectiveMode, "lexical");
 });
 
 test("a managed search that waited for a connection skips the embed when a failure started the cooldown", async () => {

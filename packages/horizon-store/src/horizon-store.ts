@@ -523,6 +523,14 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         return this.queryEmbedFailedAt !== undefined && Date.now() - this.queryEmbedFailedAt < QUERY_EMBED_COOLDOWN_MS;
     }
 
+    /**
+     * A success clears only an expired cooldown: a query that was already in
+     * flight when another query failed must not cancel that failure's pause.
+     */
+    private noteQueryEmbedSuccess(): void {
+        if (!this.inQueryEmbedCooldown()) this.queryEmbedFailedAt = undefined;
+    }
+
     private noteQueryEmbedFailure(err: any): void {
         const message = err?.message || String(err);
         // A rejected input says nothing about the endpoint, so only this
@@ -550,7 +558,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             if (!Array.isArray(vec) || vec.length !== client.dim || !vec.every((x) => Number.isFinite(x))) {
                 throw new Error(`query embedding is not a ${client.dim}-dimension vector`);
             }
-            this.queryEmbedFailedAt = undefined;
+            this.noteQueryEmbedSuccess();
             return { vec: toVectorLiteral(vec), model: cfg.model };
         } catch (err: any) {
             this.noteQueryEmbedFailure(err);
@@ -624,7 +632,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                         throw err;
                     }
                     await client.query("COMMIT");
-                    this.queryEmbedFailedAt = undefined;
+                    this.noteQueryEmbedSuccess();
                     return rows.map((r: any) => ({ fact: r, score: Number(r.sim) }));
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
