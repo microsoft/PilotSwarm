@@ -133,7 +133,7 @@ None.
 | Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
 | Invocation context fields | `workspaceFileRoots` (string array), `workingDirectory` (string, when set) on every worker tool invocation | `packages/sdk/src/managed-session.ts` |
 | Live topic | `"artifacts"` on the existing `UNLOGGED` `live_state` table: payload `{ [filename]: sha256 }`, written as a `patch`, writer value `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
-| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
+| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename)`, `isArtifactShown(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
 | Reducer actions | `"files/invalidatePreview"` `{ sessionId, filename }`; `"files/entryRefreshed"` `{ sessionId, entry }` | `packages/app/ui/core/src/reducer.js` |
 | React helper module | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, `createCanvasArtifactWatches` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
 | Skill and proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
@@ -157,21 +157,9 @@ None.
 | Text download of one artifact | Each `canvas-artifact` `read` | One `downloadArtifact` call, gated by `session:read` |
 | Metadata read of one artifact | A failed `read` with an untyped error, to tell `NOT_FOUND` apart | One `getArtifactMetadata` call |
 | Live subscription and its snapshot | The first `watch` for a session in this portal; ends with the last watching document | One `subscribeLive` and the server's snapshot burst |
-| Forced preview reread with fresh metadata | A live change to the file shown in the file pane | One `getArtifactMetadata` and one `downloadArtifact` |
+| Forced preview reread with fresh metadata | A live change to the shown file (by session or All sessions selection), or to a file still being read | One `getArtifactMetadata` and one `downloadArtifact` |
 | Metadata refresh on next view | The next preview of a changed file that was not shown | One `getArtifactMetadata` |
 | `lstat`, `readlink` and `realpath` on the destination | Each `read_artifact` with `toFile` | Local filesystem calls on the worker |
-
----|---|---|
-| Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
-| Transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
-| Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
-| Invocation context fields | `workspaceFileRoots`, `workingDirectory` on augmented user tool invocation | `packages/sdk/src/managed-session.ts` |
-| Live topic | `"artifacts"` on existing `UNLOGGED` `live_state` table (`{ [filename]: sha256 }`) | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` (through the management client's catalog) |
-| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)` and `applyCanvasArtifactUpdate(sessionId, entry, update)` on the portal controller | `packages/app/ui/core/src/controller.js` |
-| Reducer action | `"files/invalidatePreview"` (`{ sessionId, filename }`) | `packages/app/ui/core/src/reducer.js` |
-| React helper module | `canvas-artifact-bridge.js` (`validateCanvasArtifactFilename`, `sha256HexUtf8`, `sha256HexFallback`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`) | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
-| Canvas `postMessage` protocol | `canvas-artifact` (`read`, `watch`), `canvas-artifact-result`, `canvas-artifact-change` | `packages/app/ui/react/src/web-app.js` |
-| Skill & proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
 
 ---
 

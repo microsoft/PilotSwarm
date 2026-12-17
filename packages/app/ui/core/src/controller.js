@@ -3138,6 +3138,8 @@ export class PilotSwarmUiController {
             try { entry.unsubscribe?.(); } catch { /* already gone */ }
         }
         this._canvasArtifactSubscriptions?.clear();
+        this._previewReads?.clear();
+        this._staleArtifactEntries?.clear();
         await this.transport.stop();
     }
 
@@ -3171,6 +3173,7 @@ export class PilotSwarmUiController {
         // A folder row can never be "gone" from the session catalog: it is not
         // a session. Only sessions/groupsLoaded may remove one. Nor can a Terminated row (R4).
         if (isVirtualSessionRowId(sessionId)) return;
+        this._staleArtifactEntries?.delete(sessionId);
         // An older in-flight catalog read must not undo an access revocation.
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
         if (this._backfillGoneIds) this._backfillGoneIds.add(sessionId);
@@ -6310,56 +6313,66 @@ export class PilotSwarmUiController {
         const preview = current?.previews?.[filename];
         // A live artifact change (noteArtifactChanged) supersedes every read started before it, and makes the
         // cached metadata stale.
-        const changeKey = `${sessionId}\u0000${filename}`;
-        const generation = this._artifactPreviewGenerations?.get(changeKey) || 0;
-        const superseded = () => (this._artifactPreviewGenerations?.get(changeKey) || 0) !== generation;
-        const staleEntry = this._staleArtifactEntries?.has(changeKey) === true;
+        const staleEntry = this._staleArtifactEntries?.get(sessionId)?.has(filename) === true;
         let entry = staleEntry ? null : findArtifactEntry(current?.entries, filename);
         if (!force && preview?.loading) return preview;
         if (!force && preview && (preview.content !== undefined || preview.error)) {
             return preview;
         }
-
-        if (!entry && typeof this.transport.getArtifactMetadata === "function") {
-            try {
-                entry = await this.transport.getArtifactMetadata(sessionId, filename);
-            } catch {
-                entry = null;
-            }
-            if (superseded()) return null;
-            if (staleEntry && entry) {
-                this._staleArtifactEntries.delete(changeKey);
-                this.dispatch({ type: "files/entryRefreshed", sessionId, entry });
-            }
-        }
-
-        this.dispatch({ type: "files/previewLoading", sessionId, filename });
+        const readKey = `${sessionId}\u0000${filename}`;
+        const read = { superseded: false };
+        if (!this._previewReads) this._previewReads = new Map();
+        if (!this._previewReads.has(readKey)) this._previewReads.set(readKey, new Set());
+        this._previewReads.get(readKey).add(read);
+        const superseded = () => read.superseded;
         try {
-            const previewPayload = entry?.isBinary === true
-                ? normalizePreviewPayload(filename, "", entry.contentType || "", entry)
-                : normalizePreviewPayload(
+            if (!entry && typeof this.transport.getArtifactMetadata === "function") {
+                try {
+                    entry = await this.transport.getArtifactMetadata(sessionId, filename);
+                } catch {
+                    entry = null;
+                }
+                if (superseded()) return null;
+                if (staleEntry && entry) {
+                    const stale = this._staleArtifactEntries?.get(sessionId);
+                    stale?.delete(filename);
+                    if (stale?.size === 0) this._staleArtifactEntries.delete(sessionId);
+                    this.dispatch({ type: "files/entryRefreshed", sessionId, entry });
+                }
+            }
+
+            this.dispatch({ type: "files/previewLoading", sessionId, filename });
+            try {
+                const previewPayload = entry?.isBinary === true
+                    ? normalizePreviewPayload(filename, "", entry.contentType || "", entry)
+                    : normalizePreviewPayload(
+                        filename,
+                        await this.transport.downloadArtifact(sessionId, filename),
+                        entry?.contentType || "",
+                        entry,
+                    );
+                if (superseded()) return null;
+                this.dispatch({
+                    type: "files/previewLoaded",
+                    sessionId,
                     filename,
-                    await this.transport.downloadArtifact(sessionId, filename),
-                    entry?.contentType || "",
-                    entry,
-                );
-            if (superseded()) return null;
-            this.dispatch({
-                type: "files/previewLoaded",
-                sessionId,
-                filename,
-                ...previewPayload,
-            });
-            return previewPayload;
-        } catch (error) {
-            if (superseded()) return null;
-            this.dispatch({
-                type: "files/previewError",
-                sessionId,
-                filename,
-                error: error?.message || String(error),
-            });
-            return null;
+                    ...previewPayload,
+                });
+                return previewPayload;
+            } catch (error) {
+                if (superseded()) return null;
+                this.dispatch({
+                    type: "files/previewError",
+                    sessionId,
+                    filename,
+                    error: error?.message || String(error),
+                });
+                return null;
+            }
+        } finally {
+            const reads = this._previewReads?.get(readKey);
+            reads?.delete(read);
+            if (reads?.size === 0) this._previewReads.delete(readKey);
         }
     }
 
@@ -8448,22 +8461,40 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * A file's bytes changed: every preview read already started for it is stale, and so is its cached metadata (its
-     * type, size and time may all differ now). The shown file is read again; any other cached preview is dropped.
+     * A file's bytes changed. Every preview read already started for it is superseded, and its cached metadata (type,
+     * size, time) is stale. A file that is shown, or was being read, is read again; any other cached preview is
+     * dropped. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping behind.
      */
     noteArtifactChanged(sessionId, filename) {
         const key = `${sessionId}\u0000${filename}`;
-        if (!this._artifactPreviewGenerations) this._artifactPreviewGenerations = new Map();
-        if (!this._staleArtifactEntries) this._staleArtifactEntries = new Set();
-        this._artifactPreviewGenerations.set(key, (this._artifactPreviewGenerations.get(key) || 0) + 1);
-        this._staleArtifactEntries.add(key);
+        const reads = this._previewReads?.get(key);
+        const pending = Boolean(reads && reads.size > 0);
+        if (reads) {
+            for (const read of reads) read.superseded = true;
+            this._previewReads.delete(key);
+        }
         const files = this.getState().files?.bySessionId?.[sessionId];
-        if (!files?.previews || !(filename in files.previews)) return;
-        if (files.selectedFilename === filename) {
+        if (findArtifactEntry(files?.entries, filename)) {
+            if (!this._staleArtifactEntries) this._staleArtifactEntries = new Map();
+            if (!this._staleArtifactEntries.has(sessionId)) this._staleArtifactEntries.set(sessionId, new Set());
+            this._staleArtifactEntries.get(sessionId).add(filename);
+        }
+        const cached = Boolean(files?.previews && filename in files.previews);
+        if (!cached && !pending) return;
+        if (this.isArtifactShown(sessionId, filename)) {
             this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
-        } else {
+        } else if (cached) {
             this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
         }
+    }
+
+    /** Whether the file is the one a file view shows: the session's own selection, or the All sessions selection. */
+    isArtifactShown(sessionId, filename) {
+        const state = this.getState();
+        if (state.files?.bySessionId?.[sessionId]?.selectedFilename === filename) return true;
+        if (state.files?.selectedArtifactId === `${sessionId}/${filename}`) return true;
+        const item = selectSelectedFileBrowserItem(state);
+        return item?.sessionId === sessionId && item?.filename === filename;
     }
 
     applyCanvasDataEvent(sessionId, event) {

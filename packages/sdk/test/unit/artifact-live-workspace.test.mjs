@@ -233,33 +233,49 @@ test("fromFile and toFile allow calling session attached workspace roots and blo
     }
 });
 
-test("toFile through a link inside the allowed roots keeps its old answer and creation behavior", async () => {
+test("toFile through a link inside a session folder answers the link and creates a missing target", async () => {
     const h = makeHarness();
     const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
-    const jail = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "jail-")));
-    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = jail;
+    // The configured root is elsewhere: only the session folder admits these paths.
+    const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [folder] };
     try {
         const seed = await h.call("write_artifact", { filename: "doc.md", content: "# Doc\n" });
         assert.equal(seed.success, true);
 
-        // A link to an existing file in the root: written through, and the answer names the link as given.
-        const target = path.join(jail, "target.md");
+        // A link to an existing file in the folder: written through, and the answer names the link as given.
+        const target = path.join(folder, "target.md");
         fs.writeFileSync(target, "old\n", "utf8");
-        const link = path.join(jail, "link.md");
+        const link = path.join(folder, "link.md");
         fs.symlinkSync(target, link);
-        const viaLink = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: link });
+        const viaLink = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: link }, ctx);
         assert.equal(viaLink.success, true);
         assert.equal(viaLink.path, link);
         assert.equal(fs.readFileSync(target, "utf8"), "# Doc\n");
 
-        // A link to a file not yet there, in the root: the write creates it, as before.
-        const pending = path.join(jail, "pending.md");
-        const dangling = path.join(jail, "dangling.md");
+        // A link to a file not yet there, in the folder: the write creates it.
+        const pending = path.join(folder, "pending.md");
+        const dangling = path.join(folder, "dangling.md");
         fs.symlinkSync(pending, dangling);
-        const viaDangling = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: dangling });
+        const viaDangling = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: dangling }, ctx);
         assert.equal(viaDangling.success, true);
         assert.equal(viaDangling.path, dangling);
         assert.equal(fs.readFileSync(pending, "utf8"), "# Doc\n");
+
+        // A link in the folder that leads to the configured root is inside the jail too; one leading elsewhere is not.
+        const toConfigured = path.join(folder, "to-configured.md");
+        fs.symlinkSync(path.join(configured, "landed.md"), toConfigured);
+        const viaConfigured = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: toConfigured }, ctx);
+        assert.equal(viaConfigured.success, true);
+        assert.equal(fs.readFileSync(path.join(configured, "landed.md"), "utf8"), "# Doc\n");
+        const elsewhere = fs.mkdtempSync(path.join(h.root, "elsewhere-"));
+        const out = path.join(folder, "out.md");
+        fs.symlinkSync(path.join(elsewhere, "escaped.md"), out);
+        const viaOut = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: out }, ctx);
+        assert.equal(viaOut.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.existsSync(path.join(elsewhere, "escaped.md")), false);
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;

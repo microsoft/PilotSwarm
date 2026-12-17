@@ -551,3 +551,78 @@ test("a changed file is read with fresh metadata, so a binary replaced by text u
     assert.equal(entry.isBinary, false);
     assert.equal(entry.uploadedAt, "2026-12-17T20:00:00.000Z");
 });
+
+test("a change during the first metadata read of a shown file still ends with the new content shown", async () => {
+    const { live, transport } = makeLiveTransport();
+    const metadataReads = [];
+    let version = "v1";
+    transport.getArtifactMetadata = (sessionId, filename) => {
+        const d = deferred();
+        metadataReads.push(d);
+        return d.promise.then(() => ({ filename, sizeBytes: version.length, contentType: "text/markdown", isBinary: false }));
+    };
+    transport.downloadArtifact = async () => `content ${version}`;
+    let state = createInitialState();
+    state = appReducer(state, { type: "sessions/loaded", sessions: [{ sessionId: "s1", title: "S", status: "running" }] });
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s1", entries: [{ filename: "a.md" }, { filename: "fresh.md" }] });
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: { listSessions: async () => [], subscribeSession: () => () => {}, stop: async () => {}, ...transport },
+    });
+    controller.subscribeCanvasArtifacts("s1", () => {});
+    // The snapshot names fresh.md, which has no cached preview: only its metadata becomes stale.
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: { "fresh.md": "sha-1" } });
+    controller.dispatch({ type: "files/select", sessionId: "s1", filename: "fresh.md" });
+    const first = controller.ensureFilePreview("s1", "fresh.md");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(metadataReads.length, 1, "the first read waits on metadata");
+    // A second change lands while that metadata read is in flight.
+    version = "v2";
+    live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "fresh.md": "sha-2" } });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(metadataReads.length, 2, "the change starts a replacement read");
+    metadataReads[0].resolve();
+    assert.equal(await first, null, "the superseded read gives up");
+    metadataReads[1].resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(controller.getState().files.bySessionId.s1.previews["fresh.md"].content, "content v2");
+});
+
+test("in the All sessions view, a change to the globally selected file reads it again instead of dropping it", async () => {
+    const { live, transport } = makeLiveTransport();
+    const downloads = [];
+    let version = "v1";
+    transport.downloadArtifact = async (sessionId, filename) => { downloads.push(filename); return `${filename} ${version}`; };
+    let state = createInitialState();
+    state = appReducer(state, { type: "sessions/loaded", sessions: [{ sessionId: "s1", title: "S", status: "running" }] });
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s1", entries: [{ filename: "a.md" }, { filename: "b.md" }] });
+    state = appReducer(state, { type: "files/select", sessionId: "s1", filename: "a.md" });
+    state = { ...state, files: { ...state.files, filter: { ...(state.files.filter || {}), scope: "allSessions" } } };
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: { listSessions: async () => [], subscribeSession: () => () => {}, stop: async () => {}, ...transport },
+    });
+    await controller.selectFileBrowserItem({ id: "s1/b.md", sessionId: "s1", filename: "b.md" });
+    assert.equal(controller.getState().files.bySessionId.s1.selectedFilename, "a.md", "the session keeps its own selection");
+    assert.equal(controller.getState().files.bySessionId.s1.previews["b.md"].content, "b.md v1");
+    controller.subscribeCanvasArtifacts("s1", () => {});
+    version = "v2";
+    live.emit({ sessionId: "s1", kind: "patch", seq: 1, data: { "b.md": "sha-b2" } });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(controller.getState().files.bySessionId.s1.previews["b.md"].content, "b.md v2");
+    assert.deepEqual(downloads, ["b.md", "b.md"]);
+});
+
+test("preview bookkeeping holds only files the portal caches and is released on stop", async () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport, "other.md");
+    controller.subscribeCanvasArtifacts("s1", () => {});
+    const names = Array.from({ length: 50 }, (_, i) => [`unknown-${i}.md`, `sha-${i}`]);
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: Object.fromEntries([...names, ["doc.md", "sha-doc"]]) });
+    assert.deepEqual([...(controller._staleArtifactEntries?.get("s1") || [])], ["doc.md"]);
+    assert.equal(controller._previewReads?.size || 0, 0);
+    await controller.stop();
+    assert.equal(controller._staleArtifactEntries.size, 0);
+});

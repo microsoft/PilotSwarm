@@ -56,8 +56,10 @@ This specification lists the ordered file and function edits for issue `#560`. E
 | `reducer.js` | `"files/invalidatePreview"` | Drop `previews[filename]` for the session. Return the same state when nothing is cached. |
 | `controller.js` | `subscribeCanvasArtifacts(sessionId, callback)` | One transport subscription per session, shared by every listener. A later listener hears the known files at once. The last listener to leave ends the subscription. |
 | `controller.js` | `applyCanvasArtifactUpdate(sessionId, entry, update)` | On `unavailable`, forget the known files and call each listener with `{ unavailable: true }`. For each new or changed `sha256` (not owner-only, not reserved), call `noteArtifactChanged`, then each listener with `{ filename, sha256 }`. |
-| `controller.js` | `noteArtifactChanged(sessionId, filename)` | New. Bump the file's read generation and mark its metadata stale. Read the shown preview again, or drop a cached one. |
-| `controller.js` | `ensureFilePreview` | For a stale file, fetch metadata instead of the cached entry and dispatch `files/entryRefreshed`. Drop any answer (success or error) from a read whose generation a later change replaced. |
+| `controller.js` | `noteArtifactChanged(sessionId, filename)` | New. Mark every preview read in flight for the file as superseded. Mark its cached entry stale (only when the entry list holds it). When the file is shown, or a read was in flight, read it again; otherwise drop a cached preview. |
+| `controller.js` | `isArtifactShown(sessionId, filename)` | New. True for the session's own selection, the All sessions selection (`selectedArtifactId`) or the selected browser item. |
+| `controller.js` | `ensureFilePreview` | Register each read (a token in `_previewReads`) before its first await, and remove it when the read ends. For a stale file, fetch metadata instead of the cached entry and dispatch `files/entryRefreshed`. Drop any answer (success or error) from a superseded read. |
+| `controller.js` | `stop()`, `handleSessionGone` | Clear the read tokens and stale marks (all, or the gone session's). |
 | `reducer.js` | `"files/entryRefreshed"` | Replace the named entry's fields with the fresh metadata. |
 | `controller.js` | `stop()` | End every artifact subscription. |
 
