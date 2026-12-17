@@ -30,7 +30,7 @@ export class LazySurfaceErrorBoundary extends React.Component {
                     "button",
                     {
                         type: "button",
-                        className: "ps-btn",
+                        className: "ps-mini-button",
                         onClick: () => {
                             if (typeof window !== "undefined" && window.location) {
                                 window.location.reload();

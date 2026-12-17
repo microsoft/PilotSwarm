@@ -36,7 +36,20 @@ function splitCsv(text) {
         .filter(Boolean);
 }
 
-function PortalModal({ title, onClose, children }) {
+function statusTone(status) {
+    const s = String(status || "").toLowerCase();
+    if (["enabled", "active", "consumed", "queued", "matched", "routed", "ok"].includes(s)) return "ok";
+    if (["disabled", "duplicate", "unmatched", "dropped"].includes(s)) return "muted";
+    if (["rate_limited", "routing_failed", "target_terminal"].includes(s)) return "warn";
+    if (["revoked", "rejected", "dead_lettered", "expired", "failed"].includes(s)) return "danger";
+    return "muted";
+}
+
+function StatusPill({ status }) {
+    return h("span", { className: `ps-wh-pill is-${statusTone(status)}` }, status);
+}
+
+function PortalModal({ title, onClose, footer = null, children }) {
     const titleId = React.useId();
     React.useEffect(() => {
         const onKey = (ev) => {
@@ -49,19 +62,20 @@ function PortalModal({ title, onClose, children }) {
     const body = h(
         "div",
         {
-            className: "ps-modal-backdrop ps-share-overlay",
+            className: "ps-modal-backdrop",
             onClick: () => onClose?.(),
         },
         h(
             ModalDialog,
-            { className: "ps-modal-card", titleId },
+            { className: "ps-modal ps-wh-modal", titleId },
             h(
                 "div",
                 { className: "ps-modal-header" },
-                h("h3", { id: titleId }, title),
-                h("button", { type: "button", className: "ps-btn ps-btn--ghost", onClick: onClose, "aria-label": "Close" }, "×"),
+                h("h3", { id: titleId, className: "ps-modal-title" }, title),
+                h("button", { type: "button", className: "ps-modal-close", onClick: onClose, "aria-label": "Close" }, "×"),
             ),
-            h("div", { className: "ps-modal-body" }, children),
+            h("div", { className: "ps-wh-modal-body" }, children),
+            footer ? h("div", { className: "ps-wh-modal-footer" }, footer) : null,
         ),
     );
     if (typeof document !== "undefined" && document.body) {
@@ -91,6 +105,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     // Dialog states
     const [dialog, setDialog] = React.useState(null); // { kind, item? }
     const [mintedCapability, setMintedCapability] = React.useState(null); // one-time URL/token (ephemeral)
+    const [copiedUrl, setCopiedUrl] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
 
     React.useEffect(() => {
@@ -176,241 +191,298 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     };
 
     const renderConnectors = () => h(
-        "div",
-        { className: "ps-admin-section" },
+        "section",
+        { className: "ps-wh-card" },
         h(
             "div",
-            { className: "ps-admin-toolbar" },
-            h("strong", null, `Connectors (${connectors.length})`),
-            isAdmin ? h("button", { type: "button", className: "ps-btn ps-btn--primary", onClick: () => setDialog({ kind: "createConnector" }) }, "New connector") : null,
+            { className: "ps-wh-card-head" },
+            h(
+                "div",
+                { className: "ps-wh-card-title" },
+                h("h4", null, "Provider connectors"),
+                h("span", { className: "ps-admin-console__hint" }, "Authenticated GitHub and Azure DevOps ingress endpoints."),
+            ),
+            isAdmin ? h("button", { type: "button", className: "ps-mini-button is-primary", onClick: () => setDialog({ kind: "createConnector" }) }, "New connector") : null,
         ),
         connectors.length === 0
-            ? h("p", { className: "ps-muted" }, "No webhook connectors configured.")
+            ? h("div", { className: "ps-wh-empty" }, isAdmin
+                ? "No webhook connectors configured yet. Create a GitHub or Azure DevOps connector to receive external events."
+                : "No connectors are currently open for user bindings.")
             : h(
-                "table",
-                { className: "ps-table" },
-                h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Provider"), h("th", null, "Status"), h("th", null, "Ingress path"), h("th", null, "Actions"))),
+                "div",
+                { className: "ps-wh-table-wrap" },
                 h(
-                    "tbody",
-                    null,
-                    connectors.map((c) => h(
-                        "tr",
-                        { key: c.connectorId },
-                        h("td", null, c.name),
-                        h("td", null, c.provider),
-                        h("td", null, c.revokedAt ? "revoked" : c.enabled ? "enabled" : "disabled"),
-                        h("td", null, h("code", null, `/hooks/c/${c.connectorId}`)),
-                        h(
-                            "td",
-                            null,
-                            isAdmin && !c.revokedAt
-                                ? h(
-                                    "div",
-                                    { className: "ps-admin-actions" },
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn",
-                                        disabled: busy,
-                                        onClick: () => setDialog({ kind: "editConnector", item: c }),
-                                    }, "Edit / Rotate"),
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn ps-btn--danger",
-                                        disabled: busy,
-                                        onClick: () => void runAction(() => transport.revokeWebhookConnector(c.connectorId), `Revoked connector ${c.name}.`),
-                                    }, "Revoke"),
-                                )
-                                : "—",
-                        ),
-                    )),
+                    "table",
+                    { className: "ps-wh-table" },
+                    h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Provider"), h("th", null, "Status"), h("th", null, "Ingress path"), h("th", { className: "is-actions" }, "Actions"))),
+                    h(
+                        "tbody",
+                        null,
+                        connectors.map((c) => h(
+                            "tr",
+                            { key: c.connectorId },
+                            h("td", { className: "ps-wh-cell-strong" }, c.name),
+                            h("td", null, h("span", { className: "ps-wh-tag" }, c.provider === "ado" ? "Azure DevOps" : "GitHub")),
+                            h("td", null, h(StatusPill, { status: c.revokedAt ? "revoked" : c.enabled ? "enabled" : "disabled" })),
+                            h("td", null, h("code", { className: "ps-wh-code" }, `/hooks/c/${c.connectorId}`)),
+                            h(
+                                "td",
+                                { className: "is-actions" },
+                                isAdmin && !c.revokedAt
+                                    ? h(
+                                        "div",
+                                        { className: "ps-wh-row-actions" },
+                                        h("button", {
+                                            type: "button",
+                                            className: "ps-mini-button",
+                                            disabled: busy,
+                                            onClick: () => setDialog({ kind: "editConnector", item: c }),
+                                        }, "Edit"),
+                                        h("button", {
+                                            type: "button",
+                                            className: "ps-mini-button is-danger",
+                                            disabled: busy,
+                                            onClick: () => void runAction(() => transport.revokeWebhookConnector(c.connectorId), `Revoked connector ${c.name}.`),
+                                        }, "Revoke"),
+                                    )
+                                    : h("span", { className: "ps-wh-muted" }, "—"),
+                            ),
+                        )),
+                    ),
                 ),
             ),
     );
 
     const renderBindings = () => h(
-        "div",
-        { className: "ps-admin-section" },
+        "section",
+        { className: "ps-wh-card" },
         h(
             "div",
-            { className: "ps-admin-toolbar" },
-            h("strong", null, `Event bindings (${bindings.length})`),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", onClick: () => setDialog({ kind: "createBinding" }) }, "New binding"),
+            { className: "ps-wh-card-head" },
+            h(
+                "div",
+                { className: "ps-wh-card-title" },
+                h("h4", null, "Event bindings"),
+                h("span", { className: "ps-admin-console__hint" }, "Filter normalized provider events into signals, prompts, or sessions."),
+            ),
+            h("button", { type: "button", className: "ps-mini-button is-primary", disabled: connectors.length === 0, onClick: () => setDialog({ kind: "createBinding" }) }, "New binding"),
         ),
         bindings.length === 0
-            ? h("p", { className: "ps-muted" }, "No webhook event bindings configured.")
+            ? h("div", { className: "ps-wh-empty" }, connectors.length === 0
+                ? "Create or enable a connector first before adding event bindings."
+                : "No webhook event bindings configured yet.")
             : h(
-                "table",
-                { className: "ps-table" },
-                h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Action"), h("th", null, "Events"), h("th", null, "Status"), h("th", null, "Actions"))),
+                "div",
+                { className: "ps-wh-table-wrap" },
                 h(
-                    "tbody",
-                    null,
-                    bindings.map((b) => h(
-                        "tr",
-                        { key: b.bindingId },
-                        h("td", null, b.name),
-                        h("td", null, b.actionKind),
-                        h("td", null, (b.eventTypes || []).join(", ")),
-                        h("td", null, b.revokedAt ? "revoked" : b.enabled ? "enabled" : "disabled"),
-                        h(
-                            "td",
-                            null,
-                            !b.revokedAt
-                                ? h(
-                                    "div",
-                                    { className: "ps-admin-actions" },
-                                    (isAdmin || !b.createdByAdmin)
-                                        ? h("button", {
+                    "table",
+                    { className: "ps-wh-table" },
+                    h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Action"), h("th", null, "Events"), h("th", null, "Status"), h("th", { className: "is-actions" }, "Actions"))),
+                    h(
+                        "tbody",
+                        null,
+                        bindings.map((b) => h(
+                            "tr",
+                            { key: b.bindingId },
+                            h("td", { className: "ps-wh-cell-strong" }, b.name),
+                            h("td", null, h("code", { className: "ps-wh-code" }, b.actionKind)),
+                            h("td", { className: "ps-wh-cell-wrap" }, (b.eventTypes || []).join(", ")),
+                            h("td", null, h(StatusPill, { status: b.revokedAt ? "revoked" : b.enabled ? "enabled" : "disabled" })),
+                            h(
+                                "td",
+                                { className: "is-actions" },
+                                !b.revokedAt
+                                    ? h(
+                                        "div",
+                                        { className: "ps-wh-row-actions" },
+                                        (isAdmin || !b.createdByAdmin)
+                                            ? h("button", {
+                                                type: "button",
+                                                className: "ps-mini-button",
+                                                disabled: busy,
+                                                onClick: () => setDialog({ kind: "editBinding", item: b }),
+                                            }, "Edit")
+                                            : null,
+                                        h("button", {
                                             type: "button",
-                                            className: "ps-btn",
+                                            className: "ps-mini-button",
                                             disabled: busy,
-                                            onClick: () => setDialog({ kind: "editBinding", item: b }),
-                                        }, "Edit")
-                                        : null,
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn",
-                                        disabled: busy,
-                                        onClick: () => setDialog({ kind: "testBinding", item: b }),
-                                    }, "Test"),
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn ps-btn--danger",
-                                        disabled: busy,
-                                        onClick: () => void runAction(() => transport.revokeWebhookBinding(b.bindingId), `Revoked binding ${b.name}.`),
-                                    }, "Revoke"),
-                                )
-                                : "—",
-                        ),
-                    )),
+                                            onClick: () => setDialog({ kind: "testBinding", item: b }),
+                                        }, "Test"),
+                                        h("button", {
+                                            type: "button",
+                                            className: "ps-mini-button is-danger",
+                                            disabled: busy,
+                                            onClick: () => void runAction(() => transport.revokeWebhookBinding(b.bindingId), `Revoked binding ${b.name}.`),
+                                        }, "Revoke"),
+                                    )
+                                    : h("span", { className: "ps-wh-muted" }, "—"),
+                            ),
+                        )),
+                    ),
                 ),
             ),
     );
 
     const renderTemplates = () => h(
-        "div",
-        { className: "ps-admin-section" },
+        "section",
+        { className: "ps-wh-card" },
         h(
             "div",
-            { className: "ps-admin-toolbar" },
-            h("strong", null, `Approved session templates (${templates.length})`),
-            isAdmin ? h("button", { type: "button", className: "ps-btn ps-btn--primary", onClick: () => setDialog({ kind: "createTemplate" }) }, "New template") : null,
+            { className: "ps-wh-card-head" },
+            h(
+                "div",
+                { className: "ps-wh-card-title" },
+                h("h4", null, "Approved session templates"),
+                h("span", { className: "ps-admin-console__hint" }, "Pre-approved agent configurations that bindings may spawn on incoming events."),
+            ),
+            isAdmin ? h("button", { type: "button", className: "ps-mini-button is-primary", onClick: () => setDialog({ kind: "createTemplate" }) }, "New template") : null,
         ),
         templates.length === 0
-            ? h("p", { className: "ps-muted" }, "No approved webhook session templates.")
+            ? h("div", { className: "ps-wh-empty" }, "No approved webhook session templates configured.")
             : h(
-                "table",
-                { className: "ps-table" },
-                h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Agent"), h("th", null, "Namespace"), h("th", null, "Status"), h("th", null, "Actions"))),
+                "div",
+                { className: "ps-wh-table-wrap" },
                 h(
-                    "tbody",
-                    null,
-                    templates.map((t) => h(
-                        "tr",
-                        { key: t.templateId },
-                        h("td", null, t.name),
-                        h("td", null, t.config?.agentName || "—"),
-                        h("td", null, t.config?.namespace || "app"),
-                        h("td", null, t.revokedAt ? "revoked" : t.enabled ? "enabled" : "disabled"),
-                        h(
-                            "td",
-                            null,
-                            isAdmin && !t.revokedAt
-                                ? h(
-                                    "div",
-                                    { className: "ps-admin-actions" },
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn",
-                                        disabled: busy,
-                                        onClick: () => setDialog({ kind: "editTemplate", item: t }),
-                                    }, "Edit"),
-                                    h("button", {
-                                        type: "button",
-                                        className: "ps-btn ps-btn--danger",
-                                        disabled: busy,
-                                        onClick: () => void runAction(() => transport.revokeWebhookSessionTemplate(t.templateId), `Revoked template ${t.name}.`),
-                                    }, "Revoke"),
-                                )
-                                : "—",
-                        ),
-                    )),
+                    "table",
+                    { className: "ps-wh-table" },
+                    h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Agent"), h("th", null, "Namespace"), h("th", null, "Status"), h("th", { className: "is-actions" }, "Actions"))),
+                    h(
+                        "tbody",
+                        null,
+                        templates.map((t) => h(
+                            "tr",
+                            { key: t.templateId },
+                            h("td", { className: "ps-wh-cell-strong" }, t.name),
+                            h("td", null, h("code", { className: "ps-wh-code" }, t.config?.agentName || "—")),
+                            h("td", null, h("span", { className: "ps-wh-tag" }, t.config?.namespace || "app")),
+                            h("td", null, h(StatusPill, { status: t.revokedAt ? "revoked" : t.enabled ? "enabled" : "disabled" })),
+                            h(
+                                "td",
+                                { className: "is-actions" },
+                                isAdmin && !t.revokedAt
+                                    ? h(
+                                        "div",
+                                        { className: "ps-wh-row-actions" },
+                                        h("button", {
+                                            type: "button",
+                                            className: "ps-mini-button",
+                                            disabled: busy,
+                                            onClick: () => setDialog({ kind: "editTemplate", item: t }),
+                                        }, "Edit"),
+                                        h("button", {
+                                            type: "button",
+                                            className: "ps-mini-button is-danger",
+                                            disabled: busy,
+                                            onClick: () => void runAction(() => transport.revokeWebhookSessionTemplate(t.templateId), `Revoked template ${t.name}.`),
+                                        }, "Revoke"),
+                                    )
+                                    : h("span", { className: "ps-wh-muted" }, "—"),
+                            ),
+                        )),
+                    ),
                 ),
             ),
     );
 
     const renderEndpoints = () => h(
-        "div",
-        { className: "ps-admin-section" },
+        "section",
+        { className: "ps-wh-card" },
         h(
             "div",
-            { className: "ps-admin-toolbar" },
+            { className: "ps-wh-card-head" },
+            h(
+                "div",
+                { className: "ps-wh-card-title" },
+                h("h4", null, "Session signal endpoints"),
+                h("span", { className: "ps-admin-console__hint" }, "Inspect or mint capability URLs (/hooks/s/…) and raise direct typed signals."),
+            ),
+        ),
+        h(
+            "div",
+            { className: "ps-wh-endpoint-bar" },
             h("input", {
                 type: "text",
-                className: "ps-input",
-                placeholder: "Session ID",
+                className: "ps-wh-input",
+                placeholder: "Target session ID (UUID)",
+                "aria-label": "Target session ID",
                 value: endpointSessionId,
                 onChange: (e) => setEndpointSessionId(e.target.value),
             }),
-            h("button", { type: "button", className: "ps-btn", onClick: () => void refresh(), disabled: loading }, "Load"),
-            h("button", {
-                type: "button",
-                className: "ps-btn ps-btn--primary",
-                disabled: !endpointSessionId.trim(),
-                onClick: () => setDialog({ kind: "createEndpoint" }),
-            }, "Mint endpoint"),
-            h("button", {
-                type: "button",
-                className: "ps-btn",
-                disabled: !endpointSessionId.trim(),
-                onClick: () => setDialog({ kind: "raiseSignal" }),
-            }, "Raise signal"),
+            h(
+                "div",
+                { className: "ps-wh-row-actions" },
+                h("button", { type: "button", className: "ps-mini-button", onClick: () => void refresh(), disabled: loading || !endpointSessionId.trim() }, "Load"),
+                h("button", {
+                    type: "button",
+                    className: "ps-mini-button is-primary",
+                    disabled: !endpointSessionId.trim(),
+                    onClick: () => setDialog({ kind: "createEndpoint" }),
+                }, "Mint endpoint"),
+                h("button", {
+                    type: "button",
+                    className: "ps-mini-button",
+                    disabled: !endpointSessionId.trim(),
+                    onClick: () => setDialog({ kind: "raiseSignal" }),
+                }, "Raise signal"),
+            ),
         ),
         endpoints.length === 0
-            ? h("p", { className: "ps-muted" }, endpointSessionId ? "No signal endpoints for this session." : "Enter a session ID to inspect or mint signal endpoints.")
+            ? h("div", { className: "ps-wh-empty" }, endpointSessionId.trim()
+                ? "No signal endpoints minted for this session."
+                : "Enter a session ID above to inspect existing endpoints, mint a one-time capability URL, or send a signal.")
             : h(
-                "table",
-                { className: "ps-table" },
-                h("thead", null, h("tr", null, h("th", null, "ID"), h("th", null, "Signal"), h("th", null, "Uses"), h("th", null, "Expires"), h("th", null, "Status"), h("th", null, "Actions"))),
+                "div",
+                { className: "ps-wh-table-wrap" },
                 h(
-                    "tbody",
-                    null,
-                    endpoints.map((ep) => h(
-                        "tr",
-                        { key: ep.endpointId },
-                        h("td", null, h("code", null, ep.endpointId)),
-                        h("td", null, ep.signalName),
-                        h("td", null, ep.maxUses != null ? `${ep.useCount}/${ep.maxUses}` : String(ep.useCount)),
-                        h("td", null, formatLocalTime(ep.expiresAt)),
-                        h("td", null, ep.revokedAt ? "revoked" : "active"),
-                        h(
-                            "td",
-                            null,
-                            !ep.revokedAt
-                                ? h("button", {
-                                    type: "button",
-                                    className: "ps-btn ps-btn--danger",
-                                    disabled: busy,
-                                    onClick: () => void runAction(() => transport.revokeSignalEndpoint(ep.endpointId), `Revoked endpoint ${ep.endpointId}.`),
-                                }, "Revoke")
-                                : "—",
-                        ),
-                    )),
+                    "table",
+                    { className: "ps-wh-table" },
+                    h("thead", null, h("tr", null, h("th", null, "Endpoint"), h("th", null, "Signal"), h("th", null, "Uses"), h("th", null, "Expires"), h("th", null, "Status"), h("th", { className: "is-actions" }, "Actions"))),
+                    h(
+                        "tbody",
+                        null,
+                        endpoints.map((ep) => h(
+                            "tr",
+                            { key: ep.endpointId },
+                            h("td", null, h("code", { className: "ps-wh-code" }, ep.endpointId)),
+                            h("td", { className: "ps-wh-cell-strong" }, ep.signalName),
+                            h("td", null, ep.maxUses != null ? `${ep.useCount} / ${ep.maxUses}` : String(ep.useCount)),
+                            h("td", { className: "ps-wh-nowrap" }, formatLocalTime(ep.expiresAt)),
+                            h("td", null, h(StatusPill, { status: ep.revokedAt ? "revoked" : "active" })),
+                            h(
+                                "td",
+                                { className: "is-actions" },
+                                !ep.revokedAt
+                                    ? h("button", {
+                                        type: "button",
+                                        className: "ps-mini-button is-danger",
+                                        disabled: busy,
+                                        onClick: () => void runAction(() => transport.revokeSignalEndpoint(ep.endpointId), `Revoked endpoint ${ep.endpointId}.`),
+                                    }, "Revoke")
+                                    : h("span", { className: "ps-wh-muted" }, "—"),
+                            ),
+                        )),
+                    ),
                 ),
             ),
     );
 
     const renderReceipts = () => h(
-        "div",
-        { className: "ps-admin-section" },
+        "section",
+        { className: "ps-wh-card" },
         h(
             "div",
-            { className: "ps-admin-toolbar" },
-            h("strong", null, `Delivery receipts (${receipts.length})`),
+            { className: "ps-wh-card-head" },
+            h(
+                "div",
+                { className: "ps-wh-card-title" },
+                h("h4", null, "Delivery receipts"),
+                h("span", { className: "ps-admin-console__hint" }, "Redacted delivery history, routing outcomes, and dead-letter replay."),
+            ),
             h(
                 "select",
                 {
-                    className: "ps-input",
+                    className: "ps-wh-select",
                     value: receiptStatusFilter,
                     onChange: (e) => setReceiptStatusFilter(e.target.value),
                     "aria-label": "Filter receipt status",
@@ -421,50 +493,65 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             ),
         ),
         receipts.length === 0
-            ? h("p", { className: "ps-muted" }, "No webhook receipts recorded.")
+            ? h("div", { className: "ps-wh-empty" }, "No webhook receipts recorded for the current filter.")
             : h(
-                "table",
-                { className: "ps-table" },
-                h("thead", null, h("tr", null, h("th", null, "Receipt"), h("th", null, "Event / Signal"), h("th", null, "Status"), h("th", null, "Session"), h("th", null, "Created"), h("th", null, "Actions"))),
+                "div",
+                { className: "ps-wh-table-wrap" },
                 h(
-                    "tbody",
-                    null,
-                    receipts.map((r) => h(
-                        "tr",
-                        { key: r.receiptId },
-                        h("td", null, h("button", { type: "button", className: "ps-btn ps-btn--ghost", onClick: () => setSelectedReceipt(r) }, r.receiptId.slice(0, 14))),
-                        h("td", null, r.eventType || r.summary?.signalName || "—"),
-                        h("td", null, r.status),
-                        h("td", null, r.sessionId ? h("code", null, r.sessionId.slice(0, 8)) : "—"),
-                        h("td", null, formatLocalTime(r.createdAt)),
-                        h(
-                            "td",
-                            null,
-                            ["dead_lettered", "target_terminal"].includes(r.status)
-                                ? h("button", {
-                                    type: "button",
-                                    className: "ps-btn",
-                                    disabled: busy,
-                                    onClick: () => setDialog({ kind: "replayReceipt", item: r }),
-                                }, "Replay")
-                                : "—",
-                        ),
-                    )),
+                    "table",
+                    { className: "ps-wh-table" },
+                    h("thead", null, h("tr", null, h("th", null, "Receipt"), h("th", null, "Event / Signal"), h("th", null, "Status"), h("th", null, "Session"), h("th", null, "Created"), h("th", { className: "is-actions" }, "Actions"))),
+                    h(
+                        "tbody",
+                        null,
+                        receipts.map((r) => h(
+                            "tr",
+                            { key: r.receiptId, className: selectedReceipt?.receiptId === r.receiptId ? "is-selected" : undefined },
+                            h("td", null, h("button", { type: "button", className: "ps-wh-link-btn", onClick: () => setSelectedReceipt(r) }, r.receiptId.slice(0, 14))),
+                            h("td", null, r.eventType || r.summary?.signalName || "—"),
+                            h("td", null, h(StatusPill, { status: r.status })),
+                            h("td", null, r.sessionId ? h("code", { className: "ps-wh-code" }, r.sessionId.slice(0, 8)) : h("span", { className: "ps-wh-muted" }, "—")),
+                            h("td", { className: "ps-wh-nowrap" }, formatLocalTime(r.createdAt)),
+                            h(
+                                "td",
+                                { className: "is-actions" },
+                                ["dead_lettered", "target_terminal"].includes(r.status)
+                                    ? h("button", {
+                                        type: "button",
+                                        className: "ps-mini-button",
+                                        disabled: busy,
+                                        onClick: () => setDialog({ kind: "replayReceipt", item: r }),
+                                    }, "Replay")
+                                    : h("span", { className: "ps-wh-muted" }, "—"),
+                            ),
+                        )),
+                    ),
                 ),
             ),
         selectedReceipt
             ? h(
                 "div",
-                { className: "ps-admin-card" },
-                h("h4", null, `Receipt ${selectedReceipt.receiptId}`),
-                h("p", null, `Status: ${selectedReceipt.status}${selectedReceipt.errorCode ? ` (${selectedReceipt.errorCode}: ${selectedReceipt.errorMessage || ""})` : ""}`),
+                { className: "ps-wh-detail-box" },
+                h(
+                    "div",
+                    { className: "ps-wh-card-head" },
+                    h("strong", null, `Receipt ${selectedReceipt.receiptId}`),
+                    h("button", { type: "button", className: "ps-mini-button", onClick: () => setSelectedReceipt(null) }, "Hide"),
+                ),
+                h(
+                    "p",
+                    { className: "ps-admin-console__hint" },
+                    `Status: ${selectedReceipt.status}${selectedReceipt.errorCode ? ` (${selectedReceipt.errorCode}: ${selectedReceipt.errorMessage || ""})` : ""}`,
+                ),
                 h(
                     "ul",
-                    null,
+                    { className: "ps-wh-timeline" },
                     (selectedReceipt.timeline || []).map((entry, idx) => h(
                         "li",
                         { key: `${entry.status}-${idx}` },
-                        `${formatLocalTime(entry.at)} · ${entry.status}${entry.detail ? ` — ${entry.detail}` : ""}`,
+                        h("span", { className: "ps-wh-timeline-time" }, formatLocalTime(entry.at)),
+                        h(StatusPill, { status: entry.status }),
+                        entry.detail ? h("span", { className: "ps-wh-timeline-detail" }, entry.detail) : null,
                     )),
                 ),
             )
@@ -473,44 +560,102 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
 
     const renderHealth = () => h(
         "div",
-        { className: "ps-admin-section" },
+        { className: "ps-wh-stack" },
         h(
-            "div",
-            { className: "ps-admin-toolbar" },
-            h("h4", null, "Health & Retention"),
-            isAdmin && retentionPolicy
-                ? h("button", {
-                    type: "button",
-                    className: "ps-btn",
-                    disabled: busy,
-                    onClick: () => setDialog({ kind: "editRetention", item: retentionPolicy }),
-                }, "Edit retention policy")
-                : null,
-        ),
-        isAdmin
-            ? (!metrics
-                ? h("p", { className: "ps-muted" }, "Fleet metrics unavailable.")
-                : h(
+            "section",
+            { className: "ps-wh-card" },
+            h(
+                "div",
+                { className: "ps-wh-card-head" },
+                h(
                     "div",
-                    null,
-                    h("p", null, `Active: ${metrics.activeConnectors} connectors · ${metrics.activeBindings} bindings · ${metrics.activeTemplates} templates · ${metrics.activeEndpoints} signal endpoints`),
-                    h("p", null, `Outbox: ${metrics.outboxPending} pending · ${metrics.outboxLeased} leased · Dead-lettered: ${metrics.deadLetterCount}${metrics.oldestDeadLetterAgeSeconds != null ? ` (oldest ${metrics.oldestDeadLetterAgeSeconds}s)` : ""}`),
-                ))
-            : h("p", { className: "ps-muted" }, "Fleet-wide webhook metrics require administrator access."),
-        retentionPolicy
-            ? h("p", null, `Retention policy (rev ${retentionPolicy.revision}): terminal receipts ${retentionPolicy.terminalReceiptDays}d · replay window ${retentionPolicy.replayWindowDays}d · dedupe ${retentionPolicy.dedupeRetentionDays}d · batch ${retentionPolicy.sweepBatchSize}`)
-            : null,
+                    { className: "ps-wh-card-title" },
+                    h("h4", null, "Fleet webhook health"),
+                    h("span", { className: "ps-admin-console__hint" }, "Live ingress inventory, outbox queue depth, and dead-letter backlog."),
+                ),
+            ),
+            isAdmin
+                ? (!metrics
+                    ? h("div", { className: "ps-wh-empty" }, "Fleet metrics unavailable.")
+                    : h(
+                        "div",
+                        { className: "ps-wh-stats" },
+                        h("div", { className: "ps-wh-stat" }, h("span", { className: "ps-wh-stat-label" }, "Connectors"), h("strong", null, String(metrics.activeConnectors))),
+                        h("div", { className: "ps-wh-stat" }, h("span", { className: "ps-wh-stat-label" }, "Bindings"), h("strong", null, String(metrics.activeBindings))),
+                        h("div", { className: "ps-wh-stat" }, h("span", { className: "ps-wh-stat-label" }, "Templates"), h("strong", null, String(metrics.activeTemplates))),
+                        h("div", { className: "ps-wh-stat" }, h("span", { className: "ps-wh-stat-label" }, "Signal endpoints"), h("strong", null, String(metrics.activeEndpoints))),
+                        h("div", { className: "ps-wh-stat" }, h("span", { className: "ps-wh-stat-label" }, "Outbox pending / leased"), h("strong", null, `${metrics.outboxPending} / ${metrics.outboxLeased}`)),
+                        h("div", { className: `ps-wh-stat${metrics.deadLetterCount > 0 ? " is-danger" : ""}` }, h("span", { className: "ps-wh-stat-label" }, "Dead-lettered"), h("strong", null, metrics.oldestDeadLetterAgeSeconds != null ? `${metrics.deadLetterCount} (${metrics.oldestDeadLetterAgeSeconds}s)` : String(metrics.deadLetterCount))),
+                    ))
+                : h("div", { className: "ps-wh-empty" }, "Fleet-wide webhook metrics require administrator access."),
+        ),
+        h(
+            "section",
+            { className: "ps-wh-card" },
+            h(
+                "div",
+                { className: "ps-wh-card-head" },
+                h(
+                    "div",
+                    { className: "ps-wh-card-title" },
+                    h("h4", null, "Retention policy"),
+                    h("span", { className: "ps-admin-console__hint" }, "Bounded purge windows for receipts, replay payloads, and delivery dedupe tombstones."),
+                ),
+                isAdmin && retentionPolicy
+                    ? h("button", {
+                        type: "button",
+                        className: "ps-mini-button",
+                        disabled: busy,
+                        onClick: () => setDialog({ kind: "editRetention", item: retentionPolicy }),
+                    }, "Edit policy")
+                    : null,
+            ),
+            retentionPolicy
+                ? h(
+                    "dl",
+                    { className: "ps-wh-kv" },
+                    h("dt", null, "Revision"), h("dd", null, String(retentionPolicy.revision)),
+                    h("dt", null, "Terminal receipts"), h("dd", null, `${retentionPolicy.terminalReceiptDays} days`),
+                    h("dt", null, "Replay payload window"), h("dd", null, `${retentionPolicy.replayWindowDays} days`),
+                    h("dt", null, "Delivery deduplication"), h("dd", null, `${retentionPolicy.dedupeRetentionDays} days`),
+                    h("dt", null, "Sweep batch size"), h("dd", null, `${retentionPolicy.sweepBatchSize} rows`),
+                )
+                : h("div", { className: "ps-wh-empty" }, "Retention policy unavailable."),
+        ),
     );
 
     const renderDialog = () => {
         if (mintedCapability) {
+            const closeMinted = () => {
+                setCopiedUrl(false);
+                setMintedCapability(null);
+            };
+            const copyMinted = () => {
+                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(mintedCapability.url).then(() => setCopiedUrl(true)).catch(() => {});
+                }
+            };
             return h(
                 PortalModal,
-                { title: "One-time webhook capability URL", onClose: () => setMintedCapability(null) },
-                h("p", null, "Copy this URL now. The raw capability token is shown once and is never stored in plaintext."),
-                h("pre", null, mintedCapability.url),
-                h("p", null, `Endpoint ID: ${mintedCapability.endpointId} · Signal: ${mintedCapability.signalName} · Expires: ${formatLocalTime(mintedCapability.expiresAt)}`),
-                h("button", { type: "button", className: "ps-btn ps-btn--primary", onClick: () => setMintedCapability(null) }, "Done (clear token)"),
+                {
+                    title: "One-time webhook capability URL",
+                    onClose: closeMinted,
+                    footer: h(
+                        React.Fragment,
+                        null,
+                        h("button", { type: "button", className: "ps-mini-button", onClick: copyMinted }, copiedUrl ? "Copied" : "Copy URL"),
+                        h("button", { type: "button", className: "ps-mini-button is-primary", onClick: closeMinted }, "Done (clear token)"),
+                    ),
+                },
+                h("p", { className: "ps-admin-console__hint" }, "Copy this URL now. The raw capability token is shown once and is never stored in plaintext."),
+                h("pre", { className: "ps-wh-codebox" }, mintedCapability.url),
+                h(
+                    "dl",
+                    { className: "ps-wh-kv" },
+                    h("dt", null, "Endpoint ID"), h("dd", null, h("code", { className: "ps-wh-code" }, mintedCapability.endpointId)),
+                    h("dt", null, "Signal"), h("dd", null, mintedCapability.signalName),
+                    h("dt", null, "Expires"), h("dd", null, formatLocalTime(mintedCapability.expiresAt)),
+                ),
             );
         }
         if (!dialog) return null;
@@ -540,6 +685,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                     );
                     if (minted) {
                         setDialog(null);
+                        setCopiedUrl(false);
                         setMintedCapability(minted);
                     }
                 },
@@ -548,25 +694,28 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         if (dialog.kind === "replayReceipt" && dialog.item) {
             return h(
                 PortalModal,
-                { title: `Confirm replay of ${dialog.item.receiptId}`, onClose: () => setDialog(null) },
-                h("p", null, "Replaying re-enqueues the stored sanitized event under a new receipt ID. Inspect the prior outcome before confirming."),
-                h(
-                    "div",
-                    { className: "ps-modal-actions" },
-                    h("button", { type: "button", className: "ps-btn", onClick: () => setDialog(null) }, "Cancel"),
-                    h("button", {
-                        type: "button",
-                        className: "ps-btn ps-btn--primary",
-                        disabled: busy,
-                        onClick: async () => {
-                            const res = await runAction(
-                                () => transport.replayWebhookReceipt(dialog.item.receiptId, { confirm: true }),
-                                `Queued replay of ${dialog.item.receiptId}.`,
-                            );
-                            if (res) setDialog(null);
-                        },
-                    }, "Confirm replay"),
-                ),
+                {
+                    title: `Confirm replay of ${dialog.item.receiptId.slice(0, 18)}`,
+                    onClose: () => setDialog(null),
+                    footer: h(
+                        React.Fragment,
+                        null,
+                        h("button", { type: "button", className: "ps-mini-button", onClick: () => setDialog(null) }, "Cancel"),
+                        h("button", {
+                            type: "button",
+                            className: "ps-mini-button is-primary",
+                            disabled: busy,
+                            onClick: async () => {
+                                const res = await runAction(
+                                    () => transport.replayWebhookReceipt(dialog.item.receiptId, { confirm: true }),
+                                    `Queued replay of ${dialog.item.receiptId}.`,
+                                );
+                                if (res) setDialog(null);
+                            },
+                        }, "Confirm replay"),
+                    ),
+                },
+                h("p", { className: "ps-admin-console__hint" }, "Replaying re-enqueues the stored sanitized event under a new receipt ID. Inspect the prior outcome before confirming."),
             );
         }
         if (dialog.kind === "createConnector" || dialog.kind === "editConnector") {
@@ -635,20 +784,34 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         return null;
     };
 
+    const tabCounts = {
+        connectors: connectors.length,
+        bindings: bindings.length,
+        templates: templates.length,
+        endpoints: endpoints.length,
+        receipts: receipts.length,
+        health: null,
+    };
+
     return h(
         "div",
         { className: "ps-admin-detail ps-webhooks" },
         h(
-            "div",
-            { className: "ps-admin-toolbar" },
-            h("h3", null, "Webhooks & Durable Signals"),
-            h("button", { type: "button", className: "ps-btn", onClick: () => void refresh(), disabled: loading }, loading ? "Refreshing…" : "Refresh"),
+            "header",
+            { className: "ps-wh-header" },
+            h(
+                "div",
+                { className: "ps-wh-header-copy" },
+                h("h3", null, "Webhooks & Durable Signals"),
+                h("p", { className: "ps-admin-console__hint" }, "Manage inbound provider connectors, event bindings, session capability URLs, and receipts."),
+            ),
+            h("button", { type: "button", className: "ps-mini-button", onClick: () => void refresh(), disabled: loading }, loading ? "Refreshing…" : "Refresh"),
         ),
         error ? h("div", { className: "ps-admin-console__error", role: "alert" }, error) : null,
-        notice ? h("div", { className: "ps-admin-console__notice", role: "status" }, notice) : null,
+        notice ? h("div", { className: "ps-wh-notice", role: "status" }, notice) : null,
         h(
-            "div",
-            { className: "ps-admin-tabs", role: "tablist" },
+            "nav",
+            { className: "ps-wh-tabs", role: "tablist", "aria-label": "Webhook sections" },
             TABS.map((t) => h(
                 "button",
                 {
@@ -656,10 +819,11 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                     type: "button",
                     role: "tab",
                     "aria-selected": tab === t.id,
-                    className: `ps-btn${tab === t.id ? " is-active" : ""}`,
+                    className: `ps-wh-tab${tab === t.id ? " is-active" : ""}`,
                     onClick: () => setTab(t.id),
                 },
-                t.label,
+                h("span", null, t.label),
+                tabCounts[t.id] != null ? h("span", { className: "ps-wh-tab-count" }, String(tabCounts[t.id])) : null,
             )),
         ),
         tab === "connectors" ? renderConnectors()
@@ -692,17 +856,20 @@ function RaiseSignalDialog({ sessionId, busy, onClose, onSubmit }) {
 
     return h(
         PortalModal,
-        { title: `Raise signal on ${sessionId.slice(0, 8)}`, onClose },
+        {
+            title: `Raise signal on ${sessionId.slice(0, 8)}`,
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", { type: "button", className: "ps-mini-button is-primary", disabled: busy || !name.trim(), onClick: submit }, "Raise signal"),
+            ),
+        },
         localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
-        h("label", null, "Signal name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "deploy-finished" })),
-        h("label", null, "JSON payload", h("textarea", { className: "ps-input", rows: 5, value: jsonText, onChange: (e) => setJsonText(e.target.value) })),
-        h("label", null, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), " Wake session if not waiting"),
-        h(
-            "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim(), onClick: submit }, "Raise signal"),
-        ),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Signal name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "deploy-finished" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "JSON payload"), h("textarea", { className: "ps-wh-textarea", rows: 5, value: jsonText, onChange: (e) => setJsonText(e.target.value) })),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), h("span", null, "Wake session if not waiting")),
     );
 }
 
@@ -712,21 +879,24 @@ function CreateEndpointDialog({ sessionId, busy, onClose, onSubmit }) {
     const [wake, setWake] = React.useState(false);
     return h(
         PortalModal,
-        { title: `Mint signal endpoint for ${sessionId.slice(0, 8)}`, onClose },
-        h("label", null, "Signal name", h("input", { type: "text", className: "ps-input", value: signalName, onChange: (e) => setSignalName(e.target.value), placeholder: "deploy-finished" })),
-        h("label", null, "Label (optional)", h("input", { type: "text", className: "ps-input", value: label, onChange: (e) => setLabel(e.target.value), placeholder: "GitHub Actions deploy hook" })),
-        h("label", null, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), " Wake session on delivery"),
-        h(
-            "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", {
-                type: "button",
-                className: "ps-btn ps-btn--primary",
-                disabled: busy || !signalName.trim(),
-                onClick: () => void onSubmit({ signalName: signalName.trim(), label: label.trim() || undefined, wake }),
-            }, "Mint URL"),
-        ),
+        {
+            title: `Mint signal endpoint for ${sessionId.slice(0, 8)}`,
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", {
+                    type: "button",
+                    className: "ps-mini-button is-primary",
+                    disabled: busy || !signalName.trim(),
+                    onClick: () => void onSubmit({ signalName: signalName.trim(), label: label.trim() || undefined, wake }),
+                }, "Mint URL"),
+            ),
+        },
+        h("label", { className: "ps-wh-field" }, h("span", null, "Signal name"), h("input", { type: "text", className: "ps-wh-input", value: signalName, onChange: (e) => setSignalName(e.target.value), placeholder: "deploy-finished" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Label (optional)"), h("input", { type: "text", className: "ps-wh-input", value: label, onChange: (e) => setLabel(e.target.value), placeholder: "GitHub Actions deploy hook" })),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), h("span", null, "Wake session on delivery")),
     );
 }
 
@@ -780,35 +950,38 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
 
     return h(
         PortalModal,
-        { title: existing ? `Edit connector ${existing.name}` : "New webhook connector", onClose },
+        {
+            title: existing ? `Edit connector ${existing.name}` : "New webhook connector",
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", { type: "button", className: "ps-mini-button is-primary", disabled: busy || !name.trim() || !authReady, onClick: submit }, existing ? "Save changes" : "Create connector"),
+            ),
+        },
         !existing
-            ? h("label", null, "Provider", h(
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "Provider"), h(
                 "select",
-                { className: "ps-input", value: provider, onChange: (e) => onProviderChange(e.target.value) },
+                { className: "ps-wh-select", value: provider, onChange: (e) => onProviderChange(e.target.value) },
                 h("option", { value: "github" }, "GitHub"),
                 h("option", { value: "ado" }, "Azure DevOps"),
             ))
             : null,
-        h("label", null, "Name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: provider === "ado" ? "ADO Pipelines" : "GitHub CI" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: provider === "ado" ? "ADO Pipelines" : "GitHub CI" })),
         provider === "github"
-            ? h("label", null, "HMAC secret ref", h("input", { type: "text", className: "ps-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" }))
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "HMAC secret ref"), h("input", { type: "text", className: "ps-wh-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" }))
             : h(
-                React.Fragment,
-                null,
-                h("label", null, "Basic username secret ref", h("input", { type: "text", className: "ps-input", value: usernameRef, onChange: (e) => setUsernameRef(e.target.value), placeholder: "ADO_USER" })),
-                h("label", null, "Basic password secret ref", h("input", { type: "text", className: "ps-input", value: passwordRef, onChange: (e) => setPasswordRef(e.target.value), placeholder: "ADO_PASS" })),
+                "div",
+                { className: "ps-wh-field-grid" },
+                h("label", { className: "ps-wh-field" }, h("span", null, "Basic username secret ref"), h("input", { type: "text", className: "ps-wh-input", value: usernameRef, onChange: (e) => setUsernameRef(e.target.value), placeholder: "ADO_USER" })),
+                h("label", { className: "ps-wh-field" }, h("span", null, "Basic password secret ref"), h("input", { type: "text", className: "ps-wh-input", value: passwordRef, onChange: (e) => setPasswordRef(e.target.value), placeholder: "ADO_PASS" })),
             ),
-        h("label", null, "Allowed events (comma-separated)", h("input", { type: "text", className: "ps-input", value: allowedEvents, onChange: (e) => setAllowedEvents(e.target.value) })),
-        h("label", null, "Allowed repositories (comma-separated, optional)", h("input", { type: "text", className: "ps-input", value: allowedRepos, onChange: (e) => setAllowedRepos(e.target.value), placeholder: "org/repo1, org/repo2" })),
-        h("label", null, "Rate limit / min", h("input", { type: "number", className: "ps-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
-        h("label", null, h("input", { type: "checkbox", checked: allowUserBindings, onChange: (e) => setAllowUserBindings(e.target.checked) }), " Allow non-admin user bindings"),
-        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
-        h(
-            "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim() || !authReady, onClick: submit }, existing ? "Save changes" : "Create connector"),
-        ),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Allowed events (comma-separated)"), h("input", { type: "text", className: "ps-wh-input", value: allowedEvents, onChange: (e) => setAllowedEvents(e.target.value) })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Allowed repositories (comma-separated, optional)"), h("input", { type: "text", className: "ps-wh-input", value: allowedRepos, onChange: (e) => setAllowedRepos(e.target.value), placeholder: "org/repo1, org/repo2" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Rate limit / min"), h("input", { type: "number", className: "ps-wh-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: allowUserBindings, onChange: (e) => setAllowUserBindings(e.target.checked) }), h("span", null, "Allow non-admin user bindings")),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), h("span", null, "Enabled")),
     );
 }
 
@@ -851,35 +1024,46 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
 
     return h(
         PortalModal,
-        { title: existing ? `Edit template ${existing.name}` : "New approved session template", onClose },
-        h("label", null, "Template name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Reviewer Template" })),
-        h("label", null, "Agent name", h("input", { type: "text", className: "ps-input", value: agentName, onChange: (e) => setAgentName(e.target.value) })),
-        h("label", null, "Namespace", h(
-            "select",
-            { className: "ps-input", value: namespace, onChange: (e) => setNamespace(e.target.value) },
-            h("option", { value: "app" }, "App"),
-            h("option", { value: "package" }, "Package"),
-        )),
-        namespace === "package"
-            ? h("label", null, "Package name", h("input", { type: "text", className: "ps-input", value: packageName, onChange: (e) => setPackageName(e.target.value) }))
-            : null,
-        h("label", null, "Model (optional)", h("input", { type: "text", className: "ps-input", value: model, onChange: (e) => setModel(e.target.value), placeholder: "provider:model" })),
-        h("label", null, "Visibility", h(
-            "select",
-            { className: "ps-input", value: visibility, onChange: (e) => setVisibility(e.target.value) },
-            h("option", { value: "private" }, "private"),
-            h("option", { value: "shared_read" }, "shared_read"),
-            h("option", { value: "shared_write" }, "shared_write"),
-        )),
-        h("label", null, "Max concurrent sessions (optional)", h("input", { type: "number", className: "ps-input", value: maxConcurrentSessions, onChange: (e) => setMaxConcurrentSessions(e.target.value) })),
-        h("label", null, "Default prompt template (optional)", h("textarea", { className: "ps-input", rows: 3, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
-        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
+        {
+            title: existing ? `Edit template ${existing.name}` : "New approved session template",
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", { type: "button", className: "ps-mini-button is-primary", disabled: busy || !name.trim() || !agentName.trim(), onClick: submit }, existing ? "Save changes" : "Create template"),
+            ),
+        },
+        h("label", { className: "ps-wh-field" }, h("span", null, "Template name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Reviewer Template" })),
         h(
             "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim() || !agentName.trim(), onClick: submit }, existing ? "Save changes" : "Create template"),
+            { className: "ps-wh-field-grid" },
+            h("label", { className: "ps-wh-field" }, h("span", null, "Agent name"), h("input", { type: "text", className: "ps-wh-input", value: agentName, onChange: (e) => setAgentName(e.target.value) })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Namespace"), h(
+                "select",
+                { className: "ps-wh-select", value: namespace, onChange: (e) => setNamespace(e.target.value) },
+                h("option", { value: "app" }, "App"),
+                h("option", { value: "package" }, "Package"),
+            )),
         ),
+        namespace === "package"
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "Package name"), h("input", { type: "text", className: "ps-wh-input", value: packageName, onChange: (e) => setPackageName(e.target.value) }))
+            : null,
+        h(
+            "div",
+            { className: "ps-wh-field-grid" },
+            h("label", { className: "ps-wh-field" }, h("span", null, "Model (optional)"), h("input", { type: "text", className: "ps-wh-input", value: model, onChange: (e) => setModel(e.target.value), placeholder: "provider:model" })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Visibility"), h(
+                "select",
+                { className: "ps-wh-select", value: visibility, onChange: (e) => setVisibility(e.target.value) },
+                h("option", { value: "private" }, "private"),
+                h("option", { value: "shared_read" }, "shared_read"),
+                h("option", { value: "shared_write" }, "shared_write"),
+            )),
+        ),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Max concurrent sessions (optional)"), h("input", { type: "number", className: "ps-wh-input", value: maxConcurrentSessions, onChange: (e) => setMaxConcurrentSessions(e.target.value) })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Default prompt template (optional)"), h("textarea", { className: "ps-wh-textarea", rows: 3, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), h("span", null, "Enabled")),
     );
 }
 
@@ -989,23 +1173,36 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
 
     return h(
         PortalModal,
-        { title: existing ? `Edit binding ${existing.name}` : "New webhook binding", onClose },
+        {
+            title: existing ? `Edit binding ${existing.name}` : "New webhook binding",
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", { type: "button", className: "ps-mini-button is-primary", disabled: busy || !name.trim(), onClick: submit }, existing ? "Save changes" : "Create binding"),
+            ),
+        },
         !existing
-            ? h("label", null, "Connector", h(
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "Connector"), h(
                 "select",
-                { className: "ps-input", value: connectorId, onChange: (e) => onConnectorChange(e.target.value) },
+                { className: "ps-wh-select", value: connectorId, onChange: (e) => onConnectorChange(e.target.value) },
                 connectors.map((c) => h("option", { key: c.connectorId, value: c.connectorId }, `${c.name} (${c.provider})`)),
             ))
             : null,
-        h("label", null, "Binding name", h("input", { type: "text", className: "ps-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Signal Binding" })),
-        h("label", null, "Events (comma-separated)", h("input", { type: "text", className: "ps-input", value: eventTypes, onChange: (e) => setEventTypes(e.target.value) })),
-        h("label", null, "Filter: repositories (optional)", h("input", { type: "text", className: "ps-input", value: filterRepo, onChange: (e) => { setFilterRepo(e.target.value); setRepoDirty(true); }, placeholder: "org/repo" })),
-        h("label", null, "Filter: branches (optional)", h("input", { type: "text", className: "ps-input", value: filterBranch, onChange: (e) => { setFilterBranch(e.target.value); setBranchDirty(true); }, placeholder: "main" })),
-        h("label", null, "Filter: actions (optional)", h("input", { type: "text", className: "ps-input", value: filterAction, onChange: (e) => { setFilterAction(e.target.value); setActionDirty(true); }, placeholder: "opened, synchronize" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Binding name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "PR Signal Binding" })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Events (comma-separated)"), h("input", { type: "text", className: "ps-wh-input", value: eventTypes, onChange: (e) => setEventTypes(e.target.value) })),
+        h(
+            "div",
+            { className: "ps-wh-field-grid" },
+            h("label", { className: "ps-wh-field" }, h("span", null, "Filter: repositories (optional)"), h("input", { type: "text", className: "ps-wh-input", value: filterRepo, onChange: (e) => { setFilterRepo(e.target.value); setRepoDirty(true); }, placeholder: "org/repo" })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Filter: branches (optional)"), h("input", { type: "text", className: "ps-wh-input", value: filterBranch, onChange: (e) => { setFilterBranch(e.target.value); setBranchDirty(true); }, placeholder: "main" })),
+        ),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Filter: actions (optional)"), h("input", { type: "text", className: "ps-wh-input", value: filterAction, onChange: (e) => { setFilterAction(e.target.value); setActionDirty(true); }, placeholder: "opened, synchronize" })),
         !existing
-            ? h("label", null, "Action kind", h(
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "Action kind"), h(
                 "select",
-                { className: "ps-input", value: actionKind, onChange: (e) => setActionKind(e.target.value) },
+                { className: "ps-wh-select", value: actionKind, onChange: (e) => setActionKind(e.target.value) },
                 h("option", { value: "raise_signal" }, "raise_signal"),
                 h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
                 h("option", { value: "create_session" }, "create_session"),
@@ -1015,41 +1212,45 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             ? h(
                 React.Fragment,
                 null,
-                h("label", null, "Approved template", h(
+                h("label", { className: "ps-wh-field" }, h("span", null, "Approved template"), h(
                     "select",
-                    { className: "ps-input", value: templateId, onChange: (e) => setTemplateId(e.target.value) },
+                    { className: "ps-wh-select", value: templateId, onChange: (e) => setTemplateId(e.target.value) },
                     templates.map((t) => h("option", { key: t.templateId, value: t.templateId }, t.name)),
                 )),
                 isAdmin
-                    ? h("label", null, "Prompt template override (admin, optional)", h("textarea", { className: "ps-input", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) }))
+                    ? h("label", { className: "ps-wh-field" }, h("span", null, "Prompt template override (admin, optional)"), h("textarea", { className: "ps-wh-textarea", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) }))
                     : null,
-                h("label", null, h("input", { type: "checkbox", checked: coalesceEnabled, onChange: (e) => setCoalesceEnabled(e.target.checked) }), " Coalesce active sessions by PR"),
+                h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: coalesceEnabled, onChange: (e) => setCoalesceEnabled(e.target.checked) }), h("span", null, "Coalesce active sessions by PR")),
                 coalesceEnabled
                     ? h(
-                        React.Fragment,
-                        null,
-                        h("label", null, "Coalesce key", h(
-                            "select",
-                            { className: "ps-input", value: coalesceKey, onChange: (e) => setCoalesceKey(e.target.value) },
-                            h("option", { value: "repository_pull_request" }, "repository_pull_request"),
-                        )),
-                        h("label", null, "On active session match", h(
-                            "select",
-                            { className: "ps-input", value: coalesceOnMatch, onChange: (e) => setCoalesceOnMatch(e.target.value) },
-                            h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
-                            h("option", { value: "raise_signal" }, "raise_signal"),
-                            h("option", { value: "noop" }, "noop"),
-                        )),
+                        "div",
+                        { className: "ps-wh-subpanel" },
+                        h(
+                            "div",
+                            { className: "ps-wh-field-grid" },
+                            h("label", { className: "ps-wh-field" }, h("span", null, "Coalesce key"), h(
+                                "select",
+                                { className: "ps-wh-select", value: coalesceKey, onChange: (e) => setCoalesceKey(e.target.value) },
+                                h("option", { value: "repository_pull_request" }, "repository_pull_request"),
+                            )),
+                            h("label", { className: "ps-wh-field" }, h("span", null, "On active session match"), h(
+                                "select",
+                                { className: "ps-wh-select", value: coalesceOnMatch, onChange: (e) => setCoalesceOnMatch(e.target.value) },
+                                h("option", { value: "enqueue_prompt" }, "enqueue_prompt"),
+                                h("option", { value: "raise_signal" }, "raise_signal"),
+                                h("option", { value: "noop" }, "noop"),
+                            )),
+                        ),
                         coalesceOnMatch === "raise_signal"
                             ? h(
                                 React.Fragment,
                                 null,
-                                h("label", null, "Coalesced signal name", h("input", { type: "text", className: "ps-input", value: coalesceSignal, onChange: (e) => setCoalesceSignal(e.target.value) })),
-                                h("label", null, h("input", { type: "checkbox", checked: coalesceWake, onChange: (e) => setCoalesceWake(e.target.checked) }), " Wake coalesced session"),
+                                h("label", { className: "ps-wh-field" }, h("span", null, "Coalesced signal name"), h("input", { type: "text", className: "ps-wh-input", value: coalesceSignal, onChange: (e) => setCoalesceSignal(e.target.value) })),
+                                h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: coalesceWake, onChange: (e) => setCoalesceWake(e.target.checked) }), h("span", null, "Wake coalesced session")),
                             )
                             : null,
                         isAdmin && coalesceOnMatch === "enqueue_prompt"
-                            ? h("label", null, "Coalesced prompt template (admin, optional)", h("textarea", { className: "ps-input", rows: 2, value: coalescePrompt, onChange: (e) => setCoalescePrompt(e.target.value) }))
+                            ? h("label", { className: "ps-wh-field" }, h("span", null, "Coalesced prompt template (admin, optional)"), h("textarea", { className: "ps-wh-textarea", rows: 2, value: coalescePrompt, onChange: (e) => setCoalescePrompt(e.target.value) }))
                             : null,
                     )
                     : null,
@@ -1057,24 +1258,18 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             : h(
                 React.Fragment,
                 null,
-                h("label", null, "Target session ID", h("input", { type: "text", className: "ps-input", value: targetSessionId, onChange: (e) => setTargetSessionId(e.target.value) })),
+                h("label", { className: "ps-wh-field" }, h("span", null, "Target session ID"), h("input", { type: "text", className: "ps-wh-input", value: targetSessionId, onChange: (e) => setTargetSessionId(e.target.value) })),
                 actionKind === "raise_signal"
                     ? h(
                         React.Fragment,
                         null,
-                        h("label", null, "Signal name", h("input", { type: "text", className: "ps-input", value: signalName, onChange: (e) => setSignalName(e.target.value) })),
-                        h("label", null, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), " Wake session"),
+                        h("label", { className: "ps-wh-field" }, h("span", null, "Signal name"), h("input", { type: "text", className: "ps-wh-input", value: signalName, onChange: (e) => setSignalName(e.target.value) })),
+                        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), h("span", null, "Wake session")),
                     )
-                    : h("label", null, "Prompt template (optional)", h("textarea", { className: "ps-input", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
+                    : h("label", { className: "ps-wh-field" }, h("span", null, "Prompt template (optional)"), h("textarea", { className: "ps-wh-textarea", rows: 2, value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) })),
             ),
-        h("label", null, "Rate limit / min", h("input", { type: "number", className: "ps-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
-        h("label", null, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), " Enabled"),
-        h(
-            "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: busy || !name.trim(), onClick: submit }, existing ? "Save changes" : "Create binding"),
-        ),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Rate limit / min"), h("input", { type: "number", className: "ps-wh-input", value: rateLimitPerMin, onChange: (e) => setRateLimitPerMin(e.target.value) })),
+        h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: enabled, onChange: (e) => setEnabled(e.target.checked) }), h("span", null, "Enabled")),
     );
 }
 
@@ -1124,21 +1319,24 @@ function TestBindingDialog({ binding, provider = "github", transport, onClose })
 
     return h(
         PortalModal,
-        { title: `Dry-run test (${provider}): ${binding.name}`, onClose },
+        {
+            title: `Dry-run test (${provider}): ${binding.name}`,
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Close"),
+                h("button", { type: "button", className: "ps-mini-button is-primary", disabled: running, onClick: () => void runTest() }, running ? "Testing…" : "Run dry-run"),
+            ),
+        },
         localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
         !isAdo
-            ? h("label", null, "Event type header (x-github-event)", h("input", { type: "text", className: "ps-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) }))
+            ? h("label", { className: "ps-wh-field" }, h("span", null, "Event type header (x-github-event)"), h("input", { type: "text", className: "ps-wh-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) }))
             : null,
-        h("label", null, "Sample JSON payload", h("textarea", { className: "ps-input", rows: 6, value: sampleText, onChange: (e) => setSampleText(e.target.value) })),
+        h("label", { className: "ps-wh-field" }, h("span", null, "Sample JSON payload"), h("textarea", { className: "ps-wh-textarea", rows: 6, value: sampleText, onChange: (e) => setSampleText(e.target.value) })),
         result
-            ? h("pre", null, JSON.stringify(result, null, 2))
+            ? h("pre", { className: "ps-wh-codebox" }, JSON.stringify(result, null, 2))
             : null,
-        h(
-            "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Close"),
-            h("button", { type: "button", className: "ps-btn ps-btn--primary", disabled: running, onClick: () => void runTest() }, running ? "Testing…" : "Run dry-run"),
-        ),
     );
 }
 
@@ -1150,27 +1348,34 @@ function RetentionPolicyDialog({ policy, busy, onClose, onSubmit }) {
 
     return h(
         PortalModal,
-        { title: "Edit webhook retention policy", onClose },
-        h("label", null, "Terminal receipt retention (days, 1–365)", h("input", { type: "number", className: "ps-input", value: terminalDays, onChange: (e) => setTerminalDays(e.target.value) })),
-        h("label", null, "Replay payload window (days, 1–365)", h("input", { type: "number", className: "ps-input", value: replayDays, onChange: (e) => setReplayDays(e.target.value) })),
-        h("label", null, "Delivery dedupe retention (days, 1–3650)", h("input", { type: "number", className: "ps-input", value: dedupeDays, onChange: (e) => setDedupeDays(e.target.value) })),
-        h("label", null, "Sweep batch size (10–5000)", h("input", { type: "number", className: "ps-input", value: batchSize, onChange: (e) => setBatchSize(e.target.value) })),
+        {
+            title: "Edit webhook retention policy",
+            onClose,
+            footer: h(
+                React.Fragment,
+                null,
+                h("button", { type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
+                h("button", {
+                    type: "button",
+                    className: "ps-mini-button is-primary",
+                    disabled: busy,
+                    onClick: () => void onSubmit({
+                        terminalReceiptDays: Number.parseInt(terminalDays, 10),
+                        replayWindowDays: Number.parseInt(replayDays, 10),
+                        dedupeRetentionDays: Number.parseInt(dedupeDays, 10),
+                        sweepBatchSize: Number.parseInt(batchSize, 10),
+                        expectedRevision: policy.revision,
+                    }),
+                }, "Save policy"),
+            ),
+        },
         h(
             "div",
-            { className: "ps-modal-actions" },
-            h("button", { type: "button", className: "ps-btn", onClick: onClose }, "Cancel"),
-            h("button", {
-                type: "button",
-                className: "ps-btn ps-btn--primary",
-                disabled: busy,
-                onClick: () => void onSubmit({
-                    terminalReceiptDays: Number.parseInt(terminalDays, 10),
-                    replayWindowDays: Number.parseInt(replayDays, 10),
-                    dedupeRetentionDays: Number.parseInt(dedupeDays, 10),
-                    sweepBatchSize: Number.parseInt(batchSize, 10),
-                    expectedRevision: policy.revision,
-                }),
-            }, "Save policy"),
+            { className: "ps-wh-field-grid" },
+            h("label", { className: "ps-wh-field" }, h("span", null, "Terminal receipts (days, 1–365)"), h("input", { type: "number", className: "ps-wh-input", value: terminalDays, onChange: (e) => setTerminalDays(e.target.value) })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Replay window (days, 1–365)"), h("input", { type: "number", className: "ps-wh-input", value: replayDays, onChange: (e) => setReplayDays(e.target.value) })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Delivery dedupe (days, 1–3650)"), h("input", { type: "number", className: "ps-wh-input", value: dedupeDays, onChange: (e) => setDedupeDays(e.target.value) })),
+            h("label", { className: "ps-wh-field" }, h("span", null, "Sweep batch size (10–5000)"), h("input", { type: "number", className: "ps-wh-input", value: batchSize, onChange: (e) => setBatchSize(e.target.value) })),
         ),
     );
 }
