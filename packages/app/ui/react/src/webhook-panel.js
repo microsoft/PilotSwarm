@@ -926,7 +926,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
         (existing?.allowedEvents || defaultEventsForProvider(existing?.provider || "github")).join(", "),
     );
     const [allowedRepos, setAllowedRepos] = React.useState((existing?.allowedRepositories || []).join(", "));
-    const [allowUserBindings, setAllowUserBindings] = React.useState(Boolean(existing?.allowUserBindings));
+    const [allowUserBindings, setAllowUserBindings] = React.useState(existing ? Boolean(existing.allowUserBindings) : true);
     const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 120));
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
 
@@ -980,12 +980,30 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
             : null,
         h("label", { className: "ps-wh-field" }, h("span", null, "Name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: provider === "ado" ? "ADO Pipelines" : "GitHub CI" })),
         provider === "github"
-            ? h("label", { className: "ps-wh-field" }, h("span", null, "HMAC secret ref"), h("input", { type: "text", className: "ps-wh-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "GITHUB_CI" }))
+            ? h(
+                "label",
+                { className: "ps-wh-field" },
+                h("span", null, "HMAC secret ref"),
+                h("input", { type: "text", className: "ps-wh-input", value: secretRef, onChange: (e) => setSecretRef(e.target.value), placeholder: "e.g. MY_GITHUB_HOOK" }),
+                h("small", { className: "ps-admin-console__hint" }, `Server reads env var PILOTSWARM_WEBHOOK_SECRET_${secretRef.trim() || "<REF>"}.`),
+            )
             : h(
                 "div",
                 { className: "ps-wh-field-grid" },
-                h("label", { className: "ps-wh-field" }, h("span", null, "Basic username secret ref"), h("input", { type: "text", className: "ps-wh-input", value: usernameRef, onChange: (e) => setUsernameRef(e.target.value), placeholder: "ADO_USER" })),
-                h("label", { className: "ps-wh-field" }, h("span", null, "Basic password secret ref"), h("input", { type: "text", className: "ps-wh-input", value: passwordRef, onChange: (e) => setPasswordRef(e.target.value), placeholder: "ADO_PASS" })),
+                h(
+                    "label",
+                    { className: "ps-wh-field" },
+                    h("span", null, "Basic username secret ref"),
+                    h("input", { type: "text", className: "ps-wh-input", value: usernameRef, onChange: (e) => setUsernameRef(e.target.value), placeholder: "e.g. ADO_USER" }),
+                    h("small", { className: "ps-admin-console__hint" }, `Env: PILOTSWARM_WEBHOOK_SECRET_${usernameRef.trim() || "<REF>"}`),
+                ),
+                h(
+                    "label",
+                    { className: "ps-wh-field" },
+                    h("span", null, "Basic password secret ref"),
+                    h("input", { type: "text", className: "ps-wh-input", value: passwordRef, onChange: (e) => setPasswordRef(e.target.value), placeholder: "e.g. ADO_PASS" }),
+                    h("small", { className: "ps-admin-console__hint" }, `Env: PILOTSWARM_WEBHOOK_SECRET_${passwordRef.trim() || "<REF>"}`),
+                ),
             ),
         h("label", { className: "ps-wh-field" }, h("span", null, "Allowed events (comma-separated)"), h("input", { type: "text", className: "ps-wh-input", value: allowedEvents, onChange: (e) => setAllowedEvents(e.target.value) })),
         h("label", { className: "ps-wh-field" }, h("span", null, "Allowed repositories (comma-separated, optional)"), h("input", { type: "text", className: "ps-wh-input", value: allowedRepos, onChange: (e) => setAllowedRepos(e.target.value), placeholder: "org/repo1, org/repo2" })),

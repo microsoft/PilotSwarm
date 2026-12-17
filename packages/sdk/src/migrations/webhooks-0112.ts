@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_connectors (
     enabled              BOOLEAN NOT NULL DEFAULT TRUE,
     auth_config          JSONB NOT NULL DEFAULT '{}'::jsonb,
     allowed_events       TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
-    allow_user_bindings  BOOLEAN NOT NULL DEFAULT FALSE,
+    allow_user_bindings  BOOLEAN NOT NULL DEFAULT TRUE,
     allowed_repositories TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
     rate_limit_per_min   INT NOT NULL DEFAULT 120,
     revision             INT NOT NULL DEFAULT 1,

@@ -670,7 +670,7 @@ export class WebhookStore {
         if (!name) throw createWebhookError("WEBHOOK_INVALID_CONFIG", 400, "connector name is required.");
         const authConfig = validateConnectorAuthConfig(input.provider, input.authConfig);
         const allowedEvents = validateProviderEvents(input.provider, input.allowedEvents);
-        const allowUserBindings = input.allowUserBindings === true;
+        const allowUserBindings = input.allowUserBindings !== false;
         const allowedRepositories = Array.isArray(input.allowedRepositories)
             ? [...new Set(input.allowedRepositories.filter((r): r is string => typeof r === "string" && Boolean(r.trim())).map((r) => r.trim().slice(0, 256)))]
             : [];
