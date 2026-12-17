@@ -2,43 +2,41 @@
 
 > **Base `microsoft/PilotSwarm` `main`:** `f4e27c69d` · **Issue:** `#560` · **Owner:** `@affandar`
 
-This specification defines the new TDD regression tests (each verified to fail before the fix) and the existing test suites covering every modified module. No existing test file is edited or deleted.
+This specification lists the new regression tests and the existing suites that cover the touched code. Each new test file fails on `origin/main` and passes with the change. No existing test file is edited or deleted.
 
 ---
 
-## New Regression Tests (RED Before Fix, GREEN After Fix)
+## New Regression Tests
 
-| Test File | Coverage | Exact Command |
+| Test File | What It Checks | Failure on `main` |
 |---|---|---|
-| `packages/sdk/api/test/canvas-artifact-transport.test.mjs` | `isReservedCanvasArtifact` (`canvas.html`, `canvas2.html`..`canvas10.html`, case-insensitive, non-reserved names); `HttpApiTransport.subscribeArtifactUpdates` subscribes on demand to `"artifacts"`, filters `signal`/`unavailable`, forwards `snapshot` and `patch`, unsubscribes cleanly, and leaves `subscribeSession` topics strictly `["turn", "native-tasks"]`. | `node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs` |
-| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `createArtifactTools` publishes `{ patch: { [filename]: sha256 } }` on `"artifacts"` for `content`, `fromFile`, and `fromArtifact` (not on `expectedSha256` mismatch, not for `canvas*.html` or `base-instructions-*.md`, and swallows `publishLive` errors); `write_artifact({ fromFile })` and `read_artifact({ toFile })` accept calling session's `workspaceFileRoots` (absolute and relative to `workingDirectory`), reject outside roots, and block symlink escapes (including leaf symlinks). | `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` |
-| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `NodeSdkTransport.uploadArtifactContent` publishes `{ patch: { [filename]: sha256 } }` to `"artifacts"` for normal artifacts, skips `base-instructions-*.md` and `canvas*.html`, and succeeds when `publishLive` rejects or is absent. | `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` |
-| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `PortalController.subscribeCanvasArtifacts` ref-counts one transport subscription per session and tracks `sha256` changes without duplicates. It invalidates stale `previews[filename]` while preserving other previews and `entries`, and cleans up on unsubscribe and `stop()`. `canvas-artifact-bridge.js` validates flat filenames and blocks traversal, NUL, `canvas*.html`, and `base-instructions-*.md`. It ignores payload `sessionId`, maps error codes, rejects staging `watch` with `NOT_READY`, and verifies Web Crypto and pure-JS SHA-256 parity. | `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` |
-| `packages/sdk/test/unit/canvas-artifact-skill.test.mjs` | Verifies `canvas-apps/SKILL.md` retains valid YAML frontmatter, documents `CanvasArtifact()` (`readText`, `watch`, `canvas-artifact`, `canvas-artifact-change`), documents default-private vs. shareable artifacts, notes `v2` roadmap, and preserves `CanvasWorkspace()`. | `node --test packages/sdk/test/unit/canvas-artifact-skill.test.mjs` |
+| `packages/sdk/api/test/canvas-artifact-transport.test.mjs` | `isReservedCanvasArtifact` names. `subscribeArtifactUpdates` subscribes to `"artifacts"` on demand, filters `signal`, `unavailable` and non-object data, and unsubscribes. `subscribeSession` still opens only `turn` and `native-tasks`. | `subscribeArtifactUpdates is not a function`; the predicate is missing. |
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | Writes from `content`, `fromFile` and `fromArtifact` publish `{ patch: { [filename]: sha256 } }`. No publish for `canvas*.html`, owner-only names or a SHA mismatch. A failing `publishLive` never fails the write. Session folders are accepted roots; outside paths, escaping links, dangling links and `/` roots are refused. | No publish; workspace paths refused. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `uploadArtifactContent` publishes for normal names, skips reserved and owner-only names, and succeeds when the live plane fails or the management client has no shared storage. | No publish. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | Controller ref-counting, `sha256` dedupe, late-listener replay, preview drop and re-read, cleanup on `stop()`. Reducer `files/invalidatePreview`. Bridge name checks, forged `sessionId`, staging `watch` (`NOT_READY`), `UNAVAILABLE`, error codes, and SHA-256 parity of Web Crypto and the plain JavaScript digest. | The bridge module does not exist. |
+
+```bash
+node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs
+node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs
+node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs
+node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs
+```
 
 ---
 
 ## Existing Covering Suites
 
-Run after every edit cycle on `pse-devws10` (with `source /workspace/env.sh` and `PG*`/`AZURE_*` unset):
+Run on `pse-devws10` after `source /workspace/env.sh`, with `PG*` and `AZURE_*` unset. The SDK unit suite holds the prompt and skill size budget tests for the `SKILL.md` edit.
 
 ```bash
-# Build, typecheck, and privacy check
 npm run build && npm run lint && node scripts/check-repository-privacy.mjs
-
-# Targeted existing + new suites
 npm run test:api --workspace=pilotswarm-sdk
-node --test packages/sdk/test/unit/artifact-api-v2.test.mjs \
-  packages/sdk/test/unit/canvas-slot-text.test.mjs \
-  packages/sdk/test/unit/canvas-tools.test.mjs \
-  packages/sdk/test/unit/canvas-workspace.test.mjs \
-  packages/sdk/test/unit/skills-index.test.mjs \
-  packages/sdk/test/unit/workflow-skills-load-skill.test.mjs \
-  packages/sdk/test/unit/artifact-live-workspace.test.mjs \
-  packages/sdk/test/unit/canvas-artifact-skill.test.mjs
+npm run test:unit --workspace=pilotswarm-sdk
 npm run test:host --workspace=pilotswarm
-npm run test:ui --workspace=pilotswarm
+npm run test:cli --workspace=pilotswarm
 npm run test:web --workspace=pilotswarm
+npm run test:ui --workspace=pilotswarm
+npm run test:mcp --workspace=pilotswarm
 ```
 
-At `publish` (Factory Gate F1), the full local PostgreSQL 16 suite runs on the merged `HEAD`.
+At publish (Factory Gate F1), the full local PostgreSQL 16 suite runs on the merged head.

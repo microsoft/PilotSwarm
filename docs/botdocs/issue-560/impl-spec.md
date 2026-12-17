@@ -2,7 +2,7 @@
 
 > **Base `microsoft/PilotSwarm` `main`:** `f4e27c69d` · **Issue:** `#560` · **Owner:** `@affandar`
 
-This specification lists the ordered file and function edits required to implement issue `#560`. Every change is purely additive and leaves all existing tests and tool schemas unchanged.
+This specification lists the ordered file and function edits for issue `#560`. Every change is additive. No existing test, tool schema, route or stored state changes.
 
 ---
 
@@ -12,53 +12,61 @@ This specification lists the ordered file and function edits required to impleme
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `packages/sdk/api/src/canvas-slots.js` | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact(filename)` | Add regex `/^canvas(?:10|[2-9])?\.html$/i` and predicate matching trimmed basename (matching `isOwnerOnlyArtifact` path-tail semantics). |
-| `packages/sdk/api/src/canvas-slots.d.ts` | Type declarations | Declare `RESERVED_CANVAS_ARTIFACT_PATTERN` and `isReservedCanvasArtifact`. |
-| `packages/sdk/api/index.js` & `packages/sdk/api/index.d.ts` | Barrel re-exports | Export `RESERVED_CANVAS_ARTIFACT_PATTERN` and `isReservedCanvasArtifact` alongside `canvasArtifactFilename`. |
+| `packages/sdk/api/src/canvas-slots.js` | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact(filename)` | Add the regex `/^canvas(?:10|[2-9])?\.html$/i` and a predicate that tests the trimmed last path part. |
+| `packages/sdk/api/src/canvas-slots.d.ts` | Type declarations | Declare both. |
+| `packages/sdk/api/index.js` and `packages/sdk/api/index.d.ts` | Barrel exports | Export both next to `canvasArtifactFilename`. |
 
-### Step 2 — On-Demand Artifact Live Subscription on `HttpApiTransport` (`packages/sdk/api`)
-
-| File | Function / Symbol | Change |
-|---|---|---|
-| `packages/sdk/api/src/http-api-transport.js` | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | Subscribe via `this.api.subscribeLive(sessionId, "artifacts", ...)` without modifying `subscribeSession`. Ignore `signal`, `unavailable`, and non-object `data`; forward `{ sessionId, kind, seq, updatedAt, data }`. Return the unsubscribe function. |
-| `packages/sdk/api/index.d.ts` | `HttpApiTransport` declaration | Add `subscribeArtifactUpdates` method signature. |
-
-### Step 3 — Artifact Tools Live Publish & Session Workspace File Roots (`packages/sdk/src`)
+### Step 2 — On-Demand Artifact Subscription on `HttpApiTransport` (`packages/sdk/api`)
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `packages/sdk/src/artifact-tools.ts` | `allowedFileRoots(extraRoots)` | Merge deduplicated realpath-resolved `extraRoots` with `PILOTSWARM_ARTIFACT_FILE_ROOTS` (or `[process.cwd(), os.tmpdir()]`). |
-| `packages/sdk/src/artifact-tools.ts` | `resolveJailedPath(candidate, mustExist, extraRoots, baseDir)` | Resolve relative paths against `baseDir` when provided; check both ancestor and existing leaf symlinks via `realpathSync` against `allowedFileRoots(extraRoots)`. |
-| `packages/sdk/src/artifact-tools.ts` | `createArtifactTools({ blobStore, catalog })` | Accept optional `catalog?: Pick<SessionCatalog, "publishLive"> \| null`. After successful `fromFile`, `fromArtifact` (post-`expectedSha256` check), and `content` writes, call `catalog.publishLive(sessionId, "artifacts", { patch: { [metadata.filename]: metadata.sha256 } }, "artifact-store")` when filename is neither `isOwnerOnlyArtifact` nor `isReservedCanvasArtifact`, swallowing all errors. Pass `context?.workspaceFileRoots` and `context?.workingDirectory` to `resolveJailedPath` in both `write_artifact` and `read_artifact`. |
-| `packages/sdk/src/worker.ts` | `PilotSwarmWorker.start()` | Pass `catalog: this._catalog` into `createArtifactTools({ blobStore: this.artifactStore, catalog: this._catalog })`. |
-| `packages/sdk/src/managed-session.ts` | `wrappedUserTools` handler | Compute calling session's attached workspace paths (`attachedFoldersOf(this.config.workspaceAttach).map(f => f.path)`) plus `this.config.workingDirectory` at call time and pass `workspaceFileRoots` and `workingDirectory` on `augmented`. |
-| `packages/sdk/src/management-client.ts` | `PilotSwarmManagementClient.prototype.publishLive` | Add `publishLive(sessionId, topic, input, updatedBy)` delegating to `this._catalog.publishLive` when available (mirroring `getLive`). |
+| `packages/sdk/api/src/http-api-transport.js` | `subscribeArtifactUpdates(sessionId, handler)` | Return a no-op for a missing session or handler. Otherwise call `this.api.subscribeLive(sessionId, "artifacts", ...)`. Forward only `snapshot` and `patch` messages with object data as `{ sessionId, kind, seq, updatedAt, data }`. `subscribeSession` does not change. |
+| `packages/sdk/api/index.d.ts` | `HttpApiTransport` | Declare the method. |
 
-### Step 4 — Portal/Host Upload Live Publish (`packages/app/host`)
+### Step 3 — Artifact Tools (`packages/sdk/src/artifact-tools.ts`)
 
-Note: On `origin/main` (`f4e27c69d`), `NodeSdkTransport` lives at `packages/app/host/src/node-sdk-transport.js` (formerly under `tui`).
+| Function / Symbol | Change |
+|---|---|
+| `allowedFileRoots(sessionRoots)` | Add the session roots to the configured or default roots. Keep only absolute paths that are not a filesystem root. Realpath and deduplicate. |
+| `sessionFileRoots(context)` | New. Read `context.workspaceFileRoots` and `context.workingDirectory`. |
+| `resolveJailedPath(candidate, mustExist, sessionRoots)` | Pass the session roots to `allowedFileRoots`. For a destination (`mustExist === false`) that is already a link, resolve the link first; refuse a link to nothing. Relative paths still resolve against the process directory. |
+| `announceArtifactChange(catalog, sessionId, filename, sha256)` | New. Skip owner-only and reserved names. Call `catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store")` and swallow every error. |
+| `createArtifactTools({ blobStore, catalog })` | Accept an optional `catalog`. Announce after a successful `content`, `fromFile` or `fromArtifact` write (after the `expectedSha256` check). Pass the session roots for `fromFile` and `toFile`. |
 
-| File | Function / Symbol | Change |
-|---|---|---|
-| `packages/app/host/src/node-sdk-transport.js` | `NodeSdkTransport.prototype.uploadArtifactContent` | Capture `metadata` from `this.artifactStore.uploadArtifact(...)` (computing SHA-256 fallback from `safeContent` if absent). If `!isOwnerOnlyArtifact(safeFilename)` and `!isReservedCanvasArtifact(safeFilename)`, call `publishLive(safeSessionId, "artifacts", { patch: { [safeFilename]: sha256 } }, "artifact-store")` via `this.mgmt?.publishLive` (or `this.mgmt?._sharedClientStorage?.()?.catalog?.publishLive`), swallowing all errors. Keep the exact return shape. |
-
-### Step 5 — Controller Subscription & Preview Cache Invalidation (`packages/app/ui/core`)
+### Step 4 — Worker and Session Wiring (`packages/sdk/src`)
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `packages/app/ui/core/src/reducer.js` | `"files/invalidatePreview"` | Handle `{ type: "files/invalidatePreview", sessionId, filename }` by deleting only `previews[filename]` under `state.files.bySessionId[sessionId]` while preserving all other previews and `entries`. |
-| `packages/app/ui/core/src/controller.js` | `PortalController.prototype.subscribeCanvasArtifacts(sessionId, callback)` | Maintain ref-counted `_canvasArtifactSubscriptions` map per `sessionId`. Subscribe to `transport.subscribeArtifactUpdates(sessionId, ...)` once on the first listener and unsubscribe when the last listener leaves (or in `stop()`). Track per-filename `sha256`; on each new or changed `sha256` (skipping owner-only and reserved canvas filenames), dispatch `"files/invalidatePreview"` if cached and call each listener with `{ filename, sha256 }`. |
+| `worker.ts` | artifact tool registration | Pass `catalog: this._catalog`. |
+| `managed-session.ts` | `workspaceFileRoots()` | New private method. Return the attached folders' paths (`attachedFoldersOf`) and the attach `realPath`. |
+| `managed-session.ts` | wrapped user tool handler | Add `workspaceFileRoots` and, when set, `workingDirectory` to the augmented invocation. |
 
-### Step 6 — `canvas-artifact` `postMessage` Bridge in `CanvasFrame` (`packages/app/ui/react`)
+### Step 5 — Portal Upload Announce (`packages/app/host/src/node-sdk-transport.js`)
+
+| Function / Symbol | Change |
+|---|---|
+| `_announceArtifactChange(sessionId, filename, sha256)` | New. Skip owner-only and reserved names. Read the catalog from `this.mgmt._sharedClientStorage()` and call `publishLive`. Swallow every error. |
+| `uploadArtifactContent` | Keep the stored metadata. Announce its `sha256`, or a SHA-256 of the uploaded bytes when the store gives none. The return shape does not change. |
+
+### Step 6 — Controller and Reducer (`packages/app/ui/core/src`)
 
 | File | Function / Symbol | Change |
 |---|---|---|
-| `packages/app/ui/react/src/canvas-artifact-bridge.js` | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage` | Browser-safe helper validating flat filenames and blocking `canvas*.html` and `base-instructions-*.md` as `FORBIDDEN`. Handles `read` and `watch`, checks staging `NOT_READY`, pins `sessionId`, computes UTF-8 `sizeBytes` and `sha256` (Web Crypto plus pure-JS fallback), and maps error codes. |
-| `packages/app/ui/react/src/web-app.js` | `CanvasFrame` | Add `artifactWatchersRef` and revision-scoped watch state. Dispatch `payload.type === "canvas-artifact"` to `handleCanvasArtifactMessage`. When watching, subscribe via `controller.subscribeCanvasArtifacts(sessionId, ...)` and forward `{ type: "canvas-artifact-change", filename, sha256 }` via `postToCanvas` to watching live frames only. |
+| `reducer.js` | `"files/invalidatePreview"` | Drop `previews[filename]` for the session. Return the same state when nothing is cached. |
+| `controller.js` | `subscribeCanvasArtifacts(sessionId, callback)` | One transport subscription per session, shared by every listener. A later listener hears the known files at once. The last listener to leave ends the subscription. |
+| `controller.js` | `applyCanvasArtifactUpdate(sessionId, entry, update)` | For each new or changed `sha256` (not owner-only, not reserved): read the shown preview again, or drop a cached one; then call each listener with `{ filename, sha256 }`. |
+| `controller.js` | `stop()` | End every artifact subscription. |
 
-### Step 7 — Skill & Proposal Documentation
+### Step 7 — `canvas-artifact` Bridge (`packages/app/ui/react/src`)
+
+| File | Function / Symbol | Change |
+|---|---|---|
+| `canvas-artifact-bridge.js` | `validateCanvasArtifactFilename`, `sha256HexFallback`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage` | New browser-safe module. `read` checks the name, downloads with the frame's session, and answers `{ filename, text, sha256, sizeBytes }`. `watch` needs the live frame and a transport with `subscribeArtifactUpdates`. |
+| `web-app.js` | `CanvasFrame` | Route `canvas-artifact` messages to the module. On `watch`, remember the asking window and send it the known files. Subscribe through `controller.subscribeCanvasArtifacts` once any page asked, and forward `canvas-artifact-change` to the watching live frame. |
+
+### Step 8 — Documentation
 
 | File | Change |
 |---|---|
-| `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Add `## Session artifacts (canvas-artifact)` documenting `CanvasArtifact()` (`readText`, `watch`/`onChange`), default-private `canvas-ws` vs. on-demand shareable artifact pattern, error codes, and the `v2` multi-session roadmap note. Preserve existing `CanvasWorkspace()` and `1-10` slot text unchanged. |
-| `docs/proposals/canvas-artifact-bridge.md` | Commit the pinned HLD from `23c809c617` updated to `Status: IMPLEMENTED` with accurate `packages/app/host/src/node-sdk-transport.js` file ownership. |
+| `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Add `## Session artifacts (canvas-artifact)`: when to use it, the `CanvasArtifact()` helper (`readText`, `watch`, `onChange`), codes, and the v2 note. Point to it from the `canvas-ws` section. |
+| `docs/proposals/canvas-artifact-bridge.md` | Add the HLD from `23c809c6` with `Status: IMPLEMENTED` and the corrected host file path. |
