@@ -2,7 +2,7 @@
 
 Code binding: `c9304a390c33e4a7efff8e6836730557cbb79da4`.
 The pre-fix comparison binds `81bc976159a0c3970f6674046521a8bef83f74d9`;
-the released legacy behavior is at
+the legacy comparison uses the post-release snapshot
 `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce`.
 Line ranges below refer to the code binding, not to this document's commit.
 The model and result commits can therefore follow the code without a
@@ -47,10 +47,34 @@ unsupported/malformed envelopes excludes this historical normalization.
 
 On upgrade, this worker can replay pending released legacy tests; cancelling
 them is not required for numbering compatibility. Older workers cannot read
-new envelopes and fail closed. Complete worker convergence is still required
-before admitting new tests. Rollback must finish or cancel new-envelope tests,
-or retain a compatible reader. This does not change live Workflow permissions
-or require cancelling live runs.
+new envelopes and fail closed. Pause every source of new test admissions
+until all test executors and readers are compatible. The existing test-mode
+flag is not a fleet-version admission guard.
+
+**Once v2 tests have been admitted, retain compatible executors/readers and
+fix forward.** The isolated native-worker/PostgreSQL rehearsal used released
+v0.8.26 (`9a97896ff6a138b8b9864cce21fade797b08c2db`) and candidate
+`192a93ac8d00037e20e34c1bbb1c64f00fa0b912`. An old worker receiving v2
+failed the test terminally before script entry. Old
+`workflow_definition(operation:test,test_id:...)` reporting also failed with
+`WORKFLOW_STORE_CORRUPT` for retained completed and cancelled v2 tests.
+
+Any exceptional rollback requires both:
+
+1. Execution quiescence: keep new test admissions paused, finish or cancel
+   active v2 tests through compatible workers, and verify queues, leases and
+   in-process callbacks are quiescent before old executors resume. Terminal
+   run rows or an empty queue snapshot alone do not establish this.
+2. An explicit reporting compatibility decision: retain a compatible reporting
+   path or accept that old definition-test reports cannot read retained v2
+   history. Finishing or cancelling tests does not change their envelopes;
+   retaining only a reader does not protect pending execution on old workers.
+
+Preserve history and receipts; do not rewrite or delete them to permit
+rollback. Split reader/executor routing and actual fleet convergence require
+separate deployment verification. The rehearsal is not a deployed-fleet
+qualification. This does not change live Workflow permissions or require
+cancelling live runs.
 
 An unversioned test admitted by an unreleased intermediate PR build that already
 changed counting cannot in general be distinguished from a legacy admission.
@@ -124,7 +148,7 @@ not a separate fixture-consumption cursor.
 Independent code evidence: 66 targeted unit tests passed at
 `e74744660d0934ad1d204d43e20f79f9d851b4e6`; 17 native tests and eight
 distinct guide-contract checks passed at `69f78ea67b26fcca20bcf4a9da113a7d4b294824`.
-The released SDK at `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` was compiled
+The post-release SDK snapshot `a8a2e2fc3dfc4404cd2ee306a457f7f59d07f4ce` was compiled
 and its actual reader/activity invoked with a stubbed store returning a
 version-2 envelope: it refused before any script entry, interception or live
 executor opening. This checks that reader boundary, not a full old-worker
