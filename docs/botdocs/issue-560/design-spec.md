@@ -1,0 +1,129 @@
+# Design Spec — Issue 560: Read-Only `canvas-artifact` Bridge and Live Artifact Reload
+
+> **Status:** DESIGN — 2026-12-17 · **Base `microsoft/PilotSwarm` `main`:** `f4e27c69d` · **Issue:** `#560` · **Owner:** `@affandar`
+
+## Summary
+
+When a session owner shares a session whose canvas loads Markdown files from session folders, colleagues receive a `403` error. Session artifacts already allow shared readers, but sandboxed canvas iframes cannot read artifacts or receive reload signals when artifacts change. This change adds a read-only, single-session `canvas-artifact` message bridge, ephemeral live reload notifications on `live_state`, and workspace-root access for artifact file transfers.
+
+---
+
+## Background
+
+PilotSwarm renders each session canvas inside a sandboxed iframe with a `null` origin and no `fetch` access. The portal host (`CanvasFrame`) handles `postMessage` calls from the iframe and talks to the server through `PortalController` and `HttpApiTransport`.
+
+| Name | Meaning |
+|---|---|
+| `canvas-ws` | Existing `postMessage` bridge for session folders, restricted to the session owner (`session:files`). |
+| `canvas-artifact` | New read-only `postMessage` bridge (`read` and `watch`) for text artifacts in the frame's own session (`session:read`). |
+| `"artifacts"` live topic | Ephemeral `UNLOGGED` `live_state` map `{ [filename]: sha256 }` updated via `publishLive` `patch` after artifact uploads. |
+| `isOwnerOnlyArtifact` | Guard blocking Workflow base-instruction files (`base-instructions-*.md`) from non-owner readers and tools. |
+| `isReservedCanvasArtifact` | Guard blocking canvas slot shell files (`canvas.html` and `canvas2.html` through `canvas10.html`) from `canvas-artifact` reads and live broadcasts. |
+
+---
+
+## Repro
+
+A session owner shares a session containing a multi-tab Markdown viewer canvas with a colleague granted `read` or `write` access.
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | Agent writes `report/overview.md` (`19 KB`) inside the session's attached workspace folder. | File exists on disk; `write_artifact({ fromFile })` fails because workspace roots are outside `/app` and `/tmp`. |
+| 2 | Canvas app opens `report/overview.md` through `canvas-ws`. | Owner sees the rendered Markdown document. |
+| 3 | Owner grants a colleague `read` access to the session and shares the session link. | Colleague loads the canvas shell and tab list from `canvas-kv`. |
+| 4 | Colleague's canvas iframe calls `canvas-ws` to read `report/overview.md`. | Server checks `session:files` (`viewerIsOwner` only) and returns `403`. |
+| 5 | Colleague has no way to load the `19 KB` file from session artifacts (`canvas-kv` caps keys at `16 KB`). | **Wrong result:** Colleague sees a permission error instead of the shared document. |
+
+---
+
+## Why It Happens
+
+Three gaps block shareable canvas documents today. First, session folders include the owner's durable home directory, so `session:files` allows only the session owner. Second, session artifacts already allow `session:read` viewers, but `CanvasFrame` has no `postMessage` handler to fetch text artifacts or push live reload updates. Third, `write_artifact` and `read_artifact` jail worker-local file paths to `process.cwd()` and `os.tmpdir()`, rejecting the session's attached workspace folders. The pinned code anchors appear in the Source References table below.
+
+---
+
+## The Fix
+
+Allow `write_artifact` and `read_artifact` to access the calling session's attached workspace folders. Publish best-effort `{ [filename]: sha256 }` patches on the `"artifacts"` live topic after uploads, and expose read-only `canvas-artifact` (`read` and `watch`) in `CanvasFrame`. Always bind `CanvasFrame`'s own `sessionId`, ignore caller-supplied `sessionId`, and subscribe to `"artifacts"` only on demand.
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | **Changed:** Agent calls `write_artifact({ fromFile, filename: "overview.md", pin: true })` on the attached workspace file. | `resolveJailedPath` accepts the session's workspace root; file streams to storage and publishes `"artifacts"` patch `{ "overview.md": sha1 }`. |
+| 2 | Owner shares the session (`read` or `write`) with a colleague. | Colleague opens the session and loads the canvas frame. |
+| 3 | **Changed:** Colleague's canvas posts `{ type: "canvas-artifact", id: 1, op: "read", filename: "overview.md" }`. | `CanvasFrame` validates the flat filename, ignores any forged `sessionId`, calls `downloadArtifact`, and replies with `{ filename, text, sha256, sizeBytes }`. |
+| 4 | **Changed:** Colleague's live frame posts `{ type: "canvas-artifact", id: 2, op: "watch" }`. | `CanvasFrame` subscribes via `controller.subscribeCanvasArtifacts(sessionId, cb)` and replies `{ watching: true }`. |
+| 5 | **Changed:** Agent later overwrites `overview.md` through `write_artifact` or portal upload (`sha2`). | **Right result:** `"artifacts"` live update invalidates cached file preview, pushes `canvas-artifact-change { filename, sha256: sha2 }`, and the colleague reloads the updated document. |
+
+### Second Path: Staging Frame Calls `watch`
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | Staging iframe posts `{ type: "canvas-artifact", id: 1, op: "watch" }` before promotion. | `CanvasFrame` sees `fromLive === false` and replies `{ ok: false, code: "NOT_READY" }`. |
+| 2 | Staging iframe is promoted to live and retries `op: "watch"`. | `CanvasFrame` sees `fromLive === true`, attaches the watcher, and replies `{ ok: true, result: { watching: true } }`. |
+
+---
+
+## What the Fix Does Not Cover
+
+| Case | Behavior and Example |
+|---|---|
+| Cross-session artifact reads (`v2`) | Passing `{ sessionId: "other-session" }` in `canvas-artifact` is ignored; `v1` always reads the frame's own session. |
+| Anonymous canvas share links (`?canvasShare=`) | Public share links hold no `session:read` principal and cannot subscribe to live topics or read session artifacts. |
+| Binary artifacts | `downloadArtifact` returns `ARTIFACT_IS_BINARY` for PNG or archive files; `canvas-artifact` serves UTF-8 text only. |
+| Reserved or owner-only artifacts | `canvas.html`, `canvas2.html` through `canvas10.html`, and `base-instructions-*.md` return `FORBIDDEN` and emit no `"artifacts"` live updates. |
+
+---
+
+## Rejected Alternatives
+
+| Alternative | Reason Rejected |
+|---|---|
+| Relax `session:files` for shared viewers | Session folders include the owner's durable home directory; exposing folders breaks workspace privacy. |
+| Add `"artifacts"` inside `HttpApiTransport.subscribeSession` | Adds a live subscription to every idle session and changes existing `subscribeSession` behavior. |
+| Store artifact reload notifications in `session_events` | Appends permanent WAL-logged rows on every upload, whereas `live_state` is `UNLOGGED` and holds one row per session. |
+
+---
+
+## Compatibility and Risks
+
+- **Zero breaking changes:** All new methods, message types, reducer actions, and options are additive. Existing `subscribeSession`, `write_artifact` / `read_artifact` parameter schemas, and `NodeSdkTransport.uploadArtifactContent` return values stay unchanged.
+- **Security boundaries:** `canvas-artifact` enforces flat basename validation, refuses traversal, NUL, `canvas*.html`, and `base-instructions-*.md`, ignores caller `sessionId`, and relies on server-side `session:read`. Workspace path resolution still uses `realpathSync` to block symlink escapes outside the calling session's own roots.
+- **Live-plane resilience:** `publishLive` runs best-effort and swallows failures so artifact uploads succeed even when `live_state` is unavailable.
+- **Browser SHA-256 fallback:** If `crypto.subtle` is absent in a non-HTTPS browser context, a pure-JS SHA-256 fallback computes the hex digest identically.
+
+---
+
+## Rules Relaxed for This Change
+
+None.
+
+---
+
+## What This Adds
+
+| Kind | Name | Location |
+|---|---|---|
+| Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
+| Transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
+| Management method | `PilotSwarmManagementClient.prototype.publishLive(sessionId, topic, input, updatedBy)` | `packages/sdk/src/management-client.ts` |
+| Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
+| Invocation context fields | `workspaceFileRoots`, `workingDirectory` on augmented user tool invocation | `packages/sdk/src/managed-session.ts` |
+| Live topic | `"artifacts"` on existing `UNLOGGED` `live_state` table (`{ [filename]: sha256 }`) | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
+| Controller method | `PortalController.prototype.subscribeCanvasArtifacts(sessionId, callback)` | `packages/app/ui/core/src/controller.js` |
+| Reducer action | `"files/invalidatePreview"` (`{ sessionId, filename }`) | `packages/app/ui/core/src/reducer.js` |
+| React helper module | `canvas-artifact-bridge.js` (`validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`) | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
+| Canvas `postMessage` protocol | `canvas-artifact` (`read`, `watch`), `canvas-artifact-result`, `canvas-artifact-change` | `packages/app/ui/react/src/web-app.js` |
+| Skill & proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
+
+---
+
+## Source References
+
+| Component | File & Line Anchor | Commit |
+|---|---|---|
+| Owner-only `session:files` gate | `packages/sdk/api/src/session-authz.js:76-88` | `f4e27c69d` |
+| Artifact `session:read` route and `isOwnerOnlyArtifact` | `packages/sdk/api/src/protocol.js:102`, `packages/app/web/runtime.js:1981-1987` | `f4e27c69d` |
+| `CanvasFrame` message bridges (`canvas-kv`, `canvas-ws`) | `packages/app/ui/react/src/web-app.js:9842-9950` | `f4e27c69d` |
+| `UNLOGGED` `live_state` and `cms_publish_live` | `packages/sdk/src/cms-migrations.ts:14800-14883` | `f4e27c69d` |
+| `HttpApiTransport` live topic subscriptions | `packages/sdk/api/src/http-api-transport.js:845-885` | `f4e27c69d` |
+| `createArtifactTools` path jail and `ManagedSession` tool wrapper | `packages/sdk/src/artifact-tools.ts:72-125`, `packages/sdk/src/managed-session.ts:3805-3813` | `f4e27c69d` |
