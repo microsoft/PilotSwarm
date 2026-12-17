@@ -8462,8 +8462,9 @@ export class PilotSwarmUiController {
 
     /**
      * A file's bytes changed. Every preview read already started for it is superseded, and its cached metadata (type,
-     * size, time) is stale. A file that is shown, or was being read, is read again; any other cached preview is
-     * dropped. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping behind.
+     * size, time) is stale. A shown file with a cached or pending preview is read again; any other cached preview is
+     * dropped until its next view. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping
+     * behind.
      */
     noteArtifactChanged(sessionId, filename) {
         const key = `${sessionId}\u0000${filename}`;

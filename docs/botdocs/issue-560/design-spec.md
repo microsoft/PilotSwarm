@@ -157,7 +157,7 @@ None.
 | Text download of one artifact | Each `canvas-artifact` `read` | One `downloadArtifact` call, gated by `session:read` |
 | Metadata read of one artifact | A failed `read` with an untyped error, to tell `NOT_FOUND` apart | One `getArtifactMetadata` call |
 | Live subscription and its snapshot | The first `watch` for a session in this portal; ends with the last watching document | One `subscribeLive` and the server's snapshot burst |
-| Forced preview reread with fresh metadata | A live change to the shown file (by session or All sessions selection), or to a file still being read | One `getArtifactMetadata` and one `downloadArtifact` |
+| Forced preview reread with fresh metadata | A live change to a shown file (by session or All sessions selection) that has a cached or pending preview | One `getArtifactMetadata` and one `downloadArtifact` |
 | Metadata refresh on next view | The next preview of a changed file that was not shown | One `getArtifactMetadata` |
 | `lstat`, `readlink` and `realpath` on the destination | Each `read_artifact` with `toFile` | Local filesystem calls on the worker |
 
