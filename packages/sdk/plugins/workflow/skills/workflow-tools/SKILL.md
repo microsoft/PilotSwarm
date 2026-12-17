@@ -103,22 +103,26 @@ starts the package's newer version when `list` shows `newerVersion`.
 
 ### Test a revision
 
-Test only on request (e.g. "test it before you start it") or before package
-publication. `start` needs no test. `test` runs the revision to its end in a
-hidden test, not a Workflow. Scripts run for real (files, network); waits pass
-at once. Tool, agent, Decision, send, request and approval calls take prepared
-answers from `fixtures`; an unanswered call fails the test and is named.
+Test only on request or before package publication. `start` needs no test.
+`test` runs a hidden test, not a Workflow. Scripts run for real (files,
+network); waits pass at once; an unanswered call fails the test and is named.
 
-A fixture is `{ operation?, tool or state, arguments?, visit?, response:
+A fixture is `{ operation?, tool?, state?, arguments?, visit?, call?, response:
 { kind, value } }`:
 
 - `operation`: `tool.call` (default; names `tool`), `decision`, `agent`,
   `send`, `request`, `approval`, `spawn` or `receive` (the others name `state`).
-- `arguments` matches exact call arguments or state input. Omit it to match
-  any input for that tool/state; `receive` forbids it.
-- `visit: n` selects only the n-th visit of the state (or tool call's script)
-  in its branch/item, starting at 1. With equally specific `arguments`, it
-  wins over an unbounded fixture. Use one answer per loop round.
+- `arguments`: exact call arguments/state input; omitted: any. `receive` forbids it.
+- `visit: n`: n-th visit of the state/script in its branch/item, starting at 1.
+  With equally specific `arguments`, it wins over any-visit fixtures.
+- Script `tool.call` only: `state` names the script (1-256 characters);
+  `call` (1-100) selects its n-th admitted call across all tools.
+  New tests skip pre-entry refusals; old tests keep oversized-call gaps.
+  Visits/branches start at 1;
+  replay keeps numbers. Omitted selectors (`call: null` too) match any.
+  Fixtures are reusable.
+- Priority: exact arguments + visit, arguments, visit, neither. Within each
+  tier: state, call, list order. Mismatched selectors never answer.
 - `receive`: put the message in `response.value` (no `arguments`; for a
   multi-contract receive, `{ contract, payload }` naming a listed contract).
   Delivered before the wait passes; without one it elapses (or fails without `wait`).
@@ -127,15 +131,13 @@ A fixture is `{ operation?, tool or state, arguments?, visit?, response:
   message per its contract schema. Approval uses
   `{ decision: "approved" | "rejected", reason? }`. Rejection needs a nonblank
   reason of at most 2,000 characters.
-- `decision` success takes the raw provider body as `response.value`
+- `decision` success: raw provider `response.value`
   (`{ answers: { decision: ... }, usage? }`, with probabilities), not semantic
-  output. It runs `normalizeDecisionResponse` then `applyDecisionPolicy` as
-  in a live run. Admission requires the current eligible Cluster Decision
-  Default; eligible `decision_models` or compatible legacy Decision
-  `agent_models` entries override only their node. Model entries for Agent
-  nodes are refused. No live provider call, provider budget charge, or
-  inference. No fallback: an unavailable/stale default refuses the test. A
-  missing or mismatched fixture leaves the call unanswered.
+  output. Runs `normalizeDecisionResponse` then `applyDecisionPolicy`.
+  Requires an eligible Cluster Decision Default; eligible `decision_models`
+  or legacy Decision `agent_models` override their node. Agent model entries
+  are refused. No live provider call, budget charge or inference.
+  Unavailable/stale defaults refuse tests; unmatched calls stay unanswered.
 - Test sends return `{ mocked: true, interceptionId, recipientSessionId,
   contract, value }`; default receipt fields (`${input.exchangeId ?? null}`).
 - `kind: error` takes `{ code, message }` (a runtime code such as
@@ -149,10 +151,9 @@ A fixture is `{ operation?, tool or state, arguments?, visit?, response:
 - { tool: post_status, arguments: { text: done }, response: { kind: success, value: "posted" } }
 ```
 
-A fixture can answer a script tool the session lacks without calling it;
-the report lists it in `needsToolAtRunTime` because a live run needs it.
-Without a fixture that call fails as in a run. Control tools such as
-`spawn_agent` are always refused. Canvas uses fixtures and draws nothing.
+A fixture answers a missing script tool without calling it;
+`needsToolAtRunTime` lists what a live run needs. Without a fixture it fails.
+Control tools such as `spawn_agent` are always refused. Canvas uses fixtures and draws nothing.
 
 `expect` names a terminal state id or outcome (`succeeded`, `blocked`,
 `failed`, `cancelled`); default `succeeded`. An invalid `expect` is refused
@@ -164,8 +165,8 @@ fail with the needed shape. The report gives `path`
 (each step's `visit`, outcome and output; `enteredBy`: prior step and route;
 `branch`: named branch or `item N` of a For each; `input`: preview),
 first error, `answeredCalls`, `needsToolAtRunTime` and time used.
-For `unanswered`, add the exact `fixture` from the report, replacing its
-`<...>` value. Report what failed. Fix the definition or fixtures, save, and
+For `unanswered`, add its `fixture`, replacing `<...>` (drop `call` to reuse).
+Report what failed. Fix the definition or fixtures, save, and
 retest only if asked. Say only what you fixed, saved or ran. The report is
 the answer; no later notification. If still running, read again by `test_id`.
 
