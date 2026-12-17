@@ -49,7 +49,7 @@ function StatusPill({ status }) {
     return h("span", { className: `ps-wh-pill is-${statusTone(status)}` }, status);
 }
 
-function PortalModal({ title, onClose, footer = null, children }) {
+function PortalModal({ title, onClose, error = null, footer = null, children }) {
     const titleId = React.useId();
     React.useEffect(() => {
         const onKey = (ev) => {
@@ -75,6 +75,7 @@ function PortalModal({ title, onClose, footer = null, children }) {
                 h("button", { type: "button", className: "ps-modal-close", onClick: onClose, "aria-label": "Close" }, "×"),
             ),
             h("div", { className: "ps-wh-modal-body" }, children),
+            error ? h("div", { className: "ps-admin-console__error", role: "alert" }, error) : null,
             footer ? h("div", { className: "ps-wh-modal-footer" }, footer) : null,
         ),
     );
@@ -103,10 +104,16 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     const [receiptStatusFilter, setReceiptStatusFilter] = React.useState("");
 
     // Dialog states
-    const [dialog, setDialog] = React.useState(null); // { kind, item? }
+    const [dialog, setDialogState] = React.useState(null); // { kind, item? }
+    const [dialogError, setDialogError] = React.useState(null);
     const [mintedCapability, setMintedCapability] = React.useState(null); // one-time URL/token (ephemeral)
     const [copiedUrl, setCopiedUrl] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
+
+    const setDialog = React.useCallback((next) => {
+        setDialogError(null);
+        setDialogState(next);
+    }, []);
 
     React.useEffect(() => {
         if (activeSessionId && !endpointSessionId) {
@@ -173,9 +180,10 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
         void refresh();
     }, [refresh]);
 
-    const runAction = async (fn, successMsg) => {
+    const runAction = async (fn, successMsg, { inDialog = false } = {}) => {
         setBusy(true);
-        setError(null);
+        if (inDialog) setDialogError(null);
+        else setError(null);
         setNotice(null);
         try {
             const res = await fn();
@@ -183,7 +191,9 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             await refresh();
             return res;
         } catch (err) {
-            setError(err?.message || String(err));
+            const msg = err?.message || String(err);
+            if (inDialog) setDialogError(msg);
+            else setError(msg);
             return null;
         } finally {
             setBusy(false);
@@ -673,11 +683,13 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(RaiseSignalDialog, {
                 sessionId: endpointSessionId.trim(),
                 busy,
+                error: dialogError,
                 onClose: () => setDialog(null),
                 onSubmit: async (payload) => {
                     const res = await runAction(
                         () => transport.raiseSignal(endpointSessionId.trim(), payload.name, payload),
                         `Raised signal '${payload.name}'.`,
+                        { inDialog: true },
                     );
                     if (res) setDialog(null);
                 },
@@ -687,11 +699,13 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(CreateEndpointDialog, {
                 sessionId: endpointSessionId.trim(),
                 busy,
+                error: dialogError,
                 onClose: () => { if (!busy) setDialog(null); },
                 onSubmit: async (payload) => {
                     const minted = await runAction(
                         () => transport.createSignalEndpoint(endpointSessionId.trim(), payload.signalName, payload),
                         `Minted endpoint for signal '${payload.signalName}'.`,
+                        { inDialog: true },
                     );
                     if (minted) {
                         setDialog(null);
@@ -707,6 +721,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 {
                     title: `Confirm replay of ${dialog.item.receiptId.slice(0, 18)}`,
                     onClose: () => setDialog(null),
+                    error: dialogError,
                     footer: h(
                         React.Fragment,
                         null,
@@ -719,6 +734,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                                 const res = await runAction(
                                     () => transport.replayWebhookReceipt(dialog.item.receiptId, { confirm: true }),
                                     `Queued replay of ${dialog.item.receiptId}.`,
+                                    { inDialog: true },
                                 );
                                 if (res) setDialog(null);
                             },
@@ -732,11 +748,12 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(ConnectorDialog, {
                 existing: dialog.item || null,
                 busy,
+                error: dialogError,
                 onClose: () => setDialog(null),
                 onSubmit: async (payload) => {
                     const res = dialog.item
-                        ? await runAction(() => transport.updateWebhookConnector(dialog.item.connectorId, payload), `Updated connector ${payload.name}.`)
-                        : await runAction(() => transport.createWebhookConnector(payload), `Created connector ${payload.name}.`);
+                        ? await runAction(() => transport.updateWebhookConnector(dialog.item.connectorId, payload), `Updated connector ${payload.name}.`, { inDialog: true })
+                        : await runAction(() => transport.createWebhookConnector(payload), `Created connector ${payload.name}.`, { inDialog: true });
                     if (res) setDialog(null);
                 },
             });
@@ -745,11 +762,12 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(TemplateDialog, {
                 existing: dialog.item || null,
                 busy,
+                error: dialogError,
                 onClose: () => setDialog(null),
                 onSubmit: async (payload) => {
                     const res = dialog.item
-                        ? await runAction(() => transport.updateWebhookSessionTemplate(dialog.item.templateId, payload), `Updated template ${payload.name}.`)
-                        : await runAction(() => transport.createWebhookSessionTemplate(payload), `Created template ${payload.name}.`);
+                        ? await runAction(() => transport.updateWebhookSessionTemplate(dialog.item.templateId, payload), `Updated template ${payload.name}.`, { inDialog: true })
+                        : await runAction(() => transport.createWebhookSessionTemplate(payload), `Created template ${payload.name}.`, { inDialog: true });
                     if (res) setDialog(null);
                 },
             });
@@ -762,11 +780,12 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
                 defaultSessionId: endpointSessionId,
                 isAdmin,
                 busy,
+                error: dialogError,
                 onClose: () => setDialog(null),
                 onSubmit: async (payload) => {
                     const res = dialog.item
-                        ? await runAction(() => transport.updateWebhookBinding(dialog.item.bindingId, payload), `Updated binding ${payload.name}.`)
-                        : await runAction(() => transport.createWebhookBinding(payload), `Created binding ${payload.name}.`);
+                        ? await runAction(() => transport.updateWebhookBinding(dialog.item.bindingId, payload), `Updated binding ${payload.name}.`, { inDialog: true })
+                        : await runAction(() => transport.createWebhookBinding(payload), `Created binding ${payload.name}.`, { inDialog: true });
                     if (res) setDialog(null);
                 },
             });
@@ -784,9 +803,10 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
             return h(RetentionPolicyDialog, {
                 policy: dialog.item,
                 busy,
+                error: dialogError,
                 onClose: () => setDialog(null),
                 onSubmit: async (payload) => {
-                    const res = await runAction(() => transport.updateWebhookRetentionPolicy(payload), "Updated retention policy.");
+                    const res = await runAction(() => transport.updateWebhookRetentionPolicy(payload), "Updated retention policy.", { inDialog: true });
                     if (res) setDialog(null);
                 },
             });
@@ -846,7 +866,7 @@ export function WebhookPanel({ controller, isAdmin = false, activeSessionId = nu
     );
 }
 
-function RaiseSignalDialog({ sessionId, busy, onClose, onSubmit }) {
+function RaiseSignalDialog({ sessionId, busy, error = null, onClose, onSubmit }) {
     const [name, setName] = React.useState("");
     const [jsonText, setJsonText] = React.useState("{}");
     const [wake, setWake] = React.useState(false);
@@ -854,6 +874,10 @@ function RaiseSignalDialog({ sessionId, busy, onClose, onSubmit }) {
 
     const submit = () => {
         setLocalError(null);
+        if (!name.trim()) {
+            setLocalError("Signal name is required.");
+            return;
+        }
         let data;
         try {
             data = jsonText.trim() ? JSON.parse(jsonText) : undefined;
@@ -869,6 +893,7 @@ function RaiseSignalDialog({ sessionId, busy, onClose, onSubmit }) {
         {
             title: `Raise signal on ${sessionId.slice(0, 8)}`,
             onClose,
+            error: localError || error,
             footer: h(
                 React.Fragment,
                 null,
@@ -876,14 +901,13 @@ function RaiseSignalDialog({ sessionId, busy, onClose, onSubmit }) {
                 h("button", { type: "button", className: "ps-mini-button is-primary", disabled: busy || !name.trim(), onClick: submit }, "Raise signal"),
             ),
         },
-        localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
         h("label", { className: "ps-wh-field" }, h("span", null, "Signal name"), h("input", { type: "text", className: "ps-wh-input", value: name, onChange: (e) => setName(e.target.value), placeholder: "deploy-finished" })),
         h("label", { className: "ps-wh-field" }, h("span", null, "JSON payload"), h("textarea", { className: "ps-wh-textarea", rows: 5, value: jsonText, onChange: (e) => setJsonText(e.target.value) })),
         h("label", { className: "ps-wh-check" }, h("input", { type: "checkbox", checked: wake, onChange: (e) => setWake(e.target.checked) }), h("span", null, "Wake session if not waiting")),
     );
 }
 
-function CreateEndpointDialog({ sessionId, busy, onClose, onSubmit }) {
+function CreateEndpointDialog({ sessionId, busy, error = null, onClose, onSubmit }) {
     const [signalName, setSignalName] = React.useState("");
     const [label, setLabel] = React.useState("");
     const [wake, setWake] = React.useState(false);
@@ -892,6 +916,7 @@ function CreateEndpointDialog({ sessionId, busy, onClose, onSubmit }) {
         {
             title: `Mint signal endpoint for ${sessionId.slice(0, 8)}`,
             onClose,
+            error,
             footer: h(
                 React.Fragment,
                 null,
@@ -916,7 +941,7 @@ function defaultEventsForProvider(provider) {
         : ["pull_request", "workflow_run", "check_run"];
 }
 
-function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
+function ConnectorDialog({ existing, busy, error = null, onClose, onSubmit }) {
     const [provider, setProvider] = React.useState(existing?.provider || "github");
     const [name, setName] = React.useState(existing?.name || "");
     const [secretRef, setSecretRef] = React.useState(existing?.authConfig?.secretRef || "");
@@ -929,6 +954,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
     const [allowUserBindings, setAllowUserBindings] = React.useState(existing ? Boolean(existing.allowUserBindings) : true);
     const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 120));
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+    const [localError, setLocalError] = React.useState(null);
 
     const onProviderChange = (nextProvider) => {
         setProvider(nextProvider);
@@ -938,6 +964,12 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
     };
 
     const submit = () => {
+        setLocalError(null);
+        const events = splitCsv(allowedEvents);
+        if (events.length === 0) {
+            setLocalError("At least one allowed event is required.");
+            return;
+        }
         const authConfig = provider === "github"
             ? { secretRef: secretRef.trim() }
             : { usernameRef: usernameRef.trim(), passwordRef: passwordRef.trim() };
@@ -946,7 +978,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
             name: name.trim(),
             enabled,
             authConfig,
-            allowedEvents: splitCsv(allowedEvents),
+            allowedEvents: events,
             allowedRepositories: splitCsv(allowedRepos),
             allowUserBindings,
             rateLimitPerMin: Number.parseInt(rateLimitPerMin, 10) || 120,
@@ -963,6 +995,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
         {
             title: existing ? `Edit connector ${existing.name}` : "New webhook connector",
             onClose,
+            error: localError || error,
             footer: h(
                 React.Fragment,
                 null,
@@ -1013,7 +1046,7 @@ function ConnectorDialog({ existing, busy, onClose, onSubmit }) {
     );
 }
 
-function TemplateDialog({ existing, busy, onClose, onSubmit }) {
+function TemplateDialog({ existing, busy, error = null, onClose, onSubmit }) {
     const cfg = existing?.config || {};
     const [name, setName] = React.useState(existing?.name || "");
     const [agentName, setAgentName] = React.useState(cfg.agentName || "pilotswarm");
@@ -1024,8 +1057,14 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
     const [maxConcurrentSessions, setMaxConcurrentSessions] = React.useState(cfg.maxConcurrentSessions != null ? String(cfg.maxConcurrentSessions) : "");
     const [promptTemplate, setPromptTemplate] = React.useState(cfg.promptTemplate || "");
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+    const [localError, setLocalError] = React.useState(null);
 
     const submit = () => {
+        setLocalError(null);
+        if (namespace === "package" && !packageName.trim()) {
+            setLocalError("Package name is required when namespace is 'package'.");
+            return;
+        }
         // Preserve unedited policy fields (allowedTools, workspace, reasoningEffort, contextTier).
         const config = {
             ...cfg,
@@ -1055,6 +1094,7 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
         {
             title: existing ? `Edit template ${existing.name}` : "New approved session template",
             onClose,
+            error: localError || error,
             footer: h(
                 React.Fragment,
                 null,
@@ -1095,7 +1135,7 @@ function TemplateDialog({ existing, busy, onClose, onSubmit }) {
     );
 }
 
-function BindingDialog({ existing, connectors, templates, defaultSessionId, isAdmin, busy, onClose, onSubmit }) {
+function BindingDialog({ existing, connectors, templates, defaultSessionId, isAdmin, busy, error = null, onClose, onSubmit }) {
     const initialConnectorId = existing?.connectorId || connectors[0]?.connectorId || "";
     const initialConnector = connectors.find((c) => c.connectorId === initialConnectorId) || null;
     const defaultEv = initialConnector?.allowedEvents?.[0]
@@ -1124,6 +1164,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     const [coalescePrompt, setCoalescePrompt] = React.useState(existing?.coalescing?.promptTemplate || "");
     const [rateLimitPerMin, setRateLimitPerMin] = React.useState(String(existing?.rateLimitPerMin ?? 60));
     const [enabled, setEnabled] = React.useState(existing ? Boolean(existing.enabled) : true);
+    const [localError, setLocalError] = React.useState(null);
 
     const onConnectorChange = (nextId) => {
         setConnectorId(nextId);
@@ -1136,6 +1177,32 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
     };
 
     const submit = () => {
+        setLocalError(null);
+        const events = splitCsv(eventTypes);
+        if (events.length === 0) {
+            setLocalError("At least one event type is required.");
+            return;
+        }
+        if (actionKind === "create_session") {
+            if (!templateId.trim()) {
+                setLocalError("Select an approved session template (create one in the Templates tab first).");
+                return;
+            }
+            if (coalesceEnabled && coalesceOnMatch === "raise_signal" && !coalesceSignal.trim()) {
+                setLocalError("Coalesced signal name is required when onMatch is raise_signal.");
+                return;
+            }
+        } else {
+            if (!targetSessionId.trim()) {
+                setLocalError(`Target session ID is required for ${actionKind} bindings.`);
+                return;
+            }
+            if (actionKind === "raise_signal" && !signalName.trim()) {
+                setLocalError("Signal name is required for raise_signal bindings.");
+                return;
+            }
+        }
+
         // Preserve untouched filter fields verbatim (including comma-bearing or empty-string literals).
         const filters = { ...(existing?.filters || {}) };
         if (!existing || repoDirty) {
@@ -1191,7 +1258,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             ...(existing ? { expectedRevision: existing.revision } : { connectorId, actionKind }),
             name: name.trim(),
             enabled,
-            eventTypes: splitCsv(eventTypes),
+            eventTypes: events,
             ...(filtersChanged ? { filters } : {}),
             actionConfig,
             ...(actionKind === "create_session" ? { coalescing } : {}),
@@ -1204,6 +1271,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
         {
             title: existing ? `Edit binding ${existing.name}` : "New webhook binding",
             onClose,
+            error: localError || error,
             footer: h(
                 React.Fragment,
                 null,
@@ -1286,7 +1354,7 @@ function BindingDialog({ existing, connectors, templates, defaultSessionId, isAd
             : h(
                 React.Fragment,
                 null,
-                h("label", { className: "ps-wh-field" }, h("span", null, "Target session ID"), h("input", { type: "text", className: "ps-wh-input", value: targetSessionId, onChange: (e) => setTargetSessionId(e.target.value) })),
+                h("label", { className: "ps-wh-field" }, h("span", null, "Target session ID"), h("input", { type: "text", className: "ps-wh-input", value: targetSessionId, onChange: (e) => setTargetSessionId(e.target.value), placeholder: "Session UUID (required)" })),
                 actionKind === "raise_signal"
                     ? h(
                         React.Fragment,
@@ -1350,6 +1418,7 @@ function TestBindingDialog({ binding, provider = "github", transport, onClose })
         {
             title: `Dry-run test (${provider}): ${binding.name}`,
             onClose,
+            error: localError,
             footer: h(
                 React.Fragment,
                 null,
@@ -1357,7 +1426,6 @@ function TestBindingDialog({ binding, provider = "github", transport, onClose })
                 h("button", { type: "button", className: "ps-mini-button is-primary", disabled: running, onClick: () => void runTest() }, running ? "Testing…" : "Run dry-run"),
             ),
         },
-        localError ? h("div", { className: "ps-admin-console__error", role: "alert" }, localError) : null,
         !isAdo
             ? h("label", { className: "ps-wh-field" }, h("span", null, "Event type header (x-github-event)"), h("input", { type: "text", className: "ps-wh-input", value: eventHeader, onChange: (e) => setEventHeader(e.target.value) }))
             : null,
@@ -1368,7 +1436,7 @@ function TestBindingDialog({ binding, provider = "github", transport, onClose })
     );
 }
 
-function RetentionPolicyDialog({ policy, busy, onClose, onSubmit }) {
+function RetentionPolicyDialog({ policy, busy, error = null, onClose, onSubmit }) {
     const [terminalDays, setTerminalDays] = React.useState(String(policy.terminalReceiptDays ?? 30));
     const [replayDays, setReplayDays] = React.useState(String(policy.replayWindowDays ?? 30));
     const [dedupeDays, setDedupeDays] = React.useState(String(policy.dedupeRetentionDays ?? 30));
@@ -1379,6 +1447,7 @@ function RetentionPolicyDialog({ policy, busy, onClose, onSubmit }) {
         {
             title: "Edit webhook retention policy",
             onClose,
+            error,
             footer: h(
                 React.Fragment,
                 null,
