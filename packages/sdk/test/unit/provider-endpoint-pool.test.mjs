@@ -331,8 +331,8 @@ describe("ModelProviderRegistry multi-endpoint config", () => {
             assert.equal(bobEps[0].sdkProvider?.apiKey, "bob-own-key");
 
             const teamEps = runtime.resolveEndpoints("team-openai:gpt-6.2-sol");
-            assert.equal(teamEps.length, 2);
-            assert.deepEqual(teamEps.map((e) => e.sdkProvider?.apiKey), ["team-db-key", "team-db-key"]);
+            assert.equal(teamEps.length, 1, "non-config shared instance must not inherit multi-account endpoint URLs");
+            assert.deepEqual(teamEps.map((e) => e.sdkProvider?.apiKey), ["team-db-key"]);
 
             const clusterEps = runtime.resolveEndpoints("openai-pool:gpt-6.2-sol");
             assert.deepEqual(clusterEps.map((e) => e.sdkProvider?.apiKey), ["cluster-secret-1", "cluster-secret-2"]);
@@ -398,12 +398,15 @@ describe("rate-limit detection and Retry-After / Go-duration parsing", () => {
         assert.equal(isRateLimitError("Your requests have exceeded token rate limit."), true);
     });
 
-    it("parses plain seconds, retry-after-ms, and Go-style durations (500ms, 6m0s, 1m30s)", () => {
+    it("parses plain seconds, retry-after-ms, Go-style durations, and space-separated units", () => {
         assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 500ms"), 1);
         assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 1m30s"), 90);
         assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 6m0s"), 300);
         assert.equal(parseRateLimitRetryAfterSeconds("x-ratelimit-reset-tokens: 67"), 67);
         assert.equal(parseRateLimitRetryAfterSeconds("retry-after-ms: 7013"), 8);
+        assert.equal(parseRateLimitRetryAfterSeconds("retry after 500 ms"), 1);
+        assert.equal(parseRateLimitRetryAfterSeconds("retry after 2 minutes"), 120);
+        assert.equal(parseRateLimitRetryAfterSeconds("retry after 1m 30s"), 90);
         assert.equal(parseRateLimitRetryAfterSeconds("no headers here"), null);
     });
 });
@@ -413,6 +416,37 @@ describe("ProviderEndpointPool pick/commit separation and SessionManager lock sa
         { baseUrl: "https://endpoint-a.example.invalid/openai/v1" },
         { baseUrl: "https://endpoint-b.example.invalid/openai/v1" },
     ];
+
+    it("spreads concurrent in-flight reserveForSession calls across endpoints before commit and releases on failure", () => {
+        const three = [
+            { baseUrl: "https://endpoint-a.example.invalid/openai/v1" },
+            { baseUrl: "https://endpoint-b.example.invalid/openai/v1" },
+            { baseUrl: "https://endpoint-c.example.invalid/openai/v1" },
+        ];
+        const pool = new ProviderEndpointPool();
+
+        // Three sessions start concurrently before any commits: must spread across all 3 endpoints.
+        const r1 = pool.reserveForSession("burst-1", "azure-openai", three, 1000);
+        const r2 = pool.reserveForSession("burst-2", "azure-openai", three, 1000);
+        const r3 = pool.reserveForSession("burst-3", "azure-openai", three, 1000);
+        const urls = new Set([r1.candidate.baseUrl, r2.candidate.baseUrl, r3.candidate.baseUrl]);
+        assert.equal(urls.size, 3, "concurrent in-flight reservations must spread across all endpoints");
+
+        // Intermediate releaseSession (e.g. _forgetWarmSession during rebind) does not drop the in-flight reservation.
+        pool.releaseSession("burst-1");
+        pool.commitReservation(r1.reservation);
+        assert.equal(pool.getPin("burst-1")?.baseUrl, r1.candidate.baseUrl);
+
+        // Failed open releases reservation without leaking a pin.
+        pool.releaseReservation(r2.reservation);
+        assert.equal(pool.getPin("burst-2"), null);
+
+        // Next session sees endpoint-b now has 0 active (burst-1 committed on a, burst-3 reserved on c) and picks b.
+        const r4 = pool.reserveForSession("burst-4", "azure-openai", three, 1000);
+        assert.equal(r4.candidate.baseUrl, r2.candidate.baseUrl);
+        pool.commitReservation(r3.reservation);
+        pool.commitReservation(r4.reservation);
+    });
 
     it("does not mutate pool state on pickForSession until commitPin is called", () => {
         const pool = new ProviderEndpointPool();

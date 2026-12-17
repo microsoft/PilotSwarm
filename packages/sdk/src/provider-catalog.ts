@@ -260,21 +260,25 @@ export function buildRuntimeRegistry(
         const normUrl = (u?: string | null) => (typeof u === "string" ? u.trim().replace(/\/+$/, "") : "");
         const instanceOverridesBaseUrl = Boolean(inst.baseUrl && !workloadIdentity && normUrl(inst.baseUrl) !== normUrl(type.baseUrl));
         const isConfigOrigin = inst.secretRef?.source === CONFIG_ORIGIN;
-        // Personal instances never inherit a shared type's multi-endpoint pool
-        // (and its cluster env keys). Non-WIF shared instances created with
-        // their own DB secret may inherit the type's endpoint URLs when they
-        // did not override baseUrl, but must strip any type-level ep.apiKey so
-        // they always spend their own credential rather than cluster env keys.
+        const typeEndpointsHavePerEndpointKeys = Array.isArray(type.endpoints)
+            && type.endpoints.some((ep) => typeof ep === "object" && ep !== null && typeof ep.apiKey === "string" && ep.apiKey.length > 0);
+        // Personal instances never inherit a shared type's multi-endpoint pool.
+        // Non-WIF shared instances created with their own single DB key only
+        // inherit the type's endpoint URLs when the type does not declare
+        // per-endpoint apiKeys (different accounts/keys per endpoint would
+        // reject a single DB key with 401).
         const effectiveEndpoints = inst.class === "personal" || instanceOverridesBaseUrl
             ? undefined
             : Array.isArray(type.endpoints)
                 ? (workloadIdentity || isConfigOrigin
                     ? type.endpoints
-                    : type.endpoints.map((ep) => (typeof ep === "string" ? ep : {
-                        baseUrl: ep.baseUrl,
-                        ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
-                        ...(ep.headers ? { headers: { ...ep.headers } } : {}),
-                    })))
+                    : typeEndpointsHavePerEndpointKeys
+                        ? undefined
+                        : type.endpoints.map((ep) => (typeof ep === "string" ? ep : {
+                            baseUrl: ep.baseUrl,
+                            ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
+                            ...(ep.headers ? { headers: { ...ep.headers } } : {}),
+                        })))
                 : undefined;
         providers.push({
             ...type,

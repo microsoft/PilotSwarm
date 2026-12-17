@@ -68,7 +68,7 @@ function parseDurationToSeconds(raw: string, defaultUnit: "s" | "ms" = "s"): num
         if (!Number.isFinite(n) || n <= 0) return null;
         return Math.ceil(defaultUnit === "ms" ? n / 1000 : n);
     }
-    const tokenRe = /(\d+(?:\.\d+)?)(ms|h|m|s)/g;
+    const tokenRe = /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/g;
     let totalMs = 0;
     let matchedLen = 0;
     let m: RegExpExecArray | null;
@@ -77,12 +77,13 @@ function parseDurationToSeconds(raw: string, defaultUnit: "s" | "ms" = "s"): num
         matchedLen += m[0].length;
         const val = Number(m[1]);
         if (!Number.isFinite(val) || val < 0) return null;
-        switch (m[2]) {
-            case "ms": totalMs += val; break;
-            case "s": totalMs += val * 1000; break;
-            case "m": totalMs += val * 60_000; break;
-            case "h": totalMs += val * 3_600_000; break;
-        }
+        const unit = m[2];
+        if (unit === "ms" || unit.startsWith("millisecond")) totalMs += val;
+        else if (unit === "s" || unit.startsWith("sec")) totalMs += val * 1000;
+        else if (unit === "m" || unit.startsWith("min")) totalMs += val * 60_000;
+        else if (unit === "h" || unit.startsWith("hr") || unit.startsWith("hour")) totalMs += val * 3_600_000;
+        // Skip optional whitespace between multi-unit tokens (e.g. "1m 30s").
+        while (matchedLen < trimmed.length && /\s/.test(trimmed[matchedLen])) matchedLen++;
     }
     if (matchedLen !== trimmed.length || totalMs <= 0) return null;
     return Math.ceil(totalMs / 1000);
@@ -91,16 +92,19 @@ function parseDurationToSeconds(raw: string, defaultUnit: "s" | "ms" = "s"): num
 /**
  * Extract a reset/retry-after hint in seconds from a rate-limit error message
  * when available (`retry-after-ms`, `x-ratelimit-reset-tokens`, `retry after N s`).
- * Supports plain numbers and Go-style duration tokens (`500ms`, `6m0s`, `1m30s`).
+ * Supports plain numbers, Go-style duration tokens (`500ms`, `6m0s`, `1m30s`),
+ * and space-separated units (`500 ms`, `2 minutes`).
  * Bounded to [1, RATE_LIMIT_MAX_HINT_SECONDS].
  */
 export function parseRateLimitRetryAfterSeconds(message?: string): number | null {
     const text = String(message || "");
     if (!text) return null;
 
-    const resetTokens = /x-ratelimit-reset-tokens["'\s:=]+([0-9]+(?:\.[0-9]+)?(?:ms|h|m|s)?(?:[0-9]+(?:\.[0-9]+)?(?:ms|h|m|s))*)/i.exec(text);
+    const unitPart = "(?:milliseconds?|ms|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])";
+    const durationGroup = `([0-9]+(?:\\.[0-9]+)?(?:\\s*${unitPart})?(?:\\s*[0-9]+(?:\\.[0-9]+)?\\s*${unitPart})*)`;
+    const resetTokens = new RegExp(`x-ratelimit-reset-tokens["'\\s:=]+${durationGroup}`, "i").exec(text);
     const retryAfterMs = /retry-after-ms["'\s:=]+(\d+(?:\.\d+)?)/i.exec(text);
-    const retryAfterSec = /retry[- ]after(?:-seconds)?["'\s:=]+([0-9]+(?:\.[0-9]+)?(?:ms|h|m|s)?(?:[0-9]+(?:\.[0-9]+)?(?:ms|h|m|s))*)(?:\s*(?:sec|seconds)\b)?/i.exec(text);
+    const retryAfterSec = new RegExp(`retry[- ]after(?:-seconds)?["'\\s:=]+${durationGroup}`, "i").exec(text);
 
     let bestSeconds = 0;
     if (resetTokens) {
@@ -119,10 +123,19 @@ export function parseRateLimitRetryAfterSeconds(message?: string): number | null
     return Math.min(RATE_LIMIT_MAX_HINT_SECONDS, Math.max(1, bestSeconds));
 }
 
+export interface EndpointReservation {
+    readonly id: number;
+    readonly sessionId: string;
+    readonly pin: SessionEndpointPin;
+    readonly totalEndpoints: number;
+}
+
 export class ProviderEndpointPool {
     private readonly sessionPins = new Map<string, SessionEndpointPin>();
+    private readonly reservations = new Map<number, EndpointReservation>();
     private readonly cooldowns = new Map<string, number>();
     private readonly rrCursor = new Map<string, number>();
+    private nextReservationId = 1;
 
     private static cooldownKey(providerId: string, baseUrl: string): string {
         return `${providerId}\0${baseUrl}`;
@@ -130,9 +143,8 @@ export class ProviderEndpointPool {
 
     /**
      * Pick an endpoint candidate for `sessionId` under `providerId` WITHOUT
-     * mutating `sessionPins` or `rrCursor`. Call `commitPin()` once the warm
-     * session is established so failed opens or intermediate resets never leak
-     * or delete the new pin.
+     * mutating `sessionPins`, `reservations`, or `rrCursor`. Counts both
+     * committed `sessionPins` and in-flight `reservations` toward active load.
      */
     pickForSession<T extends EndpointCandidate>(
         sessionId: string,
@@ -166,12 +178,25 @@ export class ProviderEndpointPool {
             };
         }
 
-        // Count live pinned sessions per endpoint for this provider.
+        // Count live pinned sessions AND in-flight reservations per endpoint for this provider.
         const activeCounts = new Array<number>(candidates.length).fill(0);
+        const countedSessions = new Set<string>();
         for (const [sid, pin] of this.sessionPins.entries()) {
             if (sid === sessionId || pin.providerId !== providerId) continue;
             const idx = candidates.findIndex((c) => c.baseUrl === pin.baseUrl);
-            if (idx >= 0) activeCounts[idx] += 1;
+            if (idx >= 0) {
+                activeCounts[idx] += 1;
+                countedSessions.add(sid);
+            }
+        }
+        for (const res of this.reservations.values()) {
+            if (res.sessionId === sessionId || res.pin.providerId !== providerId) continue;
+            if (countedSessions.has(res.sessionId)) continue;
+            const idx = candidates.findIndex((c) => c.baseUrl === res.pin.baseUrl);
+            if (idx >= 0) {
+                activeCounts[idx] += 1;
+                countedSessions.add(res.sessionId);
+            }
         }
 
         // Prefer endpoints not currently in rate-limit cooldown.
@@ -228,6 +253,49 @@ export class ProviderEndpointPool {
                 baseUrl: candidates[chosen].baseUrl,
             },
         };
+    }
+
+    /**
+     * Reserve an endpoint for an in-flight session open (`getOrCreate`).
+     * Counts immediately toward active load and advances `rrCursor` so
+     * concurrent session starts/rehydrations spread across endpoints, while
+     * staying separate from `sessionPins` so intermediate `_forgetWarmSession`
+     * calls cannot clobber it and failed opens can release it in `finally`.
+     */
+    reserveForSession<T extends EndpointCandidate>(
+        sessionId: string,
+        providerId: string,
+        candidates: readonly T[],
+        nowMs: number = Date.now(),
+    ): { candidate: T; endpointIndex: number; reusedPin: boolean; reservation: EndpointReservation } {
+        const picked = this.pickForSession(sessionId, providerId, candidates, nowMs);
+        if (!picked.reusedPin && candidates.length > 1) {
+            this.rrCursor.set(providerId, (picked.endpointIndex + 1) % candidates.length);
+        }
+        const reservation: EndpointReservation = {
+            id: this.nextReservationId++,
+            sessionId,
+            pin: { ...picked.pin },
+            totalEndpoints: candidates.length,
+        };
+        this.reservations.set(reservation.id, reservation);
+        return {
+            candidate: picked.candidate,
+            endpointIndex: picked.endpointIndex,
+            reusedPin: picked.reusedPin,
+            reservation,
+        };
+    }
+
+    /** Promote an in-flight reservation into a committed warm session pin. */
+    commitReservation(reservation: EndpointReservation): void {
+        this.reservations.delete(reservation.id);
+        this.sessionPins.set(reservation.sessionId, { ...reservation.pin });
+    }
+
+    /** Release an uncommitted in-flight reservation (safe/idempotent in `finally`). */
+    releaseReservation(reservation: EndpointReservation): void {
+        this.reservations.delete(reservation.id);
     }
 
     /** Commit a previously picked pin once the warm session is established. */

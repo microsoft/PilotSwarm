@@ -3575,7 +3575,7 @@ export class SessionManager {
         const registry = this.workerDefaults.modelProviders;
         const effectiveModel = this.normalizeModelRef(config.model) || "";
         const resolvedProvider = registry?.resolve(effectiveModel);
-        const baseProviderConfig = this._resolveProviderConfig(effectiveModel, sessionId);
+        const baseProviderConfig = this._resolveProviderConfig(effectiveModel, sessionId, leases);
         const sdkModelName = effectiveModel && registry?.getDescriptor(effectiveModel)?.modelName
             ? registry.getDescriptor(effectiveModel)!.modelName
             : effectiveModel;
@@ -4522,8 +4522,8 @@ export class SessionManager {
                 if (config.baseAgentPolicy?.version === "v2") {
                     existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
                 }
-                if (baseProviderConfig.endpointPin) {
-                    this.endpointPool.commitPin(sessionId, baseProviderConfig.endpointPin, baseProviderConfig.endpointPoolSize);
+                if (baseProviderConfig.endpointReservation) {
+                    this.endpointPool.commitReservation(baseProviderConfig.endpointReservation);
                 }
                 return existing;
             }
@@ -4673,8 +4673,8 @@ export class SessionManager {
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
         }));
         this._setWarmSession(sessionId, managed, client);
-        if (baseProviderConfig.endpointPin) {
-            this.endpointPool.commitPin(sessionId, baseProviderConfig.endpointPin, baseProviderConfig.endpointPoolSize);
+        if (baseProviderConfig.endpointReservation) {
+            this.endpointPool.commitReservation(baseProviderConfig.endpointReservation);
         }
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
         if (snapshotRecord) this.workflowSnapshots.set(sessionId, snapshotRecord);
@@ -6880,11 +6880,17 @@ export class SessionManager {
     /**
      * Resolve the provider config for a given model.
      * Prefers ModelProviderRegistry, falls back to legacy single provider.
-     * When `sessionId` is supplied and the provider declares multiple endpoints,
-     * picks an endpoint without mutating pool state; callers commit the pin
-     * once the warm session is established.
+     * When `sessionId` is supplied and the provider declares multiple endpoints:
+     * - If `leases` is supplied (in-flight `getOrCreate`), reserves an endpoint
+     *   immediately so concurrent session opens spread evenly and releases the
+     *   reservation in `finally` unless committed via `commitReservation()`.
+     * - Otherwise performs a pure `pickForSession()` without mutating pool state.
      */
-    private _resolveProviderConfig(model?: string, sessionId?: string): Record<string, any> {
+    private _resolveProviderConfig(
+        model?: string,
+        sessionId?: string,
+        leases?: Array<() => void>,
+    ): Record<string, any> {
         // 1. Try the multi-provider registry
         const registry = this.workerDefaults.modelProviders;
         if (registry) {
@@ -6894,6 +6900,19 @@ export class SessionManager {
                     .filter((c): c is typeof c & { sdkProvider: NonNullable<typeof c.sdkProvider> } => !!c.sdkProvider)
                     .map((c) => ({ resolved: c, baseUrl: c.sdkProvider.baseUrl }));
                 if (sdkCandidates.length > 0) {
+                    if (leases) {
+                        const { candidate, reservation } = this.endpointPool.reserveForSession(
+                            sessionId,
+                            sdkCandidates[0].resolved.providerId,
+                            sdkCandidates,
+                        );
+                        leases.push(() => this.endpointPool.releaseReservation(reservation));
+                        return {
+                            providerId: candidate.resolved.providerId,
+                            provider: attachWorkloadIdentity(candidate.resolved),
+                            endpointReservation: reservation,
+                        };
+                    }
                     const { candidate, pin } = this.endpointPool.pickForSession(
                         sessionId,
                         sdkCandidates[0].resolved.providerId,
