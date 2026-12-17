@@ -75,9 +75,10 @@ user's own `COPILOT_HOME`; each session names PilotSwarm's state folder as its
 Copilot settings and MCP servers are not loaded. A personal provider with no
 token is still dropped, and a token, when there is one, is used as before.
 Every token-less session runs as the signed-in person, so it is not for a
-worker that serves several people. It works on Copilot SDK 1; on SDK 2
-(`copilot.sdk_v2`) a turn with no token is refused as before. Unset changes
-nothing. See [configuration](docs/developer/reference/configuration.md).
+worker that serves several people. It works on Copilot SDK 1 and SDK 2. On
+SDK 2 those sessions get a runtime of their own, so a session with a token
+never runs on the sign-in. Unset changes nothing. See
+[configuration](docs/developer/reference/configuration.md).
 
 ## 0.8.26 — 2026-12-14
 

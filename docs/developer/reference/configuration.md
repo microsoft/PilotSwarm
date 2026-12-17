@@ -362,8 +362,8 @@ Duroxide runtime concurrency, and process-wide worker limits.
     folder; each session names PilotSwarm's state folder as its
     `configDirectory`, so session state still lands there and the user's own
     Copilot settings and MCP servers are not loaded into sessions.
-  - It works on Copilot SDK 1 only. A session on SDK 2 (`copilot.sdk_v2` or
-    `PILOTSWARM_COPILOT_SDK_V2`) that has no token is refused as before.
+  - It works on Copilot SDK 1 and SDK 2. On SDK 2 those sessions get a
+    runtime of their own. Sessions with a token never run on it.
   - Every session without a token runs as the signed-in person and spends
     their Copilot allowance. Do not set it on a worker that serves more than
     one person.

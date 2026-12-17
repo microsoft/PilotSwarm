@@ -148,8 +148,8 @@ export function providerTypeUsesWorkloadIdentity(type: ProviderType | string | u
  * `PILOTSWARM_COPILOT_SIGNED_IN_USER=1`: GitHub Copilot work with no token runs
  * on the Copilot sign-in already on the worker's host. For a single-user
  * worker on a developer's machine that is already signed in to Copilot, so it
- * needs no separate token. Off unless exactly "1". Copilot SDK 1 only: the
- * session manager ignores it for a session on SDK 2.
+ * needs no separate token. Off unless exactly "1". It works on Copilot SDK 1
+ * and SDK 2. On SDK 2 those sessions get a runtime of their own.
  *
  * Only a SHARED github provider may go without a token: a personal one with
  * no token must still be dropped, or it would run on the host's account under
