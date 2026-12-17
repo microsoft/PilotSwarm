@@ -61,9 +61,9 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | `npx playwright test --config=web/playwright.config.mjs canvas-artifact canvas-workspace` | 11 pass (2 new) |
 | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` | Pass |
 | `npm run test:api --workspace=pilotswarm-sdk` | 67 pass |
-| `npm run test:unit --workspace=pilotswarm-sdk` | 3,394 tests, 0 fail |
+| `npm run test:unit --workspace=pilotswarm-sdk` | 3,407 tests on the merged head, 0 fail |
 | `npm run test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp` (`pilotswarm`) | 33, 19, 334 (22 skipped), 2,169 and 3 pass; 0 fail |
-| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16, merged head) | 5,177 tests: 5,120 pass, 9 fail, 4 expected fail, 44 skipped. Each of the 6 failing files passes alone on the same head (see Gates). |
+| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16, head merged with `main` `3241b7a2c`) | 5,182 tests: 5,129 pass, 5 fail, 4 expected fail, 44 skipped. Each failure has a cause outside this change (see Gates). |
 
 Each new test file failed on `main`. Mutation checks: with the stale-read guard, the stale-metadata guard, the link rule or the frame's release effect removed, its test fails.
 
@@ -73,7 +73,7 @@ Each new test file failed on `main`. Mutation checks: with the stale-read guard,
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | Run on the merged head with a local PostgreSQL 16 (`max_connections` 1,600): 501 files, 5,177 tests, 9 failures in 6 files. Causes: model rate limits (`MODEL_HTTP_429`, `Your requests to gpt-5.6-terra`) and timeouts under 6 parallel workers. Each file passed when re-run alone on the same head: `durability`, `fault-injection-live`, `turn-control`, `wait-interrupt`, `workflow-release-features-real-model`, `sub-agents/allow-duplicate-named-agents`. None touches the canvas bridge or the artifact tools. Two earlier starts stopped on environment checks. First, `max_connections` was 400, below the floor of 1,500. Then the web bundle was older than its sources; that test passed alone after `npm run build:web`. |
+| F1 Full local suite | Final run on the head merged with `main` `3241b7a2c`, local PostgreSQL 16 (`max_connections` 1,600): 501 files, 5,182 tests, 5 failures in 4 files. Three files pass when re-run alone on the same head: `fault-injection-live`, `turn-control`, `workflow-release-features-real-model` (model rate limits and load under 6 workers). The fourth is the live-model eval `contracts.test.js` "LLM Sees Exact Always-On Toolset". The model recites 64 tool names from memory and dropped one (`stop_agent_turn`). Alone on this head it passed 2 of 3 runs; on `main` 3 of 3. This change alters no tool name, description or prompt the model sees, and the authoritative metadata matched the expected list in every run. The pre-merge run on `f0aa3e424` passed it; that run's 9 failures also passed alone. Two earlier starts stopped on environment checks. First, `max_connections` was 400, below the floor of 1,500. Then the web bundle was older than its sources; that test passed alone after `npm run build:web`. |
 | F2 Existing tests | No existing test was edited or deleted: `git diff --stat f4e27c69d...HEAD` lists only new test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | The models in `docs/formal` cover session orchestration, turn control, Workflows and tool composition. None covers the canvas bridge or the artifact tools, and the touched code carries no `TLA+:` comments. The change adds no orchestration, lease or Workflow engine logic. |
