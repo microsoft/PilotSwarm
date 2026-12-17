@@ -567,9 +567,11 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
     });
 
     const seed = (facts) => store.storeFact(facts.map(([key, text]) => ({ key, value: { text }, shared: true })));
-    const tick = async (lane = "batch", { client = pool, dim = 4, items = 100, budget = 60_000 } = {}) => (await client.query(
-        `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6) AS r`,
-        [lane, NO_ALIAS, MODEL, dim, items, budget])).rows[0].r;
+    const tick = async (lane = "batch", { client = pool, dim = 4, items = 100, budget = 60_000, fp } = {}) => (await client.query(
+        fp === undefined
+            ? `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6) AS r`
+            : `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6, $7) AS r`,
+        fp === undefined ? [lane, NO_ALIAS, MODEL, dim, items, budget] : [lane, NO_ALIAS, MODEL, dim, items, budget, fp])).rows[0].r;
     const state = async () => (await pool.query(
         `SELECT *, coalesce(paused_until > clock_timestamp(), false) AS paused
            FROM ${S}.embedder_state WHERE id = 1`)).rows[0];
@@ -882,6 +884,91 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
         await unpause();
         assert.equal((await tick()).skipped, "idle", "the missing tick is counted once");
         assert.equal((await state()).consecutive_failures, 1);
+    });
+
+    // Runs a tick of the loops started under fingerprint `old` while another
+    // session holds the state row, as configureEmbedder's reset does while it
+    // commits. Once the tick waits on that row, the reset to `next` commits.
+    // The two sessions come from their own pool, so `pool` stays free to poll.
+    const tickAcrossReset = async ({ old = "fp-old", next = "fp-new", afterReset, ...opts } = {}) => {
+        await pool.query(`SELECT ${S}.embedder_state_reset($1)`, [old]);
+        await afterReset?.();
+        const sessions = rawPool();
+        const resetter = await sessions.connect();
+        const ticker = await sessions.connect();
+        let pending;
+        try {
+            await resetter.query("BEGIN");
+            await resetter.query(`SELECT 1 FROM ${S}.embedder_state WHERE id = 1 FOR UPDATE`);
+            const { rows: [{ pid }] } = await ticker.query("SELECT pg_backend_pid() AS pid");
+            let settled = false;
+            pending = tick(opts.lane ?? "batch", { ...opts, client: ticker, fp: old }).finally(() => { settled = true; });
+            await pollUntil(async () => settled || (await pool.query(
+                `SELECT wait_event_type = 'Lock' AS waiting FROM pg_stat_activity WHERE pid = $1`, [pid])).rows[0]?.waiting,
+            { label: "the tick waits on the state row", timeoutMs: 60_000, everyMs: 50 });
+            assert.equal(settled, false, "the tick reached a write while the reset was open");
+            await resetter.query(`SELECT ${S}.embedder_state_reset($1)`, [next]);
+            await resetter.query("COMMIT");
+            return await pending;
+        } finally {
+            await resetter.query("ROLLBACK").catch(() => {});
+            await pending?.catch(() => {});
+            resetter.release();
+            ticker.release();
+            await sessions.end();
+        }
+    };
+
+    it("a reset during the call supersedes the tick: only its charge and tick counter are recorded", async () => {
+        await seed([["sup/a", "A fact the old alias was embedding."], ["sup/oversized", "y".repeat(9000)]]);
+        const r = await tickAcrossReset();
+        console.log(`  superseded tick: ${JSON.stringify(r)}`);
+        assert.deepEqual(r, { lane: "batch", skipped: "superseded", code: 1404 }, "the old alias failed, but after the reset");
+
+        const st = await state();
+        assert.equal(st.workflow_fingerprint, "fp-new");
+        assert.equal(st.paused, false, "the new loops are not paused by the old alias");
+        assert.equal(st.config_error, null, "nor given its configError");
+        assert.equal(st.last_error_code, null);
+        assert.equal(st.consecutive_failures, 0);
+        for (const row of await rows()) assert.equal(row.last_embed_error, null, `${row.key} is left for the new loops`);
+        assert.equal((await ledger()).n, 1, "the call is still charged against the rate limit");
+        const { rows: [synced] } = await pool.query(
+            `SELECT s.managed_batch_ticks = q.last_value AS ok FROM ${S}.embedder_state s, ${S}.embed_managed_batch_seq q`);
+        assert.equal(synced.ok, true, "the superseded tick is not counted as one that never finished");
+
+        const next = await tick("batch", { fp: "fp-new" });
+        assert.equal(next.code, 1404, "the new loops call at once, with no 1599 for the superseded tick");
+        assert.equal(next.picked, 1);
+        assert.equal(next.marked, 1, "and they mark the oversized fact");
+    });
+
+    it("a reset before the tick's other writes supersedes them too: no 1599 for a missing tick, no dimension configError", async () => {
+        await seed([["sup/b", "A fact."]]);
+        const gap = () => pool.query(`SELECT nextval('${S}.embed_managed_batch_seq')`);
+        assert.deepEqual(await tickAcrossReset({ old: "fp-gap", afterReset: gap }), { lane: "batch", skipped: "superseded" });
+        let st = await state();
+        assert.equal(st.last_error_code, null, "the gap is not recorded for the new loops");
+        assert.equal(st.paused, false);
+
+        assert.deepEqual(await tickAcrossReset({ old: "fp-dim", dim: 3 }), { lane: "batch", skipped: "superseded" });
+        st = await state();
+        assert.equal(st.config_error, null, "the old loops' dimension is not reported against the new ones");
+        assert.equal(st.paused, false);
+        assert.deepEqual(await ledger(), { n: 0, tokens: 0 }, "neither path calls");
+    });
+
+    it("a tick of loops that a reset already replaced does nothing: no sequence value, charge or write", async () => {
+        await seed([["old/a", "A fact."], ["old/oversized", "y".repeat(9000)]]);
+        await pool.query(`SELECT ${S}.embedder_state_reset('fp-new')`);
+        const before = await seqs();
+        for (const lane of ["batch", "retry"]) {
+            assert.deepEqual(await tick(lane, { fp: "fp-old" }), { lane, skipped: "superseded" });
+        }
+        assert.deepEqual(await seqs(), before);
+        assert.deepEqual(await ledger(), { n: 0, tokens: 0 });
+        for (const row of await rows()) assert.equal(row.last_embed_error, null, row.key);
+        assert.equal((await tick("batch", { fp: "fp-new" })).code, 1404, "the current loops' tick runs");
     });
 });
 

@@ -19,7 +19,8 @@
 --                      as a rolling 60 s budget shared by both lanes.
 --   new procs        embed_managed_error_code, embed_scrub_detail,
 --                    embedder_column_dim, embed_managed_dimensions,
---                    embed_managed_mark_bad, embed_managed_tick,
+--                    embed_managed_mark_bad, embed_managed_superseded,
+--                    embed_managed_tick,
 --                    embedder_managed_workflow, facts_search_semantic_text,
 --                    embed_registry_alias, embedder_managed_check
 --   embedder_state_reset  same signature; also clears config_error and syncs
@@ -32,15 +33,20 @@
 --
 -- Managed tick (one df.sql step, one transaction):
 --   try-lock (one tick at a time across both lanes) -> prune the token ledger
---   (batch lane) -> cancelled-tick check -> pause check -> column dimension
---   check -> token budget -> select the window (AIMD batch limit, <= 100 rows;
---   retry lane: 1 row) -> take rows in id order up to min(16000, budget left)
---   estimated tokens, skipping empty and > 8000 char rows ->
---   ai.embed(..., retry_attempts => 1) inside EXCEPTION WHEN OTHERS -> store
---   vectors or record the failure with the 0015 classes -> mark the empty
---   (1400) and > 8000 char (1001) rows. They are marked after the call, so no
---   row lock is held while it runs. An uncaught error would fail the step
---   and, without continue_on_failure, end the loop.
+--   (batch lane) -> superseded check -> cancelled-tick check -> pause check ->
+--   column dimension check -> token budget -> select the window (AIMD batch
+--   limit, <= 100 rows; retry lane: 1 row) -> take rows in id order up to
+--   min(16000, budget left) estimated tokens, skipping empty and > 8000 char
+--   rows -> ai.embed(..., retry_attempts => 1) inside EXCEPTION WHEN OTHERS ->
+--   superseded check under the state row lock -> store vectors or record the
+--   failure with the 0015 classes -> mark the empty (1400) and > 8000 char
+--   (1001) rows. They are marked after the call, so no row lock is held while
+--   it runs. An uncaught error would fail the step and, without
+--   continue_on_failure, end the loop.
+--
+-- Superseded: each loop passes the workflow_fingerprint it was started under.
+-- A reset that replaced the loops while a tick was inside ai.embed changes it,
+-- and the tick then records only its token charge and tick counter.
 --
 -- Error mapping (embed_managed_error_code; every service error is XX000, so
 -- the message decides):
@@ -184,11 +190,33 @@ LANGUAGE sql AS $$
     SELECT count(*)::int FROM bad;
 $$;
 
+-- True when a reset has replaced the loops a managed tick belongs to. Locks
+-- the state row, so a reset that has not committed yet waits for the tick's
+-- writes instead of running between the check and them.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_superseded(p_fingerprint TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_fp TEXT;
+BEGIN
+    IF p_fingerprint IS NULL THEN
+        RETURN false;
+    END IF;
+    SELECT workflow_fingerprint INTO v_fp FROM "{{SCHEMA}}".embedder_state WHERE id = 1 FOR UPDATE;
+    RETURN v_fp IS DISTINCT FROM p_fingerprint;
+END $$;
+
 -- One managed embedding call for a lane. Returns what it did, for df.sql's
 -- step output: {lane, skipped} or {lane, picked, stored, marked, code, tokens}.
 -- ai.embed is referenced only from PL/pgSQL bodies, which are not resolved at
 -- CREATE time, so this migration applies on clusters without AI model
 -- management; the http mode never calls these.
+--
+-- p_fingerprint is the workflow_fingerprint of the reset that preceded the
+-- loop's df.start. A reset (configureEmbedder, startEmbedder) cancels the
+-- loops, but cannot stop a tick already inside ai.embed; that tick finds a
+-- different fingerprint and records only its token charge and tick counter,
+-- so the old alias cannot mark rows, pause the new loops or set their
+-- configError. NULL skips the check (direct calls).
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_tick(
     p_lane        TEXT,
     p_alias       TEXT,
@@ -196,7 +224,8 @@ CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_tick(
     p_dim         INT,
     p_max_tokens  INT DEFAULT 16000,
     p_max_items   INT DEFAULT 100,
-    p_tpm_budget  INT DEFAULT 60000
+    p_tpm_budget  INT DEFAULT 60000,
+    p_fingerprint TEXT DEFAULT NULL
 ) RETURNS JSONB
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -254,6 +283,12 @@ BEGIN
     INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     SELECT * INTO st FROM "{{SCHEMA}}".embedder_state WHERE id = 1;
 
+    -- Not locked: the lock would be held through the call. Every write
+    -- below re-checks under the lock first.
+    IF p_fingerprint IS NOT NULL AND st.workflow_fingerprint IS DISTINCT FROM p_fingerprint THEN
+        RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
+    END IF;
+
     -- A tick that took a sequence value but never recorded it rolled back
     -- (statement timeout, cancellation, crash): count it as a transport
     -- failure so the lanes back off instead of retrying at full speed.
@@ -265,6 +300,9 @@ BEGIN
         v_done := st.managed_retry_ticks;
     END IF;
     IF v_seq_last > v_done THEN
+        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+            RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
+        END IF;
         PERFORM "{{SCHEMA}}".embed_record_failure(
             p_lane, NULL, NULL, 1599, NULL, p_model, v_items,
             'previous managed embedding call did not complete (statement timeout, cancellation or crash)');
@@ -283,6 +321,9 @@ BEGIN
     -- like any other endpoint error, without a call and without touching rows.
     v_col_dim := "{{SCHEMA}}".embedder_column_dim();
     IF v_col_dim IS DISTINCT FROM p_dim THEN
+        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+            RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
+        END IF;
         v_detail := format('dimension %s does not match the facts.embedding column (vector(%s))',
                            p_dim, coalesce(v_col_dim::text, '?'));
         PERFORM "{{SCHEMA}}".embed_record_failure(p_lane, NULL, NULL, 1404, NULL, p_model, v_items, v_detail);
@@ -401,6 +442,17 @@ BEGIN
     INSERT INTO "{{SCHEMA}}".embedder_token_usage (at, tokens)
     VALUES (clock_timestamp(), CASE WHEN v_code = 1001 AND v_n = 1 THEN GREATEST(v_tokens, 8192) ELSE v_tokens END);
 
+    -- Reconfigured during the call: the result belongs to the old loops.
+    -- Only the tick counter is recorded, so the new loops do not count this
+    -- tick as one that never completed; they select the rows again.
+    IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+        UPDATE "{{SCHEMA}}".embedder_state
+           SET managed_batch_ticks = CASE WHEN p_lane = 'batch' THEN GREATEST(managed_batch_ticks, v_seq) ELSE managed_batch_ticks END,
+               managed_retry_ticks = CASE WHEN p_lane = 'retry' THEN GREATEST(managed_retry_ticks, v_seq) ELSE managed_retry_ticks END
+         WHERE id = 1;
+        RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded', 'code', v_code);
+    END IF;
+
     IF v_code IS NULL THEN
         IF v_count IS DISTINCT FROM v_n OR v_nonnull IS DISTINCT FROM v_n THEN
             v_code := 1901;
@@ -468,6 +520,7 @@ DECLARE
     v_dim     int;
     v_tpm     int;
     v_items   int;
+    v_fp      text;
     v_call    text;
     v_tick    text;
     v_gated   text;
@@ -487,9 +540,12 @@ BEGIN
     END IF;
 
     v_items := CASE WHEN p_mode = 'batch' THEN LEAST(GREATEST(p_batch, 1), 100) ELSE 1 END;
+    -- Every start follows embedder_state_reset, so this names the loops
+    -- being started; embed_managed_tick compares it with the state.
+    v_fp := "{{SCHEMA}}".embedder_state_fingerprint();
     v_call := format(
-        $q$"{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s)$q$,
-        p_mode, v_alias, v_model, v_dim, 16000, v_items, GREATEST(v_tpm, 1));
+        $q$"{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s, %L)$q$,
+        p_mode, v_alias, v_model, v_dim, 16000, v_items, GREATEST(v_tpm, 1), v_fp);
     v_tick := 'SELECT ' || v_call;
     -- Returns a row only when the tick took or marked rows.
     v_gated := format(

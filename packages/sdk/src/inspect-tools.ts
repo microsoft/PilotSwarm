@@ -192,6 +192,8 @@ export const NO_VIEWER: InspectViewer = Object.freeze({
     isSystemPrincipal: false,
 });
 
+const EMBEDDER_CONFIG_ERROR_REDACTED = "the embedder configuration has an error; admins can see the details";
+
 export interface CreateInspectToolsOptions {
     catalog: SessionCatalog;
     agentIdentity?: string;
@@ -1381,12 +1383,17 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
         // Durable embedder status (07 P5) — semantic/hybrid search only returns
         // semantic hits while the in-DB embed loop is running. Base PgFactStore
         // (or an enhanced store with no embedding endpoint) reports unsupported.
+        // Agent-manager and generic-superagent sessions owned by ordinary users
+        // hold this tool too, so the raw provider text (lastError.detail and the
+        // managed configError) is shown only to admins and the System principal,
+        // as on the portal, Web API and MCP.
         factsTools.push(defineTool("read_embedder_status", {
             description:
                 "Read the durable embedder status for the facts store: whether the in-database batch-embedding " +
                 "loops are running, whether they are paused after a provider failure (pausedUntil, " +
                 "consecutiveFailures, lastError with code and label), the reduced batch size if any, and the " +
-                "pending, retry and failed-by-code counts. Semantic and hybrid facts_search only return semantic " +
+                "pending, retry and failed-by-code counts. The provider's error text (lastError.detail, configError) " +
+                "is shown to administrators only. Semantic and hybrid facts_search only return semantic " +
                 "hits for embedded facts; if the loops are stopped or unsupported, search is lexical-only, and a " +
                 "search whose query could not be embedded reports `degraded`. Use when diagnosing why semantic " +
                 "search returns nothing or facts stay unembedded.",
@@ -1401,7 +1408,15 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                     if (!isEnhancedFactStore(factStore)) {
                         return { supported: false, note: "facts store has no durable embedder (lexical-only search)." };
                     }
-                    return { supported: true, ...(await factStore.embedderStatus()) };
+                    const status = await factStore.embedderStatus();
+                    const viewer = await viewerFor();
+                    if (viewer.isSystemPrincipal || viewer.isAdmin) return { supported: true, ...status };
+                    return {
+                        supported: true,
+                        ...status,
+                        ...(status.lastError ? { lastError: { ...status.lastError, detail: null } } : {}),
+                        ...(status.configError ? { configError: EMBEDDER_CONFIG_ERROR_REDACTED } : {}),
+                    };
                 } catch (err: any) {
                     return { error: `read_embedder_status: ${err?.message || String(err)}` };
                 }

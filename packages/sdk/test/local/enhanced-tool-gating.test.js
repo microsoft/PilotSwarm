@@ -29,7 +29,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { createFactTools } from "../../src/facts-tools.ts";
 import { createInspectTools, isEnhancedFactStore, isManagedEmbeddingConfig, PilotSwarmManagementClient } from "../../src/index.ts";
 import { assert, assertEqual } from "../helpers/assertions.js";
-import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
+import { TEST_ADMIN_VIEWER, TEST_SYSTEM_VIEWER, testUserViewer } from "../helpers/inspect-viewer.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -447,6 +447,35 @@ describe("embedder status and requeue surfaces", () => {
         assertEqual(out.batchLimit, 32);
         assertEqual(out.retryQueued, 1);
         assertEqual(out.continueOnFailure, true);
+    });
+
+    it("read_embedder_status hides the provider error text from a session owned by an ordinary user", async () => {
+        const CONFIG_ERROR = "embedding alias 'default-embedding' is not registered (42704)";
+        const status = () => ({ ...pausedStatus(), provider: "managed", configError: CONFIG_ERROR });
+        const statusTool = (resolveViewer, agentIdentity) => createInspectTools({
+            resolveViewer, catalog: noopCatalog(), factStore: storeWith({ async embedderStatus() { return status(); } }), agentIdentity,
+        }).find((t) => t.name === "read_embedder_status");
+
+        for (const agentIdentity of ["agent-manager", "generic-superagent"]) {
+            const tool = statusTool(testUserViewer(), agentIdentity);
+            assert(tool, `${agentIdentity} gets read_embedder_status`);
+            const out = await tool.handler({});
+            assertEqual(out.lastError?.detail, null, `${agentIdentity}: detail hidden`);
+            assertEqual(out.lastError?.code, LAST_ERROR.code, `${agentIdentity}: code kept`);
+            assertEqual(out.lastError?.label, LAST_ERROR.label, `${agentIdentity}: label kept`);
+            assert(out.configError && out.configError !== CONFIG_ERROR && !/42704|default-embedding/.test(out.configError),
+                `${agentIdentity}: configError replaced by a generic message`);
+            assertEqual(out.pending, 7, `${agentIdentity}: counts kept`);
+        }
+
+        const nobody = await statusTool(undefined, "agent-manager").handler({});
+        assertEqual(nobody.lastError?.detail, null, "an unresolved viewer fails closed");
+
+        for (const [label, viewer] of [["admin", TEST_ADMIN_VIEWER], ["System principal", TEST_SYSTEM_VIEWER]]) {
+            const out = await statusTool(viewer, "agent-manager").handler({});
+            assertEqual(out.lastError?.detail, LAST_ERROR.detail, `${label}: detail kept`);
+            assertEqual(out.configError, CONFIG_ERROR, `${label}: configError kept`);
+        }
     });
 
     it("management client requeueEmbedFailures forwards codes and reports a missing method as FACTS_ENHANCED_UNSUPPORTED", async () => {
