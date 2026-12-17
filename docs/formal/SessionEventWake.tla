@@ -188,7 +188,7 @@ PollReadSnapshot ==
                    sawSilentDropFallback, sawMidPollCommit, sawDropReconnect, sawPollPendingLoop>>
 
 \* getSessionEvents matches cms_get_session_events:
-\* - When lastSeenSeq = 0 (p_after_seq <= 0): returns the newest PageSize rows in ASC order (tail snapshot).
+\* - When lastSeenSeq = 0 (afterSeq omitted -> p_after_seq IS NULL): returns the newest PageSize rows in ASC order (tail snapshot).
 \* - When lastSeenSeq > 0 (p_after_seq > 0): returns up to PageSize rows with seq > lastSeenSeq in ASC order.
 \* Loops immediately if the page was full (batch = PageSize) OR pollPending was raised mid-query.
 PollCompletePage ==

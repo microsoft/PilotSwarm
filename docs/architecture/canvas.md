@@ -78,7 +78,7 @@ incoming actions and author ticks.
 ### `update_canvas`
 
 A JSON data tick: `{data, note?, slot?}` → a durable `session.canvas_data` event
-(payload inline, ≤32 KB serialized, monotonic `dataRev`). The page receives
+(payload inline, ≤64 KB serialized, monotonic `dataRev`). The page receives
 `{type: "canvas-data", data, dataRev}` via postMessage and applies it with an
 idempotent `applyData(data)`; the platform replays the latest tick into any
 freshly loaded page. Ticks never steal the screen and write no chat line, but
@@ -269,7 +269,7 @@ set it) means what it says.
   drawing in a child does not mutate the parent's canvases.
 - **Slots**: 1–10, default 1 (migration 0095 widened the database checks). Revisions, names, latest ticks, stored artifacts,
   and dismissal/view state are independent per slot.
-- **Caps**: document ≤900 KB (store text cap is 1 MiB); ticks ≤32 KB;
+- **Caps**: document ≤900 KB (store text cap is 1 MiB); ticks ≤64 KB;
   contract 16×16 fields / 4 KB (+1 KB `data`); action payloads ≤8 KB with
   2048-char strings; card prose 400 chars/field.
 - **Authoring rules** (enforced by the sandbox, taught by the `html-visuals`

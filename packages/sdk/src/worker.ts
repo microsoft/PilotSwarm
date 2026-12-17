@@ -7,6 +7,7 @@ import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
+import { parseCopilotSdkVersionEnv } from "./copilot-sdk-version.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
 import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from "./oom-score.js";
@@ -306,7 +307,7 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
-    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
+    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionAdmission(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
     /** Loaded skill directories from plugins + direct config. */
@@ -1258,8 +1259,7 @@ export class PilotSwarmWorker {
                         scripts: workflowScriptSettings.enabled,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                        decisionCapability: sdkClient._workflowDecisionCapability(),
-                        resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                        ...sdkClient._workflowDecisionAdmission(),
                         describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                         testMode: workflowTestModeFromEnv(),
                         resolveAgent: createWorkflowAgentResolver({
@@ -1363,6 +1363,7 @@ export class PilotSwarmWorker {
         const evictAfterMs = Number.isFinite(rawEvictMs) ? rawEvictMs : 2_100_000; // 35 min
         if (evictAfterMs > 0 && this.sessionStore) {
             this._evictionTimer = setInterval(() => {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                 void this.sessionManager.sweepIdleSessions(evictAfterMs)
                     .then((count) => {
                         if (count > 0) {
@@ -1485,6 +1486,7 @@ export class PilotSwarmWorker {
      * so the caller exits whatever the database does. The configuration and
      * heartbeat timer stops once the runtime has drained.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, Crash
     async gracefulShutdown(): Promise<void> {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
@@ -2052,7 +2054,9 @@ export class PilotSwarmWorker {
                 health: this._collectWorkerHealth(),
                 state: {
                     "feature-flags": { ...this._featureFlags?.state,
-                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents) },
+                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents),
+                        // PILOTSWARM_COPILOT_SDK_V2 beats copilot.sdk_v2 on this worker.
+                        copilotSdkOverride: parseCopilotSdkVersionEnv() ?? null },
                     "agent-packages": {
                         epoch: this._agentPackagesEpoch,
                         installed: this._agentPackagesInstalled,

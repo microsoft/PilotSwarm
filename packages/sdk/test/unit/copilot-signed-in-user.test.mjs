@@ -125,3 +125,12 @@ test("on: with a token (provider's or worker's) the pooled client runs on the to
         }
     });
 });
+
+test("on: a token-less client on Copilot SDK 2 ignores the switch and moves COPILOT_HOME as before", async () => {
+    await withSwitch("1", async () => {
+        const manager = new SessionManager(undefined, null, { modelProviders: buildRuntimeRegistry(TYPES, [credential("shared")], null) }, STATE_DIR);
+        const client = await manager.ensureClient(undefined, false, undefined, "v2");
+        assert.equal(client.connectionConfig.env.COPILOT_HOME, path.dirname(STATE_DIR));
+        assert.notEqual(client.options?.github?.useLoggedInUser, true);
+    });
+});

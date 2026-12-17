@@ -1,11 +1,8 @@
 /**
- * Durable session orchestration v1.0.86: a spawned child's workspace selection
- * (inherit, a record, null or "none", applied by applySessionWorkspaceSelection) and
- * the shared-workspace note in a Workflow agent step's sub-agent system message. Both
- * change what a spawn passes to its activities, so 1.0.85 (durable session titles) is
- * frozen in orchestration_1_0_85/ as release 0.8.12 shipped it. Turns keep the
- * tool-composition activity contract (LIVE_SESSION_PROXY_CONTRACT), with the workflow
- * intake, turn controls and workspace protocol.
+ * Durable session orchestration v1.0.88: preserve error state, record one
+ * durable session.error event, and notify the parent on retry exhaustion;
+ * report session delete failures instead of returning "Session deleted".
+ * The prior activity order and status projection replay in orchestration_1_0_87/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
@@ -32,7 +29,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_86(
+export function* durableSessionOrchestration_1_0_88(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

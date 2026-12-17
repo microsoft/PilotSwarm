@@ -209,7 +209,7 @@ status channel.
 | getLatestResponse | `GET /api/v1/management/sessions/:sessionId/latest-response` | sessionId (path) | Latest turn response payload, if any. |
 | getOrchestrationStats | `GET /api/v1/management/sessions/:sessionId/orchestration-stats` | sessionId (path) | Orchestration runtime stats. |
 | getExecutionHistory | `GET /api/v1/management/sessions/:sessionId/execution-history` | sessionId (path), executionId (query: number) | Raw execution history events. |
-| getSessionEvents | `GET /api/v1/management/sessions/:sessionId/events` | sessionId (path), afterSeq (query: number), limit (query: number), eventTypes (query: json) | Session events after a sequence number (reconnect catch-up). Optional eventTypes (JSON string array) narrows to those event types server-side. |
+| getSessionEvents | `GET /api/v1/management/sessions/:sessionId/events` | sessionId (path), afterSeq (query: number), limit (query: number), eventTypes (query: json) | Session events ordered ascending by seq. Omit afterSeq for the latest page; pass afterSeq=0 for the first page (oldest first) or afterSeq>0 for forward paging. Optional eventTypes (JSON string array) narrows to those event types server-side. |
 | getSessionEventsBefore | `GET /api/v1/management/sessions/:sessionId/events-before` | sessionId (path), beforeSeq (query: number), limit (query: number), eventTypes (query: json) | Older session events for history paging. Optional eventTypes (JSON string array) narrows to those event types server-side (chat transcript paging). |
 | getLive | `GET /api/v1/management/sessions/:sessionId/live` | sessionId (path), topics (query: json) | Current retained values from the ephemeral live plane, optionally filtered by topic. |
 | getSessionMetricSummary | `GET /api/v1/management/sessions/:sessionId/metric-summary` | sessionId (path) | Per-session metric summary. |
@@ -569,6 +569,13 @@ MCP, the management agents' tools, and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
 `debug.enable_model_event_logging` is a normal flag, off by default.
+`copilot.sdk_v2` is a normal flag, off by default, that users may turn on for
+themselves: it runs their sessions on `@microsoft/copilot-sdk` 2.x instead of
+`@github/copilot-sdk` 1.x, decided again at every turn. A worker's
+`PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides it on that worker; workers
+report the override as `copilotSdkOverride` in their feature-flag state, which
+only administrators can read (worker diagnostics); the portal shows them a note
+on the flag's row. Personal settings do not show it.
 
 - Read rows for an always-on flag carry `alwaysOn: true`, `effective: true`,
   `source: "always_on"`, `userOverrideIgnored: false`, and

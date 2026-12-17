@@ -16,6 +16,7 @@ import {
 } from "../../core/src/workflow-owner.js";
 import { WORKFLOW_LIFECYCLE_READ_MS, sessionLifecycleStamp, workflowDefinitionsReadDelay, workflowLifecycleNeedsAttention } from "../../core/src/workflow-lifecycle.js";
 import { normalizeSidePaneTab } from "../../core/src/state.js";
+import { providerDeleteConfirmText } from "../../core/src/controller.js";
 import { ModalDialog, focusGivenBack } from "./modal-dialog.js";
 import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
@@ -7363,6 +7364,16 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         : null);
 }
 
+// Mount .ps-share-overlay dialogs on document.body so pane stacking contexts
+// (.ps-mobile-session-slideover z-index: 31, .ps-chat-focus-overlay z-index: 6)
+// and ancestor overflow:hidden clips (.ps-workspace / .ps-mobile-workspace,
+// WebKit bug 160953) cannot trap or crop viewport dialogs.
+function portalShareOverlay(overlay) {
+    return typeof document !== "undefined" && document.body
+        ? createPortal(overlay, document.body)
+        : overlay;
+}
+
 // Compact confirmation dialog for the Copy link button: shows the copied URL
 // (selectable), confirms the copy, and warns when the link points at a private
 // session no one else can open yet.
@@ -7378,7 +7389,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
         window.setTimeout(() => setCopied(""), 1500);
     }, [multi, onCopyAgain]);
     const stop = (e) => e.stopPropagation();
-    return React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
+    const overlay = React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
         React.createElement("div", { className: "ps-link-modal", onClick: stop },
             React.createElement("div", { className: "ps-share-modal-head" },
                 React.createElement("span", null, multi ? "Session links copied" : "Link copied"),
@@ -7392,6 +7403,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
             warn
                 ? React.createElement("div", { className: "ps-link-warn" }, SESSION_LINK_PRIVATE_WARNING)
                 : null)));
+    return portalShareOverlay(overlay);
 }
 
 const VISIBILITY_META = {
@@ -7977,7 +7989,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     // than in the terminal picker. Service sessions (⚗ machinery) never regen.
     const canRegenerate = typeof controller.transport?.regenerateSession === "function";
     const stop = (e) => e.stopPropagation();
-    return React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
+    const overlay = React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
         React.createElement("div", { className: "ps-share-modal", onClick: stop },
             React.createElement("div", { className: "ps-share-modal-head" },
                 React.createElement("span", null, "Manage session"),
@@ -8149,6 +8161,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                     }, "Apply"))
                 : null,
             error ? React.createElement("div", { className: "ps-share-error" }, error) : null));
+    return portalShareOverlay(overlay);
 }
 
 /**
@@ -8226,9 +8239,10 @@ function SessionHeaderStatus({ controller }) {
     const status = activity[0]?.map(run => run.text || "").join("")
         || (view.session ? String(view.session.status || "idle").replace(/^./, c => c.toUpperCase()) : "");
     const messages = selectActiveOutboxMessages(selectorState);
-    const queue = ["pending", "queued", "steering", "cancelling", "rejected"].map(phase => {
+    const queue = ["pending", "queued", "steering", "cancelling", "rejected", "undelivered"].map(phase => {
         const count = messages.filter(message => message.pendingPhase === phase).length;
-        return count ? `${count} ${phase}` : "";
+        if (!count) return "";
+        return phase === "undelivered" ? `${count} not delivered` : `${count} ${phase}`;
     }).filter(Boolean).join(" · ");
     return React.createElement("div", { className: "ps-mobile-session-status", "aria-label": "Session status" },
         React.createElement("span", { className: "ps-mobile-activity", title: status }, status),
@@ -8311,6 +8325,15 @@ function OutboxStrip({ controller, sessionId, header, blocks, theme }) {
                 normalizeLines(block.lines).map((line, index) => React.createElement(Line, { key: index, line, theme }))),
             block.phaseLabel
                 ? React.createElement("span", { className: "ps-queued-item-phase", role: "status" }, block.phaseLabel)
+                : null,
+            block.phase === "undelivered"
+                ? React.createElement("button", {
+                    type: "button",
+                    className: "ps-mini-button ps-queued-dismiss",
+                    "data-testid": "dismiss-undelivered",
+                    "aria-label": "Dismiss undelivered message",
+                    onClick: () => controller.cancelOutboxItem(sessionId, block.itemId),
+                }, "Dismiss")
                 : null,
             block.notice
                 ? React.createElement("div", { className: "ps-queued-item-notice", role: "status", "data-testid": "queued-notice" }, block.notice)
@@ -11641,7 +11664,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             steerNotice: turnControl.steerNotice,
             stopNotice: turnControl.stopNotice,
             keptSteers: turnControl.kept,
-            hasOutbox: outbox.length > 0,
+            hasOutbox: outbox.some((item) => item?.phase !== "undelivered"),
             uploading: selectPromptUploadInFlight(state, activeSessionId || null),
             hasPendingOutbox: outbox.some((item) => item?.phase === "pending"),
             pendingCount: outbox.filter((item) => item?.phase === "pending").length,
@@ -12434,9 +12457,9 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
             const wanted = lw + (h.left + h.width / 2) - (n.left + n.width / 2);
             const l = Math.min(Math.max(TOOLBAR_LEFT_FLANK_MIN_PX, wanted), total / 2);
             const r = Math.max(1, total - l);
-            if (Math.abs(l - lw) < 1) return;
-            bar.style.setProperty("--ps-toolbar-left", `${Math.round(l)}fr`);
-            bar.style.setProperty("--ps-toolbar-right", `${Math.round(r)}fr`);
+            if (Math.abs(l - lw) < 0.05) return;
+            bar.style.setProperty("--ps-toolbar-left", `${l.toFixed(2)}fr`);
+            bar.style.setProperty("--ps-toolbar-right", `${r.toFixed(2)}fr`);
         };
         // The header, the toolbar and the middle group are placed in the same
         // frame. The flanks are only watched for a later frame: placing changes
@@ -14534,39 +14557,6 @@ function CreateProviderSheet({
             label: "Access",
             options: [{ value: "shared", label: "Shared" }, { value: "mine", label: "Only me" }],
         })) : null);
-}
-
-/** Delete a provider. Its sessions are not moved anywhere — they wait. */
-function DeleteProviderSheet({ row, limitCount, defaults, busy, error, onCancel, onConfirm }) {
-    const isClusterDefault = defaults?.cluster?.provider === row.providerName;
-    const isMyDefault = defaults?.mine?.provider === row.providerName;
-    return React.createElement(BudgetSheet, {
-        title: `Delete ${row.providerName}?`,
-        subtitle: row.class === "shared" ? "Shared provider"
-            : (row.ownedByMe === false ? "User provider · owned by another user" : "User provider"),
-        confirmLabel: "Delete provider", danger: true, busy, error, onCancel, onConfirm,
-        // Not "undoes this": re-creating the name only lets the waiting
-        // sessions resolve again, against a fresh budget. The limits do not
-        // come back.
-        footNote: "Creating the name again lets waiting sessions resume, on a fresh budget.",
-    },
-    // One line per consequence. Each is a fact somebody could be surprised by;
-    // none of them needs a paragraph.
-    React.createElement("div", { className: "ps-budget-consequences" },
-        React.createElement("div", null,
-            "Sessions on it ", React.createElement("strong", null, "wait indefinitely"), "."),
-        limitCount > 0 ? React.createElement("div", null,
-            // budgetPlural already prints the count. Prefixing it printed
-            // "2 2 limits".
-            React.createElement("strong", null, budgetPlural(limitCount, "limit", "limits")),
-            " deleted with it, and they do not come back.") : null,
-        isClusterDefault ? React.createElement("div", null,
-            React.createElement("strong", null, "It is the cluster default."),
-            " The cluster is left with none.") : null,
-        isMyDefault ? React.createElement("div", null,
-            React.createElement("strong", null, "It is your default."),
-            " Yours is cleared.") : null,
-        React.createElement("div", { className: "ps-budget-sub" }, "Usage history is retained under this name.")));
 }
 
 /**
@@ -17841,7 +17831,7 @@ export function AdminModelProvidersSection({ controller, view, onAddPersonal, on
         void controller.setAdminModelDefault(scope, choiceFor(choices, qualifiedName));
     };
     const deleteProvider = (provider) => {
-        if (!window.confirm(`Delete ${provider.name}? Sessions using it will wait until that provider name exists again.`)) return;
+        if (!window.confirm(providerDeleteConfirmText(provider.name))) return;
         void controller.deleteAdminProvider(provider.name, { shared: provider.class === "shared" });
     };
     const applySystemDefault = async () => {
@@ -18005,6 +17995,9 @@ export function AdminModelProvidersSection({ controller, view, onAddPersonal, on
         providers.error || (providers.mutation?.error && !sheetOpen)
             ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
                 (!sheetOpen && providers.mutation?.error) || providers.error)
+            : null,
+        !providers.error && !providers.mutation?.error && providers.mutation?.notice
+            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" }, providers.mutation.notice)
             : null,
         sharedPage ? sharedProvidersPage : myPage);
 }

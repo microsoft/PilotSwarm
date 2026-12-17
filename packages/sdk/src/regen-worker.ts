@@ -21,7 +21,9 @@
  */
 
 import fs from "node:fs";
-import { createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import type { ResponseSchema } from "@microsoft/copilot-sdk";
+import { buildCopilotV2SessionModelConfig, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import type { ToolCatalogCapability } from "./model-providers.js";
 import { TEXT_ARTIFACT_MAX_BYTES } from "./session-store.js";
 import { selectTranscript } from "./transcript-selection.js";
@@ -85,7 +87,9 @@ export interface RegenWorkerDeps {
      * {githubToken}). Ref undefined = the deployment default. Returns null
      * when the ref doesn't resolve (dead model) — the caller falls back.
      */
-    resolveModelOptions(ref?: string): { model?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null;
+    resolveModelOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null;
+    /** Optional resolver for which Copilot SDK backend this session uses. */
+    resolveSdkVersion?: (sessionId: string) => Promise<CopilotSdkVersion> | CopilotSdkVersion;
     /** Deployment-configured fallback distiller model (mandatory per §9). */
     fallbackDistillerModel?: string;
     trace(message: string): void;
@@ -388,6 +392,86 @@ function extractJson(text: string): unknown {
     return JSON.parse(text.slice(start, end + 1));
 }
 
+/**
+ * Strict JSON Schema + parser implementing SDK v2's `ResponseSchema<ResumePackage>`.
+ * Passed to `session.sendAndWait({ prompt }, DistillerResponseSchema, timeoutMs)` on v2.
+ */
+export const DistillerResponseSchema: ResponseSchema<ResumePackage> = {
+    _output: undefined as unknown as ResumePackage,
+    toJSONSchema() {
+        return {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                mission: { type: "string" },
+                standingInstructions: { type: "array", items: { type: "string" } },
+                currentState: { type: "string" },
+                workingSet: { type: "array", items: { type: "string" } },
+                commitments: { type: "array", items: { type: "string" } },
+                childRoster: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: {
+                            id: { type: "string" },
+                            role: { type: ["string", "null"] },
+                            status: { type: ["string", "null"] },
+                        },
+                        required: ["id", "role", "status"],
+                    },
+                },
+                factsMap: { type: "array", items: { type: "string" } },
+                artifactsMap: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: {
+                            id: { type: "string" },
+                            what: { type: ["string", "null"] },
+                        },
+                        required: ["id", "what"],
+                    },
+                },
+                workspaceMap: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: {
+                            path: { type: "string" },
+                            what: { type: ["string", "null"] },
+                            recreate: { type: ["string", "null"] },
+                        },
+                        required: ["path", "what", "recreate"],
+                    },
+                },
+                pitfalls: { type: "array", items: { type: "string" } },
+                openQuestions: { type: "array", items: { type: "string" } },
+                recentTail: { type: "string" },
+            },
+            required: [
+                "mission",
+                "standingInstructions",
+                "currentState",
+                "workingSet",
+                "commitments",
+                "childRoster",
+                "factsMap",
+                "artifactsMap",
+                "workspaceMap",
+                "pitfalls",
+                "openQuestions",
+                "recentTail",
+            ],
+        };
+    },
+    parse(value: unknown): ResumePackage {
+        return normalizePackage(value);
+    },
+};
+
 /** Render the bootstrap the reborn session wakes to. Verified pointers, quoted summaries. */
 export function renderBootstrap(
     pkg: ResumePackage,
@@ -633,7 +717,7 @@ export async function runRegenDistill(
     }
 
     const candidates = [input.distillerModel, input.sessionModel, deps.fallbackDistillerModel, undefined];
-    let resolved: { model?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null = null;
+    let resolved: { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null = null;
     let resolvedRef: string | undefined;
     for (const ref of candidates) {
         resolved = deps.resolveModelOptions(ref);
@@ -644,6 +728,9 @@ export async function runRegenDistill(
         return finish(fallbackPackage(), "(fallback:no-model)");
     }
 
+    const sdkVersion: CopilotSdkVersion = deps.resolveSdkVersion
+        ? await deps.resolveSdkVersion(sessionId)
+        : resolveCopilotSdkVersion();
     const prompt = buildDistillerPrompt(input, tail, childRoster, artifactNames);
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ps-distill-"));
     // The sdk handle and its session id are held OUTSIDE the raced fn so that
@@ -653,23 +740,51 @@ export async function runRegenDistill(
     // COPILOT_HOME points at it.
     let sdk: any = null;
     let ephemeralSessionId: string | null = null;
+    let structuredPackage: ResumePackage | null = null;
     let responseText: string | null = null;
     try {
-        responseText = await withDeadline(DISTILL_TIMEOUT_MS, async () => {
+        await withDeadline(DISTILL_TIMEOUT_MS, async () => {
             sdk = createCopilotClient({
-                ...(resolved!.gitHubToken ? { gitHubToken: resolved!.gitHubToken } : {}),
+                ...(resolved!.gitHubToken ? { githubToken: resolved!.gitHubToken, gitHubToken: resolved!.gitHubToken } : {}),
                 logLevel: "error",
                 env: { ...process.env, COPILOT_HOME: tempHome },
-            }, resolved!.provider, resolved!.toolCatalog);
+            }, resolved!.provider, resolved!.toolCatalog, sdkVersion);
             await sdk.start();
-            const session: any = await sdk.createSession({
-                ...textOnlyCopilotSessionOptions(),
-                ...(resolved!.model ? { model: resolved!.model } : {}),
-                ...(resolved!.provider ? { provider: resolved!.provider } : {}),
-                onPermissionRequest: approvePermissionForSession,
-            });
-            ephemeralSessionId = session.id ?? null;
-            return await new Promise<string>((resolve, reject) => {
+            let sessionOpts: any;
+            if (sdkVersion === "v2") {
+                const routing = buildCopilotV2SessionModelConfig({
+                    model: resolved!.model,
+                    providerId: resolved!.providerId,
+                    provider: resolved!.provider as Record<string, any> | undefined,
+                });
+                sessionOpts = {
+                    ...textOnlyCopilotSessionOptions("v2"),
+                    ...(routing.model ? { model: routing.model } : {}),
+                    github: routing.github,
+                    ...(routing.inference ? { inference: routing.inference } : {}),
+                    permissions: { onRequest: approvePermissionForSession },
+                };
+            } else {
+                sessionOpts = {
+                    ...textOnlyCopilotSessionOptions("v1"),
+                    ...(resolved!.model ? { model: resolved!.model } : {}),
+                    ...(resolved!.provider ? { provider: resolved!.provider } : {}),
+                    onPermissionRequest: approvePermissionForSession,
+                };
+            }
+            const session: any = await sdk.createSession(sessionOpts);
+            ephemeralSessionId = sdkVersion === "v2"
+                ? (session.id ?? session.sessionId ?? null)
+                : (session.id ?? null);
+            if (sdkVersion === "v2" && typeof session.sendAndWait === "function") {
+                try {
+                    structuredPackage = await session.sendAndWait({ prompt }, DistillerResponseSchema, DISTILL_TIMEOUT_MS);
+                    return;
+                } catch (schemaErr: unknown) {
+                    deps.trace(`distill ${sessionId}: v2 structured responseSchema failed (${schemaErr instanceof Error ? schemaErr.message : String(schemaErr)}) — falling back to text parse`);
+                }
+            }
+            responseText = await new Promise<string>((resolve, reject) => {
                 let latest = "";
                 session.on("assistant.message", (event: any) => {
                     const content = event?.data?.content;
@@ -690,6 +805,9 @@ export async function runRegenDistill(
             try { await sdk.stop(); } catch { /* best-effort */ }
         }
         try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    if (structuredPackage !== null) {
+        return finish(structuredPackage, resolvedRef ?? "(default)");
     }
     if (responseText == null) {
         return finish(fallbackPackage(), `(fallback:${resolvedRef ?? "default"})`);

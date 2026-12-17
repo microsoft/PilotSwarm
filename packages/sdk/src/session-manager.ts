@@ -15,15 +15,31 @@ import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdImageInput, type MotdViewer }
 import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags.js";
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
-import { CopilotClient, type CopilotSession, type SectionOverride, type SessionConfig, type SystemMessageConfig, type Tool } from "@github/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import type { SectionOverride, SessionConfig, SystemMessageConfig, Tool } from "@github/copilot-sdk";
+import type { SessionHooks as CopilotV2SessionHooks } from "@microsoft/copilot-sdk";
+import {
+    BYOK_CLIENT_PREFIX,
+    COPILOT_V2_CLIENT_PREFIX,
+    buildCopilotV2SessionModelConfig,
+    createCopilotClient,
+    isCopilotClientV1,
+    isCopilotClientV2,
+    needsByokRequestCompatibility,
+    prepareToolsForSdkVersion,
+    selectUtilityModel,
+    stopCopilotClient,
+    type AnyCopilotClient as CopilotClient,
+    type AnyCopilotSession as CopilotSession,
+    type BuiltCopilotSessionModelConfig,
+} from "./copilot-client.js";
+import { parseCopilotSdkVersionEnv, resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
 import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
-import type { SessionStateStore } from "./session-store.js";
+import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
 import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
 import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     applyWorkspaceDefaults, readWorkflowWorkspace, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot,
@@ -56,6 +72,7 @@ import { createGraphTools } from "./graph-tools.js";
 import { createInspectTools, NO_VIEWER, type InspectViewer } from "./inspect-tools.js";
 import { holdsManagerBundle } from "./agent-manager-tools.js";
 import { createProviderTools, holdsProviderTools } from "./provider-tools.js";
+import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
@@ -81,10 +98,10 @@ import type { GraphStore } from "./graph-store.js";
 import { buildKnowledgePromptBlocks, loadKnowledgeIndexFromFactStore, buildEnhancedRetrievalPromptBlock, buildGraphReaderPromptBlock } from "./knowledge-index.js";
 import { composeStructuredSystemMessage, extractPromptContent, mergePromptSections } from "./prompt-layering.js";
 import { buildPromptLayersEventPayload, type PromptLayerDescriptor } from "./prompt-layers.js";
-import { approvePermissionForSession } from "./permissions.js";
+import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
-import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -557,7 +574,7 @@ function resolveBoundAgentCopy(
 }
 
 /** Match the SDK wire declaration, including schemas supplied through Zod. */
-function toolDeclarationForFingerprint(tool: Tool<any>): Omit<Tool<unknown>, "handler"> {
+function toolDeclarationForFingerprint(tool: Tool<any>): Omit<Tool<unknown>, "handler"> & Record<string, unknown> {
     const parameters = tool.parameters as any;
     return {
         name: tool.name,
@@ -566,10 +583,72 @@ function toolDeclarationForFingerprint(tool: Tool<any>): Omit<Tool<unknown>, "ha
             ? parameters.toJSONSchema()
             : parameters,
         overridesBuiltInTool: tool.overridesBuiltInTool,
+        onlyOverridesBuiltInTool: (tool as any).onlyOverridesBuiltInTool,
         skipPermission: tool.skipPermission,
         defer: tool.defer ?? "never",
         metadata: tool.metadata,
         isTerminal: tool.isTerminal,
+        idempotent: (tool as any).idempotent,
+        exposure: (tool as any).exposure,
+    };
+}
+
+const SHARED_WORKSPACE_SUBAGENT_CONTEXT =
+    "Shared session workspace: do not switch branches, reset, or mutate git HEAD concurrently with parent.";
+export const V2_SUBAGENT_RESPONSE_MAX_CHARS = 32_768;
+const V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX = "\n...[truncated by PilotSwarm v2 subagent response guard]";
+
+function withV2LifecycleHooks(
+    hooks: (SessionConfig["hooks"] & Partial<CopilotV2SessionHooks>) | undefined,
+    opts: {
+        onToolFailure: (payload: { toolCallId?: string; toolName: string; error: string }) => void;
+        sharedWorkspace: boolean;
+        maxSubagentResponseChars?: number;
+        shouldBlockWorkflowAgentStop: (() => Promise<string | null>) | null;
+    },
+): SessionConfig["hooks"] & Partial<CopilotV2SessionHooks> {
+    return {
+        ...(hooks ?? {}),
+        onPostToolUseFailure: async (input, invocation) => {
+            opts.onToolFailure({
+                ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
+                toolName: input.toolName,
+                error: input.error,
+            });
+            return await hooks?.onPostToolUseFailure?.(input, invocation);
+        },
+        onSubagentStart: async (input, invocation) => {
+            const prev = await hooks?.onSubagentStart?.(input, invocation);
+            if (!opts.sharedWorkspace) return prev;
+            const merged = [prev?.additionalContext, SHARED_WORKSPACE_SUBAGENT_CONTEXT].filter(Boolean).join("\n");
+            return { ...prev, additionalContext: merged };
+        },
+        onSubagentStop: async (input, invocation) => {
+            const callerResult = await hooks?.onSubagentStop?.(input, invocation);
+            if (callerResult !== undefined) return callerResult;
+            const maxChars = opts.maxSubagentResponseChars;
+            if (
+                typeof maxChars === "number"
+                && maxChars > 0
+                && typeof input?.response === "string"
+                && input.response.length > maxChars
+            ) {
+                return {
+                    decision: "allow" as const,
+                    modifiedResponse: input.response.slice(0, maxChars) + V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX,
+                };
+            }
+            return undefined;
+        },
+        onAgentStop: async (input, invocation) => {
+            if (!input.stopHookActive && opts.shouldBlockWorkflowAgentStop) {
+                const reminderReason = await opts.shouldBlockWorkflowAgentStop();
+                if (reminderReason) {
+                    return { decision: "block" as const, reason: reminderReason };
+                }
+            }
+            return await hooks?.onAgentStop?.(input, invocation);
+        },
     };
 }
 
@@ -627,6 +706,10 @@ export function buildBindingFingerprintInput(parts: {
     availableTools?: string[];
     /** The Workflow skill directories the CLI is given (only where Workflows are on: cliSkillDirectories), when it is. */
     workflowSkillDirectories?: string[];
+    /** Active Copilot SDK backend version ("v1" | "v2"). */
+    sdkVersion?: CopilotSdkVersion;
+    /** SHA-256 hash of per-session GitHub token on v2 shared-runtime sessions. */
+    sessionTokenHash?: string;
 }): Record<string, unknown> {
     return {
         capabilityFingerprint: parts.capabilityFingerprint,
@@ -638,6 +721,8 @@ export function buildBindingFingerprintInput(parts: {
         mcpServers: parts.mcpServers,
         excludedTools: parts.excludedTools,
         tools: parts.tools,
+        ...(parts.sdkVersion ? { sdkVersion: parts.sdkVersion } : {}),
+        ...(parts.sessionTokenHash ? { sessionTokenHash: parts.sessionTokenHash } : {}),
         ...(parts.availableTools ? { availableTools: parts.availableTools } : {}),
         // A Base V1 session's skill directories are not otherwise in its identity (V2's sdkSkillDirectories are): turning
         // Workflows on gives the CLI the Workflow skill directory, so the session needs a fresh handle.
@@ -909,6 +994,9 @@ function folderReleaseRequest(
  */
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
 
+/** How long a one-shot activity (title, distillation) waits for the session's owner before using the cluster setting. */
+const ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
+
 /**
  * Session workspaces: how long a release may spend cancelling tasks and
  * disconnecting before the worker stops waiting for the CLI (review R9). A
@@ -916,7 +1004,7 @@ const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
  * after 10 s; the worker keeps trying a little longer, since a slow cancel
  * that finishes still stops the shells.
  */
-const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
+export const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
 
 /** Bound on the task cancel a V4 Stop runs before it waits for the turn to unwind (and the one a Workflow report runs). */
 export const STOP_TASK_CANCEL_DEADLINE_MS = 1_500;
@@ -1257,7 +1345,9 @@ export class SessionManager {
     get client(): CopilotClient | undefined {
         return this.clients.get("") ?? this.clients.get(this.githubToken || "")
             ?? this.clients.get(BYOK_CLIENT_PREFIX)
-            ?? this.clients.get(BYOK_CLIENT_PREFIX + (this.githubToken || ""));
+            ?? this.clients.get(BYOK_CLIENT_PREFIX + (this.githubToken || ""))
+            ?? this.clients.get(COPILOT_V2_CLIENT_PREFIX)
+            ?? this.clients.get(COPILOT_V2_CLIENT_PREFIX + BYOK_CLIENT_PREFIX);
     }
     set client(value: CopilotClient | undefined) {
         const providerTokens = new Set<string>();
@@ -1270,15 +1360,25 @@ export class SessionManager {
         }
         if (value) {
             this.pinnedClients.add(value);
-            this.clients.set("", value);
-            this.clients.set(BYOK_CLIENT_PREFIX, value);
-            if (this.githubToken) this.clients.set(this.githubToken, value);
-            if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
-            for (const token of providerTokens) this.clients.set(token, value);
-            for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            const isRealV1 = isCopilotClientV1(value) || (value as any)?.connectionConfig?.kind === "stdio";
+            const isRealV2 = isCopilotClientV2(value);
+            if (!isRealV2) {
+                this.clients.set("", value);
+                this.clients.set(BYOK_CLIENT_PREFIX, value);
+                if (this.githubToken) this.clients.set(this.githubToken, value);
+                if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
+                for (const token of providerTokens) this.clients.set(token, value);
+                for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            }
+            if (!isRealV1) {
+                this.clients.set(COPILOT_V2_CLIENT_PREFIX, value);
+                this.clients.set(COPILOT_V2_CLIENT_PREFIX + BYOK_CLIENT_PREFIX, value);
+            }
         } else {
             this.clients.delete("");
             this.clients.delete(BYOK_CLIENT_PREFIX);
+            this.clients.delete(COPILOT_V2_CLIENT_PREFIX);
+            this.clients.delete(COPILOT_V2_CLIENT_PREFIX + BYOK_CLIENT_PREFIX);
             if (this.githubToken) this.clients.delete(this.githubToken);
             if (this.githubToken) this.clients.delete(BYOK_CLIENT_PREFIX + this.githubToken);
             for (const token of providerTokens) this.clients.delete(token);
@@ -1328,6 +1428,10 @@ export class SessionManager {
      * created/resumed in `_getOrCreateUnlocked`.
      */
     private sessionClientKeys = new Map<string, string>();
+    /** Last resolved Copilot SDK version ("v1" | "v2") per session id. */
+    private sessionSdkVersions = new Map<string, CopilotSdkVersion>();
+    /** Last resolved SDK v2 model/auth routing per session id (used by v2 destroy-retry resume). */
+    private sessionModelRoutings = new Map<string, BuiltCopilotSessionModelConfig>();
     private sessionStore: SessionStateStore | null = null;
     /** In-memory configs with non-serializable fields (tools, hooks). */
     private sessionConfigs = new Map<string, ManagedSessionConfig>();
@@ -1408,6 +1512,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
+    private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -1588,6 +1694,9 @@ export class SessionManager {
         const currentTier = current?.contextTier as import("./model-providers.js").ContextTier | null | undefined;
         const effortIsCompatible = currentEffort != null && supportedEfforts.includes(currentEffort);
         const tierIsCompatible = currentTier != null && supportedTiers.includes(currentTier);
+        // A provider delete moved only the catalog row (CMS 0111); the orchestration
+        // keeps the deleted model's settings for an omitted value. Send the catalog's.
+        const sendsCatalogSettings = current?.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
         const result: {
             model: string;
             reasoningEffort?: import("./model-providers.js").ReasoningEffort | null;
@@ -1599,6 +1708,8 @@ export class SessionManager {
             result.reasoningEffort = descriptor?.defaultReasoningEffort ?? null;
         } else if (!current && descriptor?.defaultReasoningEffort) {
             result.reasoningEffort = descriptor.defaultReasoningEffort;
+        } else if (sendsCatalogSettings) {
+            result.reasoningEffort = currentEffort ?? null;
         }
         if (contextTier !== undefined) {
             result.contextTier = contextTier;
@@ -1606,6 +1717,8 @@ export class SessionManager {
             result.contextTier = descriptor?.defaultContextTier ?? null;
         } else if (!current && descriptor?.defaultContextTier) {
             result.contextTier = descriptor.defaultContextTier;
+        } else if (sendsCatalogSettings) {
+            result.contextTier = currentTier ?? null;
         }
         return result;
     }
@@ -1632,19 +1745,54 @@ export class SessionManager {
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
      */
-    async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string }): Promise<{
+    private async _resolveVisionGitHubToken(
+        sessionId: string | undefined,
+        normalizedRef: string,
+    ): Promise<string | undefined> {
+        let resolvedProvider: ReturnType<ModelProviderRegistry["resolve"]> | undefined;
+        try {
+            resolvedProvider = normalizedRef ? this.workerDefaults.modelProviders?.resolve(normalizedRef) : undefined;
+        } catch {
+            resolvedProvider = undefined;
+        }
+        if (resolvedProvider?.type === "github" && resolvedProvider.githubToken) {
+            return resolvedProvider.githubToken;
+        }
+        if (resolvedProvider && resolvedProvider.type !== "github") {
+            return undefined;
+        }
+        if (sessionId) {
+            const warmRouting = this.sessionModelRoutings.get(sessionId);
+            if (warmRouting?.github?.capi?.enabled) {
+                return warmRouting.github.token;
+            }
+            if (this.sessionCatalog && (resolvedProvider?.type === "github" || normalizedRef.startsWith("github-copilot:"))) {
+                try {
+                    return await this._resolveSessionGitHubToken(sessionId, {} as ManagedSessionConfig, normalizedRef);
+                } catch {
+                    return undefined;
+                }
+            }
+        }
+        return undefined;
+    }
+
+    async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
         modelId: string;
         known: boolean;
         vision: boolean;
         supportedMediaTypes?: string[];
         maxImages?: number;
         maxImageBytes?: number;
+        lookupError?: string;
     }> {
         let sdkModelName = String(modelRef || "").trim();
+        let normalizedRef = sdkModelName;
         // Hoisted out of the try: the declared-capability check below needs it.
         let descriptor: ReturnType<NonNullable<typeof this.workerDefaults.modelProviders>["getDescriptor"]> | undefined;
         try {
             const normalized = this.normalizeModelRef(modelRef || undefined);
+            if (normalized) normalizedRef = normalized;
             descriptor = this.workerDefaults.modelProviders?.getDescriptor(normalized);
             if (descriptor?.modelName) sdkModelName = descriptor.modelName;
             else if (normalized) sdkModelName = normalized.includes(":") ? normalized.split(":").slice(1).join(":") : normalized;
@@ -1677,14 +1825,31 @@ export class SessionManager {
             };
         }
 
-        // Consult the catalog on the client that serves this session's turns:
-        // its warm client, else the client of its recorded key, else the key
-        // getOrCreate itself resolves (on a cold worker the gate runs before
-        // getOrCreate records one). The catalog cache is keyed by that pool
-        // key. A session never falls back to the worker-default client: its
-        // token is the one the image blobs ride out on.
+        // Consult the catalog using the session's own credential:
+        // 1. its warm client;
+        // 2. the pooled client of its recorded key (or, on a cold worker, the
+        //    credential + workspace-root key that getOrCreate will resolve);
+        // 3. if no client is pooled at that key yet, any already-started pooled
+        //    client with the exact same credential and transport, avoiding an
+        //    unnecessary runtime start when another workspace root is already up;
+        // 4. otherwise create and start the client at the resolved key so
+        //    getOrCreate reuses it.
+        // On SDK 1, each GitHub token owns its own client. On SDK 2, sessions
+        // share one pooled client; a session with a token distinct from the
+        // worker default queries `client.rpc.models.list({ gitHubToken })` and
+        // caches under a digest of that token so accounts never mix.
         let client: CopilotClient | undefined;
-        let cacheKey = "";
+        let poolKey = "";
+        let resolvedSessionToken: string | undefined;
+        let sessionTokenResolved = false;
+        const getSessionToken = async (): Promise<string | undefined> => {
+            if (!sessionTokenResolved) {
+                resolvedSessionToken = await this._resolveVisionGitHubToken(opts?.sessionId, normalizedRef);
+                sessionTokenResolved = true;
+            }
+            return resolvedSessionToken;
+        };
+
         if (opts?.sessionId) {
             let key = this.sessionClientKeys.get(opts.sessionId);
             const warm = this.warmSessionClients.get(opts.sessionId);
@@ -1695,27 +1860,68 @@ export class SessionManager {
                 client = warm;
                 key = warmKey;
             }
-            if (key == null) {
+            if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
+                const token = (await getSessionToken()) || "";
+                let byokOpenAi = false;
                 try {
-                    const normalizedRef = this.normalizeModelRef(modelRef || undefined);
-                    key = (await this._resolveSessionGitHubToken(opts.sessionId, {} as ManagedSessionConfig, normalizedRef || "")) || "";
+                    byokOpenAi = needsByokRequestCompatibility(this._resolveProviderConfig(normalizedRef).provider);
                 } catch {
-                    key = "";
+                    byokOpenAi = false;
                 }
+                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
+                const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
+                key = (visionSdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
+                    + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+                    + (visionSdkVersion === "v2" ? "" : token)
+                    + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
             }
-            cacheKey = key;
+            poolKey = key;
             if (!client) {
-                try {
-                    client = await this.ensureClientForKey(key);
-                    while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
-                } catch {
-                    client = undefined;
+                const pooled = this._lookupPooledClient(key);
+                if (pooled) {
+                    client = pooled;
+                    poolKey = this._poolKeyOf(client, key) ?? key;
+                } else {
+                    const sameCred = this._findStartedClientForCredential(key, Date.now());
+                    if (sameCred) {
+                        client = sameCred.client;
+                        poolKey = sameCred.key;
+                    } else {
+                        try {
+                            client = await this.ensureClientForKey(key);
+                            while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
+                            poolKey = this._poolKeyOf(client, key) ?? key;
+                        } catch (err: unknown) {
+                            const message = err instanceof Error ? err.message : String(err);
+                            console.warn(
+                                `[SessionManager] getModelVisionInfo failed to prepare client for "${sdkModelName}"`
+                                + ` (session=${opts.sessionId}): ${message}`,
+                            );
+                            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
+                        }
+                    }
                 }
             }
         } else {
             client = this.client;
         }
-        if (!client) return { modelId: sdkModelName, known: false, vision: false };
+        if (!client) {
+            const message = "No Copilot client available to read model list";
+            console.warn(
+                `[SessionManager] getModelVisionInfo failed for "${sdkModelName}"`
+                + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                + `: ${message}`,
+            );
+            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
+        }
+
+        const isV2 = this._parsePoolKey(poolKey).sdkVersion === "v2" || isCopilotClientV2(client);
+        const defaultToken = this._resolveDefaultGitHubToken() || "";
+        const sessionToken = isV2 ? ((await getSessionToken()) || "") : "";
+        const hasDistinctSessionToken = Boolean(sessionToken && sessionToken !== defaultToken);
+        const cacheKey = isV2 && hasDistinctSessionToken
+            ? `${poolKey}\0tok:${createHash("sha256").update(sessionToken).digest("hex")}`
+            : poolKey;
 
         const now = Date.now();
         let cache = this.modelCatalogCaches.get(cacheKey);
@@ -1725,12 +1931,31 @@ export class SessionManager {
             try {
                 // A pooled client is started by its first use; this lookup may be that use.
                 await this._startClient(client);
-                const models = await client.listModels();
+                let models: unknown;
+                if (isV2 && hasDistinctSessionToken) {
+                    const rpcModels = (client as any).rpc?.models;
+                    if (typeof rpcModels?.list !== "function") {
+                        throw new Error("Copilot SDK v2 client does not expose rpc.models.list for per-session GitHub token");
+                    }
+                    const result = await rpcModels.list({ gitHubToken: sessionToken });
+                    models = result?.models;
+                } else {
+                    models = await client.listModels();
+                }
+                if (!Array.isArray(models)) {
+                    throw new Error("Model list response did not contain a models array");
+                }
                 cache = { fetchedAt: now, models: models as any[] };
                 this.modelCatalogCaches.set(cacheKey, cache);
-            } catch {
-                // Keep a stale cache if we have one; otherwise report unknown.
-                if (!cache) return { modelId: sdkModelName, known: false, vision: false };
+            } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                console.warn(
+                    `[SessionManager] getModelVisionInfo failed to read model list for "${sdkModelName}"`
+                    + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                    + `: ${message}`,
+                );
+                // Keep a stale cache if we have one; otherwise report lookup failure.
+                if (!cache) return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
             } finally {
                 releaseClient();
             }
@@ -1881,12 +2106,94 @@ export class SessionManager {
         this.setLineageSessionLookup(fn);
     }
 
+    /** Resolve the Copilot SDK version for a session/owner using the worker's feature-flag cache. */
+    resolveSdkVersion(
+        opts: { explicit?: CopilotSdkVersion | null; owner?: FeatureOwner | null; ignoreEnvOverride?: boolean } = {},
+    ): CopilotSdkVersion {
+        return resolveCopilotSdkVersion({
+            explicit: opts.explicit ?? null,
+            cache: this.featureFlags ?? null,
+            owner: opts.owner ?? null,
+            ignoreEnvOverride: opts.ignoreEnvOverride === true,
+        });
+    }
+
+    /** Resolve the Copilot SDK version for a one-shot activity (summarizeSession, runRegenDistill). */
+    async resolveSdkVersionForActivity(sessionId?: string): Promise<CopilotSdkVersion> {
+        if (sessionId) {
+            const cfg = this.sessionConfigs.get(sessionId);
+            if (cfg?.copilotSdkVersion === "v1" || cfg?.copilotSdkVersion === "v2") {
+                return cfg.copilotSdkVersion;
+            }
+            const known = this.sessionSdkVersions.get(sessionId);
+            let owner: FeatureOwner | null = cfg?.sessionOwner ?? null;
+            // The owner matters only to the flag. Without a flag cache, or with
+            // the worker's env override in force, no catalog read happens (as
+            // before the flag), and the read never holds a one-shot past 5 s.
+            const envOverride = cfg?.ignoreCopilotSdkEnvOverride === true ? undefined : parseCopilotSdkVersionEnv();
+            if (!owner && this.sessionCatalog && this.featureFlags && !envOverride) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    const row: any = await Promise.race([
+                        this.sessionCatalog.getSession(sessionId),
+                        new Promise(resolve => { timer = setTimeout(() => resolve(null), ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS); }),
+                    ]);
+                    if (row?.owner?.provider && row?.owner?.subject) {
+                        owner = { provider: row.owner.provider, subject: row.owner.subject };
+                    }
+                } catch { /* best-effort */ } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            }
+            if (owner || this.featureFlags) {
+                return this.resolveSdkVersion({
+                    owner,
+                    ignoreEnvOverride: cfg?.ignoreCopilotSdkEnvOverride === true,
+                });
+            }
+            if (known) return known;
+        }
+        return this.resolveSdkVersion();
+    }
+
+    /**
+     * Select a utility-tagged model (e.g. for title summarization or distillation)
+     * from a model list returned by `client.listModels()`.
+     */
+    selectUtilityModelFromList<T extends { id?: string; utility?: boolean }>(
+        models: readonly T[] | null | undefined,
+    ): T | undefined {
+        return selectUtilityModel(models);
+    }
+
+    /**
+     * Resolve a CAPI utility model id via `client.listModels()` and
+     * {@link selectUtilityModel}. Checks any cached catalog first when no
+     * explicit client is supplied.
+     */
+    async resolveCapiUtilityModel(client?: CopilotClient | null): Promise<string | undefined> {
+        if (!client) {
+            for (const cache of this.modelCatalogCaches.values()) {
+                const cached = this.selectUtilityModelFromList(cache.models);
+                if (cached?.id) return cached.id;
+            }
+        }
+        const target = client ?? this.client;
+        if (!target || typeof (target as any).listModels !== "function") return undefined;
+        try {
+            const models = await (target as any).listModels();
+            return this.selectUtilityModelFromList(models as any[])?.id;
+        } catch {
+            return undefined;
+        }
+    }
+
     /**
      * Resolve the default model's SDK provider config.
      * Used by activities (e.g. summarizeSession) that need a lightweight LLM
      * without requiring a GitHub token.
      */
-    resolveDefaultProvider(): { modelName: string; sdkProvider: any; toolCatalog?: ToolCatalogCapability } | undefined {
+    resolveDefaultProvider(): { modelName: string; providerId?: string; sdkProvider: any; toolCatalog?: ToolCatalogCapability } | undefined {
         const registry = this.workerDefaults.modelProviders;
         if (!registry?.defaultModel) return undefined;
         const resolved = registry.resolve(registry.defaultModel);
@@ -1897,6 +2204,7 @@ export class SessionManager {
             // SDK a provider with no credential at all and every request 401s.
             return {
                 modelName: resolved.modelName,
+                providerId: resolved.providerId,
                 sdkProvider: attachWorkloadIdentity(resolved),
                 ...(resolved.toolCatalog ? { toolCatalog: resolved.toolCatalog } : {}),
             };
@@ -1914,7 +2222,7 @@ export class SessionManager {
      * distiller walks its fallback chain on that (a dead session model must
      * not block the regeneration that exists to escape it).
      */
-    resolveModelSessionOptions(ref?: string): { model?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null {
+    resolveModelSessionOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null {
         const registry = this.workerDefaults.modelProviders;
         if (!registry) {
             return this.githubToken ? { gitHubToken: this.githubToken } : null;
@@ -1930,11 +2238,12 @@ export class SessionManager {
             if (resolved.sdkProvider) {
                 return {
                     model: resolved.modelName,
+                    providerId: resolved.providerId,
                     provider: attachWorkloadIdentity(resolved),
                     ...(resolved.toolCatalog ? { toolCatalog: resolved.toolCatalog } : {}),
                 };
             }
-            if (resolved.githubToken) return { model: resolved.modelName, gitHubToken: resolved.githubToken };
+            if (resolved.githubToken) return { model: resolved.modelName, providerId: resolved.providerId, gitHubToken: resolved.githubToken };
             return null;
         } catch {
             return null;
@@ -1942,30 +2251,117 @@ export class SessionManager {
     }
 
     /**
-     * The pooled CopilotClient for this token, transport and workspace root.
+     * The pooled CopilotClient for this token, transport, workspace root, and SDK version.
      * It may not be started yet: create and resume sessions on it through
      * `_createCopilotSession` / `_resumeCopilotSession`.
      */
-    private async ensureClient(tokenOverride?: string, byokOpenAi = false, workspaceRoot?: string): Promise<CopilotClient> {
-        // Resolve the effective token: explicit override > worker default >
-        // first registry github provider's resolved token. The override is
-        // how per-user GitHub Copilot keys (cms.users.github_copilot_key)
-        // get plumbed through to a dedicated CopilotClient.
-        let token = tokenOverride;
-        if (!token) token = this.githubToken;
-        if (!token && this.workerDefaults.modelProviders) {
+    private _resolveDefaultGitHubToken(): string | undefined {
+        if (this.githubToken) return this.githubToken;
+        if (this.workerDefaults.modelProviders) {
             for (const p of this.workerDefaults.modelProviders.allProviders) {
                 if (p.type === "github" && p.models.length > 0) {
                     const firstModel = typeof p.models[0] === "string" ? p.models[0] : p.models[0].name;
                     const resolved = this.workerDefaults.modelProviders.resolve(`${p.id}:${firstModel}`);
-                    token = resolved?.githubToken;
-                    break;
+                    return resolved?.githubToken;
                 }
             }
         }
+        return undefined;
+    }
 
-        const clientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (token || "")
+    private _parsePoolKey(key: string): {
+        sdkVersion: CopilotSdkVersion;
+        byokOpenAi: boolean;
+        token: string | undefined;
+        workspaceRoot: string | undefined;
+    } {
+        const sdkVersion: CopilotSdkVersion = key.startsWith(COPILOT_V2_CLIENT_PREFIX) ? "v2" : "v1";
+        const withoutSdk = sdkVersion === "v2" ? key.slice(COPILOT_V2_CLIENT_PREFIX.length) : key;
+        const rootAt = withoutSdk.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
+        const workspaceRoot = rootAt >= 0 ? withoutSdk.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
+        const base = rootAt >= 0 ? withoutSdk.slice(0, rootAt) : withoutSdk;
+        const byokOpenAi = base.startsWith(BYOK_CLIENT_PREFIX);
+        const token = (byokOpenAi ? base.slice(BYOK_CLIENT_PREFIX.length) : base) || undefined;
+        return { sdkVersion, byokOpenAi, token, workspaceRoot };
+    }
+
+    private _lookupPooledClient(key: string): CopilotClient | undefined {
+        const direct = this.clients.get(key);
+        if (direct && !this.runtimeMonitor.isLost(direct) && !this.retiringClients.has(direct)) return direct;
+        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
+        const effectiveToken = sdkVersion === "v2" ? undefined : (token ?? this._resolveDefaultGitHubToken());
+        const canonicalKey = (sdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
+            + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+            + (effectiveToken || "")
             + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+        if (canonicalKey === key) return undefined;
+        const canonical = this.clients.get(canonicalKey);
+        if (canonical && !this.runtimeMonitor.isLost(canonical) && !this.retiringClients.has(canonical)) return canonical;
+        return undefined;
+    }
+
+    private _leasedPooledClientForSession(
+        sessionId: string,
+        preferredClient?: CopilotClient,
+    ): { client: CopilotClient; release: () => void } | null {
+        if (preferredClient && !this.runtimeMonitor.isLost(preferredClient) && !this.retiringClients.has(preferredClient) && this._isPooled(preferredClient)) {
+            return { client: preferredClient, release: this._leaseClient(preferredClient) };
+        }
+        const key = this.sessionClientKeys.get(sessionId);
+        const client = this._lookupPooledClient(key ?? "");
+        return client ? { client, release: this._leaseClient(client) } : null;
+    }
+
+    private _workspaceRootForSession(sessionId: string): string | undefined {
+        const cfg = this.sessionConfigs.get(sessionId) ?? this.clientSessionConfigs.get(sessionId);
+        const cfgAttach = cfg?.workspace || cfg?.workspaceAttach?.homeIsWorkingFolder ? cfg.workspaceAttach : undefined;
+        if (cfgAttach?.root) return cfgAttach.root;
+        if (cfg?.workspace?.root) return cfg.workspace.root;
+        return this.heldWorkspaceFolders(sessionId).find((folder) => !folder.attachment)?.root;
+    }
+
+    private _findStartedClientForCredential(key: string, now: number): { key: string; client: CopilotClient } | undefined {
+        const target = this._parsePoolKey(key);
+        const defaultToken = this._resolveDefaultGitHubToken() || "";
+        const targetToken = target.token ?? defaultToken;
+        let fallback: { key: string; client: CopilotClient } | undefined;
+        for (const [pooledKey, pooled] of this.clients) {
+            if (this.runtimeMonitor.isLost(pooled) || this.retiringClients.has(pooled)) continue;
+            const started = typeof pooled.start !== "function" || this.pinnedClients.has(pooled) || this.startedClients.has(pooled);
+            if (!started) continue;
+            const parsed = this._parsePoolKey(pooledKey);
+            if (parsed.sdkVersion !== target.sdkVersion) continue;
+            if (parsed.byokOpenAi !== target.byokOpenAi) continue;
+            if ((parsed.token ?? defaultToken) !== targetToken) continue;
+            const cached = this.modelCatalogCaches.get(pooledKey);
+            if (cached && now - cached.fetchedAt <= 5 * 60 * 1000) {
+                return { key: pooledKey, client: pooled };
+            }
+            if (!fallback) fallback = { key: pooledKey, client: pooled };
+        }
+        return fallback;
+    }
+
+    private async ensureClient(
+        tokenOverride?: string,
+        byokOpenAi = false,
+        workspaceRoot?: string,
+        sdkVersion: CopilotSdkVersion = "v1",
+    ): Promise<CopilotClient> {
+        // Resolve the effective token:
+        // - On v1: explicit override > worker default > first registry github provider token
+        //   (each per-user GitHub token gets its own pooled CopilotClient).
+        // - On v2: omit per-session `tokenOverride` from the pool key so sessions with
+        //   different user GitHub tokens share a single v2 copilot-runtime process;
+        //   per-session `github.token` is passed on the session options instead.
+        const defaultToken = this._resolveDefaultGitHubToken();
+        const clientToken = sdkVersion === "v2" ? defaultToken : (tokenOverride || defaultToken);
+
+        const clientKey = sdkVersion === "v2"
+            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+                + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "")
+            : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (clientToken || "")
+                + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
         const existing = this.clients.get(clientKey);
         if (existing && !this.runtimeMonitor.isLost(existing)) return existing;
         if (existing) this._evictClient(existing);
@@ -1974,10 +2370,11 @@ export class SessionManager {
         // sign-in. That sign-in lives in the user's own COPILOT_HOME, which a
         // moved COPILOT_HOME would hide, so this client keeps the user's home;
         // each session then names PilotSwarm's state home as its
-        // configDirectory instead (see the session config below).
-        const signedInUser = !token && !byokOpenAi && copilotSignedInUserEnabled();
+        // configDirectory instead (see the session config below). SDK 1 only:
+        // on SDK 2 a token-less GitHub Copilot turn is refused as before.
+        const signedInUser = sdkVersion === "v1" && !clientToken && !byokOpenAi && copilotSignedInUserEnabled();
         const created = createCopilotClient({
-            ...(token ? { gitHubToken: token } : {}),
+            ...(clientToken ? { githubToken: clientToken, gitHubToken: clientToken } : {}),
             ...(signedInUser ? { useLoggedInUser: true } : {}),
             logLevel: "error",
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
@@ -1988,10 +2385,10 @@ export class SessionManager {
             // honest and lets production deployments place session state on the
             // mounted emptyDir volume rather than the container's user home.
             //
-            // All per-token CopilotClients share the same COPILOT_HOME; this is
+            // All pooled CopilotClients share the same COPILOT_HOME; this is
             // safe because each session id is owned by a single client at any
-            // moment (sessionClientKeys maps session_id -> token), and the
-            // SessionManager destroys the warm handle on a token-change before
+            // moment (sessionClientKeys maps session_id -> pool key), and the
+            // SessionManager destroys the warm handle on a client-key change before
             // the new client touches the same session id.
             env: signedInUser ? { ...process.env } : {
                 ...process.env,
@@ -2018,7 +2415,7 @@ export class SessionManager {
             } catch {
                 return undefined;
             }
-        } : undefined);
+        } : undefined, sdkVersion);
         this.clients.set(clientKey, created);
         this.stdioClients.add(created);
         // Its first user leases it before the next turn of the event loop; a
@@ -2099,6 +2496,7 @@ export class SessionManager {
      * Sessions warm on it see `runtimeLost` and are dropped at their next use;
      * a turn running on it settles through its runtime watch.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RtDie
     private _onRuntimeLost(client: CopilotClient, exit: CopilotRuntimeExit): void {
         const keys = [...this.clients].filter(([, pooled]) => pooled === client).length;
         const warm = [...this.sessions].filter(([, managed]) => this.runtimeClients.get(managed) === client);
@@ -2152,21 +2550,29 @@ export class SessionManager {
     }
 
     /** `client.createSession`, after the client's shared start. */
-    private _createCopilotSession(client: CopilotClient, config: SessionConfig): Promise<CopilotSession> {
+    private _createCopilotSession(client: CopilotClient, config: any): Promise<CopilotSession> {
         const starting = this._startClient(client);
-        return starting ? starting.then(() => client.createSession(config)) : client.createSession(config);
+        return starting ? starting.then(() => (client as any).createSession(config)) : (client as any).createSession(config);
     }
 
     /** `client.resumeSession`, after the client's shared start. */
     private _resumeCopilotSession(
         client: CopilotClient,
         sessionId: string,
-        config: Parameters<CopilotClient["resumeSession"]>[1],
+        config: any,
+        sdkVersion: CopilotSdkVersion = "v1",
     ): Promise<CopilotSession> {
+        // When resuming onto GitHub Copilot (CAPI) on SDK v2, clear any persisted BYOK
+        // defaultProvider in events.jsonl so BYOK -> CAPI switches work cleanly.
+        const resumeConfig = sdkVersion === "v2"
+            && config?.github?.capi?.enabled === true
+            && (!config.inference?.providers || config.inference.providers.length === 0)
+            ? { ...config, inference: { ...(config.inference ?? {}), defaultProvider: null } }
+            : config;
         const starting = this._startClient(client);
         return starting
-            ? starting.then(() => client.resumeSession(sessionId, config))
-            : client.resumeSession(sessionId, config);
+            ? starting.then(() => (client as any).resumeSession(sessionId, resumeConfig))
+            : (client as any).resumeSession(sessionId, resumeConfig);
     }
 
     // ─── Idle runtime stop (#331) ────────────────────────────
@@ -2403,12 +2809,8 @@ export class SessionManager {
         const cached = this.clients.get(key);
         if (cached && !this.runtimeMonitor.isLost(cached)) return cached;
         if (cached) this._evictClient(cached);
-        const rootAt = key.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
-        const workspaceRoot = rootAt >= 0 ? key.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
-        const base = rootAt >= 0 ? key.slice(0, rootAt) : key;
-        return base.startsWith(BYOK_CLIENT_PREFIX)
-            ? this.ensureClient(base.slice(BYOK_CLIENT_PREFIX.length) || undefined, true, workspaceRoot)
-            : this.ensureClient(base || undefined, false, workspaceRoot);
+        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
+        return this.ensureClient(token, byokOpenAi, workspaceRoot, sdkVersion);
     }
 
     private async _ensureClientForSession(sessionId: string): Promise<CopilotClient> {
@@ -2424,37 +2826,60 @@ export class SessionManager {
         );
     }
 
-    private async _resetSessionState(sessionId: string): Promise<void> {
-        const existing = this.sessions.get(sessionId);
-        if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "a state reset");
+    private async _deleteSessionFromPooledClient(
+        sessionId: string,
+        warmClient: CopilotClient | undefined,
+        reason: string,
+        deadline: number,
+    ): Promise<void> {
+        const leased = this._leasedPooledClientForSession(sessionId, warmClient);
+        if (!leased) return;
+        try {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                emitSessionManagerTrace(sessionId, `deleteSession before ${reason} skipped: teardown deadline already expired`, { level: "warn" });
+                return;
+            }
+            const deleting = (async () => {
+                if (await this._clientStarted(leased.client)) {
+                    await leased.client.deleteSession(sessionId);
+                }
+            })();
             try {
-                await existing.destroy();
-            } catch {}
+                await withWorkspaceDeadline(deleting, "deleteSession", remaining);
+            } catch (error: unknown) {
+                deleting.catch(() => {});
+                emitSessionManagerTrace(sessionId, `deleteSession before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
+            }
+        } finally {
+            leased.release();
+        }
+    }
+
+    private async _resetSessionState(sessionId: string): Promise<void> {
+        const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+        const existing = this.sessions.get(sessionId);
+        const warmClient = this.warmSessionClients.get(sessionId);
+        if (existing) {
+            await this._cancelAndDisconnect(sessionId, existing, "a state reset", WORKSPACE_RELEASE_DEADLINE_MS);
             this._forgetWarmSession(sessionId);
         }
 
-        try {
-            const { client, release } = await this._leasedClientForSession(sessionId);
-            try {
-                if (await this._clientStarted(client)) await client.deleteSession(sessionId);
-            } finally {
-                release();
-            }
-        } catch {}
+        await this._deleteSessionFromPooledClient(sessionId, warmClient, "a state reset", deadline);
 
         // After we drop the session state we no longer remember which
         // CopilotClient (= which token) it was bound to; the next
         // getOrCreate will re-resolve.
         this.sessionClientKeys.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
                 await this.sessionStore.delete(sessionId);
             } catch {}
         }
@@ -2468,30 +2893,22 @@ export class SessionManager {
      * record.
      */
     private async _resetSessionStateForEpoch(sessionId: string, epoch: number): Promise<void> {
+        const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
         const existing = this.sessions.get(sessionId);
+        const warmClient = this.warmSessionClients.get(sessionId);
         if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "an epoch reset");
-            try {
-                await existing.destroy();
-            } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "an epoch reset", WORKSPACE_RELEASE_DEADLINE_MS);
             this._forgetWarmSession(sessionId);
         }
 
-        try {
-            const { client, release } = await this._leasedClientForSession(sessionId);
-            try {
-                if (await this._clientStarted(client)) await client.deleteSession(sessionId);
-            } finally {
-                release();
-            }
-        } catch {}
+        await this._deleteSessionFromPooledClient(sessionId, warmClient, "an epoch reset", deadline);
 
         this.sessionClientKeys.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && epoch > 0) {
             try {
@@ -2557,6 +2974,7 @@ export class SessionManager {
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take
     async withRunTurnLock<T>(
         sessionId: string,
         operation: string,
@@ -2580,6 +2998,8 @@ export class SessionManager {
      * sessions are dehydrated the old way so their only copy is preserved.
      * Returns the number of sessions reclaimed.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapRoot
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -2597,6 +3017,7 @@ export class SessionManager {
         // Teardowns run side by side, a few at a time (review 377 SF-6): one hung CLI holds back only its own session.
         // Each still runs under its session lock, and a session another pass holds is skipped.
         const sweepOne = async (sessionId: string): Promise<void> => {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
             if (this.sessionLocks.has(sessionId)) return; // busy — never race a turn
             const sessionDir = path.join(this.sessionStateDir, sessionId);
             const lastTouched = this.sessionLastTouchedAt.get(sessionId);
@@ -2616,7 +3037,31 @@ export class SessionManager {
                     // workspace is released (which cancels its background shells), its handle destroyed and its dir
                     // deleted below, never published (_legacyPublishBlocker). Its mark is cleared only after that cleanup.
                     const dirExists = fs.existsSync(sessionDir);
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
+                    const publishBlocker = dirExists && !committedMarker ? this._legacyPublishBlocker(sessionId) : null;
+                    let probedHead: SnapshotProbe | null = null;
+                    if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+                        // Fail closed on probe errors (issue #317): an unknown store head
+                        // must never fall through to legacy dehydrate or tear down local state.
+                        // A blocked (dirty or cut) unmarked dir never uploads, so it needs no probe.
+                        try {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepProbe, DrainStart
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                            probedHead = await this.sessionStore.probeSnapshot(sessionId);
+                        } catch (probeErr: unknown) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, FailClosedSweep
+                            this.evictionProbeSkips += 1;
+                            emitSessionManagerTrace(
+                                sessionId,
+                                `eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache`,
+                                { level: "warn" },
+                            );
+                            return;
+                        }
+                        // Drain may have started while the probe was in flight (review TH-10).
+                        if (this._drainKeepsCut(sessionId)) return;
+                    }
                     const existing = this.sessions.get(sessionId);
                     if (existing?.getWorkspaceState().workspace || this.workspaceHeld.has(sessionId)) {
                         // Session workspaces: the eviction clock is the backstop
@@ -2633,9 +3078,11 @@ export class SessionManager {
                         reclaimed++;
                         return;
                     }
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                         emitSessionManagerTrace(sessionId, `evicted (committed at v${committedMarker.version}); local cache reclaimed`);
                     } else if (this.sessionStore) {
                         // Unmarked dir. If the store already holds a VERSIONED
@@ -2643,21 +3090,24 @@ export class SessionManager {
                         // cache at best — reclaim without writing (a legacy
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
-                        const versioned = supportsVersionedSnapshots(this.sessionStore)
-                            ? await this.sessionStore.probeSnapshot(sessionId).catch(() => null)
-                            : null;
-                        if (versioned?.exists && !versioned.legacy) {
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
-                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${versioned.version}); stale unmarked cache reclaimed`);
-                        } else if (this._legacyPublishBlocker(sessionId)) {
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                        if (publishBlocker) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
-                            // dir is deleted, never archived over it.
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
+                            // dir is deleted locally without probing or uploading.
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                        } else if (probedHead?.exists && !probedHead.legacy) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
+                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, SweepProbe, SweepUpload
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, LegacyProbe, LegacyStep, LegacyDelete
                             await this._dehydrateUnlocked(sessionId, "eviction");
                             emitSessionManagerTrace(sessionId, "evicted via legacy dehydrate (no committed marker)");
                         }
@@ -2666,6 +3116,8 @@ export class SessionManager {
                     }
                     this.sessionLastTouchedAt.delete(sessionId);
                     this.sessionClientKeys.delete(sessionId);
+                    this.sessionSdkVersions.delete(sessionId);
+                    this.sessionModelRoutings.delete(sessionId);
                     this._forgetTurnState(sessionId);
                     this.clearTurnCut(sessionId);
                     reclaimed++;
@@ -2681,14 +3133,23 @@ export class SessionManager {
         }));
 
         // Reap crash-orphaned hydrate temp roots (finally blocks don't run
-        // on SIGKILL). They are dot-prefixed and never legitimate sessions.
+        // on SIGKILL) and session folders that a delete moved away but did not
+        // finish deleting. They are dot-prefixed and never legitimate sessions.
+        // Issue 317: an old temp root may still belong to a running hydrate (in
+        // this process or in another one that shares the folder). The root is
+        // taken by one rename before it is deleted (discardLocalDir), never
+        // deleted in place. The hydrate installs its root by one rename of the
+        // same entry (swapInSessionDir), so exactly one of the two succeeds: a
+        // root that this reaper took is never put in place.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapRoot
         try {
             for (const entry of fs.readdirSync(this.sessionStateDir, { withFileTypes: true })) {
-                if (!entry.isDirectory() || !entry.name.startsWith(".ps-hydrate-")) continue;
+                if (!entry.isDirectory()) continue;
+                if (!entry.name.startsWith(".ps-hydrate-") && !entry.name.startsWith(".ps-evict-")) continue;
                 const orphan = path.join(this.sessionStateDir, entry.name);
                 try {
                     if (now - fs.statSync(orphan).mtimeMs > 3_600_000) {
-                        fs.rmSync(orphan, { recursive: true, force: true });
+                        await discardLocalDir(orphan);
                     }
                 } catch {}
             }
@@ -3095,17 +3556,20 @@ export class SessionManager {
                 );
                 config.model = catalogModel;
                 this.sessionConfigs.set(sessionId, config);
-                try {
-                    await this.sessionCatalog.recordEvents(sessionId, [{
-                        eventType: "session.model_mismatch",
-                        data: {
-                            catalogModel,
-                            configuredModel: configuredModel || null,
-                            action: "catalog_model_adopted",
-                            message: "Runtime session config disagreed with the session catalog model; the catalog is authoritative and its model was adopted for this turn.",
-                        },
-                    }]);
-                } catch { /* observability only — never fails the create */ }
+                // A provider delete moved this session (catalog row only): expected, not an event.
+                if (catalogRow?.modelResolutionSource !== PROVIDER_REMOVED_MODEL_SOURCE) {
+                    try {
+                        await this.sessionCatalog.recordEvents(sessionId, [{
+                            eventType: "session.model_mismatch",
+                            data: {
+                                catalogModel,
+                                configuredModel: configuredModel || null,
+                                action: "catalog_model_adopted",
+                                message: "Runtime session config disagreed with the session catalog model; the catalog is authoritative and its model was adopted for this turn.",
+                            },
+                        }]);
+                    } catch { /* observability only — never fails the create */ }
+                }
             }
         }
 
@@ -3168,6 +3632,19 @@ export class SessionManager {
         // runs at, and before normalization config.contextTier can still be
         // unset or stale. See the modelCapabilities note at the config object.
         const byokModelCapabilities = buildByokModelCapabilities(modelDescriptor, config.contextTier);
+        const sdkOwner: FeatureOwner | null =
+            catalogRow?.owner?.provider && catalogRow?.owner?.subject
+                ? { provider: catalogRow.owner.provider, subject: catalogRow.owner.subject }
+                : (config.sessionOwner?.provider && config.sessionOwner?.subject
+                    ? { provider: config.sessionOwner.provider, subject: config.sessionOwner.subject }
+                    : null);
+        const sdkVersion = resolveCopilotSdkVersion({
+            explicit: config.copilotSdkVersion ?? null,
+            cache: this.featureFlags ?? null,
+            owner: sdkOwner,
+            ignoreEnvOverride: config.ignoreCopilotSdkEnvOverride === true,
+        });
+        config.activeCopilotSdkVersion = sdkVersion;
 
         // Resolve the per-user GitHub Copilot token only when a catalog
         // is wired in. Skipping the await on the no-catalog path matters
@@ -3177,7 +3654,7 @@ export class SessionManager {
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
         if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken
-            && !copilotSignedInUserEnabled()) { // the host's Copilot sign-in stands in for a token
+            && !(sdkVersion === "v1" && copilotSignedInUserEnabled())) { // the host's Copilot sign-in stands in for a token
             throw Object.assign(
                 new Error(
                     "GitHub Copilot key missing or invalid. Set GITHUB_TOKEN on the worker, set your per-user GitHub Copilot key in Admin, or (for system sessions) have an admin store a System key in the Admin Console before using GitHub Copilot models.",
@@ -3185,12 +3662,35 @@ export class SessionManager {
                 { code: "GHCP_KEY_MISSING", status: 400 },
             );
         }
+        const modelRouting = sdkVersion === "v2"
+            ? buildCopilotV2SessionModelConfig({
+                model: sdkModelName || undefined,
+                providerId: resolvedProvider?.providerId ?? resolvedProviderConfig.providerId,
+                provider: resolvedProviderConfig.provider,
+                reasoningEffort: config.reasoningEffort,
+                contextTier: config.contextTier,
+                modelCapabilities: resolvedProviderConfig.provider ? byokModelCapabilities : undefined,
+                githubToken: userGithubToken,
+            })
+            : null;
+        const effectiveSdkModel = sdkVersion === "v2" ? (modelRouting?.model ?? sdkModelName) : sdkModelName;
+        config.sdkModelName = sdkModelName || undefined;
+        config.canonicalSdkModel = effectiveSdkModel || undefined;
+
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
-        const desiredClientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
-            + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
+        const desiredClientKey = sdkVersion === "v2"
+            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+                + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "")
+            : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
+                + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
         const previousClientKey = this.sessionClientKeys.get(sessionId);
-        if (previousClientKey !== undefined && previousClientKey !== desiredClientKey) {
-            // The credential or native/BYOK transport changed since we last
+        const previousV2Routing = this.sessionModelRoutings.get(sessionId);
+        const v2TokenChanged = sdkVersion === "v2"
+            && previousClientKey === desiredClientKey
+            && previousV2Routing !== undefined
+            && (previousV2Routing.github?.token ?? undefined) !== (modelRouting?.github?.token ?? undefined);
+        if ((previousClientKey !== undefined && previousClientKey !== desiredClientKey) || v2TokenChanged) {
+            // The credential, SDK version, or native/BYOK transport changed since we last
             // warmed this session. Tear down the
             // warm handle so the resume path below binds to the right
             // CopilotClient. The session state on disk is reusable — we
@@ -3199,20 +3699,25 @@ export class SessionManager {
             if (existingWarm) {
                 emitSessionManagerTrace(
                     sessionId,
-                    `copilot credential or provider transport changed; recycling warm session onto new client`,
+                    `copilot credential, SDK version, or provider transport changed; recycling warm session onto new client`,
                     { trace },
                 );
-                await this._cancelSessionShells(sessionId, existingWarm, "a client change");
-                try { await existingWarm.destroy(); } catch {}
+                await this._cancelAndDisconnect(sessionId, existingWarm, "a client change");
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
         // A client taken from the pool cannot be retiring, but one stopped
         // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
+        this.sessionSdkVersions.set(sessionId, sdkVersion);
+        if (sdkVersion === "v2" && modelRouting) {
+            this.sessionModelRoutings.set(sessionId, modelRouting);
+        } else {
+            this.sessionModelRoutings.delete(sessionId);
+        }
         const sessionDir = path.join(this.sessionStateDir, sessionId);
 
         // Merge user tools with system tool definitions (wait, ask_user, sub-agent tools)
@@ -3272,6 +3777,7 @@ export class SessionManager {
         const systemTools = ManagedSession.systemToolDefs({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             ...(workspaceTools ? { workspaceTools: true } : {}),
+            sdkVersion,
         }).filter((tool: any) => (!isTunerSession || !mutatingSystemToolNames.has(tool.name))
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))
             // Where Workflow scripts run, cron and cron_at keep their default wording plus one sentence: a check a script can do
@@ -3627,6 +4133,10 @@ export class SessionManager {
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
+        // A config-level grant is honored only on SDK 2; SDK 1 admits native
+        // tasks from the bound agent alone, as before the flag.
+        const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools
+            ?? (sdkVersion === "v2" ? (config as any).nativeTaskTools : undefined);
         const allTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),
@@ -3638,9 +4148,17 @@ export class SessionManager {
             ...unlessService(motdTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
+        // Never add registry tools outside the parent's admitted set (docs/developer/native-task-tools.md):
+        // exposure:"explicit" applies only to parent-admitted tools that opt in explicitly.
+        const computedSubagentOnlyTools = new Set<string>(config.subagentOnlyTools ?? []);
+        for (const tool of allTools) {
+            if ((tool as any).exposure === "explicit") {
+                computedSubagentOnlyTools.add(tool.name);
+            }
+        }
         config.tools = persistentSessionTools;
-        const nativeTaskAccess = nativeEnabled && boundAgentCopy?.nativeTaskTools
-            ? new NativeTaskAccess(boundAgentCopy.nativeTaskTools, allTools,
+        const nativeTaskAccess = nativeEnabled && effectiveNativeTaskTools
+            ? new NativeTaskAccess(effectiveNativeTaskTools, allTools,
                 new Set([...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
                     ...decideTools].map(t => t.name).concat(DECIDE_TOOL_NAME)),
                 effectiveMcpServers)
@@ -3709,7 +4227,7 @@ export class SessionManager {
         const repoAdoption = workspaceAttach ? resolveWorkspaceAdoption({
             sources: adoptionSources,
             nativeTasks: nativeEnabled,
-            sessionModel: sdkModelName,
+            sessionModel: effectiveSdkModel,
             pilotswarmToolNames,
             reservedAgentNames: new Set<string>([
                 ...NATIVE_TASK_NAMES,
@@ -3744,6 +4262,10 @@ export class SessionManager {
             mcpServers: effectiveMcpServers,
             excludedTools,
             tools: allTools.map(toolDeclarationForFingerprint),
+            sdkVersion,
+            ...(sdkVersion === "v2" && userGithubToken
+                ? { sessionTokenHash: createHash("sha256").update(userGithubToken).digest("hex") }
+                : {}),
             ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
             ...(workflowSkillDirectories.length ? { workflowSkillDirectories } : {}),
             ...(workspaceAttach ? { workspace: {
@@ -3755,6 +4277,92 @@ export class SessionManager {
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
 
+        const subagentOnlySet = computedSubagentOnlyTools.size > 0 ? computedSubagentOnlyTools : undefined;
+        const rawSessionTools = pinToolsNeverDefer(nativeEnabled
+            ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+            : workflowLimitedSdkTools(allTools, agentToolAllowlist));
+        const preparedSessionTools = prepareToolsForSdkVersion(rawSessionTools, sdkVersion, {
+            subagentOnlyTools: subagentOnlySet,
+        });
+        const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
+            ?? (config.workspaceCleared ? process.cwd() : undefined);
+        const baseComposedHooks = withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+            nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
+                () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
+                sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
+            workspaceTools ? {
+                state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
+                noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
+            } : null,
+        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null));
+        const effectivePermissionHandler = (() => {
+            const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
+            const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
+            const permissionBinding = agentBinding;
+            const pinned = permissionBinding ? async (request: Parameters<typeof approvePermissionForSession>[0],
+                invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
+                if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
+                const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
+                const declaredSource = permissionBinding.mcpSources?.[request.serverName];
+                if (!tools.length && !declaredSource) return base(request, invocation);
+                const method = mcpPermissionMethod(request, invocation);
+                if (!method) return { kind: "reject", feedback: "The MCP method has no name." };
+                const tool = tools.find(candidate => candidate.mcpToolName === method);
+                if (!tool && !declaredSource) return { kind: "reject", feedback: "The MCP method is outside this session's pinned grant." };
+                const aliases = workflowToolAliases({ name: `${request.serverName}-${method}`,
+                    mcpServerName: request.serverName, mcpToolName: method });
+                if (config.workflowToolLimit && !aliases.some(name => config.workflowToolLimit!.includes(name)
+                    || config.workflowToolLimit!.includes(`custom:${name}`))) {
+                    return { kind: "reject", feedback: "The MCP method is outside this session's tool ceiling." };
+                }
+                let checkOpen: () => void;
+                try {
+                    checkOpen = captureToolAdmission();
+                    if (options?.workflowAgentTools) {
+                        // Preserve the baseline's unwrapped registry check before the retried bundle load.
+                        try { await this.cachedWorkflowSnapshot(sessionId, permissionBinding, undefined, false); }
+                        finally { checkOpen(); }
+                    }
+                    const readSnapshot = async () => {
+                        checkOpen();
+                        try { return await this.cachedWorkflowSnapshot(sessionId, permissionBinding, undefined, true); }
+                        finally { checkOpen(); }
+                    };
+                    const snapshot = await retryWorkflowPackageCheck(tool?.name ?? aliases[0]!, readSnapshot);
+                    checkOpen();
+                    if (tool) this.checkWorkflowTool(permissionBinding, snapshot, tool.name);
+                    const sourceId = declaredSource ?? (tool
+                        ? snapshot?.labels.toolSources[tool.name] ?? permissionBinding.toolSources?.[tool.name] : undefined);
+                    if (sourceId) {
+                        const source = this.workflowSources(snapshot).find(candidate => candidate.id === sourceId
+                            && visibleCapabilitySource(candidate, permissionBinding.owner));
+                        const server = source?.mcpServers[request.serverName];
+                        if (!server || (server.allowedAgents && !mcpAllowlistAdmits(server.allowedAgents, capabilityAgent))) {
+                            return { kind: "reject", feedback: "The declared MCP server is unavailable or access was revoked." };
+                        }
+                        if (server.tools && !server.tools.includes("*") && !server.tools.includes(method)) {
+                            return { kind: "reject", feedback: "The MCP method is outside the declared server's tools." };
+                        }
+                    }
+                } catch (error) {
+                    return { kind: "reject", feedback: normalizeError(error).message };
+                }
+                const decision = await base(request, invocation);
+                try { checkOpen(); }
+                catch (error) { return { kind: "reject", feedback: normalizeError(error).message }; }
+                // Keep the per-call pin check even when inherited policy approves the whole session.
+                return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
+            } : base;
+            return config.workflowMilestoneTurn === true
+                ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
+                : pinned;
+        })();
+        const effectiveCustomAgents = nativeEnabled
+            ? (repoAdoption?.customAgents.length
+                ? [...nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
+                : nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit))
+            : [];
+
         const sessionConfig: any = {
             sessionId,
             // Sole chokepoint where tool DECLARATIONS reach the CLI (create and
@@ -3763,171 +4371,74 @@ export class SessionManager {
             // cannot defer PilotSwarm tools out of the prompt — see
             // tool-pinning.ts for the why and the phase-2 opt-out path.
             // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
-            tools: pinToolsNeverDefer(nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(allTools, agentToolAllowlist)),
-            model: sdkModelName,
-            // Tell the runtime what a BYOK model can do.
-            //
-            // A model outside the Copilot catalog has no capabilities, so the
-            // runtime falls back to defaults — including a 128000 token limit
-            // that makes a 1M-window model compact roughly 8x too early.
-            // Declaring limits.max_prompt_tokens here fixes that; the reported
-            // tokenLimit becomes the real window. Measured, see
-            // buildByokModelCapabilities.
-            //
-            // It does NOT fix reasoning effort. Declaring
-            // supports.reasoningEffort = true still does not put
-            // `reasoning_effort` on the outgoing request for a BYOK provider —
-            // verified on the multi-provider `providers`/`models` surface, with
-            // enableConfigDiscovery on, and via the runtime's own
-            // `model:defaultReasoningEffort=high` option. That is why
-            // applyReasoningEffortToProviderConfig still exists.
-            //
-            // Only for non-github providers: Copilot models have real catalog
-            // data and must not be overridden by our guesses.
-            ...(resolvedProviderConfig.provider && byokModelCapabilities
-                ? { modelCapabilities: byokModelCapabilities }
-                : {}),
-            ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-            ...(config.contextTier ? { contextTier: config.contextTier } : {}),
+            tools: preparedSessionTools,
+            ...(sdkVersion === "v2"
+                ? {
+                    ...(effectiveSdkModel ? { model: effectiveSdkModel } : {}),
+                    github: modelRouting!.github,
+                    ...(modelRouting!.inference ? { inference: modelRouting!.inference } : {}),
+                }
+                : {
+                    model: sdkModelName,
+                    ...(resolvedProviderConfig.provider && byokModelCapabilities
+                        ? { modelCapabilities: byokModelCapabilities }
+                        : {}),
+                    ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+                    ...(config.contextTier ? { contextTier: config.contextTier } : {}),
+                    ...(resolvedProviderConfig.provider ? { provider: resolvedProviderConfig.provider } : {}),
+                }),
             systemMessage: systemMessage
                 ? (typeof systemMessage === "string" ? { content: systemMessage } : systemMessage)
                 : undefined,
             // configDir is intentionally omitted: the Copilot CLI does not honor it for
             // state placement (verified against @github/copilot 1.0.36). State location is
             // controlled exclusively via COPILOT_HOME, set on the spawned CLI in ensureClient().
-            // The exception is the host's Copilot sign-in (copilotSignedInUserEnabled): that client keeps the
-            // user's COPILOT_HOME, where the sign-in is, so the session names PilotSwarm's state home itself
-            // (@github/copilot 1.0.112 honors configDirectory). Its state then lands where PilotSwarm looks for
-            // it, and the user's own Copilot settings and MCP servers are not loaded into the session.
-            ...(copilotSignedInUserEnabled() ? { configDirectory: path.dirname(this.sessionStateDir) } : {}),
-            // Session workspaces: after a clear the folder stays explicit, or
-            // the resume falls back to the checkout the CLI session was
-            // created in (review R1).
-            workingDirectory: workspaceAttach?.path ?? config.workingDirectory
-                ?? (config.workspaceCleared ? process.cwd() : undefined),
-            // Session workspaces (section 4.10): the extra folders attached
-            // for this turn. The CLI lists them to the model and keeps them
-            // only until a cold resume, so they are passed every time. Not in
-            // the fingerprint: a new handle would stop running shells.
+            // The exception is the host's Copilot sign-in (copilotSignedInUserEnabled, SDK 1 only): that client
+            // keeps the user's COPILOT_HOME, where the sign-in is, so the session names PilotSwarm's state home
+            // itself (@github/copilot 1.0.112 honors configDirectory). Its state then lands where PilotSwarm looks
+            // for it, and the user's own Copilot settings and MCP servers are not loaded into the session.
+            ...(sdkVersion === "v1" && copilotSignedInUserEnabled() ? { configDirectory: path.dirname(this.sessionStateDir) } : {}),
+            workingDirectory: effectiveWorkingDirectory,
             ...(workspaceAttach?.extras?.length
                 ? { additionalDirectories: workspaceAttach.extras.map((extra) => extra.path) }
                 : {}),
-            // Session workspaces: repo hooks never run, and the repo's
-            // instruction files load only when the provider adopts them. A
-            // cleared session keeps hooks off.
             ...(workspaceAttach ? {
                 enableFileHooks: false,
                 skipCustomInstructions: workspaceAttach.adopt?.instructions !== true,
             } : config.workspaceCleared ? { enableFileHooks: false } : {}),
-            // The CLI's `skill` tool called with `name` is given it as `skill` (withSkillNameArgument).
-            hooks: withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
-                nativeEnabled ? nativeSubagentHooks(sdkModelName, config.hooks,
-                    () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit) : config.hooks,
-                workspaceTools ? {
-                    state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
-                    noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
-                } : null,
-            ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)),
-            // Workflow real-agent test runs: a session whose turn ran
-            // under such a test refuses MCP tools, which cannot be intercepted; its other requests go to its handler unchanged.
-            // Every other session gets its handler as it is.
-            // A session inside a Workflow is refused any MCP tool named as a definition tool, however it was offered (review SF-2).
-            onPermissionRequest: (() => {
-                const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
-                const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
-                const permissionBinding = agentBinding;
-                const pinned = permissionBinding ? async (request: Parameters<typeof approvePermissionForSession>[0],
-                    invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
-                    if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
-                    const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
-                    const declaredSource = permissionBinding.mcpSources?.[request.serverName];
-                    if (!tools.length && !declaredSource) return base(request, invocation);
-                    if (typeof request.toolName !== "string") return { kind: "reject", feedback: "The MCP method has no name." };
-                    const tool = tools.find(candidate => candidate.mcpToolName === request.toolName);
-                    if (!tool && !declaredSource) return { kind: "reject", feedback: "The MCP method is outside this session's pinned grant." };
-                    const aliases = workflowToolAliases({ name: `${request.serverName}-${request.toolName}`,
-                        mcpServerName: request.serverName, mcpToolName: request.toolName });
-                    if (config.workflowToolLimit && !aliases.some(name => config.workflowToolLimit!.includes(name)
-                        || config.workflowToolLimit!.includes(`custom:${name}`))) {
-                        return { kind: "reject", feedback: "The MCP method is outside this session's tool ceiling." };
-                    }
-                    let checkOpen: () => void;
-                    try {
-                        checkOpen = captureToolAdmission();
-                        if (options?.workflowAgentTools) {
-                            // Preserve the baseline's unwrapped registry check before the retried bundle load.
-                            try { await this.cachedWorkflowSnapshot(sessionId, permissionBinding, undefined, false); }
-                            finally { checkOpen(); }
-                        }
-                        const readSnapshot = async () => {
-                            checkOpen();
-                            try { return await this.cachedWorkflowSnapshot(sessionId, permissionBinding, undefined, true); }
-                            finally { checkOpen(); }
-                        };
-                        const snapshot = await retryWorkflowPackageCheck(tool?.name ?? aliases[0]!, readSnapshot);
-                        checkOpen();
-                        if (tool) this.checkWorkflowTool(permissionBinding, snapshot, tool.name);
-                        const sourceId = declaredSource ?? (tool
-                            ? snapshot?.labels.toolSources[tool.name] ?? permissionBinding.toolSources?.[tool.name] : undefined);
-                        if (sourceId) {
-                            const source = this.workflowSources(snapshot).find(candidate => candidate.id === sourceId
-                                && visibleCapabilitySource(candidate, permissionBinding.owner));
-                            const server = source?.mcpServers[request.serverName];
-                            if (!server || (server.allowedAgents && !mcpAllowlistAdmits(server.allowedAgents, capabilityAgent))) {
-                                return { kind: "reject", feedback: "The declared MCP server is unavailable or access was revoked." };
-                            }
-                            if (server.tools && !server.tools.includes("*") && !server.tools.includes(request.toolName)) {
-                                return { kind: "reject", feedback: "The MCP method is outside the declared server's tools." };
-                            }
-                        }
-                    } catch (error) {
-                        return { kind: "reject", feedback: normalizeError(error).message };
-                    }
-                    const decision = await base(request, invocation);
-                    try { checkOpen(); }
-                    catch (error) { return { kind: "reject", feedback: normalizeError(error).message }; }
-                    // Keep the per-call pin check even when inherited policy approves the whole session.
-                    return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
-                } : base;
-                return config.workflowMilestoneTurn === true
-                    ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
-                    : pinned;
-            })(),
-            infiniteSessions: { enabled: true },
-            // Enable token-level streaming so the catch-all event handler in
-            // ManagedSession sees `assistant.message_delta` /
-            // `assistant.streaming_delta` arrivals and can emit a coarse
-            // `assistant.streaming_progress` heartbeat for the activity pane.
-            // The deltas themselves stay ephemeral (see EPHEMERAL_TYPES in
-            // session-proxy.ts) so they never reach CMS.
+            hooks: sdkVersion === "v2"
+                ? withV2LifecycleHooks(baseComposedHooks as any, {
+                    onToolFailure: (payload) => {
+                        this.sessions.get(sessionId)?.emitDiagnosticEvent("tool.execution_failure_hook", payload);
+                    },
+                    sharedWorkspace: Boolean(workspaceAttach),
+                    maxSubagentResponseChars: config.maxNativeSubagentResponseChars,
+                    shouldBlockWorkflowAgentStop: config.workflowAgentChild === true
+                        ? async () => (await this.sessions.get(sessionId)?.shouldBlockWorkflowAgentStop()) ?? null
+                        : null,
+                })
+                : baseComposedHooks,
+            onPermissionRequest: effectivePermissionHandler,
+            ...(sdkVersion === "v2"
+                ? {
+                    state: {
+                        infiniteSessions: { enabled: !options?.workflowTools },
+                        skipEmbeddingRetrieval: true,
+                        embeddingCacheStorage: "in-memory",
+                        enableCrossSessionStore: false,
+                    },
+                }
+                : { infiniteSessions: { enabled: true } }),
             streaming: true,
-            // Suppress sub-agent streaming events — we never want the parent
-            // session's event log polluted with grandchild deltas.
             includeSubAgentStreamingEvents: false,
-            // Native workers are explicitly scoped: built-ins inherit external
-            // tools, and loaded PilotSwarm agents expect durable child contracts.
             excludedTools,
             ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
             ...(nativeEnabled ? {
-                // S2RT-F1: inside a Workflow agent state that limits its tools, every native worker (the swarm workers and the
-                // adopted repository agents) is cut to that limit, in its declaration and in the child hook above.
-                customAgents: repoAdoption?.customAgents.length
-                    ? [...nativeSubagentDefinitions(sdkModelName, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
-                    : nativeSubagentDefinitions(sdkModelName, nativeTaskAccess, nativeLimit),
+                customAgents: effectiveCustomAgents,
                 customAgentsLocalOnly: true,
                 excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
             } : {}),
-            // Custom LLM provider — resolve from registry or legacy single provider
-            ...resolvedProviderConfig,
-            // Pass loaded skills from worker defaults; MCP servers
-            // are the bound agent's own resolved map (see above).
             ...(sessionSkillDirectories.length && { skillDirectories: sessionSkillDirectories }),
-            // A session without native tasks gets no custom agents. `task` is excluded for it (excludedTools
-            // above), so the runtime never uses the list, and PilotSwarm starts its agents with its own tools.
-            // The worker's list must not be passed: it holds every copy of a name (a deployment agent, a shared
-            // package, each user's private package), and the runtime refuses a list that repeats a name.
             ...(!nativeEnabled && { customAgents: [] }),
             ...(Object.keys(effectiveMcpServers).length > 0 && { mcpServers: effectiveMcpServers }),
             ...(options?.workflowTools ? {
@@ -3938,7 +4449,7 @@ export class SessionManager {
                 customAgents: [],
                 enableFileHooks: false,
                 skipCustomInstructions: true,
-                infiniteSessions: { enabled: false },
+                ...(sdkVersion === "v1" ? { infiniteSessions: { enabled: false } } : {}),
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
@@ -3972,6 +4483,7 @@ export class SessionManager {
         // 1. Check if already in memory (warm) — update config in case
         //    tools were registered after the session was first created.
         const existing = this.sessions.get(sessionId);
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         if (existing?.runtimeLost && turnIndex !== 0) {
             // Issue 329: the runtime this warm session ran on exited. The
             // handle can never run again: drop it and resume below on a fresh
@@ -3981,12 +4493,12 @@ export class SessionManager {
                 `[SessionManager] the Copilot runtime of warm session ${sessionId} exited; ` +
                 `dropping the warm session and resuming it on a fresh runtime.`,
             );
-            await this._cancelSessionShells(sessionId, existing, "a runtime loss");
-            try { await existing.destroy(); } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "a runtime loss");
             this._forgetWarmSession(sessionId);
         } else if (existing) {
             const inheritedPolicyChanged = spawnBinding?.inMemory?.policy === true
                 && existing.requiresInheritedPolicyRebind(config);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
             if (turnIndex === 0) {
                 console.warn(
                     `[SessionManager] stale in-memory Copilot session found for turn 0 (${sessionId}); ` +
@@ -4000,16 +4512,14 @@ export class SessionManager {
                     `[SessionManager] epoch-start for ${sessionId} (epoch ${transcriptEpoch}); ` +
                     `discarding the warm Copilot session of the previous epoch.`,
                 );
-                await this._cancelSessionShells(sessionId, existing, "an epoch start");
-                await existing.destroy();
+                await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
             } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)) {
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
                 );
-                await this._cancelSessionShells(sessionId, existing, "a rebind");
-                await existing.destroy();
+                await this._cancelAndDisconnect(sessionId, existing, "a rebind");
                 this._forgetWarmSession(sessionId);
             } else {
                 this.sessionAgentCopies.set(sessionId, boundAgentCopy);
@@ -4048,6 +4558,7 @@ export class SessionManager {
             { trace },
         );
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
         if (turnIndex === 0) {
             if (localExists || storedExists) {
                 console.warn(
@@ -4081,12 +4592,14 @@ export class SessionManager {
                 } catch { /* marker is rewritten on first commit */ }
             }
         } else if (turnIndex != null && turnIndex > 0) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
             if (fs.existsSync(sessionDir)) {
                 emitSessionManagerTrace(sessionId, "turn>0 resuming from local session directory", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
             } else if (this.sessionStore && storedExists) {
                 emitSessionManagerTrace(sessionId, "turn>0 hydrating from session store before resume", { trace });
                 try {
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
                     await this.sessionStore.hydrate(sessionId, transcriptEpoch || undefined);
                 } catch (error: unknown) {
                     emitSessionManagerTrace(
@@ -4105,7 +4618,7 @@ export class SessionManager {
                     throw this._missingSessionStateError(sessionId, turnIndex, " Hydration completed but no local session directory was restored.");
                 }
                 emitSessionManagerTrace(sessionId, "turn>0 hydrate restored local session directory; resuming session", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
             } else {
                 emitSessionManagerTrace(
                     sessionId,
@@ -4117,12 +4630,12 @@ export class SessionManager {
         } else {
             // Backward-compatible permissive path for older orchestration versions.
             if (fs.existsSync(sessionDir)) {
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
             } else if (this.sessionStore) {
                 try {
                     await this.sessionStore.hydrate(sessionId);
                     if (fs.existsSync(sessionDir)) {
-                        copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                        copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
                     } else {
                         copilotSession = await this._createCopilotSession(client, sessionConfig);
                     }
@@ -4134,9 +4647,20 @@ export class SessionManager {
             }
         }
 
-        if (nativeTaskAccess) copilotSession.on(event => nativeTaskAccess.observe(event));
-        if (repoAgentAccess) copilotSession.on(event => repoAgentAccess.observe(event));
+        if (nativeTaskAccess) (copilotSession as any).on((event: any) => nativeTaskAccess.observe(event));
+        if (repoAgentAccess) (copilotSession as any).on((event: any) => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
+        if (sdkVersion === "v2") {
+            const recovery = (copilotSession as any)?.transcriptRecovery;
+            if (recovery && ((Array.isArray(recovery.invalidLineNumbers) && recovery.invalidLineNumbers.length > 0)
+                || recovery.sessionStartMoved === true)) {
+                managed.setPendingTranscriptRecovery({
+                    plannedBackupPath: String(recovery.plannedBackupPath ?? ""),
+                    invalidLineNumbers: Array.isArray(recovery.invalidLineNumbers) ? [...recovery.invalidLineNumbers] : [],
+                    sessionStartMoved: Boolean(recovery.sessionStartMoved),
+                });
+            }
+        }
         this._bindRuntimeWatch(managed, client);
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
@@ -4144,6 +4668,7 @@ export class SessionManager {
         // The `load_skill` catalog (progressive discovery) — held on the
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla OpenFail
         managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
         managed.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
         // The facts accessor a worker-registered tool sees as
@@ -4209,6 +4734,8 @@ export class SessionManager {
         this.workflowParentAgentTools.delete(sessionId);
         this.sessionAgentCopies.delete(sessionId);
         this.sessionBindingFingerprints.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
         if (readWorkflowToolBinding(this.sessionConfigs.get(sessionId)?.toolGrant)?.inMemory) {
             this.sessionConfigs.delete(sessionId);
         }
@@ -4220,11 +4747,11 @@ export class SessionManager {
      * hydrated snapshot (a warm session bound to the old files must not
      * survive the swap). Caller holds the per-session run-turn lock.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd, Rec, Adopt
     async dropWarmSession(sessionId: string): Promise<void> {
         const existing = this.sessions.get(sessionId);
         if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "a hydrate");
-            try { await existing.destroy(); } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "a hydrate");
         }
         this._forgetWarmSession(sessionId);
     }
@@ -4311,24 +4838,34 @@ export class SessionManager {
     }
 
     /**
-     * _cancelSessionShells, then the handle's disconnect, under one deadline (review 377 SF-6): a CLI that is live but
-     * hung costs the caller that deadline once, not once for the cancel and again for the disconnect. Past it, the
-     * disconnect settles in the background and the caller drops the handle anyway. Never throws.
+     * _cancelSessionShells, then the handle's disconnect, under one deadline (review 377 SF-6, #396): a CLI that is
+     * live but hung costs the caller that deadline once, not once for the cancel and again for the disconnect. Past
+     * it, the disconnect settles in the background and the caller drops the handle anyway. Propagates an error thrown
+     * by _cancelSessionShells, and when `rethrowDisconnectError` is set, rethrows a pre-deadline disconnect error;
+     * deadline timeouts and all other disconnect errors are traced and swallowed.
      */
     private async _cancelAndDisconnect(
         sessionId: string,
         managed: ManagedSession,
         reason: string,
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
+        options?: { rethrowDisconnectError?: boolean },
     ): Promise<void> {
         const deadline = Date.now() + deadlineMs;
         await this._cancelSessionShells(sessionId, managed, reason, deadlineMs);
-        const disconnecting = Promise.resolve().then(() => managed.destroy({ deadline }));
+        let disconnectFailed = false;
+        const disconnecting = Promise.resolve()
+            .then(() => managed.destroy({ deadline }))
+            .catch((error: unknown) => {
+                disconnectFailed = true;
+                throw error;
+            });
         try {
             await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, deadline - Date.now()));
         } catch (error: unknown) {
             disconnecting.catch(() => {});
             emitSessionManagerTrace(sessionId, `disconnect before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
+            if (options?.rethrowDisconnectError && disconnectFailed) throw error;
         }
     }
 
@@ -4370,6 +4907,7 @@ export class SessionManager {
      *   4. If the post-disconnect snapshot is missing (which would indicate
      *      a future SDK regression), fall back to the pre-destroy checkpoint.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
     async dehydrate(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -4391,11 +4929,14 @@ export class SessionManager {
      * nothing was committed). A versioned commit is never refused here: it clears the sentinel itself. Called under
      * the session lock, before any archive is built.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide
     private _legacyPublishBlocker(sessionId: string): "dirty_turn" | "turn_cut" | null {
         if (readTurnSentinel(path.join(this.sessionStateDir, sessionId))) return "dirty_turn";
         return this.isTurnCut(sessionId) ? "turn_cut" : null;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete, LegacyDeleteCrash
     private async _dehydrateUnlocked(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         const DESTROY_MAX_RETRIES = 3;
         const trace = options?.trace;
@@ -4437,6 +4978,7 @@ export class SessionManager {
         if (this.sessionStore && sessionDirExistedPreDestroy) {
             try {
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint start", { trace });
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
                 await this.sessionStore.checkpoint(sessionId);
                 checkpointPrepared = true;
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint complete", { trace });
@@ -4453,20 +4995,27 @@ export class SessionManager {
             }
         }
 
-        // Phase 1: Destroy the in-memory session (with retries). Its background
-        // shells outlive disconnect() and the runtime, so stop them first (#331).
-        await this._cancelSessionShells(sessionId, this.sessions.get(sessionId), "a dehydrate");
+        // Phase 1: Destroy the in-memory session (with retries), sharing one
+        // deadline across background-shell cancellation and disconnect attempts
+        // (#331, #396). Past the deadline, forget the handle and let any hung
+        // disconnect settle in the background so Phase 2 persistence still runs.
+        const dehydrateSdkVersion = this.sessionSdkVersions.get(sessionId) ?? "v1";
+        const dehydrateModelRouting = this.sessionModelRoutings.get(sessionId);
+        const teardownDeadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+        await this._cancelSessionShells(sessionId, this.sessions.get(sessionId), "a dehydrate", WORKSPACE_RELEASE_DEADLINE_MS);
         for (let attempt = 1; attempt <= DESTROY_MAX_RETRIES; attempt++) {
             const session = this.sessions.get(sessionId);
             if (!session) break; // No in-memory session — nothing to destroy
 
+            emitSessionManagerTrace(sessionId, `destroy attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
+            const disconnecting = Promise.resolve().then(() => session.destroy({ deadline: teardownDeadline }));
             try {
-                emitSessionManagerTrace(sessionId, `destroy attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
-                await session.destroy();
+                await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, teardownDeadline - Date.now()));
                 this._forgetWarmSession(sessionId);
                 emitSessionManagerTrace(sessionId, `destroy complete on attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
                 break; // Success
             } catch (err: any) {
+                disconnecting.catch(() => {});
                 lastDestroyError = normalizeError(err);
                 this._forgetWarmSession(sessionId); // Remove broken session from map
                 emitSessionManagerTrace(
@@ -4475,25 +5024,55 @@ export class SessionManager {
                     { trace, level: "warn" },
                 );
 
-                if (attempt < DESTROY_MAX_RETRIES) {
+                if (attempt < DESTROY_MAX_RETRIES && Date.now() < teardownDeadline) {
                     // Re-create the session from local files so we can try destroy again.
                     if (fs.existsSync(sessionDir)) {
                         let releaseClient: (() => void) | undefined;
-                        try {
+                        let resumeTimedOut = false;
+                        const resumeWork = (async () => {
                             const leased = await this._leasedClientForSession(sessionId);
+                            if (resumeTimedOut) {
+                                leased.release();
+                                return null;
+                            }
                             releaseClient = leased.release;
                             const client = leased.client;
                             const config = this.sessionConfigs.get(sessionId) ?? {};
-                            const copilotSession = await this._resumeCopilotSession(client, sessionId, {
-                                tools: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()],
-                                onPermissionRequest: approvePermissionForSession,
-                            });
+                            const retrySdkVersion = dehydrateSdkVersion;
+                            const retryTools = prepareToolsForSdkVersion(
+                                [...ManagedSession.systemToolDefs({ sdkVersion: retrySdkVersion }), ...ManagedSession.subAgentToolDefs()],
+                                retrySdkVersion,
+                            );
+                            const cachedToken = this.githubToken || undefined;
+                            const retryGithub = dehydrateModelRouting?.github ?? {
+                                capi: { enabled: true },
+                                ...(cachedToken ? { token: cachedToken } : {}),
+                            };
+                            const copilotSession = await this._resumeCopilotSession(
+                                client,
+                                sessionId,
+                                retrySdkVersion === "v2"
+                                    ? {
+                                        ...(dehydrateModelRouting?.model ? { model: dehydrateModelRouting.model } : {}),
+                                        github: retryGithub,
+                                        ...(dehydrateModelRouting?.inference ? { inference: dehydrateModelRouting.inference } : {}),
+                                        suppressResumeEvent: true,
+                                        tools: { definitions: retryTools },
+                                        permissions: { onRequest: approvePermissionForSession },
+                                    }
+                                    : { tools: retryTools, onPermissionRequest: approvePermissionForSession },
+                                retrySdkVersion,
+                            );
+                            if (resumeTimedOut) {
+                                void Promise.resolve().then(() => (copilotSession as any).disconnect()).catch(() => {});
+                                return null;
+                            }
                             const managed = new ManagedSession(sessionId, copilotSession, config);
                             this._bindRuntimeWatch(managed, client);
-        // The `load_skill` catalog (progressive discovery) — held on the
-        // managed session, NEVER in the CLI's session config. Shared skills
-        // plus this session owner's own private ones.
-        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
+                            // The `load_skill` catalog (progressive discovery) — held on the
+                            // managed session, NEVER in the CLI's session config. Shared skills
+                            // plus this session owner's own private ones.
+                            managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
                             if (this.factStore) {
                                 const resumedRow = await this.sessionCatalog?.getSession(sessionId).catch(() => null);
                                 managed.setFactsAccessor(createToolFactsAccessor({
@@ -4503,11 +5082,29 @@ export class SessionManager {
                                     agentId: config.agentIdentity ?? null,
                                 }));
                             }
-                            this._setWarmSession(sessionId, managed, client);
-                            // Brief pause before retry
-                            await sleep(500 * attempt);
+                            if (resumeTimedOut) {
+                                void Promise.resolve().then(() => managed.destroy({ deadline: teardownDeadline })).catch(() => {});
+                                return null;
+                            }
+                            return { managed, client };
+                        })();
+                        try {
+                            const remaining = Math.max(0, teardownDeadline - Date.now());
+                            const resumed = await withWorkspaceDeadline(resumeWork, "dehydrate retry resume", remaining);
+                            if (!resumed || Date.now() >= teardownDeadline) {
+                                if (resumed) void Promise.resolve().then(() => resumed.managed.destroy({ deadline: teardownDeadline })).catch(() => {});
+                                break;
+                            }
+                            this._setWarmSession(sessionId, resumed.managed, resumed.client);
+                            // Brief pause before retry, bounded by the shared deadline.
+                            const pauseMs = Math.min(500 * attempt, Math.max(0, teardownDeadline - Date.now()));
+                            if (pauseMs > 0) await sleep(pauseMs);
                         } catch {
-                            // Can't resume — session files may be corrupt. Fall through.
+                            resumeTimedOut = true;
+                            void resumeWork.then((late) => {
+                                if (late) return late.managed.destroy({ deadline: teardownDeadline });
+                            }).catch(() => {});
+                            // Can't resume or budget expired — fall through.
                             break;
                         } finally {
                             releaseClient?.();
@@ -4515,6 +5112,8 @@ export class SessionManager {
                     } else {
                         break; // No local files — can't retry
                     }
+                } else if (Date.now() >= teardownDeadline) {
+                    break;
                 }
             }
         }
@@ -4532,6 +5131,7 @@ export class SessionManager {
                         `session-store dehydrate attempt ${attempt}/${DEHYDRATE_STORE_MAX_RETRIES} reason=${reason}`,
                         { trace },
                     );
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
                     await this.sessionStore.dehydrate(sessionId, { reason });
                     lastStoreError = undefined;
                     emitSessionManagerTrace(
@@ -4570,7 +5170,7 @@ export class SessionManager {
                     );
                     options?.onCheckpointFallback?.();
                     try {
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                     } catch {}
                 } else {
                     const message = lastDestroyError
@@ -4611,6 +5211,7 @@ export class SessionManager {
      * Hydrate session state from the configured session store to local disk.
      * The next getOrCreate() will detect local files and resume.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
     async hydrate(sessionId: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean }): Promise<void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -4887,9 +5488,12 @@ export class SessionManager {
         }
         try {
             const existing = this.sessions.get(sessionId);
-            // Tool shells outlive disconnect() and the runtime (#331).
-            await this._cancelSessionShells(sessionId, existing, "a destroy");
-            await existing?.destroy();
+            // Tool shells outlive disconnect() and the runtime (#331); share one deadline across cancel and disconnect (#396).
+            if (existing) {
+                await this._cancelAndDisconnect(sessionId, existing, "a destroy", WORKSPACE_RELEASE_DEADLINE_MS, {
+                    rethrowDisconnectError: true,
+                });
+            }
         } finally {
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
@@ -4927,6 +5531,7 @@ export class SessionManager {
      * and its disconnect settles in the background (issue 329: its runtime
      * connection is gone).
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
     async invalidateWarmSession(sessionId: string, options?: { lockHeld?: boolean; destroyDeadlineMs?: number;
         /** Only that handle, and only while its newest run is `run` (no later turn ran on it). */
         onlyRun?: { session: ManagedSession; run: number } }): Promise<void> {
@@ -4941,12 +5546,12 @@ export class SessionManager {
             // A runtime that is gone answers the cancel at once ("Session is disconnected"); the deadline bounds the rest.
             // One deadline covers the cancel and the disconnect together (review 377 C-4).
             const deadlineMs = options?.destroyDeadlineMs;
-            if (deadlineMs && deadlineMs > 0) {
-                await this._cancelAndDisconnect(sessionId, session, "an invalidation", deadlineMs);
-            } else {
-                await this._cancelSessionShells(sessionId, session, "an invalidation");
-                await session.destroy().catch(() => {});
-            }
+            await this._cancelAndDisconnect(
+                sessionId,
+                session,
+                "an invalidation",
+                deadlineMs && deadlineMs > 0 ? deadlineMs : WORKSPACE_RELEASE_DEADLINE_MS,
+            );
         } finally {
             this._forgetWarmSession(sessionId);
         }
@@ -4968,6 +5573,7 @@ export class SessionManager {
      * Checkpoint session state without destroying the session or
      * releasing affinity. Used for crash resilience — session stays warm.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
     async checkpoint(sessionId: string, options?: { lockHeld?: boolean }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "checkpoint", () => this.checkpoint(sessionId, { lockHeld: true }));
@@ -5127,6 +5733,8 @@ export class SessionManager {
         this.workflowSnapshots.clear();
         this.promptSectionDigests.clear();
         this.sessionClientKeys.clear();
+        this.sessionSdkVersions.clear();
+        this.sessionModelRoutings.clear();
         // Tool shells run in their own session and outlive client.stop() (#331). A cancel here would end a running
         // turn's tool call before the stop does, and its model run would go on to another step (M3b). So shutdown
         // only lists each warm session's shells here, with one short deadline, and kills them after the stop.
@@ -5854,7 +6462,7 @@ export class SessionManager {
         };
         try {
             executor = await withinDeadline(createWorkflowToolExecutor({
-                session: ready.managed.getWorkflowToolSession(), grants: binding.tools,
+                session: ready.managed.getWorkflowToolSession() as any, grants: binding.tools,
                 excludedTools: binding.excludedTools,
                 // Each call in its turn: its authority, bounded and stopped by the script's end, then the shared checks
                 // after it and just before it runs (E1b-R2).
@@ -6250,7 +6858,7 @@ export class SessionManager {
                     return {};
                 }
                 if (resolved.sdkProvider) {
-                    return { provider: attachWorkloadIdentity(resolved) };
+                    return { providerId: resolved.providerId, provider: attachWorkloadIdentity(resolved) };
                 }
             }
             if (model && (model.includes(":") || registry.getDescriptor(model))) {

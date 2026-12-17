@@ -10,6 +10,8 @@ export interface FeatureWorkerDiagnostics {
     lastCheckedAt?: string | null;
     lastLoadedAt?: string | null;
     nativeCapability?: "off" | "sync";
+    /** The worker's PILOTSWARM_COPILOT_SDK_V2 override, which beats copilot.sdk_v2; omitted when the flag decides. */
+    copilotSdkOverride?: "v1" | "v2";
     hasRefreshError?: boolean;
 }
 export function projectFeatureWorkerState(state: unknown): FeatureWorkerDiagnostics | undefined;

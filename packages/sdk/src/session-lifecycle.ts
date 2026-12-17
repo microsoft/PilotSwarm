@@ -46,6 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import { measureLifecycle } from "./runtime-metrics.js";
+import { removeLocalSessionDir } from "./session-store.js";
 import {
     SnapshotConflictError,
     clearTurnSentinel,
@@ -196,6 +197,7 @@ function markerFromHydrate(ctx: TurnLifecycleContext, sessionDir: string, hydrat
 }
 
 /** Restore the committed snapshot and return the stored result (§3.2 r1–r3). */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Rec
 async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnPreambleOutcome> {
     const sessionDir = sessionDirOf(ctx);
     await ctx.dropWarmSession();
@@ -231,6 +233,7 @@ async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnP
     return { kind: "hydrated", baseVersion: hydrated.version, storeBehindExpected: false };
 }
 
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd
 async function resolveFromStore(
     ctx: TurnLifecycleContext,
     regressed?: { markerVersion: number; storeVersion: number },
@@ -272,6 +275,7 @@ async function resolveFromStore(
  * absent (fresh), or restored at this turn's committed version
  * (already-committed — the caller returns the stored result without a body).
  */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
 export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPreambleOutcome> {
     const sessionDir = sessionDirOf(ctx);
     const sentinel = readTurnSentinel(sessionDir);
@@ -295,11 +299,13 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
             `but the session is at epoch ${ctx.transcriptEpoch}; dead incarnation — local untrusted`,
         );
     }
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     const localTrusted = !sentinel && localDirUsable && !epochMismatch;
 
     // Store-wins: one metadata probe is the ONLY oracle. `expectedVersion`
     // rides in the input for frozen orchestration versions but is load-bearing
     // for nothing here except the lossy-replay observability flag.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
 
     if (sentinel) {
@@ -312,11 +318,13 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
     // Idempotency (keeper): the store bears THIS turn's own key — a prior
     // attempt of this very turn already committed (crash-after-commit, or a
     // racing drain/lock-steal duplicate). Restore, never replay.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     if (probe.exists && probe.turnKey && probe.turnKey === ctx.turnKey) {
         return recoverAlreadyCommitted(ctx);
     }
 
     // Store holds nothing.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     if (!probe.exists) {
         // A clean, usable local dir OF THIS EPOCH is the best (only) data —
         // trust it over a fresh replay; the fresh chain publishes from here.
@@ -332,16 +340,21 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
         // clears the sentinel, so a marker without a saved version confirms
         // nothing was saved since. Nothing is lost.
         const lossy = (marker?.version ?? ctx.expectedVersion) > 0;
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
         const uncommittedDiscard = !lossy && sentinel?.freshChain === true
             && Boolean(sentinel.turnKey) && sentinel.turnKey !== ctx.turnKey
             && localDirUsable && !epochMismatch && (marker?.version ?? 0) === 0;
         await ctx.dropWarmSession();
-        fs.rmSync(sessionDir, { recursive: true, force: true });
+        // Issue 317: the untrusted folder leaves the session's name by one rename before it is
+        // deleted, so a delete that stops part-way never leaves a partial folder that looks clean.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, DiscardTear
+        await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
         return { kind: "fresh", baseVersion: 0, lossy, uncommittedDiscard };
     }
 
     // Legacy snapshot (pre-protocol, no version metadata, counts as v0): a
     // clean local dir is still trustworthy; otherwise hydrate what's stored.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     if (probe.legacy) {
         if (localTrusted) {
             return { kind: "warm", baseVersion: marker?.version ?? 0 };
@@ -361,6 +374,7 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
     // layout anchor guards a marker orphaned by a torn delete; the hash guards
     // a rule-breaking same-version restore (§5.1). Only branch that trusts
     // local files without hydrating.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     if (localTrusted && marker
         && marker.version === probe.version
         && contentMatches(marker.contentHash, probe.contentHash)) {
@@ -370,6 +384,7 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
     // Store wins for everything else: store AHEAD (a discarded/foreign turn
     // advanced it — the incident; adopt it, no zombie fence), a same-version
     // content swap, a torn/dirty dir, or no marker.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     return resolveFromStore(ctx, regressed);
 }
 
@@ -377,10 +392,12 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
  * Last-resort recovery when getOrCreate fails on missing/lost local state
  * DESPITE the preamble's resolution (e.g. the SDK refused to resume from
  * intact-looking files): restore the committed snapshot if one exists.
- * Returns the hydrated version, or null when the store holds nothing —
- * only then may the caller fall back to the lossy fresh replay, whose
- * store-deleting reset is a no-op against an empty store.
+ * Returns the hydrated version, or null when the probe found nothing stored:
+ * only then may the caller fall back to the lossy fresh replay (issue 520).
+ * A probe or a download that throws is not "nothing stored": the caller lets
+ * the error fail the attempt, so that a stored snapshot is never replayed over.
  */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
 export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<number | null> {
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
     if (!probe.exists) return null;
@@ -400,6 +417,7 @@ export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<n
  * won) triggers restore-not-replay: the winner's snapshot and result are
  * adopted, discarding this attempt's divergent local state.
  */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas, Unp
 export async function runTurnCommit(
     ctx: TurnLifecycleContext,
     baseVersion: number,
@@ -416,6 +434,7 @@ export async function runTurnCommit(
     // re-hydrates the base version and discards this partial turn. (A turn
     // the worker's drain cancels never reaches this commit: runTurn treats it
     // as a cut and throws before it.)
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
     if ((result as any)?.type === "stopped") {
         ctx.trace(
             `session=${ctx.sessionId} user-stopped turn: skipping snapshot commit at ` +
@@ -460,6 +479,7 @@ export async function runTurnCommit(
     // the turn there. Review S1: only ManagedSession's typed flag decides
     // this, never the message text, so a provider error that merely quotes a
     // disconnect phrase still commits its valid snapshot.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
     if ((result as any)?.type === "error" && (result as any)?.transportLoss === true) {
         ctx.trace(
             `session=${ctx.sessionId} turn lost its Copilot runtime connection: skipping snapshot commit at ` +
@@ -478,6 +498,7 @@ export async function runTurnCommit(
             : outcome.unpublishedReason === "foreign_cancelled_winner" ? "unpublished" : "superseded");
 }
 
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
 async function commitTurnSnapshot(
     ctx: TurnLifecycleContext,
     baseVersion: number,
@@ -496,6 +517,7 @@ async function commitTurnSnapshot(
             }, ctx.transcriptEpoch);
             faultPoint("turn.commit.after-cas");
 
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Adopt
             if (committed.alreadyCommitted) {
                 // §3.2 restore-not-replay: a racing attempt of this same
                 // turn committed first. Its snapshot is the durable lineage;
@@ -544,6 +566,7 @@ async function commitTurnSnapshot(
                 };
             }
 
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cl
             writeSnapshotMarker(sessionDir, {
                 version: committed.version,
                 turnKey: ctx.turnKey,
@@ -551,6 +574,7 @@ async function commitTurnSnapshot(
                 ...(ctx.transcriptEpoch > 0 ? { epoch: ctx.transcriptEpoch } : {}),
             });
             faultPoint("turn.commit.after-marker");
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cl
             clearTurnSentinel(sessionDir);
             faultPoint("turn.commit.after-sentinel-clear");
             return {
@@ -562,6 +586,7 @@ async function commitTurnSnapshot(
                 published: true,
             };
         } catch (error: unknown) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
             if (error instanceof SnapshotConflictError) {
                 // Store-wins: a turn the control plane discarded — or a foreign
                 // writer — advanced the store off our base while this turn ran.

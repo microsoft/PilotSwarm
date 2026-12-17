@@ -54,6 +54,15 @@ export {
 } from "./orchestration-registry.js";
 export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagResolutionError, isAlwaysOn } from "./feature-flags.js";
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
+export { COPILOT_SDK_V2_FEATURE, parseCopilotSdkVersionEnv, resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
+export type { CopilotSdkVersion, CopilotSdkFeatureCacheLike, ResolveCopilotSdkVersionOptions } from "./copilot-sdk-version.js";
+export {
+    buildCopilotV2SessionModelConfig,
+    prepareToolsForSdkVersion,
+    READ_ONLY_IDEMPOTENT_TOOL_NAMES,
+    selectUtilityModel,
+    textOnlyCopilotSessionOptions,
+} from "./copilot-client.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
 export { FeatureStore } from "./feature-store.js";
 export { MotdStore, MotdError, MOTD_IMAGE_MAX_BYTES, MOTD_BODY_MAX_BYTES, MOTD_IMAGE_TYPES } from "./motd-store.js";
@@ -87,6 +96,7 @@ export type {
     ModelDefaultInput,
     SystemModelDefaultInput,
     ResolvedModelDefault,
+    ProviderDeleteResult,
     CreateSessionForWorkflowOptions,
     CreatedWorkflowCoordinatingSession,
 } from "./management-client.js";
@@ -310,7 +320,7 @@ export {
 export type { CanvasKvPrincipal, CanvasKvEntry, CanvasKvMe, CanvasKvBy, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvReadResult, CanvasKvStore } from "./canvas-kv.js";
 export { publishCanvasApp, findCanvasApp, rankCanvasAppHits, CANVAS_APP_DESCRIPTION_MIN } from "./canvas-app-catalog.js";
 export type { CanvasAppCatalogDeps, PublishCanvasAppArgs, CanvasAppHit } from "./canvas-app-catalog.js";
-export { canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
+export { CANVAS_LIVE_STATE_MAX_BYTES, canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 export { buildCanvasAppCatalogRecord, normalizeCanvasAppInterface, CANVAS_APP_NAME_RE, CANVAS_INTERFACE_MAX_BYTES } from "./canvas-app-manifest.js";
 export type { CanvasAppInterface } from "./canvas-app-manifest.js";
 export type { McpAllowlistAgent } from "./mcp-loader.js";

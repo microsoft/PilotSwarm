@@ -1,4 +1,7 @@
 import type { Tool, SessionConfig } from "@github/copilot-sdk";
+import type { SessionHooks as CopilotV2SessionHooks } from "@microsoft/copilot-sdk";
+import type { CopilotSdkVersion } from "./copilot-sdk-version.js";
+import type { FeatureOwner } from "./feature-flags.js";
 import type { SessionStateStore } from "./session-store.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
@@ -155,8 +158,21 @@ type IntakeDispatchCarrier = {
     intakeDispatch?: IntakeDispatchWitness;
 };
 
+/**
+ * Issue 513 (orchestration 1.0.88): the record of the session's opening prompt exists. Only an attempt of an opening
+ * prompt (a bootstrap prompt with a sender) sets it, and only on a result after which that prompt gets another
+ * attempt or is held: an error result and a gate's wait. It is true when a record step confirmed the record: an
+ * earlier one (the input said so), this attempt's turn start, or, for an attempt that ended before its turn start, a
+ * turn start of this turn index that the session row shows. An attempt that returned before any record step does not
+ * set it.
+ */
+type PromptRecordedCarrier = {
+    promptRecorded?: true;
+};
+
 export type TurnResult = TurnResultVariant & SnapshotCommitCarrier & WorkspaceAttachCarrier
-    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier;
+    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier
+    & PromptRecordedCarrier;
 
 type TurnResultVariant =
     | ({ type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[]; cycleReport?: CycleReport } & QueuedTurnActionCarrier)
@@ -255,6 +271,10 @@ export interface TurnOptions {
     liveTurn?: boolean;
     /** Orchestration turn index for this turn — used by stop-turn targeting. */
     turnIndex?: number;
+    /** Optional Copilot SDK v2 MessageOptions.source override. */
+    messageSource?: "user" | "system" | `agent-${string}` | `automation-${string}`;
+    /** Optional turn sender metadata used on SDK v2 to derive MessageOptions.source. */
+    messageSender?: { kind?: string; sessionId?: string; agentId?: string; display?: string } | unknown;
     /**
      * Calls per tool name in this turn (the `decide` per-turn cap). The runTurn activity passes one map to every run it
      * makes, so a run on a recovered handle keeps counting the same turn; without one, the run counts on its own.
@@ -302,7 +322,10 @@ export interface TurnOptions {
     mayStillSend?: () => boolean;
     /** Model summary text for the list_available_models tool. */
     modelSummary?: string;
-    /** Internal: startup/bootstrap turn that should not be recorded as a user message. */
+    /**
+     * Internal: startup/bootstrap turn. Its prompt is recorded as a message only when it is a session's opening prompt
+     * (it carries a sender; issue 513); the runtime's own bootstrap prompts are not recorded.
+     */
     bootstrap?: boolean;
     /**
      * F-C3: the turn of a ROOT session whose prompt is only the runtime's own words (the internal system-only prompt of a
@@ -1048,8 +1071,29 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
      * SessionManager when it builds the CLI config. Runtime-only.
      */
     workspaceAdoption?: WorkspaceAdoptionReport;
-    tools?: Tool<any>[];
-    hooks?: SessionConfig["hooks"];
+    tools?: Array<Tool<any> & {
+        isTerminal?: boolean;
+        idempotent?: boolean;
+        exposure?: "automatic" | "explicit";
+        onlyOverridesBuiltInTool?: boolean;
+    }>;
+    hooks?: SessionConfig["hooks"] & Partial<Pick<CopilotV2SessionHooks, "onPostToolUseFailure" | "onSubagentStart" | "onSubagentStop" | "onAgentStop">>;
+    /** Explicit per-session Copilot SDK version pin (highest precedence; leave unset to follow env/flag). */
+    copilotSdkVersion?: CopilotSdkVersion;
+    /** Resolved active Copilot SDK version for the current turn (runtime-only, set by SessionManager). */
+    activeCopilotSdkVersion?: CopilotSdkVersion;
+    /** Optional session owner used for feature-flag resolution when no CMS catalog row is present. */
+    sessionOwner?: FeatureOwner | null;
+    /** Ignore PILOTSWARM_COPILOT_SDK_V2 env override when resolving copilot.sdk_v2 for this session (tests). */
+    ignoreCopilotSdkEnvOverride?: boolean;
+    /** Optional tool names exposed exclusively to native subagents via Tool.exposure = "explicit" on SDK v2. */
+    subagentOnlyTools?: string[];
+    /** Optional max characters for native subagent responses on SDK v2 before onSubagentStop truncates. */
+    maxNativeSubagentResponseChars?: number;
+    /** Bare SDK model name before v2 provider/model canonicalization (used to normalize subagent.* events). */
+    sdkModelName?: string;
+    /** Canonical v2 SDK model name (<provider>/<model>) when running on BYOK. */
+    canonicalSdkModel?: string;
     /**
     * Wall-clock cap on a single turn, in milliseconds. 0 = no cap;
     * undefined = the worker deployment setting or 20-minute SDK default.
@@ -1496,6 +1540,9 @@ export interface OrchestrationInput {
             sessionId: string;
             updateType: string;
             content?: string;
+            state?: "running" | "idle" | "completed" | "failed" | "cancelled";
+            next?: string;
+            summary?: string;
             cycleOrigin?: "cron" | "cron_at";
             cycleStatus?: CycleReportStatus;
             verdict?: ChildSessionVerdict;

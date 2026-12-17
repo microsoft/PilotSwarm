@@ -325,6 +325,16 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+- `PILOTSWARM_COPILOT_SDK_V2`
+  Forces the Copilot SDK for every session on the worker. Unset or empty
+  (default): the `copilot.sdk_v2` feature flag decides for each session owner
+  at every turn. `v2` (or `true`, `1`) runs every session on
+  `@microsoft/copilot-sdk` 2.x; `v1` (or `false`, `0`) on
+  `@github/copilot-sdk` 1.x, whatever the flag says. The two runtimes resume
+  each other's sessions, so a change takes effect at a session's next turn.
+  `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary; SDK 2 ignores a plain `COPILOT_CLI_PATH`. See
+  `docs/proposals/copilot-sdk-v2-feature-switch.md`.
 - `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`
   Stops a pooled Copilot runtime (one `copilot` process per credential,
   transport and workspace root) after it has had no session and no
@@ -352,6 +362,8 @@ Duroxide runtime concurrency, and process-wide worker limits.
     folder; each session names PilotSwarm's state folder as its
     `configDirectory`, so session state still lands there and the user's own
     Copilot settings and MCP servers are not loaded into sessions.
+  - It works on Copilot SDK 1 only. A session on SDK 2 (`copilot.sdk_v2` or
+    `PILOTSWARM_COPILOT_SDK_V2`) that has no token is refused as before.
   - Every session without a token runs as the signed-in person and spends
     their Copilot allowance. Do not set it on a worker that serves more than
     one person.

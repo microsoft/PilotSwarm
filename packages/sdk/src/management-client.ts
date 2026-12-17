@@ -101,6 +101,7 @@ import type {
 } from "./provider-store.js";
 import { ProviderError } from "./provider-store.js";
 import type { BudgetPeriod } from "./provider-budgets.js";
+import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { wakeProviderPausedSessions } from "./provider-wake.js";
 import { LOCAL_DEFAULT_USER_PRINCIPAL } from "./session-owner-utils.js";
 import { FeatureFlagError, isAlwaysOn, resolveFeatureDefinition } from "./feature-flags.js";
@@ -166,7 +167,7 @@ import { computeSessionFootprint, FootprintCache, type SessionFootprint } from "
 import { catalogModelNames, loadModelProviders, loadModelProviderTypes, providerTypeUsesWorkloadIdentity, type ModelProviderRegistry, type ModelDescriptor, type ReasoningEffort, type ContextTier } from "./model-providers.js";
 import { bootstrapProviders, resolveClusterDecisionCapability, resolveProviderCredential,
     resolveQualifiedDecisionProviderCredential, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection, runtimeDecisionModels,
-    type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
+    runnableModelsByType, type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
 import {
     resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
     resolveStaleRunningRowRecovery,
@@ -199,6 +200,7 @@ import {
     attachSessionPackageWorkflow, copySessionPackageWorkflow, deleteSessionWorkflowDefinition, findPackageWorkflow, listSessionWorkflowDefinitions,
     packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, requirePackageRef,
     requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
+    type ResolvedStartWorkspace,
 } from "./workflow/session-definitions.js";
 import type { SessionAttachReceipt } from "./workflow/session-definition-store.js";
 import { WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
@@ -787,6 +789,19 @@ export interface ProviderCreateInput {
 export interface ProviderCredentialUpdateInput {
     name: string;
     credentials?: Record<string, unknown> | null;
+}
+
+/** What a provider delete did to the sessions that named it. */
+export interface ProviderDeleteResult {
+    name: string;
+    /**
+     * Sessions moved to their first usable default: an ordinary session's owner
+     * default, then the cluster default; a system session's agent override, the
+     * system default, then the cluster default.
+     */
+    movedSessions: number;
+    /** Live sessions with no usable default; they wait until the name exists again. */
+    waitingSessions: number;
 }
 
 export interface ModelDefaultInput {
@@ -2097,18 +2112,28 @@ export class PilotSwarmManagementClient {
             .find((candidate) => candidate.modelName === modelName);
         if (!match) throw new Error(`Unknown model: ${selection.model}`);
         const resolvedModel = selection.model;
+        // One catalog read supplies the source, effort and tier together. A
+        // provider delete moved this session's catalog row only (CMS 0111): the
+        // orchestration still holds the deleted model's effort and tier and
+        // keeps them for an omitted value, so a moved session sends this row's.
+        const catalogRow = await this._catalog!.getSession(sessionId);
+        if (!catalogRow) throw new Error(`Session ${sessionId.slice(0, 8)} was not found`);
+        const sendsCatalogSettings = catalogRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
+        const currentEffort = (catalogRow.reasoningEffort ?? null) as ReasoningEffort | null;
+        const currentTier = (catalogRow.contextTier ?? null) as ContextTier | null;
         // Preserve a compatible current effort when the caller omits it.
         // Runtime 1.0.112 rejects an inherited value the target model does not
         // support, so clear or retarget only that incompatible case. Never inject
         // a descriptor default into an otherwise compatible session.
         const hasExplicitEffort = !!opts && "reasoningEffort" in opts;
         const supportedEfforts = match.supportedReasoningEfforts ?? [];
-        const currentEffortIsUnsupported = !hasExplicitEffort && session.reasoningEffort != null
-            && !supportedEfforts.includes(session.reasoningEffort as ReasoningEffort);
-        const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported;
+        const currentEffortIsUnsupported = !hasExplicitEffort && currentEffort != null
+            && !supportedEfforts.includes(currentEffort);
+        const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported || sendsCatalogSettings;
         const nextReasoningEffort: ReasoningEffort | null | undefined = hasExplicitEffort
             ? (opts!.reasoningEffort ?? null)
-            : (currentEffortIsUnsupported ? selection.reasoning as ReasoningEffort | null : undefined);
+            : currentEffortIsUnsupported ? selection.reasoning as ReasoningEffort | null
+                : sendsCatalogSettings ? currentEffort : undefined;
         if (nextReasoningEffort && !supportedEfforts.includes(nextReasoningEffort)) {
             throw new Error(`Model ${resolvedModel} does not support reasoning effort '${nextReasoningEffort}'`);
         }
@@ -2117,12 +2142,13 @@ export class PilotSwarmManagementClient {
         // incompatible inherited value; an omitted compatible value stays absent.
         const hasExplicitContextTier = !!opts && "contextTier" in opts;
         const supportedTiers = match.supportedContextTiers ?? [];
-        const currentTierIsUnsupported = !hasExplicitContextTier && session.contextTier != null
-            && !supportedTiers.includes(session.contextTier as ContextTier);
-        const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported;
+        const currentTierIsUnsupported = !hasExplicitContextTier && currentTier != null
+            && !supportedTiers.includes(currentTier);
+        const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported || sendsCatalogSettings;
         const nextContextTier: ContextTier | null | undefined = hasExplicitContextTier
             ? (opts!.contextTier ?? null)
-            : (currentTierIsUnsupported ? selection.context as ContextTier | null : undefined);
+            : currentTierIsUnsupported ? selection.context as ContextTier | null
+                : sendsCatalogSettings ? currentTier : undefined;
         if (nextContextTier && !supportedTiers.includes(nextContextTier)) {
             throw new Error(`Model ${resolvedModel} does not support context tier '${nextContextTier}'`);
         }
@@ -2396,8 +2422,9 @@ export class PilotSwarmManagementClient {
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
             // session's catalog before anything is admitted.
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            decisionCapability: () => this._workflowDecisionCapability(),
-            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
+            ...(typeof this._workflowDecisionAdmission === "function"
+                ? this._workflowDecisionAdmission()
+                : PilotSwarmManagementClient.prototype._workflowDecisionAdmission.call(this)),
         };
         try {
             // A command that names the session it comes from is refused a definition operation from inside a Workflow (SF-2).
@@ -2507,8 +2534,9 @@ export class PilotSwarmManagementClient {
             ...(packages ? { packageWorkflows: packages } : {}),
             // OF-S2-7: an agent node's model chosen at start is checked against the owning session's catalog (its owner's).
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            decisionCapability: () => this._workflowDecisionCapability(),
-            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
+            ...(typeof this._workflowDecisionAdmission === "function"
+                ? this._workflowDecisionAdmission()
+                : PilotSwarmManagementClient.prototype._workflowDecisionAdmission.call(this)),
             // A person's Start has no parent grant; only the step's defaults and its agent's own declarations are available.
             describeAgentTools: async (node, _binding, _caller, agent) => ({ ...workflowAgentToolOffer(node, null, [],
                 [...defaults, ...(agent?.tools ?? []).map(name => ({ name }))], {}, agent,
@@ -2516,20 +2544,76 @@ export class PilotSwarmManagementClient {
         };
     }
 
+    /** Per-request loader for shared Decision credentials so capability checks and binding pins share one SQL read. */
+    private _workflowSharedCredentialsLoader(): () => Promise<ProviderCredential[]> {
+        let pending: Promise<ProviderCredential[]> | null = null;
+        return () => {
+            if (pending) return pending;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve([]);
+            const read = typeof store.sharedCredentials === "function"
+                ? store.sharedCredentials()
+                : store.allCredentials();
+            pending = read.catch((err) => {
+                pending = null;
+                throw err;
+            });
+            return pending;
+        };
+    }
+
+    /** Per-request Decision admission callbacks sharing one shared-credential read and one Cluster Decision Default read. */
+    private _workflowDecisionAdmission(): {
+        decisionCapability: () => Promise<ClusterDecisionCapability>;
+        resolveDecisionProviderBindings: (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>>;
+    } {
+        const loadCredentials = typeof this._workflowSharedCredentialsLoader === "function"
+            ? this._workflowSharedCredentialsLoader()
+            : PilotSwarmManagementClient.prototype._workflowSharedCredentialsLoader.call(this);
+        let pendingDefault: ReturnType<ProviderStore["getClusterDecisionDefault"]> | null = null;
+        const loadDefault = () => {
+            if (pendingDefault) return pendingDefault;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve({ provider: null, model: null, reasoning: null, context: null });
+            pendingDefault = store.getClusterDecisionDefault().catch((err) => {
+                pendingDefault = null;
+                throw err;
+            });
+            return pendingDefault;
+        };
+        return {
+            decisionCapability: () => (typeof this._workflowDecisionCapability === "function"
+                ? this._workflowDecisionCapability(loadCredentials, loadDefault)
+                : PilotSwarmManagementClient.prototype._workflowDecisionCapability.call(this, loadCredentials, loadDefault)),
+            resolveDecisionProviderBindings: models => (typeof this._workflowDecisionProviderBindings === "function"
+                ? this._workflowDecisionProviderBindings(models, loadCredentials)
+                : PilotSwarmManagementClient.prototype._workflowDecisionProviderBindings.call(this, models, loadCredentials)),
+        };
+    }
+
     /** Fresh shared Decision availability; save and Start never rely on a cached chat default or first model. */
-    private async _workflowDecisionCapability(): Promise<ClusterDecisionCapability> {
+    private async _workflowDecisionCapability(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+        loadDefault?: () => ReturnType<ProviderStore["getClusterDecisionDefault"]>,
+    ): Promise<ClusterDecisionCapability> {
         const store = this._catalog?.providers;
         if (!store || !this._modelProviders) {
             return { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };
         }
-        const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+        const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+        const readDefault = loadDefault ?? (() => store.getClusterDecisionDefault());
+        const [credentials, configured] = await Promise.all([readCredentials(), readDefault()]);
         return resolveClusterDecisionCapability(this._modelProviders, credentials, configured);
     }
 
-    private async _workflowDecisionProviderBindings(models: string[]): Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
+    private async _workflowDecisionProviderBindings(
+        models: string[],
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+    ): Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
         const store = this._catalog?.providers;
         if (!store || !this._modelProviders) return Object.fromEntries(models.map(model => [model, null]));
-        const credentials = await store.allCredentials();
+        const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+        const credentials = await readCredentials();
         return Object.fromEntries(models.map(model => [model,
             resolveRuntimeDecisionProviderBinding(this._modelProviders, credentials, model)]));
     }
@@ -2705,47 +2789,57 @@ export class PilotSwarmManagementClient {
             const subject = String(options.principal?.subject ?? "").trim();
             const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
             const inputs = request.inputs === undefined ? {} : request.inputs;
-            const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
-                this.getSessionWorkspace(ownerSessionId),
-                this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
-                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
-                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
-            ]);
             const inheritedWorkspace = !Object.hasOwn(request, "workspace");
-            const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
-            const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;
-            const workspaceRevision = Number(latestWorkspaceEvent?.data?.revision ?? workspaceView.revision ?? 0) || 0;
-            const latestWorkspace = latestWorkspaceEvent
-                ? (latestWorkspaceEvent.data?.workspace && typeof latestWorkspaceEvent.data.workspace === "object"
-                    ? latestWorkspaceEvent.data.workspace as SessionWorkspace : null)
-                : workspaceView.workspace;
-            const capturedWorkspace = latestWorkspace
-                ?? (inheritedWorkspace && workspaceRevision === 0 && creation?.workspace && typeof creation.workspace === "object"
-                    ? creation.workspace as SessionWorkspace : null);
-            const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
-            const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
-            // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
-            if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
-                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
-                    + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
-            }
-            const capturedDefaults = defaultsEvent
-                ? readDefaultsRecord(Object.hasOwn(defaultsEvent.data ?? {}, "capturedDefaults")
-                    ? defaultsEvent.data.capturedDefaults : defaultsEvent.data)
-                : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
-            const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
-                && typeof creation?.workingDirectory === "string" && creation.workingDirectory
-                ? creation.workingDirectory : undefined;
+            const resolveWorkspace = async (): Promise<ResolvedStartWorkspace> => {
+                if (!rerunFrom && request.workspace === "none") {
+                    return { workspace: "none", workspaceDefaults: null, workspaceInherited: false };
+                }
+                const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
+                    this.getSessionWorkspace(ownerSessionId),
+                    this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
+                    this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
+                    this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
+                ]);
+                const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
+                const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;
+                const workspaceRevision = Number(latestWorkspaceEvent?.data?.revision ?? workspaceView.revision ?? 0) || 0;
+                const latestWorkspace = latestWorkspaceEvent
+                    ? (latestWorkspaceEvent.data?.workspace && typeof latestWorkspaceEvent.data.workspace === "object"
+                        ? latestWorkspaceEvent.data.workspace as SessionWorkspace : null)
+                    : workspaceView.workspace;
+                const capturedWorkspace = latestWorkspace
+                    ?? (inheritedWorkspace && workspaceRevision === 0 && creation?.workspace && typeof creation.workspace === "object"
+                        ? creation.workspace as SessionWorkspace : null);
+                const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
+                const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
+                // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
+                if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
+                    throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
+                        + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
+                }
+                const capturedDefaults = defaultsEvent
+                    ? readDefaultsRecord(Object.hasOwn(defaultsEvent.data ?? {}, "capturedDefaults")
+                        ? defaultsEvent.data.capturedDefaults : defaultsEvent.data)
+                    : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
+                const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
+                    && typeof creation?.workingDirectory === "string" && creation.workingDirectory
+                    ? creation.workingDirectory : undefined;
+                return {
+                    workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
+                    workspaceDefaults: request.workspace === "none" ? null : capturedDefaults,
+                    ...(capturedWorkingDirectory ? { workspaceWorkingDirectory: capturedWorkingDirectory } : {}),
+                    workspaceInherited: inheritedWorkspace,
+                };
+            };
             return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId,
                 definition: { definitionId: request.definitionId ?? null, name: request.name ?? null },
                 revision: request.revision ?? null, runAgainOf: request.runAgainOf ?? null, inputs: inputs as JsonValue,
                 vars: (request.vars ?? null) as { [key: string]: JsonValue } | null, notifyParent: request.notifyParent !== false, actor,
                 operationId: request.operationId,
                 ...(request.key !== undefined ? { key: request.key } : {}),
-                workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
-                workspaceDefaults: request.workspace === "none" ? null : capturedDefaults,
-                ...(capturedWorkingDirectory ? { workspaceWorkingDirectory: capturedWorkingDirectory } : {}),
+                ...(inheritedWorkspace ? {} : { workspace: request.workspace ?? null }),
                 workspaceInherited: inheritedWorkspace,
+                resolveWorkspace,
                 // OF7-R4: kept as given, an explicit {} included (it clears Run again's choices); the start parses and checks it.
                 ...(request.agentModels !== undefined && request.agentModels !== null ? { agentModels: request.agentModels } : {}),
                 ...(request.decisionModels !== undefined && request.decisionModels !== null ? { decisionModels: request.decisionModels } : {}),
@@ -3098,9 +3192,12 @@ export class PilotSwarmManagementClient {
         const store = this._catalog?.providers;
         if (store) {
             try {
-                const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+                const readCredentials = typeof store.sharedCredentials === "function"
+                    ? store.sharedCredentials()
+                    : store.allCredentials();
+                const [credentials, configured] = await Promise.all([readCredentials, store.getClusterDecisionDefault()]);
                 decision = resolveClusterDecisionCapability(this._modelProviders,
-                    credentials.sort((a, b) => a.name.localeCompare(b.name)), configured);
+                    [...credentials].sort((a, b) => a.name.localeCompare(b.name)), configured);
             } catch {
                 // Decision is an optional catalog capability. A failed provider/default read must not remove the
                 // ordinary Workflow capability advertisement. Admission remains fail-closed.
@@ -4405,9 +4502,10 @@ export class PilotSwarmManagementClient {
     // ─── Session Events ──────────────────────────────────────
 
     /**
-     * Get a provider-capped page of CMS events for a session, ordered by seq.
-     * Without afterSeq this returns the latest page; with afterSeq it returns the next forward page.
-     * Use getSessionEventsBefore() paging to drain complete history.
+     * Get a provider-capped page of CMS events for a session, ordered ascending by seq.
+     * Omit afterSeq (or pass undefined) for the latest page; pass 0 for the first page
+     * (oldest events first) or a positive sequence number for the next forward page.
+     * Use forward paging from 0 or getSessionEventsBefore() backward paging to drain complete history.
      * eventTypes narrows the page to those event types server-side (e.g. chat
      * message types for transcript paging); omit for the full stream.
      */
@@ -5947,23 +6045,25 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Remove a shared provider. Its sessions are not moved anywhere: they
-     * wait on a name that no longer resolves, and the count says how many.
+     * Remove a shared provider. Every session that names it moves to its
+     * first usable default in the same transaction (`movedSessions`): a
+     * default whose model this client's type catalog does not list is
+     * skipped. A session with no usable default keeps the name and waits
+     * (`waitingSessions`).
      */
-    async deleteProvider(viewer: ProviderViewer, input: string | { name: string }): Promise<{ name: string; waitingSessions: number }> {
+    async deleteProvider(viewer: ProviderViewer, input: string | { name: string }): Promise<ProviderDeleteResult> {
         const name = typeof input === "string" ? input : input.name;
         const { store, actor, isAdmin } = await this._providerActor(viewer);
-        const result = { name, waitingSessions: await store.deleteProvider(name, actor, isAdmin) };
-        await this._auditProviderMutation(viewer, "deleteProvider", name, { waitingSessions: result.waitingSessions });
-        return result;
+        return this._finishProviderDelete(viewer, "deleteProvider", name,
+            await store.deleteProviderMovingSessions(name, actor, isAdmin, runnableModelsByType(this._modelProviders)));
     }
 
     /**
      * Remove one of the caller's own providers. The same call as
-     * `deleteProvider`: `cms_provider_delete` refuses a name the caller may
+     * `deleteProvider`: `cms_provider_delete_moving_sessions` refuses a name the caller may
      * not touch, so the two differ only in which door offers them.
      */
-    async deleteMyProvider(viewer: ProviderViewer, name: string): Promise<{ name: string; waitingSessions: number }> {
+    async deleteMyProvider(viewer: ProviderViewer, name: string): Promise<ProviderDeleteResult> {
         // The /me namespace holds ONLY the caller's own personal providers.
         // Delegating straight to deleteProvider let an admin delete a SHARED
         // provider through this route, and answered "forbidden" for shared
@@ -5975,8 +6075,27 @@ export class PilotSwarmManagementClient {
         if (!mine) {
             throw new ProviderError("PROVIDER_NOT_FOUND", `there is no provider named "${name}"`);
         }
-        const result = { name, waitingSessions: await store.deleteProvider(name, actor, false) };
-        await this._auditProviderMutation(viewer, "deleteMyProvider", name, { waitingSessions: result.waitingSessions });
+        return this._finishProviderDelete(viewer, "deleteMyProvider", name,
+            await store.deleteProviderMovingSessions(name, actor, false, runnableModelsByType(this._modelProviders)));
+    }
+
+    /**
+     * Audit a committed delete, then wake the sessions that were paused on
+     * the deleted provider's limit or hold: they moved, and their next
+     * admission runs against the model they moved to.
+     */
+    private async _finishProviderDelete(
+        viewer: ProviderViewer,
+        action: "deleteProvider" | "deleteMyProvider",
+        name: string,
+        counts: { moved: number; waiting: number },
+    ): Promise<ProviderDeleteResult> {
+        const result = { name, movedSessions: counts.moved, waitingSessions: counts.waiting };
+        await this._auditProviderMutation(viewer, action, name, {
+            movedSessions: result.movedSessions,
+            waitingSessions: result.waitingSessions,
+        });
+        await this._wakeProvidersPaused(name);
         return result;
     }
 

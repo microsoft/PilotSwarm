@@ -1,8 +1,10 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
-import { agentSender, sessionIdOfInstance } from "./message-sender.js";
+import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
-import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
+import type { ResponseSchema } from "@microsoft/copilot-sdk";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
@@ -11,6 +13,7 @@ import {
     isSessionLockAcquireTimeoutError,
     PackageToolBindingError,
     STOP_TASK_CANCEL_DEADLINE_MS,
+    WORKSPACE_RELEASE_DEADLINE_MS,
     type SessionManager,
 } from "./session-manager.js";
 import { findCanvasApp } from "./canvas-app-catalog.js";
@@ -18,7 +21,7 @@ import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
-import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
+import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
 import { workingFolderOf } from "./workspace-check.js";
 import { changedExtraNames, sameWorkingFolder } from "./workspace-check.js";
@@ -114,6 +117,27 @@ const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts
 
 /** How long summarizeSession's one-shot (runtime start, session create and title prompt together) may take before it uses the fallback title. */
 export const SUMMARIZE_SESSION_TIMEOUT_MS = 60_000;
+
+/** Strict JSON Schema + parser for structured SDK v2 session title generation. */
+export const SummaryTitleSchema: ResponseSchema<{ title: string }> = {
+    _output: undefined as unknown as { title: string },
+    toJSONSchema() {
+        return {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                title: { type: "string" },
+            },
+            required: ["title"],
+        };
+    },
+    parse(value: unknown): { title: string } {
+        if (!value || typeof value !== "object" || typeof (value as any).title !== "string" || !(value as any).title.trim()) {
+            throw new Error("Structured title response missing non-empty title string");
+        }
+        return { title: (value as any).title.trim() };
+    },
+};
 
 const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
@@ -829,6 +853,33 @@ export function isQuietSystemOnlyTurn(input: {
 }
 
 /**
+ * Issue 513: whether a bootstrap turn's prompt is a session's opening prompt, which the turn records as a message.
+ *
+ * A bootstrap prompt that somebody sent carries that sender: an agent definition's kickoff, a manager's opening
+ * message, a spawn's task, a Workflow session's kickoff, a regeneration distiller's seed. The bootstrap prompts the
+ * runtime makes for itself are nobody's words and stay out of the transcript: they carry no sender ("Continue on
+ * <model>.", a regeneration's grounding prompt), or they are the system-only turn's prompt (a wake-up after a budget
+ * or workspace hold, a turn that carries only a system note).
+ *
+ * Orchestration 1.0.88 keeps the bootstrap flag on every attempt of a prompt: a retry, and the fresh attempt after a
+ * lossy handoff. A later attempt that 1.0.87 or older built has no flag. It is an ordinary prompt for the worker,
+ * which reads no transcript to tell (the known limit in docs/botdocs/issue-513/design-spec.md).
+ */
+export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
+    if (input.bootstrap !== true) return false;
+    if (normalizeMessageSender(input.sender) === undefined) return false;
+    const bare = promptForRecord.trim();
+    return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
+}
+
+/** Issue 513: whether this attempt's prompt is the session's opening prompt. The record step and a gate's return ask the same. */
+function isOpeningPromptAttempt(input: { prompt: string; bootstrap?: boolean; sender?: unknown; config?: { systemContextInPrompt?: boolean } }): boolean {
+    const bare = input.config?.systemContextInPrompt ? splitSystemContextBlock(input.prompt).prompt : input.prompt;
+    return !/^The \d+ second wait is now complete\./i.test(bare) && bare !== CARRIED_STEERS_WAKE_PROMPT
+        && isSessionOpeningPrompt(input, bare);
+}
+
+/**
  * The workflow notices that say they need no answer: a send state's message (WORKFLOW_UPDATE type `message`, "Use it as
  * the user asked; it needs no answer"). The run's end asks for a report and a request for an answer, so neither is one.
  */
@@ -961,6 +1012,16 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
         `Some very recent work may be missing or partially executed. ${detail}`.trim();
 }
 
+/**
+ * Issue 520: fixed message thrown when the refused-resume guard fails an attempt (a recovery probe/download error or a
+ * second open failure after restore). It states only what happened: recovery failed and no fresh replay ran (a failed
+ * probe does not know whether a snapshot exists). It holds no session id, version, digits, cause text, or classifier
+ * tokens (missing-state prefix, connection-closed phrase, or credential phrases), so every non-typed guard failure
+ * takes the bounded generic retry path; the original error stays in `cause` and is logged in the worker trace.
+ */
+const STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE =
+    "Could not recover session state. No fresh replay was attempted.";
+
 function normalizeEventData(eventData?: Record<string, unknown>): Record<string, unknown> | null {
     return eventData && typeof eventData === "object" ? eventData : null;
 }
@@ -1037,6 +1098,7 @@ async function recordLossyHandoffEvent(
  * that names the preceding turn of the same epoch: a later turn that saved, or a record from an older worker without
  * `freshChain`, leaves the store's emptiness unexplained. A failed read is no witness.
  */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla ProofRead
 async function unsavedFreshPredecessorRecorded(
     catalog: SessionCatalog,
     sessionId: string,
@@ -1195,7 +1257,7 @@ export function createSessionProxy(
             prompt: string,
             bootstrap?: boolean,
             turnIndex?: number,
-            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField },
+            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField; promptRecorded?: boolean },
         ) {
             // Workflow intake (1.0.83): turns run as runTurnV5 /
             // runTurnEpochV5, on the turn-control path, with the workflow-
@@ -1235,6 +1297,8 @@ export function createSessionProxy(
                     // activity input so the worker records it on the user.message
                     // event (session-proxy reads input.sender below).
                     ...(turnMeta?.sender ? { sender: turnMeta.sender } : {}),
+                    // Issue 513 (1.0.88): an earlier attempt of this prompt returned a result, so its record is written.
+                    ...(turnMeta?.promptRecorded ? { promptRecorded: true } : {}),
                     ...(turnMeta?.snapshot ? { snapshot: turnMeta.snapshot } : {}),
                     // Image attachment REFS only — the worker fetches bytes from
                     // the artifact store inside the activity (never on the wire).
@@ -1505,6 +1569,121 @@ export function childModelCreationOptions(config: SerializableSessionConfig) {
     };
 }
 
+/**
+ * @internal The model settings a child takes from a parent that a provider delete moved
+ * (CMS 0111). The parent's catalog row names the moved model; its orchestration still names
+ * the deleted one. The child inherits the moved model when the child's owner may run its
+ * provider: a shared one, or one of its own. A system parent's child is an ordinary session of
+ * the System user, so it may not run a provider that only system sessions may use. Otherwise
+ * the child takes its own default, and so does a failed lookup. Null when the parent was not
+ * moved.
+ *
+ * `requested` is for the orchestration's spawn path, which sends one model and cannot tell an
+ * inherited model from a chosen one. A requested model stays (null) unless the lookups show that
+ * the child may not run it: such a model is taken as the orchestration's copy of the deleted model.
+ * A failed lookup, or an owner that could not be read (`ownerKnown: false`), keeps the requested
+ * model, so the model check at creation decides.
+ */
+export async function movedParentChildModel(
+    parentRow: {
+        model?: string | null;
+        reasoningEffort?: string | null;
+        contextTier?: string | null;
+        modelResolutionSource?: string | null;
+    } | null | undefined,
+    store: {
+        lookupUserId(principal: import("./cms.js").UserPrincipal): Promise<number | null>;
+        getCredential(name: string, viewer: number | null): Promise<unknown>;
+    } | null | undefined,
+    childOwner: import("./cms.js").UserPrincipal | null,
+    requested?: { model?: string | null; ownerKnown?: boolean },
+): Promise<Partial<SerializableSessionConfig> | null> {
+    if (parentRow?.modelResolutionSource !== PROVIDER_REMOVED_MODEL_SOURCE) return null;
+    let ownerKnown = requested?.ownerKnown !== false;
+    const ownerId = store && childOwner
+        ? await store.lookupUserId(childOwner).catch(() => { ownerKnown = false; return null; })
+        : null;
+    // undefined: a lookup failed, so nobody knows.
+    const mayRun = async (model: string | null | undefined): Promise<boolean | undefined> => {
+        const provider = String(model ?? "").split(":")[0];
+        if (!store || !provider) return false;
+        try {
+            return (await store.getCredential(provider, ownerId)) != null;
+        } catch {
+            return undefined;
+        }
+    };
+    if (requested?.model && (ownerKnown ? await mayRun(requested.model) : undefined) !== false) return null;
+    return await mayRun(parentRow.model) === true
+        ? {
+            model: parentRow.model ?? undefined,
+            reasoningEffort: (parentRow.reasoningEffort ?? undefined) as SerializableSessionConfig["reasoningEffort"],
+            contextTier: (parentRow.contextTier ?? undefined) as SerializableSessionConfig["contextTier"],
+        }
+        : { model: undefined, reasoningEffort: undefined, contextTier: undefined };
+}
+
+/**
+ * @internal The model settings of a child that the orchestration's spawn path creates.
+ *
+ * That path sends the parent's orchestration config. After a provider delete moved the parent
+ * (CMS 0111), that config still names the deleted model, which the model check below refuses.
+ * So the moved-parent rule runs first. A child left to its own default skips the check, so its
+ * creation applies the owner's defaults, as in the turn's spawn path.
+ *
+ * Then a parent model that was created with a bare alias such as "gpt-4.1" is normalized, and
+ * inherited settings for a different model are cleared or retargeted before the stricter runtime
+ * sees the new child. The durable activity input predates this, so settings arriving through it
+ * are treated as inherited state and corrected for the target model. Fresh tool calls reject
+ * unsupported explicit settings before this point.
+ */
+export async function orchestrationSpawnChildConfig(opts: {
+    config: SerializableSessionConfig;
+    parentSessionId: string;
+    sessionManager: Pick<SessionManager, "normalizeModelRef" | "resolveModelSwitchConfigForSession">;
+    catalog: SessionCatalog | null | undefined;
+    /** The lineage's effective owner (null: none). Rejects when the lineage could not be read. */
+    getLineageOwner: () => Promise<import("./cms.js").UserPrincipal | null>;
+    trace: (message: string) => void;
+    log?: (message: string) => void;
+}): Promise<SerializableSessionConfig> {
+    const childConfig: SerializableSessionConfig = { ...opts.config };
+    const store = opts.catalog?.providers;
+    if (store) {
+        const parentRow = await cmsRetryBestEffort(
+            `spawnChildSession.getSession parent-model=${opts.parentSessionId}`,
+            () => opts.catalog!.getSession(opts.parentSessionId),
+            opts.log,
+        );
+        if (parentRow?.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE) {
+            let ownerKnown = true;
+            const owner = await opts.getLineageOwner().catch(() => { ownerKnown = false; return null; });
+            const moved = await movedParentChildModel(parentRow, store, owner, { model: childConfig.model, ownerKnown });
+            if (moved) {
+                Object.assign(childConfig, moved);
+                opts.trace(`moved parent: child model ${childConfig.model ?? "own default"}`);
+                if (!childConfig.model) return childConfig;
+            }
+        }
+    }
+    const normalizedModel = opts.sessionManager.normalizeModelRef(childConfig.model);
+    if (normalizedModel) {
+        childConfig.model = normalizedModel;
+        const resolvedModel = await opts.sessionManager.resolveModelSwitchConfigForSession(
+            opts.parentSessionId,
+            normalizedModel,
+        );
+        if (resolvedModel.reasoningEffort !== undefined) {
+            childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
+        }
+        if (resolvedModel.contextTier !== undefined) {
+            childConfig.contextTier = resolvedModel.contextTier ?? undefined;
+        }
+    }
+    opts.trace(`model normalization done (${childConfig.model ?? "inherit"})`);
+    return childConfig;
+}
+
 /** @internal Initial turn options shared by every named-agent creation path. */
 export function bootstrapTurnOptions(requiredTool?: string) {
     return {
@@ -1606,8 +1785,17 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("cancelSession", { sessionId, reason });
         },
         /** Cancel a session's orchestration and delete it from CMS. */
-        deleteSession(sessionId: string, reason?: string) {
-            return ctx.scheduleActivity("deleteSession", { sessionId, reason });
+        deleteSession(sessionId: string, reason?: string, opts?: { skipOrchestrationCancel?: boolean }) {
+            const payload: { sessionId: string; reason?: string; skipOrchestrationCancel?: true } = {
+                sessionId,
+                reason,
+            };
+            // 1.0.88 self-delete: soft-delete CMS and descendants without
+            // cancelling this session's own orchestration so cancelSession can
+            // commit its "Session deleted" command response and return "deleted".
+            // Absent otherwise, so frozen versions replay unchanged.
+            if (opts?.skipOrchestrationCancel === true) payload.skipOrchestrationCancel = true;
+            return ctx.scheduleActivity("deleteSession", payload);
         },
         /** Update a session's CMS state (e.g. "rejected" for policy violations). */
         updateCmsState(sessionId: string, state: string, lastError?: string | null, waitReason?: string | null, opts?: { closeControls?: boolean }) {
@@ -1976,6 +2164,12 @@ export function registerActivities(
             requiredTool?: string;
             cycleOrigin?: "cron" | "cron_at";
             retryCount?: number;
+            /**
+             * Issue 513 (orchestration 1.0.88+): the record of this opening prompt exists. A record step of an earlier
+             * attempt confirmed it (TurnResult.promptRecorded), so this attempt records no opening prompt. Absent
+             * otherwise.
+             */
+            promptRecorded?: boolean;
             /** Session lifecycle protocol (orchestration 1.0.57+). Absent → legacy behavior. */
             snapshot?: { expectedVersion?: number; turnKey: string };
             /** Image attachment refs (1.0.65+) — bytes are fetched from the artifact store below. */
@@ -2098,7 +2292,10 @@ export function registerActivities(
         }
         if (catalogSessionRow?.model) {
             const staleConfiguredModel = String(input.config.model || "").trim();
-            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model) {
+            // A provider delete moves only the catalog row, so this difference
+            // is expected on every turn of a moved session and is not recorded.
+            const movedByProviderDelete = catalogSessionRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
+            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model && !movedByProviderDelete) {
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent model-mismatch session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
@@ -2116,6 +2313,15 @@ export function registerActivities(
             runConfig.model = catalogSessionRow.model;
             runConfig.reasoningEffort = catalogSessionRow.reasoningEffort ?? undefined;
             runConfig.contextTier = catalogSessionRow.contextTier ?? undefined;
+            // The turn span opened with the orchestration's copy, which still names a
+            // deleted provider for a moved session. Label it with what this turn runs
+            // on; a span attribute cannot be removed, so "" records a cleared effort.
+            turnSpan.setAttributes({
+                "pilotswarm.model": runConfig.model,
+                ...(runConfig.reasoningEffort || input.config.reasoningEffort
+                    ? { "pilotswarm.reasoning_effort": runConfig.reasoningEffort ?? "" }
+                    : {}),
+            });
         }
         // Self-heal the bound agent the same way the model is self-healed
         // above: the catalog row is authoritative, the orchestration input is
@@ -2157,6 +2363,7 @@ export function registerActivities(
         runConfig.isHarvester = runConfig.isCrawler;
         const trace = activityTrace(activityCtx, "runTurn");
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla FailWrite
         const failForMissingState = async (message: string): Promise<TurnResult> => {
             throwIfDrainCut("before recording a lost session");
             // Review TH-7 (#382): a cancelled attempt (a lost lock, a cancel or a delete) records no failure and returns no
@@ -2195,14 +2402,51 @@ export function registerActivities(
         // (destroySession) or with that sweep. One latch serves the whole activity, including its fatal exits and the
         // body's catch.
         let cancelled = false;
-        const latchCancelled = () => {
+        let activeSession: any = null;
+        let cutTaskCancel: Promise<void> | null = null;
+        const isDrainOrShutdown = (): boolean =>
+            Boolean(sessionManager.isDraining?.(turnGeneration))
+            || (sessionManager.shutdownCount?.() ?? 0) !== shutdownsAtStart;
+        const cancelCutSessionTasks = async (target: any): Promise<void> => {
+            try {
+                if (typeof target.endTurnShellsAfterLoss === "function") {
+                    await target.endTurnShellsAfterLoss({ deadlineMs: WORKSPACE_RELEASE_DEADLINE_MS, rounds: 5 });
+                    return;
+                }
+                if (typeof target.cancelBackgroundTasks === "function") {
+                    const cancelledCount = await cancelBackgroundTasksWithin(target, "cut-turn task cancel");
+                    if (typeof target.shellsCancelled === "function") target.shellsCancelled();
+                    if (cancelledCount > 0) {
+                        activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: cancelled ${cancelledCount} background task(s) after a cut turn`);
+                    }
+                }
+            } catch (err: any) {
+                traceWarn(`[runTurn] session=${input.sessionId}: background tasks not cancelled after a cut turn: ${err?.message ?? err}`);
+            }
+        };
+        const latchCancelled = (alreadyAborted = false) => {
             if (cancelled) return;
             cancelled = true;
-            if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+            if (turnSaved) return;
+            sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+            // Issue 431: on a lost lock or terminal cancel (not a drain), abort the run first (when not already aborted
+            // by cancelPoll, e.g. latched mid-run via lockCut/mayStillSend) and cancel background tasks at once so
+            // shells do not outlive the cut until the eviction sweep (or forever without a session store). Drain cuts
+            // keep shutdown's list-stop-kill sequence.
+            if (!isDrainOrShutdown() && !cutTaskCancel) {
+                const target = activeSession ?? sessionManager.get?.(input.sessionId) ?? null;
+                if (target) {
+                    if (!alreadyAborted) {
+                        try { target.abort?.(); } catch {}
+                    }
+                    cutTaskCancel = cancelCutSessionTasks(target);
+                }
+            }
         };
         // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
         // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send, recovery and
         // exit re-reads it here, and a cancelled activity starts no run, sends nothing, resets nothing and records no failure.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ObserveCut
         const lockCut = (): boolean => {
             if (!cancelled) {
                 let now = false;
@@ -2301,6 +2545,8 @@ export function registerActivities(
         const tc = turnControlPath && catalog
             ? {
                 turn: input.turnIndex ?? 0,
+                /** Per-attempt identifier (migration 0109) fencing late CMS writebacks at the same turn index. */
+                attemptId: randomUUID(),
                 carried: (Array.isArray(input.carriedSteers) ? input.carriedSteers : [])
                     .filter((c): c is LateSteer => !!c && Number.isFinite(Number(c.seq)) && typeof c.text === "string"),
                 live: null as LiveTurnControl | null,
@@ -2327,6 +2573,7 @@ export function registerActivities(
         const sessionDirOf = () => path.join(sessionManager.getSessionStateDir(), input.sessionId);
         // T8. Runs after the save; idempotent; retried in place, then fails
         // the activity so the turn retries (design 4.7: not best-effort).
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
         const turnEndWithRetry = async (kind: TurnEndKind, cursor: number, carried: number[]) => {
             let lastErr: unknown;
             for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -2359,6 +2606,7 @@ export function registerActivities(
                 () => store.readTurnVisit(input.sessionId, ids), (msg) => activityCtx.traceInfo(msg));
             return visit ? { visit: visit.nodeExecutionId } : null;
         };
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
         const finishTurnControl = async (result: TurnResult, cursor: number, opts: { alwaysEnd?: boolean; noCarriedCredit?: boolean } = {}): Promise<TurnResult> => {
             if (!tc || result.type === "cancelled") return result;
             // A turn that never reached T3 (an error before it) leaves the
@@ -2462,8 +2710,34 @@ export function registerActivities(
             (replySettleTimer as any).unref?.();
         };
 
+        // Issue 513: whether the record of this attempt's opening prompt exists. Only a record step says so, never a
+        // return: the orchestration's word that an earlier step confirmed it (input.promptRecorded), or this
+        // attempt's own turn start. An attempt that ends before its turn start (a gate refuses it, or it returns an
+        // error) asks the session row: this turn index already started, in an earlier attempt that threw after its
+        // turn start (the orchestration got no result from that one). The result of an error or of a gate's wait
+        // carries the answer, so the retry and the hold path record the prompt only when no record exists.
+        const openingAttempt = isOpeningPromptAttempt(input);
+        let openingRecordOffered = false;
+        let openingRecorded = openingAttempt && input.promptRecorded === true;
+        // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt, Hold
+        const withOpeningRecord = async (result: TurnResult): Promise<TurnResult> => {
+            const gateWait = result.type === "wait" && ((result as any).gate !== undefined || (result as any).budget === true);
+            if (!openingAttempt || (result.type !== "error" && !gateWait)) return result;
+            if (!openingRecorded && tc && !tc.started && catalog) {
+                // A read that fails fails the attempt (it is retried at the same turn index): no guess.
+                const row = await cmsRetryCritical(
+                    `runTurn.openingPrompt turnHigh session=${input.sessionId}`,
+                    () => catalog!.getSession(input.sessionId),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+                openingRecorded = typeof row?.turnHigh === "number" && row.turnHigh >= tc.turn;
+            }
+            return openingRecorded ? { ...result, promptRecorded: true } as TurnResult : result;
+        };
+
         try {
             finalTurnResult = await sessionManager.withRunTurnLock(input.sessionId, "runTurn", async () => {
+            try {
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.
@@ -2525,6 +2799,7 @@ export function registerActivities(
         if (lifecycle) {
             const pre = await runTurnPreamble(lifecycle);
             sessionManager.clearTurnCut?.(input.sessionId);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Rec, TEnd
             if (pre.kind === "already-committed") {
                 activityCtx.traceInfo(
                     `[runTurn] session=${input.sessionId} already-committed recovery at v${pre.version}; ` +
@@ -2562,6 +2837,7 @@ export function registerActivities(
             // proof; without it the lossy replay below still runs.
             if (pre.kind === "fresh" && !pre.lossy && !pre.uncommittedDiscard && !input.epochStart
                 && (input.turnIndex ?? 0) > 0 && catalog
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ProofRead
                 && await unsavedFreshPredecessorRecorded(catalog, input.sessionId, input.turnIndex ?? 0,
                     input.snapshot?.turnKey, input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(`[runTurn] ${msg}`))) {
                 lifecycleUncommittedDiscard = true;
@@ -3092,8 +3368,10 @@ export function registerActivities(
         if (emptyByDesign) {
             trace(`session=${input.sessionId} turn ${input.turnIndex}: the discarded conversation never saved a turn; starting a fresh conversation`);
         }
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh)) || emptyByDesign;
         try {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                 turnIndex: input.turnIndex,
                 transcriptEpoch: input.transcriptEpoch ?? 0,
@@ -3102,8 +3380,10 @@ export function registerActivities(
                 lockHeld: true,
                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
             });
+            activeSession = session;
         } catch (err: any) {
             const message = err?.message || String(err);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov
             if (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message)) {
                 const detail = isMissingSessionStateErrorMessage(message)
                     ? stripMissingSessionStatePrefix(message)
@@ -3112,32 +3392,51 @@ export function registerActivities(
                 // ── Lifecycle store recovery BEFORE lossy replay ─────────
                 // The store may hold a perfect committed snapshot (e.g. the
                 // SDK refused to resume from locally damaged files). Restore
-                // it and retry — lossy replay (whose turn-0 reset DELETES
-                // the store snapshot) is only reachable when the store is
-                // empty, making that delete a no-op.
+                // it and resume again.
+                //
+                // Issue 520: the lossy replay below runs on an empty
+                // conversation, so it starts only when the recovery's probe
+                // answered "nothing stored" (null). A probe or a download
+                // that fails, and a second open that fails, are not that
+                // answer: the attempt fails, the stored snapshot stays, and
+                // the orchestration retries the turn under the same key.
                 if (lifecycle) {
-                    try {
-                        const recoveredVersion = await attemptStoreRecovery(lifecycle);
-                        if (recoveredVersion != null) {
-                            trace(
-                                `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
-                                `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
-                            );
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+                    const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
+                        trace(
+                            `session=${input.sessionId} snapshot-store recovery failed: ` +
+                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; failing the attempt ` +
+                            "(no lossy replay while a snapshot may be stored)",
+                        );
+                        throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: storeRecoveryErr });
+                    });
+                    if (recoveredVersion != null) {
+                        trace(
+                            `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
+                            `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
+                        );
+                        try {
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
                                 trace,
                                 lockHeld: true,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
-                            lifecycleBaseVersion = recoveredVersion;
-                            lifecycleRehydrated = true;
+                        } catch (resumeErr: any) {
+                            // The activity's own catch handles these by type: keep the type.
+                            if (resumeErr instanceof PackageToolBindingError
+                                || resumeErr instanceof BoundAgentPackageUnavailableError
+                                || isSessionLockAcquireTimeoutError(resumeErr)) throw resumeErr;
+                            trace(
+                                `session=${input.sessionId} snapshot v${recoveredVersion} second open failed: ` +
+                                `${resumeErr?.message ?? resumeErr}; failing the attempt with stored snapshot kept`,
+                            );
+                            throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: resumeErr });
                         }
-                    } catch (storeRecoveryErr: any) {
-                        trace(
-                            `session=${input.sessionId} snapshot-store recovery failed: ` +
-                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; falling back to lossy replay`,
-                        );
-                        session = null;
+                        activeSession = session;
+                        lifecycleBaseVersion = recoveredVersion;
+                        lifecycleRehydrated = true;
                     }
                 }
                 if (session) {
@@ -3178,12 +3477,14 @@ export function registerActivities(
                     );
                 }
                 try {
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Lossy
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
                         trace,
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
+                    activeSession = session;
                 } catch (recoveryErr: any) {
                     const recoveryMessage = recoveryErr?.message || String(recoveryErr);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
@@ -3193,6 +3494,7 @@ export function registerActivities(
                         )
                         : buildUnrecoverableSessionLossMessage(input.sessionId, recoveryMessage);
                     trace(`session=${input.sessionId} lossy replay session recreation failed error=${fatalMessage}`);
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla LossyFail
                     return await failForMissingState(fatalMessage);
                 }
                 effectivePrompt = mergePromptSections([LOSSY_SESSION_REPLAY_NOTICE, input.prompt]) || input.prompt;
@@ -3206,6 +3508,7 @@ export function registerActivities(
         // until the post-turn commit clears it. Written after getOrCreate so
         // the turn-0 reset path cannot wipe it, before any body mutation.
         if (lifecycle) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov, Lossy
             writeTurnSentinel(
                 path.join(sessionManager.getSessionStateDir(), input.sessionId),
                 input.snapshot!.turnKey,
@@ -3253,8 +3556,7 @@ export function registerActivities(
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
                 // OF-S2-7: Agent and Decision choices use their separate current catalogs.
                 checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                decisionCapability: sdkClient._workflowDecisionCapability(),
-                resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                ...sdkClient._workflowDecisionAdmission(),
                 describeAgentTools: (node, binding, caller, agent) => sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                 // The test operations only while workflow test mode is on (spec 16; off by default).
                 testMode: workflowTestModeFromEnv(),
@@ -3958,8 +4260,8 @@ export function registerActivities(
                         return spawnNestingRefusal(callerLevel, maxNestingLevel, insideWorkflow);
                     }
 
-                    // S2RT-F3: the shared budget's own count (sub-agents pending or running, and active Workflows), as Start
-                    // counts it; the creation below counts it again under the session's lock (child-budget.ts, spawnAgentAdmission).
+                    // S2RT-F3 / issue 515: the shared budget's own count (every sub-agent that has not ended, idle ones included,
+                    // and active Workflows), as Start counts it; the creation below counts it again under the session's lock.
                     const admission = await spawnAgentAdmission({ parentSessionId: input.sessionId, max: MAX_SUB_AGENTS,
                         countBudgetChildren: catalog?.countBudgetChildren ? id => catalog.countBudgetChildren!(id) : null,
                         directChildren: loadDirectChildSessions });
@@ -4098,8 +4400,12 @@ export function registerActivities(
                         toolGrant: _parentToolGrant,
                         ...parentConfig
                     } = input.config;
+                    // A session moved off a deleted provider (CMS 0111): the child inherits the
+                    // moved model, not the orchestration's copy. A chosen model still wins below.
+                    const movedParentModel = await movedParentChildModel(catalogSessionRow, catalog?.providers, inheritedOwner) ?? {};
                     let childConfig: SerializableSessionConfig = {
                         ...parentConfig,
+                        ...movedParentModel,
                         ...(boundAgentName ? { systemMessage: undefined } : {}),
                         ...(agentModel ? { model: agentModel } : {}),
                         ...(agentReasoningEffort ? { reasoningEffort: agentReasoningEffort } : {}),
@@ -4278,6 +4584,9 @@ export function registerActivities(
                         `You can also use check_agents to poll status, ` +
                         `or message_agent to send instructions.]`;
                 } catch (err: any) {
+                    if (err?.code === "CHILD_LIMIT" && !createdChildSessionId) {
+                        return `[SYSTEM: spawn_agent failed — ${err.message}]`;
+                    }
                     return `[SYSTEM: spawn_agent failed: ${err?.message || String(err)}${createdChildSessionId
                         ? ` Child session ${createdChildSessionId} already exists; do not repeat this spawn. Rename it in the portal, then use message_agent with the original task, or use delete_agent before retrying.` : ""}]`;
                 }
@@ -4851,11 +5160,11 @@ export function registerActivities(
         // Cooperative cancellation: poll for lock steal (the latch and fresh reader are activity-scoped, above).
         cancelPoll = setInterval(() => {
             if (activityCtx.isCancelled()) {
-                latchCancelled();
                 traceWarn(`[runTurn] activity cancelled for ${input.sessionId} turn ${input.turnIndex ?? 0} (its lock was lost, or the session was cancelled or deleted); aborting the turn`);
                 faultPoint("turn.control.cancel-observed");
-                session?.abort?.();
-                if (cancelPoll) clearInterval(cancelPoll);
+                try { session?.abort?.(); } catch {}
+                latchCancelled(true);
+                if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
             }
         }, 2_000);
 
@@ -5101,6 +5410,10 @@ export function registerActivities(
             // 1.0.81: a turn that only runs carried steers records nothing new;
             // the steers are already in the transcript.
             const isCarriedWake = promptForRecord === CARRIED_STEERS_WAKE_PROMPT;
+            // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
+            // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
+            // definition or a Workflow started had a transcript that began at the agent's first answer.
+            const isOpeningPrompt = openingAttempt;
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5144,8 +5457,22 @@ export function registerActivities(
                     });
                 }
             }
-            if (catalog && !isTimerPrompt && !input.bootstrap && !isCarriedWake && promptForRecord
-                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0))) {
+            // Issue 513: which attempt records the prompt. No transcript is read.
+            //   - An opening prompt goes to turn start on every attempt, a retry and the fresh attempt after a lossy
+            //     handoff included (orchestration 1.0.88 keeps its bootstrap flag). Turn start writes a record without
+            //     ids on the turn's first start only, so every attempt at one turn index leaves one record: a thrown
+            //     attempt keeps the turn index. A returned result raises it. The result says whether a record step
+            //     confirmed the record, and the orchestration gives that to the next attempt (promptRecorded): an
+            //     attempt that returned before its turn start leaves it unset, and the retry records the prompt.
+            //     Without turn control the first attempt alone records it.
+            //   - Any other prompt, as before: a first attempt records it, and a retry only with client message ids
+            //     under turn control. A later attempt that 1.0.87 or older built has no flag and follows this rule.
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            const recordsPrompt = isOpeningPrompt
+                ? input.promptRecorded !== true && (!isRetryAttempt || Boolean(tc))
+                : !isRetryAttempt || (Boolean(tc) && incomingClientMessageIds.length > 0);
+            if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
+                && recordsPrompt) {
                 const eventData: Record<string, unknown> = { content: promptForRecord };
                 if (incomingClientMessageIds.length > 0) {
                     eventData.clientMessageIds = incomingClientMessageIds;
@@ -5176,6 +5503,12 @@ export function registerActivities(
                 if (eventAttachments.length > 0) {
                     eventData.attachments = eventAttachments;
                 }
+                // Issue 513: the marker tells a reader of the events (and the UI) the session's opening prompt
+                // from a later message of the same sender.
+                if (isOpeningPrompt) {
+                    eventData.bootstrap = true;
+                    openingRecordOffered = true;
+                }
                 promptRecords.push({
                     eventType: isInternalSystemPrompt(promptForRecord, stampedSender) ? "system.message" : "user.message",
                     data: eventData,
@@ -5189,12 +5522,15 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg),
                     ));
                 }
+                // Issue 513: without turn control the write above is the record step.
+                if (openingRecordOffered) openingRecorded = true;
             }
 
             // Mark session as "running" in CMS before the turn, and publish the
             // in-flight turn index so stopSessionTurn() can address the
             // turn-scoped stop queue (stopTurn.<turnIndex>).
             if (catalog) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla CmsRun
                 await cmsRetryBestEffort(
                     `runTurn.preTurn updateSession state=running session=${input.sessionId}`,
                     () => catalog!.updateSession(input.sessionId, {
@@ -5258,13 +5594,24 @@ export function registerActivities(
             // Not best-effort: without it no control could reach this turn,
             // so a failure throws and the turn retries (plan P21).
             if (tc) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 const started = await cmsRetryCritical(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
-                    () => catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId),
+                    () => {
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
+                        if (lockCut()) return Promise.resolve(null);
+                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
+                    },
                     (msg) => activityCtx.traceInfo(msg),
                 );
+                if (started === null) return { type: "cancelled" } as TurnResult;
                 tc.started = true;
+                // Issue 513: turn start took the opening prompt's record. It wrote it, or this turn index had started
+                // before, and that start wrote it.
+                // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+                if (openingRecordOffered) openingRecorded = true;
                 await faultPointAsync("turn.control.after-start", { sessionId: input.sessionId });
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 if ("stale" in started) {
                     throw new Error(`runTurn: a newer turn of session ${input.sessionId} already started; turn ${tc.turn} is stale`);
                 }
@@ -5281,6 +5628,7 @@ export function registerActivities(
                 }
                 const open = await admitTurnControls(started.controls.filter((c) => c.seq > start));
                 const openStop = open.find((c) => c.kind === "stop");
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 if (started.stopped || openStop || decided) {
                     session.closeWorkflowTools();
                     // A Stop reached this turn before the model ran: end it
@@ -5394,16 +5742,35 @@ export function registerActivities(
             if (requestedAttachments.length > 0) {
                 const droppedAttachments: Array<{ filename: string; contentType: string; reason: string }> = [];
                 let visionInfo: Awaited<ReturnType<SessionManager["getModelVisionInfo"]>> | null = null;
+                let visionLookupError: string | undefined;
                 try {
                     // Consult the catalog on the session's OWN client — the
                     // same token the blobs will ride out on. Deployments that
                     // run sessions on per-user/system Copilot keys have no
                     // meaningful default token (it may be a seed sentinel).
-                    visionInfo = await sessionManager.getModelVisionInfo(input.config.model, { sessionId: input.sessionId });
+                    const runWorkspaceAttach = (runConfig as ManagedSessionConfig).workspace
+                        || (runConfig as ManagedSessionConfig).workspaceAttach?.homeIsWorkingFolder
+                        ? (runConfig as ManagedSessionConfig).workspaceAttach
+                        : undefined;
+                    const visionWorkspaceRoot = runWorkspaceAttach?.root;
+                    // The model this turn runs on (catalog-adopted), not the orchestration's copy.
+                    visionInfo = await sessionManager.getModelVisionInfo(runConfig.model, {
+                        sessionId: input.sessionId,
+                        ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
+                    });
+                    if (visionInfo?.lookupError) {
+                        visionLookupError = visionInfo.lookupError;
+                    }
                 } catch (err: any) {
-                    activityCtx.traceInfo(`[runTurn] vision-capability lookup failed: ${err?.message ?? err}`);
+                    visionLookupError = err?.message ?? String(err);
                 }
-                if (!visionInfo?.vision) {
+                if (visionLookupError) {
+                    const failedModel = visionInfo?.modelId || runConfig.model || "current model";
+                    traceWarn(`[runTurn] vision-capability lookup failed for ${failedModel}: ${visionLookupError}`);
+                    for (const ref of requestedAttachments) {
+                        droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "vision_check_failed" });
+                    }
+                } else if (!visionInfo?.vision) {
                     for (const ref of requestedAttachments) {
                         droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "no_vision_support" });
                     }
@@ -5446,17 +5813,26 @@ export function registerActivities(
                     }
                 }
                 if (droppedAttachments.length > 0) {
-                    const modelLabel = visionInfo?.modelId || input.config.model || "current model";
-                    const noteLines = droppedAttachments.map((d) => (d.reason === "no_vision_support"
-                        ? `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`
-                        : `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`));
+                    const modelLabel = visionInfo?.modelId || runConfig.model || "current model";
+                    const noteLines = droppedAttachments.map((d) => {
+                        if (d.reason === "no_vision_support") {
+                            return `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`;
+                        }
+                        if (d.reason === "vision_check_failed") {
+                            return `[image attachment '${d.filename}' omitted — vision capability check failed for model '${modelLabel}']`;
+                        }
+                        return `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`;
+                    });
                     effectivePrompt = `${effectivePrompt}\n\n${noteLines.join("\n")}`;
                     if (catalog) {
                         trackEventWrite(cmsRetryBestEffort(
                             `runTurn.recordEvent attachment_dropped session=${input.sessionId}`,
                             () => catalog!.recordEvents(input.sessionId, droppedAttachments.map((d) => ({
                                 eventType: "runtime.attachment_dropped",
-                                data: { ...d, modelId: visionInfo?.modelId ?? null },
+                                data: {
+                                    ...d,
+                                    modelId: visionInfo?.modelId ?? null,
+                                },
                             })), workerNodeId),
                             (msg) => activityCtx.traceInfo(msg),
                         ));
@@ -5623,6 +5999,7 @@ export function registerActivities(
                 // Again right before the send: the lookups above await, and the drain can cancel the attempt meanwhile.
                 throwIfDrainCut("before the send");
                 // Review SF-3 (#382): so can a lost lock or a terminal cancel; a cancelled activity starts no run.
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunCut
                 if (lockCut()) {
                     traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
                     return { type: "cancelled" } as TurnResult;
@@ -5643,6 +6020,7 @@ export function registerActivities(
                     ...(workflowAgentChild ? { workflowRequiredTools: requiredTools } : {}),
                     ...(stepReminder ? { stepReminder } : {}),
                     cycleOrigin: input.cycleOrigin,
+                    ...((input as any).sender !== undefined ? { messageSender: (input as any).sender } : {}),
                     turnIndex: input.turnIndex,
                     toolCallCounts,
                     controlToolBridge,
@@ -5671,6 +6049,7 @@ export function registerActivities(
                     traceWarn(`[runTurn] session=${input.sessionId}: the model run did not settle after its abort; dropping its warm session`);
                     try {
                         // Review R3-3: bounded, so the session lock is released even when the CLI does not answer the disconnect.
+                        activeSession = null;
                         await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS });
                     } catch (err: any) {
                         // Review RT-F1-L1: the unsettled session is never committed or reused. invalidateWarmSession forgets
@@ -5683,6 +6062,7 @@ export function registerActivities(
             };
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunOk, RunErr, RunStop, RunDead
             let result = await runTurnWithPrompt(session, effectivePrompt);
 
             // Issue I1 (reviews R1-3, R2-1): a turn whose Workflow visit is decided (its result was recorded in this turn, in
@@ -5698,6 +6078,7 @@ export function registerActivities(
                 if (lockCut()) return { type: "cancelled" } as TurnResult;
                 notRunAgainRan = true;
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn's workflow visit is decided; it is not run again after: ${why}`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch((err: any) =>
                     traceWarn(`[runTurn] warm-session invalidation failed (non-fatal): ${err?.message ?? err}`));
                 return { type: "stopped", reason: "The workflow step's result is recorded; the rest of its turn was lost with its "
@@ -5713,6 +6094,7 @@ export function registerActivities(
                     `[runTurn] live Copilot session lost for ${input.sessionId}; invalidating warm session and attempting recovery`,
                 );
 
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true }).catch((err: any) => {
                     activityCtx.traceInfo(`[runTurn] warm-session invalidation failed (non-fatal): ${err?.message ?? err}`);
                 });
@@ -5740,6 +6122,7 @@ export function registerActivities(
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     });
+                    activeSession = session;
                 } catch (err: any) {
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
@@ -5776,9 +6159,11 @@ export function registerActivities(
             // the orchestration's connection-closed retry resumes on a fresh runtime from the last committed snapshot.
             // Review S1: ManagedSession's typed flag decides it; the text only shapes the message the frozen
             // orchestrations' connection-closed check reads.
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
             if (result.type === "error" && (result as any).transportLoss === true) {
                 const lostMessage = transportLossMessage(String((result as any).message));
                 traceWarn(`[runTurn] session=${input.sessionId}: the Copilot runtime connection was lost; dropping the warm session (${lostMessage})`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
                     destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
@@ -5802,6 +6187,7 @@ export function registerActivities(
                     `[runTurn] corrupted live Copilot transcript for ${input.sessionId}; resetting stored session state and attempting fresh-session replay`,
                 );
 
+                activeSession = null;
                 await sessionManager.resetSessionState(input.sessionId, { lockHeld: true }).catch((err: any) => {
                     activityCtx.traceInfo(`[runTurn] stored-session reset failed (non-fatal): ${err?.message ?? err}`);
                 });
@@ -5846,6 +6232,7 @@ export function registerActivities(
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
+                    activeSession = session;
                 } catch (err: any) {
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage =
@@ -5923,6 +6310,7 @@ export function registerActivities(
             // retry runs the turn again. Review TH-7 (#382): this is the T-1 boundary, so it reads the cancellation now, not
             // the poll's last sample; a cancellation after this point leaves the result to the commit.
             throwIfDrainCut("before the CMS writeback");
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla CutBeforeSave
             if (lockCut()) return { type: "cancelled" };
             if (tc) await faultPointAsync("turn.control.before-writeback", { sessionId: input.sessionId });
             throwIfDrainCut("at the CMS writeback");
@@ -5967,6 +6355,7 @@ export function registerActivities(
                     updates.lastError = null;
                 }
                 const turnEndedAt = new Date();
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
                 const writebackHasControls = await cmsRetryBestEffort(
                     `runTurn.postTurn completeTurnWriteback state=${updates.state} session=${input.sessionId}`,
                     () => catalog!.completeTurnWriteback({
@@ -5981,8 +6370,8 @@ export function registerActivities(
                         // identity (including the catalog self-heal for older
                         // sessions created before agentIdentity existed).
                         agentId: runConfig.agentIdentity ?? fallbackAgentIdentity ?? null,
-                        model: turnTelemetry.observedModel ?? input.config.model ?? null,
-                        reasoningEffort: input.config.reasoningEffort ?? null,
+                        model: turnTelemetry.observedModel ?? runConfig.model ?? null,
+                        reasoningEffort: runConfig.reasoningEffort ?? null,
                         turnIndex: input.turnIndex ?? 0,
                         startedAt: turnStartedAt,
                         endedAt: turnEndedAt,
@@ -6002,11 +6391,13 @@ export function registerActivities(
                         lastError: updates.lastError ?? null,
                         waitReason: updates.waitReason ?? null,
                         currentIteration: input.turnIndex ?? 0,
+                        ...(tc ? { attemptId: tc.attemptId } : {}),
                     }),
                     (msg) => activityCtx.traceInfo(msg),
                 );
                 if (tc) {
                     // P15: false skips T8; true or a failed write (undefined) runs it.
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
                     tc.hasControls = writebackHasControls;
                     await faultPointAsync("turn.control.after-writeback", { sessionId: input.sessionId });
                 }
@@ -6079,12 +6470,14 @@ export function registerActivities(
                     || isCopilotTransportLossMessage(message);
                 if (!lost) throw error;
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its Copilot runtime connection was lost; dropping the warm session (${message})`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
                     destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
                 }).catch((err: any) => {
                     traceWarn(`[runTurn] warm-session invalidation after a transport loss failed (non-fatal): ${err?.message ?? err}`);
                 });
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
                 throw new Error(transportLossMessage(message));
             } finally {
                 // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
@@ -6136,6 +6529,7 @@ export function registerActivities(
             // result (a retry, or an adopted racing winner) fences with exactly that visit.
             if (tc?.visitFence) toSave = { ...toSave, turnVisitFence: { turn: tc.turn, visit: tc.visitFence.visit } } as TurnResult;
             throwIfDrainCut("before the snapshot commit");
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas, Unp
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
             if (committed.published || committed.alreadyCommitted) {
                 // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
@@ -6152,6 +6546,7 @@ export function registerActivities(
                 // The turn's result still returns; record the memory loss so it
                 // is operator-visible (never a bare heartbeat). Best-effort (P7).
                 const reason = committed.unpublishedReason ?? "superseded";
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent snapshot-unpublished session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
@@ -6202,14 +6597,21 @@ export function registerActivities(
             // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
             // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
             // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
+            // Issue #433 (review P-5b of #382): a foreign_cancelled_winner commit is alreadyCommitted: true and published: false.
+            // Because this attempt returns its own non-cancelled result with no further retry, it records session_lost here for
+            // both direct and inherited prompts whenever this attempt decided the visit (the store holds the older build's
+            // cancelled attempt, not this attempt's conversation).
             const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
             const lossVisit = lossFence?.visit() ?? null;
             const cancelledAttempt = committed.unpublishedReason === "cancelled";
-            if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
+            const foreignCancelledWinner = committed.unpublishedReason === "foreign_cancelled_winner";
+            if (!committed.published && (!committed.alreadyCommitted || foreignCancelledWinner)
+                && lossFence && lossVisit?.nodeExecutionId
                 && !(cancelledAttempt && !lossVisit.inherited)
                 && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
                 const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
-                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || foreignCancelledWinner
+                        || committed.unpublishedReason === "transport_loss" ? "session_lost"
                         : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
                 const visit = lossVisit.nodeExecutionId;
                 await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
@@ -6226,6 +6628,7 @@ export function registerActivities(
                     (msg) => activityCtx.traceInfo(msg),
                 );
             }
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Adopt
             if (committed.alreadyCommitted && committed.storedResult !== undefined) {
                 // A racing attempt of this same turn won the CAS. Its
                 // snapshot was restored (restore-not-replay, §3.2 r1–r3) —
@@ -6257,11 +6660,15 @@ export function registerActivities(
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+            } finally {
+                if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
+                if (cutTaskCancel) await cutTaskCancel;
+            }
             }, { trace });
             if (!finalTurnResult) {
                 throw new Error("runTurn completed without a turn result");
             }
-            finalTurnResult = withIntakeWitness(finalTurnResult);
+            finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
@@ -6299,7 +6706,8 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg),
                     );
                 }
-                finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
+                // Issue 513: a lock that is not acquired ran no record step; the result says only what the input said.
+                finalTurnResult = await withOpeningRecord(withIntakeWitness({ type: "error", message } as TurnResult));
                 return finalTurnResult;
             }
             turnSpan.recordException(err);
@@ -6840,7 +7248,15 @@ export function registerActivities(
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).
             const defaultProvider = sessionManager.resolveDefaultProvider();
-            const sdk = createCopilotClient({ ...(githubToken ? { gitHubToken: githubToken } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
+            const sdkVersion = typeof (sessionManager as any).resolveSdkVersionForActivity === "function"
+                ? await (sessionManager as any).resolveSdkVersionForActivity(input.sessionId)
+                : resolveCopilotSdkVersion();
+            const sdk = createCopilotClient(
+                { ...(githubToken ? { githubToken, gitHubToken: githubToken } : {}) },
+                defaultProvider?.sdkProvider,
+                defaultProvider?.toolCatalog,
+                sdkVersion,
+            );
             let title = "";
             let source: "llm" | "fallback" = "llm";
             // One budget for the whole one-shot: a runtime that stays alive but
@@ -6859,22 +7275,53 @@ export function registerActivities(
             };
             try {
                 await withinBudget(sdk.start(), "runtime start");
-                // Resolve the default model + provider from the registry
-                const sessionOpts: any = {
-                    ...textOnlyCopilotSessionOptions(),
-                    onPermissionRequest: approvePermissionForSession,
-                };
-                if (defaultProvider) {
-                    sessionOpts.model = defaultProvider.modelName;
-                    sessionOpts.provider = defaultProvider.sdkProvider;
-                } else if (githubToken) {
-                    sessionOpts.model = "gpt-4o-mini";
-                } else {
+                if (!defaultProvider && !githubToken) {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
                     return "";
                 }
-                const tempSession = await withinBudget(sdk.createSession(sessionOpts), "session create");
-                title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                let sessionOpts: any;
+                if (sdkVersion === "v2") {
+                    const utilityModel: string | undefined = !defaultProvider && typeof sessionManager.resolveCapiUtilityModel === "function"
+                        ? await withinBudget<string | undefined>(sessionManager.resolveCapiUtilityModel(sdk), "utility model lookup").catch(() => undefined)
+                        : undefined;
+                    const routing = buildCopilotV2SessionModelConfig({
+                        model: defaultProvider ? defaultProvider.modelName : (utilityModel || "gpt-4o-mini"),
+                        providerId: defaultProvider?.providerId,
+                        provider: defaultProvider?.sdkProvider,
+                    });
+                    sessionOpts = {
+                        ...textOnlyCopilotSessionOptions("v2"),
+                        ...(routing.model ? { model: routing.model } : {}),
+                        github: routing.github,
+                        ...(routing.inference ? { inference: routing.inference } : {}),
+                        permissions: { onRequest: approvePermissionForSession },
+                    };
+                } else {
+                    sessionOpts = {
+                        ...textOnlyCopilotSessionOptions("v1"),
+                        onPermissionRequest: approvePermissionForSession,
+                        ...(defaultProvider
+                            ? { model: defaultProvider.modelName, provider: defaultProvider.sdkProvider }
+                            : { model: "gpt-4o-mini" }),
+                    };
+                }
+                const tempSession: any = await withinBudget((sdk as any).createSession(sessionOpts), "session create");
+                if (sdkVersion === "v2" && typeof tempSession.sendAndWait === "function") {
+                    try {
+                        const structured = await tempSession.sendAndWait(
+                            { prompt: summaryPrompt },
+                            SummaryTitleSchema,
+                            remainingMs(),
+                        );
+                        title = structured.title;
+                    } catch (schemaErr: any) {
+                        activityCtx.traceInfo(`[summarizeSession] v2 structured responseSchema fallback: ${schemaErr?.message ?? schemaErr}`);
+                        if (remainingMs() <= 500) throw schemaErr;
+                        title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                    }
+                } else {
+                    title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                }
             } catch (err: any) {
                 activityCtx.traceInfo(`[summarizeSession] failed: ${err.message}`);
                 title = buildFallbackSummaryTitle();
@@ -7011,54 +7458,62 @@ export function registerActivities(
                 sdkClient.systemSessions.add(childSessionId);
             }
 
-            // Child sessions may inherit a parent model that was created with a
-            // bare alias such as "gpt-4.1". Normalize it, then clear or retarget
-            // inherited settings for a different model before the stricter
-            // runtime sees the new child. The durable activity input predates
-            // this migration, so settings arriving through it are treated as
-            // inherited state and corrected for the target model. Fresh tool
-            // calls reject unsupported explicit settings before this point.
-            const childConfig = { ...input.config };
-            const normalizedModel = sessionManager.normalizeModelRef(childConfig.model);
-            if (normalizedModel) {
-                childConfig.model = normalizedModel;
-                const resolvedModel = await sessionManager.resolveModelSwitchConfigForSession(
+            // The lineage's EFFECTIVE owner, read once: the nearest owned
+            // ancestor's user, or the SYSTEM user principal when the lineage
+            // is system. It decides the model a moved parent's child may run
+            // and, below, the child's owner. A failed read is remembered, so
+            // the model choice does not take it for an ownerless lineage.
+            let lineageReadFailed = false;
+            let lineageOwner: Promise<any> | null = null;
+            const readLineageOwner = () => lineageOwner ??= (async () => {
+                const ownerLookupAt = Date.now();
+                const owner = await resolveEffectiveSpawnOwner(
+                    // Critical: skipping this read leaves the child unowned,
+                    // making it invisible under owner-filtered tree views.
+                    async (id) => {
+                        try {
+                            return await cmsRetryCritical(
+                                `spawnChildSession.getSession ancestor=${id}`,
+                                () => catalog!.getSession(id),
+                                (msg) => activityCtx.traceInfo(msg),
+                            );
+                        } catch (err) {
+                            lineageReadFailed = true;
+                            throw err;
+                        }
+                    },
                     input.parentSessionId,
-                    normalizedModel,
                 );
-                if (resolvedModel.reasoningEffort !== undefined) {
-                    childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
-                }
-                if (resolvedModel.contextTier !== undefined) {
-                    childConfig.contextTier = resolvedModel.contextTier ?? undefined;
-                }
-            }
-            trace(`model normalization done (${childConfig.model ?? "inherit"})`);
+                trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${owner ? "found" : "none"})`);
+                return owner;
+            })();
+
+            // The moved-parent rule (CMS 0111), then model normalization.
+            const childConfig = await orchestrationSpawnChildConfig({
+                config: input.config,
+                parentSessionId: input.parentSessionId,
+                sessionManager,
+                catalog,
+                getLineageOwner: async () => {
+                    const owner = catalog ? await readLineageOwner() : null;
+                    if (lineageReadFailed) throw new Error("the parent's lineage could not be read");
+                    return owner;
+                },
+                trace,
+                log: (msg) => activityCtx.traceInfo(msg),
+            });
 
             // Inherit the lineage's EFFECTIVE owner so the spawned child
             // renders under the same owner-filtered tree the parent already
-            // passes: the nearest owned ancestor's user, or the SYSTEM user
-            // principal when the lineage is system (system sessions are
-            // ownerless by design — mapping to the System user lets the child
-            // resolve the admin-stored System GitHub Copilot key through the
-            // ordinary per-owner path while staying a normal deletable
-            // session). True system children (input.isSystem — the
-            // worker-managed agents) stay unowned by design and keep their
-            // is_system row flag.
+            // passes (system sessions are ownerless by design — mapping to
+            // the System user lets the child resolve the admin-stored System
+            // GitHub Copilot key through the ordinary per-owner path while
+            // staying a normal deletable session). True system children
+            // (input.isSystem — the worker-managed agents) stay unowned by
+            // design and keep their is_system row flag.
             let inheritedOwner: any = null;
             if (!input.isSystem && catalog) {
-                const ownerLookupAt = Date.now();
-                inheritedOwner = await resolveEffectiveSpawnOwner(
-                    // Critical: skipping this read leaves the child unowned,
-                    // making it invisible under owner-filtered tree views.
-                    (id) => cmsRetryCritical(
-                        `spawnChildSession.getSession ancestor=${id}`,
-                        () => catalog!.getSession(id),
-                        (msg) => activityCtx.traceInfo(msg),
-                    ),
-                    input.parentSessionId,
-                );
-                trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${inheritedOwner ? "found" : "none"})`);
+                inheritedOwner = await readLineageOwner();
             }
 
             // Session workspaces: a record the parent chose is checked here,
@@ -7538,22 +7993,39 @@ export function registerActivities(
 
     // ── deleteSession ───────────────────────────────────────
     // Cancels a session's orchestration AND removes it from CMS.
+    // Critical: a transient PG error during soft-delete would otherwise leave
+    // the catalog row behind after shutdown, so retry transient PG errors hard.
     runtime.registerActivity("deleteSession", async (
         activityCtx: any,
-        input: { sessionId: string; reason?: string },
+        input: { sessionId: string; reason?: string; skipOrchestrationCancel?: boolean },
     ): Promise<void> => {
-        activityCtx.traceInfo(`[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`);
+        activityCtx.traceInfo(
+            `[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`
+            + `${input.skipOrchestrationCancel ? " skipOrchestrationCancel" : ""}`,
+        );
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
-        const sdkClient = new PilotSwarmClient(internalClientConfig());
-        try {
-            await startInternalClient(sdkClient);
-            // This does both: CMS soft-delete + duroxide cancel
-            await sdkClient.deleteSession(input.sessionId);
-            activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
-        } finally {
-            await sdkClient.stop();
-        }
+        await cmsRetryCritical(
+            `deleteSession session=${input.sessionId}`,
+            async () => {
+                const sdkClient = new PilotSwarmClient(internalClientConfig());
+                try {
+                    await startInternalClient(sdkClient);
+                    // This does both: CMS soft-delete + duroxide cancel (skipping
+                    // self cancelInstance when this session's own orchestration
+                    // is completing a graceful delete in 1.0.88+).
+                    if (input.skipOrchestrationCancel === true) {
+                        await sdkClient._deleteSession(input.sessionId, { skipSelfOrchestrationCancel: true });
+                    } else {
+                        await sdkClient.deleteSession(input.sessionId);
+                    }
+                } finally {
+                    await sdkClient.stop();
+                }
+            },
+            (msg) => activityCtx.traceInfo(msg),
+        );
+        activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
     });
 
     // ── updateCmsState ─────────────────────────────────────
@@ -7561,6 +8033,7 @@ export function registerActivities(
     // Critical: this is how terminal state lands in CMS; failure here desyncs
     // CMS from the orchestration's view, so retry transient PG errors hard.
     if (catalog) {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
         runtime.registerActivity("updateCmsState", async (
             activityCtx: any,
             input: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean },
@@ -7672,6 +8145,9 @@ export function registerActivities(
             catalog,
             artifactStore: artifactStore ?? null,
             resolveModelOptions: (ref?: string) => sessionManager.resolveModelSessionOptions(ref),
+            resolveSdkVersion: (sessionId: string) => typeof (sessionManager as any).resolveSdkVersionForActivity === "function"
+                ? (sessionManager as any).resolveSdkVersionForActivity(sessionId)
+                : resolveCopilotSdkVersion(),
             fallbackDistillerModel: process.env.PILOTSWARM_DISTILLER_FALLBACK_MODEL || undefined,
             trace: (message: string) => activityCtx.traceInfo(`[regen] ${message}`),
         };

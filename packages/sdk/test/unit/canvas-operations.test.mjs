@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "../../dist/canvas-support.js";
 
 let seq = 0;
 const sessionId = (label) => `co-${label}-${process.pid}-${(seq += 1)}`;
@@ -244,4 +245,20 @@ test("slot 11 is refused for a draw and a tick, and nothing is uploaded, minted 
         assert.deepEqual(await ops.updateCanvas({ data: { n: 1 }, slot: 11 }), { error: "slot must be an integer 1-10" });
     }
     assert.deepEqual(world.calls, [], "no artifact upload, rev mint, event, doc pointer or tick");
+});
+
+test("updateCanvas passes CANVAS_LIVE_STATE_MAX_BYTES to upsertCanvasLiveTick and names it on refusal", async () => {
+    const world = canvasWorld();
+    const S = sessionId("cap64k");
+    const seenMaxBytes = [];
+    world.catalog.upsertCanvasLiveTick = async (_sid, _slot, _body, _writer, maxBytes) => {
+        seenMaxBytes.push(maxBytes);
+        return { refused: true, currentSizeBytes: 40_000 };
+    };
+    const ops = world.ops(S, "agent");
+    await ops.drawCanvas({ html: "<!doctype html><p>dash</p>" });
+    const res = await ops.updateCanvas({ patch: { extra: "x".repeat(26_000) } });
+    assert.deepEqual(seenMaxBytes, [CANVAS_LIVE_STATE_MAX_BYTES], "bridge forwards the shared cap constant");
+    assert.match(res.error, new RegExp(`would exceed ${CANVAS_LIVE_STATE_MAX_BYTES} bytes`), "refusal names the shared cap constant");
+    assert.match(res.error, /currently 40000 bytes/);
 });

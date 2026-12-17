@@ -40,6 +40,42 @@ There are three core areas:
 | Workflow Decision state on controller 1.2.0: dispatch (the Decision effect 1.1.0, or the test interception), at most two provider deliveries, the ledger claim before each call, settlement once and inert, the pending-only compare-and-swap, cancellation and crashes | `workflow/decision/` | `WorkflowDecision` | `workflow/controller/index.ts`, `workflow/effect_1_1_0/index.ts`, `workflow/runtime.ts` (`runDecision`, `recordEffectResult`), `workflow/store.ts` (`enterScript`, `completeNode`, `endRunIn`), `provider-store.ts`, migration 0100 | `911c5558` | 2026-11-20, dd1: 21 of 21 as expected (5 PASS including one liveness case, 8 deliberate faults each on its rule, 8 witnesses reached; largest 13,504 distinct states); three limits recorded (two crashes after entry leave the node unavailable with no call; a cancellation after entry does not stop the claim and call, whose result then loses; a crash or swallowed failure before settlement leaves a claim unsettled). The proposal's `DecisionEffectCompletion` design model: PASS, 164 distinct states |
 | Session resurrection (FB-046, CMS 0094) | `workflow/resurrection/` | `SessionResurrection` | migration 0094 (`cms_create_session` overloads, `cms_create_workflow_session`) | `dbfb61a7` | 2026-11-13: rs3 28 of 28 as expected; FB-052 adoption kept as a finding |
 | Session hydration and dehydration | `session-orchestration/` | the existing modules (1.0.82); `RehydrationNotice`, `SnapshotWarmDrop`; `RuntimeLoss`; `TurnCut` | `session-proxy.ts`, `session-manager.ts`, `session-lifecycle.ts`, `orchestration/lifecycle.ts`, `orchestration/queue.ts` | 1.0.82 as above; `e76a6133` for the two new modules; `f4ef5cd8` for `RuntimeLoss` rl1 and `0b338528` for rl2 (rebased onto main `1f6af957`, 0.8.18); `e4cc41b7` for `RuntimeLoss` and `TurnCut` together (#382 with main #410 and its second review) | 2026-11-08, so2: 16 of 16 as expected, one code finding (a queued prompt cancelled at dispatch loses the rehydration notice); the 1.0.83 fix is bound to `bb162ed8` and passes (so5b, `CarriedGiveBack`, which also covers the carried child digest) and the worker shutdown's release sweep (`WorkerShutdown`). The hydration mechanism is unchanged since 1.0.81. In 1.0.82, already on main, a compact timer item keeps `shouldRehydrate` and an unqueued prompt gives back the rehydration notice. This line adds two edits, both modelled: in 1.0.83 a given-up hydration records an intake attempt, and in every session the warm session is dropped before the snapshot commit after an unsettled aborted run. rl1 (2026-11-23, re-run 2026-11-24 at `261ea6c7`, then at `f4ef5cd8` on 0.8.18, issue #329, `RuntimeLoss`): a turn whose Copilot runtime died is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit on a fresh runtime; 15 of 15 as expected. rl2 (2026-11-24 at `dd1029c6`, re-run at `0b338528` on 0.8.18, review M1 of #376): no legacy publish (the eviction sweep, the dehydrate activity, the drain's dehydrate, the safety checkpoint) archives a dir whose turn sentinel is dirty; the sweep deletes such a dir and the store keeps its last commit; 23 of 23 as expected. tc2 (2026-11-24, `TurnCut`): a turn cut by a drain, a lost activity lock or a terminal cancel is never saved or adopted and runs again; no legacy dehydrate, checkpoint or sweep publishes the cut files; a draining worker keeps a cut session, a live one reclaims it, and a session that ends clears its mark; 26 of 26 as expected. tc3 (2026-11-30, review of #382): every exit of a cut attempt reads the cancellation then, not the cancel poll's last sample; on the code before the fix (`e028109f`) the shutdown releases, a retry adopts, or a live sweep publishes a cut turn. Both fixes at `e4cc41b7` (`CORRESPONDENCE-e4cc41b7-rltc.md`): 236 of 236 as expected. |
+| Turn consistency across runtime memory, worker disk, the snapshot store, the CMS and the orchestration history, under store, CMS, lock, worker and runtime failures (issue \#507) | `session-consistency/` | `TurnConsistency` | `session-proxy.ts`, `session-lifecycle.ts`, `session-manager.ts`, `blob-store.ts`, `session-store.ts`, `cms.ts`, the turn-control migrations 0082, 0083, 0107 and 0109, `orchestration/turn.ts` | `6951613a` | 2026-12-14 (issue \#520 guard): 193 cases — 22 of 22 directed cases as expected at `6951613a` (plus 17 unchanged directed cases at `b48d49b6` and 154 unchanged unreachable cases); F11 without a lost lock closed, F1–F10, F11 stale-lock (`wit.520-stale-lossy-delete`), and F12–F15 open in its README |
+
+### Turn-control attempt-scoped writeback fence (issue #386, migration 0109, 2026-12-12)
+
+`TurnControlAttemptFence.tla` models `cms_turn_start`, `cms_turn_control_add`,
+and `cms_complete_turn_writeback` (`packages/sdk/src/migrations/turn-control-attempt-fence-0109.ts`,
+`packages/sdk/src/cms.ts`, `packages/sdk/src/session-proxy.ts`, bound to `1b90e781a`) with Duroxide
+`lockHolder` separated from DB `active_turn_attempt`. Four configurations were
+checked exhaustively with TLC on `Attempts = {"a1","a2","a3"}` (safety) and
+`{"a1","a2"}` (witness/faults), `MaxTurn = 1`, `MaxControls = 2`:
+- `TurnControlAttemptFence.cfg` (`FenceEnabled = TRUE`, `AllowLateStart = FALSE`): PASS, 11,851 states generated, 5,860 distinct states, depth 18, 0 errors.
+- `TurnControlAttemptFence_witness.cfg`: expected violation of `Canary_RaceAndRecoveryReachable` (10-state trace: same-turn race fenced, Steer/Stop accepted, owner writeback clears).
+- `TurnControlAttemptFence_fault.cfg` (`FenceEnabled = FALSE`, migration 0082 guard): expected violation of `Inv_ActiveAttemptNeverClearedByOlderAttempt` (7-state trace).
+- `TurnControlAttemptFence_late_start_fault.cfg` (`AllowLateStart = TRUE`): expected violation of `Inv_ActiveAttemptNeverClearedByOlderAttempt` (5-state trace reproducing the documented residual in-flight `cms_turn_start` limit).
+
+### Blob snapshot store under a hostile environment (issue #317, 2026-12-12)
+
+`session-orchestration/SnapshotStore.tla` models one session's blob snapshot across two workers: the versioned commit
+with its conditional write, the turn preamble's warm, hydrated or fresh start, `hydrate`, the legacy `dehydrate` and
+`checkpoint`, the idle and drain sweeps (`packages/sdk/src/blob-store.ts`, `session-manager.ts`, `session-lifecycle.ts`,
+bound to `c7a887ef` by `session-orchestration/CORRESPONDENCE-c7a887ef-ss3.md`). Batch ss1 reproduced issue #317 on the code
+before its fix. Batch ss2 states six promises to the user as invariants and adds a hostile environment: an upload that
+lands while its reply is lost, a crash between two steps, a local delete or extract that stops part-way, and steps
+between a legacy path's probe and its upload. All 63 cases ran exhaustively with TLC: 63 of 63 as expected (30 PASS,
+33 expected safety violations, 0 PARTIAL, 0 VOID; the largest case has 12,583,896 distinct states). Findings: a partial
+local folder that the next turn trusts or the sweep uploads (fixed at four sites, open at the preamble's discard), and
+a legacy upload after a stale probe (item 4 of the issue, open). The covered code carries `// TLA+:` comments; see
+"Code annotations" in the folder's README.
+
+Batch ss3 (third pass, 2026-12-12, bound to `c7a887ef` by `session-orchestration/CORRESPONDENCE-c7a887ef-ss3.md`) closes
+the two open findings and a third gap: one discard rule for every local folder (`session-store.ts` `discardLocalDir`),
+a condition on the legacy upload, and a reaper and an install that are renames of one directory entry (new hostile kind
+`reap`: a slow hydrate is three steps, and the reaper may take its temp root in between). The model has 89 cases: 89 of
+89 as expected (48 PASS, 41 expected safety violations, 0 PARTIAL, 0 VOID; the largest case has 37,732,727 distinct
+states). The five cases that failed on purpose in batch ss2 pass on the third pass's code, and the same cases on the
+second pass's code (Mode `pass2`) still fail.
 
 ### Workflow custom-tool callback lifetime (2026-12-07)
 

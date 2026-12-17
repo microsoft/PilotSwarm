@@ -737,7 +737,7 @@ complete_agent / cancel_agent / delete_agent:
 
 ### 8.4 Nesting and Limits
 
-- **Max concurrent sub-agents per session:** 50 (`MAX_SUB_AGENTS`)
+- **Max non-ended sub-agents and active Workflows per session:** 100 (`MAX_SUB_AGENTS` / `WORKFLOW_CHILD_BUDGET_MAX`)
 - **Max nesting depth:** 2 levels (root → child → grandchild, `MAX_NESTING_LEVEL`)
 - Sub-agents inherit the parent's tools and model by default (overridable via `tool_names` and `model` parameters)
 - Sub-agents are fully durable — they survive crashes, restarts, and node migrations independently
@@ -919,7 +919,7 @@ MCP servers support both local (stdio) and remote (HTTP/SSE) transports. Environ
 
 6. **CMS writes are idempotent.** `session_id` is the primary key, `createSession` uses `INSERT ... ON CONFLICT DO NOTHING`, `updateSession` uses `UPDATE ... WHERE session_id = $1`. Retries and duplicate calls are safe.
 
-7. **One orchestration per session, sub-agents are independent orchestrations.** The orchestration ID is `session-{sessionId}`. Sub-agents spawn new orchestrations via the `PilotSwarmClient` SDK — they are not sub-orchestrations of the parent. The parent tracks children in its `subAgents[]` array. Max 50 concurrent sub-agents per parent, max 2 nesting levels.
+7. **One orchestration per session, sub-agents are independent orchestrations.** The orchestration ID is `session-{sessionId}`. Sub-agents spawn new orchestrations via the `PilotSwarmClient` SDK — they are not sub-orchestrations of the parent. The parent tracks children in its `subAgents[]` array. Max 100 non-ended sub-agents and active Workflows per parent, max 2 nesting levels.
 
 8. **CMS access is provider-based.** All reads and writes go through the `SessionCatalogProvider` interface. The initial implementation is PostgreSQL; CosmosDB or other backends can be added without changing client or orchestration code.
 

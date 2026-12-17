@@ -209,7 +209,7 @@ export interface NativeRepoAgents {
 
 /** Native execution remains in the CLI. Compose policy around the native tool. */
 export function nativeSubagentHooks(model: string, hooks?: SessionHooks, canAdmit: () => boolean = () => true, access?: NativeTaskAccess, repoAgents?: NativeRepoAgents,
-    limit?: NativeWorkflowToolLimit): SessionHooks {
+    limit?: NativeWorkflowToolLimit, bareModel?: string): SessionHooks {
     return {
         ...hooks,
         onPreMcpToolCall: async (input, invocation) => {
@@ -255,7 +255,9 @@ export function nativeSubagentHooks(model: string, hooks?: SessionHooks, canAdmi
                     : "Use the native swarm-explore or swarm-task agent.");
             }
             if (task.mode !== undefined && task.mode !== "sync") return deny("Use task(mode=sync). Background native tasks are unavailable on this worker.");
-            if (task.model !== undefined && task.model !== model) return deny("Native workers must use the parent session model; omit the model override.");
+            if (task.model !== undefined && task.model !== model && (!bareModel || task.model !== bareModel)) {
+                return deny("Native workers must use the parent session model; omit the model override.");
+            }
             if (task.reasoning_effort !== undefined || task.context_tier !== undefined) {
                 return deny("Native reasoning/context settings are managed by the worker; omit overrides.");
             }
@@ -274,7 +276,7 @@ export function isNativeChildEvent(event: any): boolean {
  * Do not waitForPending(): its ten-minute wait may schedule follow-up turns.
  * A timeout/failure rejects the activity rather than claiming a safe boundary.
  */
-export async function settleNativeSubagents(session: CopilotSession, { timeoutMs = 5_000, rejectRunning = false }: { timeoutMs?: number; rejectRunning?: boolean } = {}): Promise<void> {
+export async function settleNativeSubagents(session: { rpc: { tasks: { list(): Promise<{ tasks: Array<{ id: string; type: string; status: string }> }>; cancel(args: { id: string }): Promise<unknown>; remove(args: { id: string }): Promise<unknown> } } }, { timeoutMs = 5_000, rejectRunning = false }: { timeoutMs?: number; rejectRunning?: boolean } = {}): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let expired = false;
     const timeoutError = () => new Error("Native subagent cleanup timed out; turn cannot commit");

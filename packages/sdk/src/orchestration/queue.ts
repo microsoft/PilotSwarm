@@ -1072,7 +1072,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1087,7 +1087,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 const lookupStatus = childStatusNeededNow(runtime)
                     || !(stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime));
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1434,7 +1434,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1446,7 +1446,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
                 // a live or queued agent wait, or a shutdown, needs them now.
                 const lookupStatus = childStatusNeededNow(runtime);
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1575,10 +1575,11 @@ function promptAuthorClass(item: any): "person" | "non-person" | "unknown" {
  * are dropped and recorded, as before.
  *
  * Never merge an agent's bootstrap kickoff with a person's words (1.0.70).
- * Bootstrap is what the record keys on: the normal path does not record a
- * bootstrap prompt as a user.message, and the budget stash stamps one as
- * machine-authored, so a merged prompt hid the person's message. A kickoff
- * and a person's prompt run as two turns, in order.
+ * Bootstrap is what the record keys on: the normal path records a bootstrap
+ * prompt only as a session's opening prompt, with its sender and a marker
+ * (issue 513), and the budget stash stamps one as machine-authored, so a
+ * merged prompt hid the person's message. A kickoff and a person's prompt run
+ * as two turns, in order.
  *
  * FU-9 (1.0.83, option b): never merge a person's words with a non-person
  * prompt either (an agent's or the runtime's: a workflow message, another
@@ -1671,6 +1672,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
             ownedRetry.cycleOrigin ?? undefined,
             ownedRetry.sender ?? undefined,
             ownedRetry.attachments.length > 0 ? ownedRetry.attachments : undefined,
+            ownedRetry.promptRecorded === true,
         );
         return true;
     }
@@ -1873,8 +1875,8 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
                                 : update.updateType === "completed"
                                     ? "completed"
                                     : "progress",
-                    summary: update.content,
-                    ...(update.cycleOrigin ? { cyclic: true } : {}),
+                    summary: update.summary || update.content,
+                    ...(update.cycleOrigin ? { cyclic: true, childIdle: update.state === "idle" } : {}),
                     ...(update.cycleStatus === "material" || update.cycleStatus === "blocked"
                         ? { material: true }
                         : update.cycleStatus === "quiet"

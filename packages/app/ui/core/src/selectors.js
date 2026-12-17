@@ -45,6 +45,7 @@ import { selectWorkflowInputNote } from "./workflow-projection.js";
 import { matchesSessionError } from "./session-warning.js";
 import { normalizeQuestionForDisplay } from "./question-display.js";
 import { withSessionWarnings, isActivityOnlySessionError } from "./session-errors.js";
+import { formatFifoOverflowBody, formatFifoOverflowItemNotice, formatFifoOverflowSummary, formatFifoOverflowTitle } from "./fifo-overflow.js";
 import {
     BUDGET_PERIODS,
     BUDGET_SERIES_DAYS,
@@ -2171,7 +2172,7 @@ function buildPendingOutboxMessage(sessionId, item) {
         time: "",
         createdAt: Number(item.createdAt) || Date.now(),
         // A message sent as a steer waits as "steering" (still durably queued).
-        pendingPhase: ["cancelling", "rejected", "queued", "steering"].includes(item.phase) ? item.phase : "pending",
+        pendingPhase: ["cancelling", "rejected", "undelivered", "queued", "steering"].includes(item.phase) ? item.phase : "pending",
     };
 }
 
@@ -2534,6 +2535,18 @@ export function isAgentKickoffMessage(message) {
     return message?.role === "user" && message?.sender?.kind === "system";
 }
 
+/**
+ * Issue 513: is this a session's opening prompt, sent by an agent or the system? The worker records the first prompt
+ * of a session that an agent, an agent definition or a Workflow started with its sender and the marker `bootstrap`.
+ * It is drawn as one collapsed row of its own, named after its sender: never as the reader's "You", and never as a
+ * call row, which the portal folds into an "N activities" bar. A later message from an agent has no marker and stays
+ * a call row. A person's message is theirs, marked or not.
+ */
+export function isOpeningPromptMessage(message) {
+    return message?.role === "user" && message?.bootstrap === true
+        && (message?.sender?.kind === "agent" || message?.sender?.kind === "system");
+}
+
 function describeChatMessageHeader(message, options = {}) {
     const time = formatTimestamp(message?.createdAt || message?.time);
     // A user.message is labeled from the CURRENT VIEWER's perspective: "You"
@@ -2566,11 +2579,11 @@ function describeChatMessageHeader(message, options = {}) {
     // Review SF-1: a turn merged from messages of different senders (a server-stamped count, no sender) is no one
     // person's words: it is labelled as such, never "You".
     const mergedMessages = isUser && !sender && Number.isSafeInteger(message?.mergedMessages) && message.mergedMessages >= 2;
-    const roleLabel = mergedMessages ? "Several messages arrived together" : isAgentKickoffMessage(message)
+    const roleLabel = mergedMessages ? "Several messages arrived together" : (isAgentKickoffMessage(message) || isOpeningPromptMessage(message))
         // Belt and braces: the chat pane collapses a kickoff before it reaches
         // here, but the host and any other renderer share this labeling, and
         // "You" is the one label this message must never carry.
-        ? (sender?.display || "System")
+        ? (sender?.display || (sender?.kind === "agent" ? "Agent" : "System"))
         : isUser
         ? ((fromOtherPerson ? (sender.display || sender.subject || "User") : "You") + ownerSuffix)
         : message?.role === "assistant"
@@ -2598,6 +2611,9 @@ function describeChatMessageHeader(message, options = {}) {
     } else if (message?.pendingPhase === "steering") {
         glyph = "↪";
         glyphColor = "cyan";
+    } else if (message?.pendingPhase === "undelivered") {
+        glyph = "✕";
+        glyphColor = "red";
     } else if (message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected") {
         glyph = "x";
         glyphColor = "red";
@@ -2623,7 +2639,7 @@ function describeChatMessageHeader(message, options = {}) {
         ? "yellow"
         : message?.pendingPhase === "queued" || message?.pendingPhase === "steering"
             ? "cyan"
-            : message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected"
+            : message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected" || message?.pendingPhase === "undelivered"
                 ? "red"
             : fromOtherPerson
                 ? OTHER_PERSON_CHAT_LABEL_COLOR
@@ -3111,7 +3127,9 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
     if (message?.kind === "chat-call") {
         return options.tableMode === "sentinel" ? [chatCallLine(message)] : [];
     }
-    if (options.tableMode === "sentinel" && (message?.sender?.kind === "agent" || message?.agentCallPreview !== undefined)) {
+    // Issue 513: a session's opening prompt from an agent is not a call row. It gets its own row below.
+    if (options.tableMode === "sentinel" && !isOpeningPromptMessage(message)
+        && (message?.sender?.kind === "agent" || message?.agentCallPreview !== undefined)) {
         const label = message.cardTitle || message.sender?.display || "Agent message";
         return [{
             kind: "chatCall", callKey: message.id, category: "Agent",
@@ -3254,10 +3272,13 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
     // reader's own transcript opening with a wall of instructions they never
     // wrote. Collapsed to one line, openable, same affordance as a sub-agent
     // response.
-    if (isAgentKickoffMessage(message)) {
+    // Issue 513: the same row for the opening prompt an agent sent (a spawn's task, a manager's opening message). It
+    // carries no call preview, so the portal never folds it into an activity run.
+    if (isAgentKickoffMessage(message) || isOpeningPromptMessage(message)) {
+        const fromAgent = message?.sender?.kind === "agent";
         return [buildSystemNoticeLine({
-            title: message?.sender?.display || "Agent kickoff",
-            summary: "opening instruction",
+            title: message?.sender?.display || (fromAgent ? "Agent" : "Agent kickoff"),
+            summary: fromAgent ? "first prompt" : "opening instruction",
             timestamp: formatTimestamp(message?.createdAt || message?.time),
             body: message?.text || "",
             color: "gray",
@@ -3408,6 +3429,7 @@ const LIVE_ACTIVITY_SKIP = new Set([
     "assistant.streaming_progress",
     "session.turn_completed",
     "tool.execution_partial_result",
+    "tool.shell_output",
     "tool.execution_progress",
 ]);
 
@@ -3701,6 +3723,8 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
             lines.push(buildRegenRefusedLine(message, maxWidth));
         } else if (message?.kind === "regen-failed") {
             lines.push(buildRegenFailedLine(message, maxWidth));
+        } else if (message?.kind === "fifo-overflow") {
+            lines.push(buildFifoOverflowLine(message));
         } else if (message?.kind === "canvas-update") {
             lines.push(buildCanvasUpdateLine(message, message.sessionId || memoSessionId));
         } else if (message?.kind === "canvas-action") {
@@ -3755,6 +3779,8 @@ export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 
         lines.push(buildRegenRefusedLine(message, maxWidth));
     } else if (message?.kind === "regen-failed") {
         lines.push(buildRegenFailedLine(message, maxWidth));
+    } else if (message?.kind === "fifo-overflow") {
+        lines.push(buildFifoOverflowLine(message));
     } else if (message?.kind === "canvas-update") {
         lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
     } else if (message?.kind === "canvas-action") {
@@ -4196,6 +4222,16 @@ function buildRegenFailedLine(message, maxWidth) {
     return buildRuleLine(label, "red", maxWidth);
 }
 
+function buildFifoOverflowLine(message) {
+    return buildSystemNoticeLine({
+        title: formatFifoOverflowTitle(message),
+        summary: formatFifoOverflowSummary(message),
+        body: formatFifoOverflowBody(message),
+        timestamp: formatTimestamp(message?.createdAt || message?.time),
+        color: "red",
+    });
+}
+
 export function selectActiveOutboxMessages(state) {
     const sessionId = state.sessions.activeSessionId;
     if (!sessionId) return [];
@@ -4236,7 +4272,7 @@ export function canConvertQueuedItem(state, sessionId, item) {
     return selectTurnControlView(state, sessionId).canSteer && item?.phase === "queued" && !hasImages(item);
 }
 
-const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…" };
+const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…", undelivered: "Not delivered" };
 
 /**
  * The outbox strip of the active session: its header line and one block per
@@ -4260,12 +4296,14 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     const steeringCount = messages.filter((message) => message.pendingPhase === "steering").length;
     const cancellingCount = messages.filter((message) => message.pendingPhase === "cancelling").length;
     const rejectedCount = messages.filter((message) => message.pendingPhase === "rejected").length;
+    const undeliveredCount = messages.filter((message) => message.pendingPhase === "undelivered").length;
     const parts = [];
     if (pendingCount > 0) parts.push(`${pendingCount} pending`);
     if (queuedCount > 0) parts.push(`${queuedCount} queued`);
     if (steeringCount > 0) parts.push(`${steeringCount} steering`);
     if (cancellingCount > 0) parts.push(`${cancellingCount} cancelling`);
     if (rejectedCount > 0) parts.push(`${rejectedCount} rejected`);
+    if (undeliveredCount > 0) parts.push(`${undeliveredCount} not delivered`);
     const label = parts.length > 0 ? parts.join(" · ") : "queued prompts";
     // The trailing rule is drawn by CSS, not by repeating "─" to a computed
     // character count. That count is derived from a pane width measured in
@@ -4291,7 +4329,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
                 : OUTBOX_PHASE_LABELS[item.phase] || null,
-            notice: formatConvertNotice(item.convertNotice),
+            notice: item.phase === "undelivered" ? formatFifoOverflowItemNotice(item.overflowNotice) : formatConvertNotice(item.convertNotice),
             lines: all.slice(start),
         };
     });
@@ -4305,7 +4343,7 @@ export function selectOutboxOverlayLines(state, maxWidth = 80, options = {}) {
     if (!header) return [];
     return [header, ...blocks.flatMap((block) => {
         const status = [block.phaseLabel, block.notice].filter(Boolean).join(" · ");
-        return status ? [...block.lines, [{ text: `  ${status}`, color: block.notice ? "yellow" : "gray" }]] : block.lines;
+        return status ? [...block.lines, [{ text: `  ${status}`, color: block.phase === "undelivered" ? "red" : block.notice ? "yellow" : "gray" }]] : block.lines;
     })];
 }
 
@@ -5310,6 +5348,7 @@ export function selectAdminConsole(state) {
         mutation: {
             pending: modelProviderState.mutation?.pending || null,
             error: modelProviderState.mutation?.error || null,
+            notice: modelProviderState.mutation?.notice || null,
         },
     };
     // Admin-only target switch: when on, Set/Replace/Clear act on the

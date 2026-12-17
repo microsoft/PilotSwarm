@@ -21,7 +21,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { systemChildAgentUUID } from "../agent-loader.js";
-import { WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
+import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } from "../workspace.js";
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
@@ -62,8 +62,8 @@ import {
 /**
  * Stage 2.4 / I9: Start keeps spawn_agent's depth and child-budget limits under one effectiveLevel rule.
  * Nothing goes past WORKFLOW_START_MAX_NESTING_LEVEL (2): the first Workflow in a chain is free (+0), each later
- * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's running sub-agents and active
- * Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
+ * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's sub-agents that have not ended
+ * (idle ones included) and active Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
  */
 export const WORKFLOW_START_MAX_NESTING_LEVEL = SESSION_MAX_NESTING_LEVEL;
 export const WORKFLOW_START_MAX_RUNNING_CHILDREN = WORKFLOW_CHILD_BUDGET_MAX;
@@ -100,9 +100,8 @@ export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store
         ? await host.store.sessionDefinitions.runningChildren(ownerSessionId, options.claimedWorkflowSessionId)
         : await host.store.sessionDefinitions.runningChildren(ownerSessionId);
     if (running >= WORKFLOW_START_MAX_RUNNING_CHILDREN) {
-        throw new WorkflowStoreError("CHILD_LIMIT", `This session already has ${running} running sub-agents and Workflows (max `
-            + `${WORKFLOW_START_MAX_RUNNING_CHILDREN}). Wait for some to end before starting another. Nothing was started.`,
-        { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
+        throw new WorkflowStoreError("CHILD_LIMIT", `${childBudgetWords(running, WORKFLOW_START_MAX_RUNNING_CHILDREN)} Nothing was started.`,
+            { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
     }
 }
 
@@ -819,11 +818,20 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
     const explicitWorkspace = startWorkspaceArg(request.workspace);
     if (recordedWorkspace && request.workspaceInherited !== true && explicitWorkspace !== undefined) {
         const normalizedWorkspace = explicitWorkspace === "none" ? null : explicitWorkspace;
+        if (!sameWorkspace(recordedWorkspace.workspace, normalizedWorkspace)) {
+            throw conflict("a different workspace");
+        }
+        const resolvedWorkspace = explicitWorkspace !== "none" && request.resolveWorkspace
+            ? await request.resolveWorkspace()
+            : null;
         const explicitDefaults = explicitWorkspace === "none" ? null
-            : request.workspaceDefaults !== undefined ? request.workspaceDefaults : recordedWorkspace.defaults;
-        const explicitWorkingDirectory = request.workspaceWorkingDirectory ?? undefined;
-        if (!sameWorkspace(recordedWorkspace.workspace, normalizedWorkspace)
-            || !sameDefaultsRecord(recordedWorkspace.defaults, explicitDefaults)
+            : resolvedWorkspace && resolvedWorkspace.workspaceDefaults !== undefined
+                ? resolvedWorkspace.workspaceDefaults
+                : request.workspaceDefaults !== undefined ? request.workspaceDefaults : recordedWorkspace.defaults;
+        const explicitWorkingDirectory = resolvedWorkspace
+            ? resolvedWorkspace.workspaceWorkingDirectory
+            : request.workspaceWorkingDirectory ?? undefined;
+        if (!sameDefaultsRecord(recordedWorkspace.defaults, explicitDefaults)
             || recordedWorkspace.workingDirectory !== explicitWorkingDirectory) {
             throw conflict("a different workspace");
         }
@@ -1396,6 +1404,13 @@ async function startToolBinding(binding: WorkflowToolBinding | null | undefined 
     }
 }
 
+export interface ResolvedStartWorkspace {
+    workspace?: unknown;
+    workspaceDefaults?: WorkspaceDefaultsRecord | null;
+    workspaceWorkingDirectory?: string;
+    workspaceInherited?: boolean;
+}
+
 export async function startSessionWorkflowDefinition(host: WorkflowHost, request: {
     /** The session that owns the saved definition (nearest non-Workflow ancestor). */
     ownerSessionId: string;
@@ -1423,6 +1438,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     workspaceWorkingDirectory?: string;
     /** Internal marker: the bridge derived workspace from the parent, so an idempotent replay keeps the recorded one. */
     workspaceInherited?: boolean;
+    /** Internal lazy workspace resolver: runs after non-workspace guards so uncaptured defaults never shadow earlier refusals. */
+    resolveWorkspace?: (() => Promise<ResolvedStartWorkspace>) | null;
     /** Stage 2.4: the session's nesting level, when the caller knows it (the session's own tools do); the depth limit needs it. */
     nestingLevel?: number | null;
     /**
@@ -1461,10 +1478,16 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
+        const resolvedWorkspace = !resolvedGrant.sourceWorkspace && request.resolveWorkspace
+            ? await request.resolveWorkspace()
+            : null;
+        const workspaceDefaults = resolvedWorkspace ? resolvedWorkspace.workspaceDefaults : request.workspaceDefaults;
+        const workspaceWorkingDirectory = resolvedWorkspace ? resolvedWorkspace.workspaceWorkingDirectory : request.workspaceWorkingDirectory;
+        const workspaceInherited = resolvedWorkspace ? resolvedWorkspace.workspaceInherited : request.workspaceInherited;
         const workspace = resolvedGrant.sourceWorkspace ?? startWorkspaceSelection(binding, {
-            ...(request.workspaceDefaults !== undefined ? { workspaceDefaults: request.workspaceDefaults } : {}),
-            ...(request.workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory: request.workspaceWorkingDirectory } : {}),
-            ...(request.workspaceInherited !== undefined ? { workspaceInherited: request.workspaceInherited } : {}),
+            ...(workspaceDefaults !== undefined ? { workspaceDefaults } : {}),
+            ...(workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory } : {}),
+            ...(workspaceInherited !== undefined ? { workspaceInherited } : {}),
         });
         if (binding) binding.workspace = workspace;
         const offers = await workflowAgentOffers(host, prepared.targetIr, binding, request.ownerSessionId);
@@ -1559,12 +1582,16 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
     const captured = await startToolBinding(request.binding, again.ir, definition.name);
     const binding = captured ? { ...captured, agentStepTools: "selections" as const } : null;
-    const explicitWorkspace = startWorkspaceArg(request.workspace);
+    const resolvedWorkspace = request.resolveWorkspace ? await request.resolveWorkspace() : null;
+    const explicitWorkspace = startWorkspaceArg(resolvedWorkspace ? resolvedWorkspace.workspace : request.workspace);
+    const workspaceDefaults = resolvedWorkspace ? resolvedWorkspace.workspaceDefaults : request.workspaceDefaults;
+    const workspaceWorkingDirectory = resolvedWorkspace ? resolvedWorkspace.workspaceWorkingDirectory : request.workspaceWorkingDirectory;
+    const workspaceInherited = resolvedWorkspace ? resolvedWorkspace.workspaceInherited : request.workspaceInherited;
     const workspace = startWorkspaceSelection(binding, {
         ...(explicitWorkspace !== undefined ? { workspace: explicitWorkspace } : {}),
-        ...(request.workspaceDefaults !== undefined ? { workspaceDefaults: request.workspaceDefaults } : {}),
-        ...(request.workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory: request.workspaceWorkingDirectory } : {}),
-        ...(request.workspaceInherited !== undefined ? { workspaceInherited: request.workspaceInherited } : {}),
+        ...(workspaceDefaults !== undefined ? { workspaceDefaults } : {}),
+        ...(workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory } : {}),
+        ...(workspaceInherited !== undefined ? { workspaceInherited } : {}),
     });
     if (binding) binding.workspace = workspace;
     const offers = await workflowAgentOffers(host, again.ir, binding, request.ownerSessionId);

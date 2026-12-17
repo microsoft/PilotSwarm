@@ -487,7 +487,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Remove one of your own providers. Returns how many sessions are now waiting on the name.
+     * Remove one of your own providers. Its sessions move to their default model; returns how many moved and how many wait on the name.
      * @remarks `DELETE /me/providers/:name` — access: `authed`
      */
     deleteMyProvider(params: {
@@ -495,7 +495,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Remove a shared provider. Returns how many sessions are now waiting on the name. [admin]
+     * Remove a shared provider. Its sessions move to their default model; returns how many moved and how many wait on the name. [admin]
      * @remarks `DELETE /management/providers/:name` — access: `fleet:admin`
      */
     deleteProvider(params: {
@@ -874,7 +874,7 @@ export interface ManagementOps {
     getSessionCreationPolicy(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Session events after a sequence number (reconnect catch-up). Optional eventTypes (JSON string array) narrows to those event types server-side.
+     * Session events ordered ascending by seq. Omit afterSeq for the latest page; pass afterSeq=0 for the first page (oldest first) or afterSeq>0 for forward paging. Optional eventTypes (JSON string array) narrows to those event types server-side.
      * @remarks `GET /management/sessions/:sessionId/events` — access: `session:read`
      */
     getSessionEvents(params: {
