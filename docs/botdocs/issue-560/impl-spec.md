@@ -59,7 +59,7 @@ This specification lists the ordered file and function edits for issue `#560`. E
 | `controller.js` | `noteArtifactChanged(sessionId, filename)` | New. Mark every preview read in flight for the file as superseded. Mark its cached entry stale (only when the entry list holds it). When the file is shown and has a cached or pending preview, read it again. Otherwise drop a cached preview until its next view. |
 | `controller.js` | `isArtifactShown(sessionId, filename)` | New. True for the session's own selection, the All sessions selection (`selectedArtifactId`) or the selected browser item. |
 | `controller.js` | `ensureFilePreview` | Register each read (a token in `_previewReads`) before its first await, and remove it when the read ends. For a stale file, fetch metadata instead of the cached entry and dispatch `files/entryRefreshed`. Drop any answer (success or error) from a superseded read. |
-| `controller.js` | `stop()`, `handleSessionGone` | Clear the read tokens and stale marks (all, or the gone session's). |
+| `controller.js` | `stop()`, `handleSessionGone` | `stop()` clears the read tokens and stale marks; `handleSessionGone` clears the gone session's stale marks. Pending reads are not marked superseded (open finding, see the implementation report). |
 | `reducer.js` | `"files/entryRefreshed"` | Replace the named entry's fields with the fresh metadata. |
 | `controller.js` | `stop()` | End every artifact subscription. |
 
