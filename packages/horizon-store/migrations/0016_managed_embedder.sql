@@ -18,10 +18,10 @@
 --   table            + embedder_token_usage: estimated tokens per call, read
 --                      as a rolling 60 s budget shared by both lanes.
 --   new procs        embed_managed_error_code, embed_scrub_detail,
---                    embedder_column_dim, embed_managed_mark_bad,
---                    embed_managed_tick, embedder_managed_workflow,
---                    facts_search_semantic_text, embed_registry_alias,
---                    embedder_managed_check
+--                    embedder_column_dim, embed_managed_dimensions,
+--                    embed_managed_mark_bad, embed_managed_tick,
+--                    embedder_managed_workflow, facts_search_semantic_text,
+--                    embed_registry_alias, embedder_managed_check
 --   embedder_state_reset  same signature; also clears config_error and syncs
 --                    the tick counters
 --   embedder_state_read   same signature; + configError, tokensLastMinute
@@ -139,6 +139,21 @@ LANGUAGE sql STABLE AS $$
      WHERE a.attrelid = to_regclass('"{{SCHEMA}}".facts')
        AND a.attname = 'embedding'
        AND NOT a.attisdropped;
+$$;
+
+-- The dimensions argument for ai.embed. It is omitted (NULL) only for the two
+-- models whose own width is 1536, named by the model label:
+-- text-embedding-ada-002 rejects the parameter, and text-embedding-3-small
+-- (the default-embedding alias) returns 1536 without it. Every other model
+-- gets the configured width, so a wider one such as text-embedding-3-large
+-- (3072) is shortened to the column.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_dimensions(p_model TEXT, p_dim INT) RETURNS INT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+               WHEN p_dim = 1536
+                AND lower(btrim(p_model)) IN ('text-embedding-3-small', 'text-embedding-ada-002') THEN NULL
+               ELSE p_dim
+           END;
 $$;
 
 -- ai.embed fails the whole array for one bad item, so rows that can never
@@ -361,8 +376,7 @@ BEGIN
         v_seq := nextval('"{{SCHEMA}}".embed_managed_retry_seq');
     END IF;
 
-    -- dimensions is omitted at 1536, the native width of text-embedding-3-small
-    -- (the default-embedding alias); some models reject the parameter.
+    -- embed_managed_dimensions omits dimensions for the 1536-wide models.
     BEGIN
         SELECT array_agg(e.embedding::vector::text ORDER BY e.ord),
                count(*)::int,
@@ -372,7 +386,7 @@ BEGIN
           FROM ai.embed(
                    v_txt,
                    model => p_alias,
-                   dimensions => CASE WHEN p_dim = 1536 THEN NULL ELSE p_dim END,
+                   dimensions => "{{SCHEMA}}".embed_managed_dimensions(p_model, p_dim),
                    retry_attempts => 1
                ) WITH ORDINALITY AS e(embedding, ord);
     EXCEPTION WHEN OTHERS THEN
@@ -624,7 +638,7 @@ BEGIN
         v_emb := ai.embed(
             p_query,
             model => p_alias,
-            dimensions => CASE WHEN p_dim = 1536 THEN NULL ELSE p_dim END,
+            dimensions => "{{SCHEMA}}".embed_managed_dimensions(p_model, p_dim),
             retry_attempts => 1);
         v_vec := v_emb::vector;
     EXCEPTION WHEN OTHERS THEN
@@ -732,7 +746,7 @@ BEGIN
             v_emb := ai.embed(
                 'pilotswarm embedder check'::text,
                 model => p_alias,
-                dimensions => CASE WHEN p_dim = 1536 THEN NULL ELSE p_dim END,
+                dimensions => "{{SCHEMA}}".embed_managed_dimensions(p_model, p_dim),
                 retry_attempts => 1);
             v_verified := coalesce(array_length(v_emb, 1), 0) = p_dim;
             IF NOT v_verified THEN

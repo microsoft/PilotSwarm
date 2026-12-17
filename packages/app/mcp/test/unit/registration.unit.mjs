@@ -291,6 +291,7 @@ async function main() {
             running: true,
             failed: { 1400: 2 },
             lastError: { code: 1401, label: "provider_auth_failed", at: "2026-12-16T00:00:00.000Z", detail: "401 Unauthorized: key rejected" },
+            configError: "ai.embed XX000: Unauthorized: key rejected",
         });
         const userCtx = makeCtx({ enhanced: true, admin: false });
         userCtx.enhancedFacts.embedderStatus = async () => status();
@@ -302,6 +303,17 @@ async function main() {
             asUser.lastError?.detail === null && asUser.lastError?.code === 1401 && asUser.failed?.["1400"] === 2);
         record("embedder_status keeps lastError.detail for admins",
             asAdmin.lastError?.detail === "401 Unauthorized: key rejected");
+        record("embedder_status hides configError text from non-admins",
+            typeof asUser.configError === "string" && !/ai\.embed|Unauthorized/.test(asUser.configError));
+        record("embedder_status keeps configError for admins",
+            asAdmin.configError === "ai.embed XX000: Unauthorized: key rejected");
+
+        const configOnly = makeCtx({ enhanced: true, admin: false });
+        configOnly.enhancedFacts.embedderStatus = async () => ({ running: false, lastError: null, configError: "model alias x is not registered" });
+        const asUserConfigOnly = JSON.parse((await callTool(configOnly, "embedder_status", {})).content[0].text);
+        record("embedder_status hides configError without a lastError",
+            asUserConfigOnly.lastError === null && typeof asUserConfigOnly.configError === "string"
+                && !/alias x/.test(asUserConfigOnly.configError));
     }
 
     // 7. Task 4: Direct-mode createDirectArtifactStore falls back to filesystem and fails fast on broken blob config.

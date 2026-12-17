@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { jsonResult, withToolErrors } from "../util/respond.js";
 
+const EMBEDDER_CONFIG_ERROR_REDACTED = "the embedder configuration has an error; admins can see the details";
+
 /**
  * Enhanced-facts tools (proposal G2a). Registered ONLY when
  * `ctx.enhancedFacts` is non-null (narrowed once at boot via
@@ -68,7 +70,8 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
     );
 
     // 3. embedder_status — durable embedder lifecycle state (read). The raw
-    // provider error text can name endpoints, so only admins see it.
+    // provider error text (lastError.detail, and the managed configError,
+    // which repeats it) can name endpoints, so only admins see it.
     server.registerTool(
         "embedder_status",
         {
@@ -78,8 +81,11 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
         },
         withToolErrors(async () => {
             const status = await store.embedderStatus();
-            if (ctx.admin || !status.lastError) return jsonResult(status);
-            return jsonResult({ ...status, lastError: { ...status.lastError, detail: null } });
+            if (ctx.admin) return jsonResult(status);
+            const masked = { ...status };
+            if (status.lastError) masked.lastError = { ...status.lastError, detail: null };
+            if (status.configError) masked.configError = EMBEDDER_CONFIG_ERROR_REDACTED;
+            return jsonResult(masked);
         }),
     );
 

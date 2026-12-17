@@ -24,8 +24,13 @@ export const MODEL = env("HORIZON_EMBED_MODEL") ?? (ALIAS === DEFAULT_ALIAS ? "t
 export const DIM = Number(env("HORIZON_EMBED_DIM") ?? (ALIAS === DEFAULT_ALIAS ? "1536" : Number.NaN));
 export const BAD_ALIAS = "pilotswarm-managed-live-no-such-alias";
 
-/** The dimensions argument for ai.embed: NULL keeps the model's native size. */
-export const DIM_ARG = DIM === 1536 ? null : DIM;
+/**
+ * The dimensions argument for ai.embed, as embed_managed_dimensions (0016)
+ * computes it: NULL keeps the native 1536 of text-embedding-3-small and
+ * text-embedding-ada-002; any other model gets DIM.
+ */
+const NATIVE_1536 = new Set(["text-embedding-3-small", "text-embedding-ada-002"]);
+export const DIM_ARG = DIM === 1536 && NATIVE_1536.has(MODEL?.toLowerCase()) ? null : DIM;
 
 export function managedEmbedding(overrides = {}) {
     return { provider: "managed", alias: ALIAS, model: MODEL, dim: DIM, ...overrides };
@@ -50,7 +55,7 @@ export const UNDERCOUNTED_TEXT = Array.from(
 export async function preflight() {
     const problems = [];
     if (!DB_URL) problems.push("HORIZON_DATABASE_URL is not set");
-    if (env("HORIZON_EMBED_PROVIDER") !== "managed") problems.push("HORIZON_EMBED_PROVIDER must be managed");
+    if (env("HORIZON_EMBED_PROVIDER")?.toLowerCase() !== "managed") problems.push("HORIZON_EMBED_PROVIDER must be managed");
     if (!MODEL || !Number.isInteger(DIM) || DIM < 1) {
         problems.push(`HORIZON_EMBED_MODEL and HORIZON_EMBED_DIM are required for alias ${ALIAS}`);
     }

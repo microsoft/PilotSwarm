@@ -287,15 +287,19 @@ so no embedding URL or API key is stored anywhere. AI model management must be
 enabled on the cluster and the alias (default `default-embedding`) registered.
 The same failure classes apply, mapped from the database error: a missing alias
 or a wrong dimension pauses as 1404 and is reported as `configError` in the
-status; rate limits are 1429; network errors are 1599; an invalid input splits
-its batch until only that fact is marked 1400 (1001 when it is too long). Calls
+status (only admins see its text); rate limits are 1429; network errors are
+1599; an invalid input splits its batch until only that fact is marked 1400
+(1001 when it is too long). Calls
 are batched by estimated tokens (about 16k tokens and at most 100 facts each)
 and paced under `HORIZON_EMBED_TPM_BUDGET` tokens per minute (default 60000,
 shared by both loops; status reports `tokensLastMinute`). Keep `HORIZON_EMBED_MODEL`
 equal to the model behind the alias: rows embedded in http mode keep that label
 and are not re-embedded when you switch. A custom alias must also set
-`HORIZON_EMBED_MODEL` and `HORIZON_EMBED_DIM`. Search embeds the query inside the
-database in this mode and falls back to lexical when that call fails. After
+`HORIZON_EMBED_MODEL` and `HORIZON_EMBED_DIM`; `ai.embed` is asked for
+`HORIZON_EMBED_DIM` dimensions, except at 1536 for `text-embedding-3-small` and
+`text-embedding-ada-002`, which return that width themselves (ada-002 rejects
+the parameter). Search embeds the query inside the database in this mode and
+falls back to lexical when that call fails. After
 switching providers, restart the workers and the portal: other processes keep
 embedding search queries with the provider they loaded until they restart.
 

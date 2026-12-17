@@ -241,13 +241,20 @@ function providerNames(raw) {
 }
 
 /**
- * The raw provider error text in embedder status can name endpoints and
- * carry request ids, so only admins (who may operate the embedder) see it.
- * Everyone signed in keeps the code, label and counts.
+ * The raw provider error text in embedder status (lastError.detail, and the
+ * managed configError, which repeats it) can name endpoints and carry request
+ * ids, so only admins (who may operate the embedder) see it. Everyone signed
+ * in keeps the code, label and counts, and whether a configuration error is
+ * set.
  */
+const EMBEDDER_CONFIG_ERROR_REDACTED = "the embedder configuration has an error; admins can see the details";
+
 function withEmbedderErrorDetail(status, isAdmin) {
-    if (isAdmin || !status?.lastError) return status;
-    return { ...status, lastError: { ...status.lastError, detail: null } };
+    if (isAdmin || !status) return status;
+    const masked = { ...status };
+    if (status.lastError) masked.lastError = { ...status.lastError, detail: null };
+    if (status.configError) masked.configError = EMBEDDER_CONFIG_ERROR_REDACTED;
+    return masked;
 }
 
 /**

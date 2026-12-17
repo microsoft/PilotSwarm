@@ -552,10 +552,11 @@ BEGIN
         BEGIN
             -- Every item needs an array embedding, and the indexes (the
             -- position when absent) must be exactly 0..n-1. Anything else is
-            -- a malformed response, not a success.
-            SELECT coalesce(bool_and(jsonb_typeof(d.e->'embedding') = 'array'), false)
+            -- a malformed response, not a success. bool_and skips NULLs, so
+            -- each item's check is coalesced: a missing key fails it.
+            SELECT coalesce(bool_and(coalesce(jsonb_typeof(d.e->'embedding') = 'array', false)), false)
                    AND count(DISTINCT d.idx) = v_n
-                   AND coalesce(bool_and(d.idx BETWEEN 0 AND v_n - 1), false),
+                   AND coalesce(bool_and(coalesce(d.idx BETWEEN 0 AND v_n - 1, false)), false),
                    array_agg((d.e->'embedding')::text ORDER BY d.idx)
               INTO v_valid, v_vecs
               FROM (

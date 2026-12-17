@@ -392,6 +392,7 @@ describe.skipIf(!HAS_DB)("embedder failure classes (0015, SQL level)", () => {
             "a string index": okWith([{ index: "0", embedding: vec(0) }, { index: "1", embedding: vec(1) }]),
             "a fractional index": okWith([{ index: 0, embedding: vec(0) }, { index: 0.5, embedding: vec(1) }]),
             "an embedding that is not an array": okWith([{ index: 0, embedding: vec(0) }, { index: 1, embedding: "x" }]),
+            "an item without an embedding next to a valid one": okWith([{ index: 0, embedding: vec(0) }, { index: 1 }]),
             "a body without data": { ok: true, status: 200, headers: {}, body: "{}" },
         };
         for (const [name, resp] of Object.entries(malformed)) {
@@ -620,6 +621,23 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
         }
         const { rows: [hint] } = await pool.query(`SELECT ${S}.embed_retry_after_seconds(NULL, $1) AS s`, [RATE]);
         assert.equal(hint.s, 37, "the rate-limit message carries the wait");
+    });
+
+    it("ai.embed gets the configured dimensions, except for the two 1536-wide models named by the label", async () => {
+        const cases = [
+            ["text-embedding-3-small", 1536, null],
+            [" Text-Embedding-3-Small ", 1536, null],
+            ["text-embedding-ada-002", 1536, null],
+            ["text-embedding-3-large", 1536, 1536],
+            ["text-embedding-3-large", 3072, 3072],
+            ["text-embedding-3-small", 512, 512],
+            ["some-other-model", 1536, 1536],
+            [null, 1536, 1536],
+        ];
+        for (const [model, dim, expected] of cases) {
+            const { rows: [r] } = await pool.query(`SELECT ${S}.embed_managed_dimensions($1, $2) AS d`, [model, dim]);
+            assert.equal(r.d, expected, `${model} at ${dim}`);
+        }
     });
 
     it("error text is scrubbed of URLs, host names, the region and the pricing tier", async () => {
