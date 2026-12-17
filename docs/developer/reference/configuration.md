@@ -1280,6 +1280,15 @@ rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
 retry-after time). A tool that declares `identityCredential: "stamp"` uses
 the deployment's own credential and is refused in a Run-as-me session.
 
+A tool that sends its own request instead calls
+`ctx.getToken({ audience, describe }, { method, url })`. It gets the owner's
+bearer token (`{ token, expiresOnTimestamp }`, the `@azure/identity`
+`AccessToken` shape) after the same checks `userFetch` makes before it sends:
+the owner's own Run-as-me session, a registered owner-bound identity, and the
+broker's dispatch check. A refusal throws the same coded errors; nothing falls
+back to another identity. `ctx.identity` names the tree's registered logical
+identity, so the tool can select its credential by identity.
+
 User-token storage is created by migration 0112, which every deployment applies
 (see `PILOTSWARM_IDENTITY_SESSIONS`), and is forward-only. Every
 token write and every revoke or eviction locks the tree's generation row

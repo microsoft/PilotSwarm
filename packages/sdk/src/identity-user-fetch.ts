@@ -144,14 +144,42 @@ export type IdentityUserFetch = (
     init?: IdentityUserFetchInit,
 ) => Promise<Response>;
 
+/** Options of one token request: the call it is for (approval card and audit only), the caller's abort, deferred approval. */
+export interface IdentityUserGetTokenOptions {
+    /** The HTTP method the tool will send with the token (shown on the approval card). */
+    method?: string;
+    /** The https URL the tool will send the token to (its scheme, host and path are shown on the approval card). */
+    url?: string;
+    signal?: AbortSignal;
+    deferApproval?: boolean;
+    deferApprovalUntil?: number;
+}
+
+/** An access token in the @azure/identity AccessToken shape. */
+export interface IdentityUserAccessToken {
+    token: string;
+    expiresOnTimestamp: number;
+}
+
+/**
+ * The owner's bearer token for one configured resource, after every check userFetch makes before it sends: the session is
+ * the owner's own Run-as-me session, the identity is still registered, the broker's dispatch check passes. The tool sends
+ * the request itself. Throws a coded IdentityUserFetchError; never falls back to another identity.
+ */
+export type IdentityUserGetToken = (request: IdentityUserFetchRequest, options?: IdentityUserGetTokenOptions) => Promise<IdentityUserAccessToken>;
+
 /**
  * What a tool handler sees while it runs in a Run-as-me session. Shared through a process-wide symbol so an
  * application can read it without importing the SDK.
  */
 export interface IdentityToolContext {
     mode: "user";
-    /** The only way the tool acts as the signed-in user. Throws a coded error; never falls back. */
+    /** The session's registered logical identity (the tree's one identity), resolved from the catalog when the call started. */
+    identity?: string;
+    /** One way the tool acts as the signed-in user: the SDK attaches the token and sends. Throws a coded error; never falls back. */
     userFetch: IdentityUserFetch;
+    /** The other way: the tool gets the owner's token for one configured resource and sends the request itself. */
+    getToken?: IdentityUserGetToken;
 }
 
 /** A coded refusal. The message is fixed wording: no token, URL argument or upstream text. */
@@ -264,25 +292,25 @@ function workflowContextOf(invocation: any): IdentityToolCallWorkflowContext | n
  * before the token is read (a failed write sends nothing); the row is settled here once the call ends: "ok" for a 2xx
  * answer, HTTP_<status> for another answer, or the error's code. A refusal writes one row with its code.
  */
-async function auditedIdentityCall(
+async function auditedIdentityCall<T>(
     audit: IdentityToolAudit | null | undefined, invocation: any, tool: string, resource: string, rawUrl: unknown,
     resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>,
-    run: (track: IdentityToolCallTrack | null) => Promise<Response>,
-): Promise<Response> {
+    run: (track: IdentityToolCallTrack | null) => Promise<T>,
+): Promise<T> {
     if (!audit) return run(null);
     const sessionId = invocationSessionId(invocation);
     const track = audit.track({
         sessionId, tool, resource, baseUrl: identityBaseUrl(rawUrl) || null, workflow: workflowContextOf(invocation),
         resolveOwner: async () => identityAuditWho(sessionId ? await resolveIdentity(sessionId) : null),
     });
-    let res: Response;
+    let res: T;
     try {
         res = await run(track);
     } catch (err: any) {
         await track.finish(identityToolOutcome(err?.code));
         throw err;
     }
-    await track.finish(res.ok ? "ok" : `HTTP_${res.status}`);
+    await track.finish(res instanceof Response && !res.ok ? `HTTP_${res.status}` : "ok");
     return res;
 }
 
@@ -356,6 +384,14 @@ async function cappedResponse(res: Response, maxBytes: number, abort: () => void
  */
 export function createIdentityUserFetch(options: IdentityUserFetchOptions)
     : (invocation: any) => IdentityToolContext["userFetch"] {
+    return createIdentityUserAccess(options).userFetchFor;
+}
+
+/** userFetch and getToken for one invocation, sharing the identity, broker, stop and audit checks. */
+export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
+    userFetchFor: (invocation: any) => IdentityUserFetch;
+    getTokenFor: (invocation: any) => IdentityUserGetToken;
+} {
     const fetchImpl = options.fetch ?? globalThis.fetch;
     const env = options.env ?? process.env;
     const providers = options.providers ?? delegatedCredentialProviders;
@@ -592,10 +628,117 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         log(`[identity] ${toolName} identity=user-delegated resource=${resource.key} session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} status=${res.status}`);
         return res;
     };
-    return (invocation: any) => async (request: IdentityUserFetchRequest, rawUrl: string, init: IdentityUserFetchInit = {}) => {
-        const resource = resourceFor(request);
-        return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, rawUrl, options.resolveIdentity,
-            (track) => once(invocation, track, resource, request, rawUrl, init));
+    /** The token path: the same checks as a send, up to and including the dispatch check, then the bearer token itself. */
+    const tokenOnce = async (invocation: any, track: IdentityToolCallTrack | null, resource: IdentityTokenResource,
+        request: IdentityUserFetchRequest, opts: IdentityUserGetTokenOptions): Promise<IdentityUserAccessToken> => {
+        const sessionId = invocationSessionId(invocation);
+        const gate = sendGateOf(invocation);
+        const toolName = toolNameOf(invocation);
+        const label = resource.displayName;
+        const method = String(opts.method ?? "GET").toUpperCase();
+        if (!METHOD.test(method)) throw new Err(IDENTITY_TOOL_NOT_SUPPORTED, "The request method is not valid; nothing was sent.");
+        let url: URL | null = null;
+        if (opts.url !== undefined) {
+            try { url = new URL(String(opts.url)); } catch { url = null; }
+            if (!url || url.protocol !== "https:" || url.username || url.password) {
+                throw new Err(IDENTITY_DELEGATED_URL_INVALID, "The URL must be https, with no user name or password; nothing was sent.");
+            }
+        }
+        if (opts.signal?.aborted) throw cancelled();
+        const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
+        if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject
+            || !ownerTokenIdentityValid(identity)) {
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+        }
+        await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
+        try { identityTokenConfigFromEnv(env, { providers }); } catch (err: any) {
+            const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
+            throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
+        }
+        const { action, ...describe } = request.describe ?? {};
+        try { assertIdentityTokenStopAdmission(); } catch (err: any) {
+            throw unavailable(label, err?.code === IDENTITY_TOKEN_STOP_UNAVAILABLE ? IDENTITY_TOKEN_STOP_UNAVAILABLE : IDENTITY_TOKEN_UNAVAILABLE);
+        }
+        const controller = new AbortController();
+        const untrack = trackIdentityTokenCall(controller);
+        const onCallerAbort = () => controller.abort();
+        opts.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        const unlinkStop = linkSendGateStop(gate, controller);
+        try {
+            let token: string | IdentitySecret;
+            let expiresAt: number | undefined;
+            let lease: unknown;
+            let credentialMetadata: { version: number; provider: string; kind: string } | undefined;
+            try {
+                ({ token, expiresAt, lease, credential: credentialMetadata } = await options.broker.getToken({
+                    sessionId,
+                    rootSessionId: identity.rootSessionId,
+                    owner: { provider: identity.provider, subject: identity.subject },
+                    resourceKey: resource.key,
+                    action: cleanAction(action, `Use ${label} as you (${toolName} ${method})`),
+                    agent: typeof invocation?.agent === "string" ? invocation.agent : "",
+                    call: { toolName, httpMethod: method, httpPath: url?.pathname ?? "", url: url?.href ?? "", describe },
+                    ...(opts.deferApproval === true ? { deferApproval: true,
+                        ...(opts.deferApprovalUntil !== undefined ? { deferApprovalUntil: opts.deferApprovalUntil } : {}) } : {}),
+                    signal: controller.signal,
+                }));
+            } catch (err: any) {
+                if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);
+                throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+            }
+            if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);
+            let bearer: string;
+            try {
+                const provider = providers.get(resource.provider);
+                const { credential } = decodeDelegatedCredential(typeof token === "string" ? token : token.reveal(), resource.provider,
+                    provider.credentialKinds, credentialMetadata);
+                const value = (credential as { kind?: unknown; token?: unknown });
+                if (value.kind !== "bearer" || typeof value.token !== "string" || !value.token) throw new Error("not a bearer credential");
+                bearer = value.token;
+            } catch (err: any) {
+                throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+            }
+            try {
+                if (typeof options.broker.assertCurrent !== "function") {
+                    throw Object.assign(new Error("no dispatch check"), { code: IDENTITY_TOKEN_UNAVAILABLE });
+                }
+                await options.broker.assertCurrent(lease);
+            } catch (err: any) {
+                throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+            }
+            let now: IdentityTreeInfo | null = null;
+            try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
+            if (!now || now.mode !== "user" || now.rootSessionId !== identity.rootSessionId || now.provider !== identity.provider
+                || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
+                throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+            }
+            if (sendGateStopped(gate)) throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
+            if (controller.signal.aborted) {
+                throw identityTokenStopAborted(controller.signal)
+                    ? unavailable(label, identityTokenStopAbortCode(controller.signal) ?? IDENTITY_TOKEN_STOPPED) : cancelled();
+            }
+            if (expiresAt <= Date.now()) throw expired(label);
+            track?.dispatched();
+            track?.answered();
+            log(`[identity] ${toolName} identity=user-delegated resource=${resource.key} session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} token=issued`);
+            return { token: bearer, expiresOnTimestamp: expiresAt };
+        } finally {
+            opts.signal?.removeEventListener("abort", onCallerAbort);
+            unlinkStop();
+            untrack();
+        }
+    };
+    return {
+        userFetchFor: (invocation: any) => async (request: IdentityUserFetchRequest, rawUrl: string, init: IdentityUserFetchInit = {}) => {
+            const resource = resourceFor(request);
+            return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, rawUrl, options.resolveIdentity,
+                (track) => once(invocation, track, resource, request, rawUrl, init));
+        },
+        getTokenFor: (invocation: any) => async (request: IdentityUserFetchRequest, opts: IdentityUserGetTokenOptions = {}) => {
+            const resource = resourceFor(request);
+            return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, opts.url ?? "", options.resolveIdentity,
+                (track) => tokenOnce(invocation, track, resource, request, opts));
+        },
     };
 }
 
@@ -686,7 +829,7 @@ export function createIdentityUserDelegation(options: {
         }
         audit = createIdentityToolAudit(store);
     }
-    const userFetchFor = createIdentityUserFetch({
+    const { userFetchFor, getTokenFor } = createIdentityUserAccess({
         broker,
         audit,
         resolveIdentity: (sessionId) => catalog.getSessionIdentity(sessionId),
@@ -701,7 +844,14 @@ export function createIdentityUserDelegation(options: {
         const bound: any = { ...(invocation ?? {}), sendGate: opts?.sendGate, identityWorkflow: opts?.workflow };
         if (typeof opts?.toolName === "string") bound.toolName = opts.toolName;
         if (durableSessionId) bound.durableSessionId = durableSessionId;
-        const identity = Object.freeze({ mode: "user" as const, userFetch: userFetchFor(bound) });
+        // The tree's logical identity, for a tool that selects its credential by identity (getCredential(identity)).
+        let logical: string | undefined;
+        try {
+            const stored = bound.durableSessionId ? await catalog.getSessionIdentity(bound.durableSessionId) : null;
+            logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode) ?? undefined : undefined;
+        } catch { logical = undefined; }
+        const identity = Object.freeze({ mode: "user" as const, ...(logical ? { identity: logical } : {}),
+            userFetch: userFetchFor(bound), getToken: getTokenFor(bound) });
         const context = identity as IdentityToolContext;
         trustedIdentityToolContexts.add(context);
         return storage.run(context, () => handler(args, { ...(invocation ?? {}), identity }));
