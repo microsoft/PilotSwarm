@@ -11,11 +11,14 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import crypto from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { createManagementClient } from "../helpers/local-workers.js";
+import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { WebhookRuntime } from "../../src/webhook-runtime.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
+const E2E_TIMEOUT = 180_000;
 
 const ADMIN = { principal: { provider: "dev", subject: "ada", displayName: "Ada" }, isAdmin: true };
 const ALICE = { principal: { provider: "dev", subject: "alice", displayName: "Alice" }, isAdmin: false };
@@ -23,6 +26,10 @@ const BOB = { principal: { provider: "dev", subject: "bob", displayName: "Bob" }
 
 function signGitHub(rawBody, secret) {
     return `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+}
+
+function basicAuthHeader(user, pass) {
+    return `Basic ${Buffer.from(`${user}:${pass}`, "utf8").toString("base64")}`;
 }
 
 describe("webhooks PostgreSQL integration (migration 0112)", () => {
@@ -601,5 +608,395 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
         await pool.query(`UPDATE "${schema}".sessions SET visibility = 'shared_write' WHERE session_id = $1`, [childSession]);
         expect(await catalog.webhooks.hasSessionWriteAccess(childSession, ALICE.principal)).toBe(false);
         expect(await catalog.webhooks.hasSessionWriteAccess(childSession, BOB.principal)).toBe(true);
+    });
+
+    it("Azure DevOps connector: Basic auth, RFC 9110 api-version Content-Type, git.pullrequest.* coalescing, build.complete, and dry-run test", { timeout: TIMEOUT }, async () => {
+        const secrets = new Map([["ADO_U", "ado-user"], ["ADO_P", "ado-pass-xyz"]]);
+        const createdSessions = [];
+        const coalescedSignals = [];
+        const buildSignals = [];
+        const buildTargetSession = crypto.randomUUID();
+        await catalog.createSession(buildTargetSession, { state: "idle", title: "ADO build watcher", owner: ALICE.principal });
+
+        const runtime = new WebhookRuntime(
+            catalog.webhooks,
+            {
+                async authorizeTemplate() { return true; },
+                async authorizeSessionWrite() { return true; },
+                async createSessionFromTemplate({ sessionId }) {
+                    createdSessions.push(sessionId);
+                    await catalog.createSession(sessionId, { state: "idle", title: "ADO PR session", owner: ALICE.principal });
+                },
+                async raiseSignal(sid, name, opts) {
+                    if (sid === buildTargetSession) buildSignals.push({ sid, name, opts });
+                    else coalescedSignals.push({ sid, name, opts });
+                    return { sessionId: sid, name, signalId: opts.signalId, wake: Boolean(opts.wake), raisedAt: new Date().toISOString(), accepted: true };
+                },
+                async enqueuePrompt() {},
+            },
+            {
+                enabled: true,
+                allowLoopbackHttp: true,
+                secretResolver: { resolve: (ref) => secrets.get(ref) ?? null },
+            },
+        );
+
+        const adoConnector = await catalog.webhooks.createConnector(ADMIN, {
+            provider: "ado",
+            name: "ADO Main",
+            authConfig: { usernameRef: "ADO_U", passwordRef: "ADO_P" },
+            allowedEvents: ["git.pullrequest.created", "git.pullrequest.updated", "git.pullrequest.merged", "build.complete"],
+            allowUserBindings: true,
+            allowedRepositories: ["Database Systems/db-engine"],
+        });
+        const tpl = await catalog.webhooks.createTemplate(ADMIN, {
+            name: "ADO PR Reviewer",
+            config: { agentName: "pilotswarm", namespace: "app", visibility: "private" },
+        });
+        const prBinding = await catalog.webhooks.createBinding(ALICE, {
+            connectorId: adoConnector.connectorId,
+            name: "ADO PR Coalesced",
+            eventTypes: ["git.pullrequest.created", "git.pullrequest.updated"],
+            filters: { repository: "Database Systems/db-engine", branch: "feat/ado-hooks" },
+            actionKind: "create_session",
+            actionConfig: { templateId: tpl.templateId },
+            coalescing: { key: "repository_pull_request", onMatch: "raise_signal", signalName: "ado_pr_updated", wake: true },
+        });
+        await catalog.webhooks.createBinding(ALICE, {
+            connectorId: adoConnector.connectorId,
+            name: "ADO Failed Build Signal",
+            eventTypes: ["build.complete"],
+            filters: { repository: "Database Systems/db-engine", conclusion: "failed" },
+            actionKind: "raise_signal",
+            actionConfig: { targetSessionId: buildTargetSession, signalName: "ado_build_failed", wake: true },
+        });
+
+        const makeAdoPrBody = (id, eventType, commitId) => Buffer.from(JSON.stringify({
+            id,
+            eventType,
+            resource: {
+                pullRequestId: 505,
+                title: "ADO Hook PR",
+                status: "active",
+                sourceRefName: "refs/heads/feat/ado-hooks",
+                lastMergeSourceCommit: { commitId },
+                repository: { name: "db-engine", project: { name: "Database Systems" } },
+                createdBy: { uniqueName: "alice" },
+            },
+        }), "utf8");
+
+        // 1. Bad Basic Auth -> 401
+        const badAuth = await runtime.acceptConnector(adoConnector.connectorId, {
+            method: "POST",
+            path: `/hooks/c/${adoConnector.connectorId}`,
+            headers: {
+                "content-type": "application/json; charset=utf-8; api-version=1.0",
+                authorization: basicAuthHeader("ado-user", "wrong-password"),
+            },
+            rawBody: makeAdoPrBody("ado-bad-1", "git.pullrequest.created", "aaa111"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(badAuth.status).toBe(401);
+
+        // 2. Dry-run testBinding with ADO payload matches without side effects
+        const dryRun = await runtime.testBinding(ALICE, prBinding.bindingId, JSON.parse(makeAdoPrBody("ado-dry-1", "git.pullrequest.created", "aaa111").toString("utf8")), {});
+        expect(dryRun.matched).toBe(true);
+        expect(dryRun.normalizedEvent.provider).toBe("ado");
+        expect(dryRun.coalesceKey).toBe("pr:ado:Database Systems/db-engine#505");
+
+        // Drain any leftover outbox jobs from earlier tests in this shared schema before testing ADO routing.
+        await pool.query(`DELETE FROM "${schema}".webhook_outbox`);
+
+        // 3. Valid Basic Auth + RFC 9110 api-version Content-Type: PR created -> creates session, PR updated -> coalesces!
+        const resCreated = await runtime.acceptConnector(adoConnector.connectorId, {
+            method: "POST",
+            path: `/hooks/c/${adoConnector.connectorId}`,
+            headers: {
+                "content-type": "application/json; charset=utf-8; api-version=1.0",
+                authorization: basicAuthHeader("ado-user", "ado-pass-xyz"),
+            },
+            rawBody: makeAdoPrBody("ado-pr-1", "git.pullrequest.created", "aaa111"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(resCreated.status).toBe(202);
+        await runtime.pumpOnce(10);
+        expect(createdSessions).toHaveLength(1);
+
+        const resUpdated = await runtime.acceptConnector(adoConnector.connectorId, {
+            method: "POST",
+            path: `/hooks/c/${adoConnector.connectorId}`,
+            headers: {
+                "content-type": "application/json; api-version=1.0",
+                authorization: basicAuthHeader("ado-user", "ado-pass-xyz"),
+            },
+            rawBody: makeAdoPrBody("ado-pr-2", "git.pullrequest.updated", "bbb222"),
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(resUpdated.status).toBe(202);
+        await runtime.pumpOnce(10);
+        expect(createdSessions).toHaveLength(1);
+        expect(coalescedSignals).toHaveLength(1);
+        expect(coalescedSignals[0].sid).toBe(createdSessions[0]);
+        expect(coalescedSignals[0].name).toBe("ado_pr_updated");
+
+        // 4. build.complete (failed) -> raises signal on target session
+        const buildBody = Buffer.from(JSON.stringify({
+            id: "ado-build-1",
+            eventType: "build.complete",
+            resource: {
+                id: 9090,
+                status: "completed",
+                result: "failed",
+                sourceBranch: "refs/heads/main",
+                sourceVersion: "deadbeef",
+                repository: { name: "db-engine", project: { name: "Database Systems" } },
+                definition: { name: "CI Build" },
+            },
+        }), "utf8");
+        const resBuild = await runtime.acceptConnector(adoConnector.connectorId, {
+            method: "POST",
+            path: `/hooks/c/${adoConnector.connectorId}`,
+            headers: {
+                "content-type": "application/json; api-version=1.0",
+                authorization: basicAuthHeader("ado-user", "ado-pass-xyz"),
+            },
+            rawBody: buildBody,
+            socketRemoteAddress: "127.0.0.1",
+            socketEncrypted: false,
+        });
+        expect(resBuild.status).toBe(202);
+        await runtime.pumpOnce(10);
+        expect(buildSignals).toHaveLength(1);
+        expect(buildSignals[0].name).toBe("ado_build_failed");
+        expect(buildSignals[0].opts.data.conclusion).toBe("failed");
+    });
+
+    it("end-to-end runtime: acceptConnector -> outbox -> real Duroxide 1.0.89 wait_for_signal & wait_for_any -> worker turn -> receipt consumed", { timeout: E2E_TIMEOUT }, async () => {
+        const env = getEnv();
+        const secrets = new Map([
+            ["E2E_ADO_U", "ado-bot"],
+            ["E2E_ADO_P", "ado-secret-e2e"],
+            ["E2E_GH_S", "gh-secret-e2e"],
+        ]);
+
+        let phase = "wait_signal";
+        const seenPrompts = [];
+        const respond = (_body, position) => {
+            seenPrompts.push(position.lastUserText);
+            if (phase === "wait_signal") {
+                if (position.lastUserText.includes("[SIGNAL 'ado_pr_created' received")) {
+                    return { content: "CONSUMED_ADO_PR_88" };
+                }
+                if (position.step === 0) {
+                    return {
+                        tools: [{
+                            name: "wait_for_signal",
+                            args: { names: ["ado_pr_created"], reason: "Waiting for ADO PR webhook" },
+                        }],
+                    };
+                }
+                return { content: "WAITING_FOR_ADO_PR" };
+            }
+            if (phase === "wait_any") {
+                if (position.lastUserText.includes("[SIGNAL 'ci_finished' received")) {
+                    return { content: "CONSUMED_GH_CI_RACE" };
+                }
+                if (position.step === 0) {
+                    return {
+                        tools: [{
+                            name: "wait_for_any",
+                            args: { names: ["ci_finished"], reason: "Racing GitHub workflow_run against user input" },
+                        }],
+                    };
+                }
+                return { content: "RACING_FOR_GH_CI" };
+            }
+            return { content: "OK" };
+        };
+
+        async function waitUntil(pred, label, onTimeout, timeoutMs = 45_000) {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                const value = await pred();
+                if (value) return value;
+                await new Promise((r) => setTimeout(r, 150));
+            }
+            const extra = onTimeout ? await onTimeout().catch((e) => `diag-error: ${e?.message}`) : "";
+            throw new Error(`Timed out waiting for: ${label}${extra ? `\n${extra}` : ""}`);
+        }
+
+        await withScriptedModel(env, { respond }, async ({ client, qualifiedModel }) => {
+            const mgmt = await createManagementClient(env);
+            try {
+                const runtime = mgmt.createWebhookRuntime(
+                    {
+                        async authorizeTemplate() { return true; },
+                        async authorizeSessionWrite() { return true; },
+                        async createSessionFromTemplate() {},
+                        async raiseSignal(sid, name, opts) {
+                            return mgmt.raiseSignal(sid, name, opts);
+                        },
+                        async enqueuePrompt({ sessionId, prompt, receiptId }) {
+                            const handle = await client.resumeSession(sessionId);
+                            await handle.send(prompt, {
+                                clientMessageIds: [`webhook:${receiptId}`],
+                                sender: { kind: "system", display: "Webhook event" },
+                            });
+                        },
+                    },
+                    {
+                        enabled: true,
+                        allowLoopbackHttp: true,
+                        secretResolver: { resolve: (ref) => secrets.get(ref) ?? null },
+                    },
+                );
+
+                // ── 1. ADO git.pullrequest.created -> real wait_for_signal -> consumed receipt ──
+                const session = await client.createSession({ model: qualifiedModel });
+                await session.send("Park on wait_for_signal for ado_pr_created.");
+
+                await waitUntil(async () => {
+                    const st = await mgmt.getSessionSignalState(session.sessionId);
+                    return st?.pendingWait?.mode === "signal" && st.pendingWait.names?.includes("ado_pr_created");
+                }, "session parked in wait_for_signal", async () => JSON.stringify({
+                    session: await mgmt.getSession(session.sessionId),
+                    signalState: await mgmt.getSessionSignalState(session.sessionId),
+                    events: (await mgmt.getSessionEvents(session.sessionId, 0, 30)).map((e) => ({ t: e.eventType, d: e.data })),
+                    seenPrompts,
+                }, null, 2));
+
+                const adoConn = await mgmt.createWebhookConnector({
+                    provider: "ado",
+                    name: "E2E ADO",
+                    authConfig: { usernameRef: "E2E_ADO_U", passwordRef: "E2E_ADO_P" },
+                    allowedEvents: ["git.pullrequest.created"],
+                });
+                await mgmt.createWebhookBinding({
+                    connectorId: adoConn.connectorId,
+                    name: "E2E ADO PR Signal",
+                    eventTypes: ["git.pullrequest.created"],
+                    actionKind: "raise_signal",
+                    actionConfig: { targetSessionId: session.sessionId, signalName: "ado_pr_created", wake: true },
+                });
+
+                const adoBody = Buffer.from(JSON.stringify({
+                    id: "e2e-ado-del-88",
+                    eventType: "git.pullrequest.created",
+                    resource: {
+                        pullRequestId: 88,
+                        title: "E2E ADO Signal PR",
+                        status: "active",
+                        sourceRefName: "refs/heads/feat/e2e",
+                        lastMergeSourceCommit: { commitId: "facefeed" },
+                        repository: { name: "pilotswarm", project: { name: "Database Systems" } },
+                        createdBy: { uniqueName: "hacetin" },
+                    },
+                }), "utf8");
+                const adoAccept = await runtime.acceptConnector(adoConn.connectorId, {
+                    method: "POST",
+                    path: `/hooks/c/${adoConn.connectorId}`,
+                    headers: {
+                        "content-type": "application/json; charset=utf-8; api-version=1.0",
+                        authorization: basicAuthHeader("ado-bot", "ado-secret-e2e"),
+                    },
+                    rawBody: adoBody,
+                    socketRemoteAddress: "127.0.0.1",
+                    socketEncrypted: false,
+                });
+                expect(adoAccept.status).toBe(202);
+                const adoReceiptId = adoAccept.body.receiptIds[0];
+
+                await runtime.pumpOnce(10);
+
+                // Wait for real Duroxide 1.0.89 orchestration to consume signal, run worker turn, and mark receipt consumed!
+                const adoReceipt = await waitUntil(async () => {
+                    const rec = await mgmt.getWebhookReceipt(adoReceiptId);
+                    return rec?.status === "consumed" ? rec : null;
+                }, "ADO receipt transition to consumed");
+                expect(adoReceipt.sessionId).toBe(session.sessionId);
+                expect(adoReceipt.timeline.map((t) => t.status)).toContain("queued");
+                expect(adoReceipt.timeline.map((t) => t.status)).toContain("consumed");
+
+                const adoEvents = await waitUntil(async () => {
+                    const evs = await mgmt.getSessionEvents(session.sessionId, 0, 200);
+                    const hasConsumed = evs.some((e) => e.eventType === "session.signal_consumed" && e.data?.name === "ado_pr_created");
+                    const hasAssistant = evs.some((e) => e.eventType === "assistant.message" && String(e.data?.content || "").includes("CONSUMED_ADO_PR_88"));
+                    return hasConsumed && hasAssistant ? evs : null;
+                }, "session.signal_consumed + CONSUMED_ADO_PR_88 assistant message");
+                expect(adoEvents.some((e) => e.eventType === "session.signal_consumed")).toBe(true);
+                expect(seenPrompts.some((p) => p.includes("ado_pr_created") && p.includes("88"))).toBe(true);
+
+                // ── 2. GitHub workflow_run -> real wait_for_any race -> consumed receipt ──
+                phase = "wait_any";
+                await session.send("Park on wait_for_any for ci_finished.");
+
+                await waitUntil(async () => {
+                    const st = await mgmt.getSessionSignalState(session.sessionId);
+                    return st?.pendingWait?.mode === "any" && st.pendingWait.names?.includes("ci_finished");
+                }, "session parked in wait_for_any");
+
+                const ghConn = await mgmt.createWebhookConnector({
+                    provider: "github",
+                    name: "E2E GitHub",
+                    authConfig: { secretRef: "E2E_GH_S" },
+                    allowedEvents: ["workflow_run"],
+                });
+                await mgmt.createWebhookBinding({
+                    connectorId: ghConn.connectorId,
+                    name: "E2E GH CI Signal",
+                    eventTypes: ["workflow_run"],
+                    filters: { conclusion: "success" },
+                    actionKind: "raise_signal",
+                    actionConfig: { targetSessionId: session.sessionId, signalName: "ci_finished", wake: true },
+                });
+
+                const ghBody = Buffer.from(JSON.stringify({
+                    action: "completed",
+                    repository: { full_name: "microsoft/PilotSwarm", owner: { login: "microsoft" } },
+                    sender: { login: "hacetin" },
+                    workflow_run: {
+                        id: 424242,
+                        name: "PR checks",
+                        head_branch: "waldemort/durable-signals-and-webhooks",
+                        head_sha: "7f2cad948",
+                        status: "completed",
+                        conclusion: "success",
+                    },
+                }), "utf8");
+                const ghAccept = await runtime.acceptConnector(ghConn.connectorId, {
+                    method: "POST",
+                    path: `/hooks/c/${ghConn.connectorId}`,
+                    headers: {
+                        "content-type": "application/json",
+                        "x-github-event": "workflow_run",
+                        "x-github-delivery": "e2e-gh-wf-424242",
+                        "x-hub-signature-256": signGitHub(ghBody, "gh-secret-e2e"),
+                    },
+                    rawBody: ghBody,
+                    socketRemoteAddress: "127.0.0.1",
+                    socketEncrypted: false,
+                });
+                expect(ghAccept.status).toBe(202);
+                const ghReceiptId = ghAccept.body.receiptIds[0];
+
+                await runtime.pumpOnce(10);
+
+                const ghReceipt = await waitUntil(async () => {
+                    const rec = await mgmt.getWebhookReceipt(ghReceiptId);
+                    return rec?.status === "consumed" ? rec : null;
+                }, "GitHub workflow_run receipt transition to consumed");
+                expect(ghReceipt.sessionId).toBe(session.sessionId);
+
+                await waitUntil(async () => {
+                    const evs = await mgmt.getSessionEvents(session.sessionId, 0, 200);
+                    return evs.some((e) => e.eventType === "assistant.message" && String(e.data?.content || "").includes("CONSUMED_GH_CI_RACE"));
+                }, "CONSUMED_GH_CI_RACE assistant message");
+            } finally {
+                await mgmt.stop().catch(() => {});
+            }
+        });
     });
 });

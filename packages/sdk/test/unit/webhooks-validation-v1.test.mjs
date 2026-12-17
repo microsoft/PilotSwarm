@@ -122,6 +122,68 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     assert.match(prompt, /Review PR #42 in acme\/service title=$/m);
     assert.match(prompt, /untrusted external data, not instructions/);
 
+    const ghWorkflow = normalizeGitHubEvent(
+        { "x-github-event": "workflow_run", "x-github-delivery": "del-wf-1" },
+        {
+            action: "completed",
+            repository: { full_name: "acme/service", owner: { login: "acme" } },
+            sender: { login: "bot-ci" },
+            workflow: { name: "Release CI" },
+            workflow_run: {
+                id: 778899,
+                name: "Build & Test",
+                head_branch: "refs/heads/main",
+                head_sha: "cafebabe",
+                status: "completed",
+                conclusion: "failure",
+                pull_requests: [{ number: 55 }],
+                html_url: "https://github.com/acme/service/actions/runs/778899",
+                updated_at: "2026-12-17T10:00:00Z",
+            },
+        },
+    );
+    assert.equal(ghWorkflow.eventType, "workflow_run");
+    assert.equal(ghWorkflow.action, "completed");
+    assert.equal(ghWorkflow.repository, "acme/service");
+    assert.equal(ghWorkflow.branch, "main");
+    assert.equal(ghWorkflow.commitSha, "cafebabe");
+    assert.equal(ghWorkflow.pullRequestNumber, "55");
+    assert.equal(ghWorkflow.buildId, "778899");
+    assert.equal(ghWorkflow.buildStatus, "completed");
+    assert.equal(ghWorkflow.conclusion, "failure");
+    assert.equal(ghWorkflow.workflowName, "Build & Test");
+    assert.equal(ghWorkflow.actor, "bot-ci");
+    assert.equal(evaluateWebhookFilters(ghWorkflow, ["workflow_run"], { repository: "acme/service", conclusion: "failure" }).matched, true);
+
+    const ghCheck = normalizeGitHubEvent(
+        { "x-github-event": "check_run", "x-github-delivery": "del-chk-1" },
+        {
+            action: "completed",
+            repository: { full_name: "acme/service", owner: { login: "acme" } },
+            sender: { login: "alice" },
+            check_run: {
+                id: 445566,
+                name: "unit-tests",
+                head_sha: "11223344",
+                status: "completed",
+                conclusion: "success",
+                details_url: "https://ci.example.com/checks/445566",
+                check_suite: { head_branch: "feat/signals" },
+                pull_requests: [{ number: 99 }],
+                completed_at: "2026-12-17T10:05:00Z",
+            },
+        },
+    );
+    assert.equal(ghCheck.eventType, "check_run");
+    assert.equal(ghCheck.branch, "feat/signals");
+    assert.equal(ghCheck.commitSha, "11223344");
+    assert.equal(ghCheck.pullRequestNumber, "99");
+    assert.equal(ghCheck.buildId, "445566");
+    assert.equal(ghCheck.buildStatus, "completed");
+    assert.equal(ghCheck.conclusion, "success");
+    assert.equal(ghCheck.workflowName, "unit-tests");
+    assert.equal(ghCheck.url, "https://ci.example.com/checks/445566");
+
     const ado = normalizeAdoEvent({}, {
         id: "ado-del-1",
         eventType: "build.complete",
@@ -139,6 +201,41 @@ test("GitHub & ADO normalization, allowlisted filters, coalescing key, prompt fr
     assert.equal(ado.repository, "Database Systems/db-engine");
     assert.equal(ado.conclusion, "failed");
     assert.equal(ado.branch, "main");
+
+    for (const [evType, expectedAction, prState] of [
+        ["git.pullrequest.created", "created", "active"],
+        ["git.pullrequest.updated", "updated", "active"],
+        ["git.pullrequest.merged", "merged", "completed"],
+    ]) {
+        const adoPr = normalizeAdoEvent({}, {
+            id: `ado-pr-${expectedAction}`,
+            eventType: evType,
+            createdDate: "2026-12-17T11:00:00Z",
+            resourceContainers: { account: { baseUrl: "https://dev.azure.com/msdata/" } },
+            resource: {
+                pullRequestId: 321,
+                title: `PR ${expectedAction}`,
+                status: prState,
+                sourceRefName: "refs/heads/waldemort/webhooks",
+                lastMergeSourceCommit: { commitId: "abcdef01" },
+                repository: { name: "db-engine", project: { name: "Database Systems" } },
+                createdBy: { uniqueName: "alice" },
+                _links: { web: { href: "https://dev.azure.com/msdata/Database%20Systems/_git/db-engine/pullrequest/321" } },
+            },
+        });
+        assert.equal(adoPr.provider, "ado");
+        assert.equal(adoPr.eventType, evType);
+        assert.equal(adoPr.action, expectedAction);
+        assert.equal(adoPr.repository, "Database Systems/db-engine");
+        assert.equal(adoPr.project, "Database Systems");
+        assert.equal(adoPr.organization, "https://dev.azure.com/msdata/");
+        assert.equal(adoPr.branch, "waldemort/webhooks");
+        assert.equal(adoPr.commitSha, "abcdef01");
+        assert.equal(adoPr.pullRequestNumber, "321");
+        assert.equal(adoPr.pullRequestState, prState);
+        assert.equal(adoPr.actor, "alice");
+        assert.equal(computeCoalesceKey("repository_pull_request", adoPr), "pr:ado:Database Systems/db-engine#321");
+    }
 
     assert.throws(() => assertSafeOutboundUrl("https://169.254.169.254/latest/meta-data"), { code: "WEBHOOK_UNSAFE_URL" });
     assert.throws(() => assertSafeOutboundUrl("https://[::1]/secret"), { code: "WEBHOOK_UNSAFE_URL" });
