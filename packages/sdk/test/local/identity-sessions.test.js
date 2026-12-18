@@ -20,7 +20,7 @@ import {
     checkSessionInteraction,
 } from "../../dist/identity-sessions.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { trustedUserRootCreates, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+import { admittedUserRootCreates, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -62,7 +62,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
 
     beforeAll(async () => {
         useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
-        catalog = trustedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
+        catalog = admittedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
@@ -117,6 +117,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
             { model: "m", identityMode: "user" },                                    // no owner
             { model: "m", owner: ALICE, identityMode: "user", parentSessionId: managed }, // roots only
             { model: "m", owner: ALICE, identityMode: "user", isSystem: true },       // never system
+            { model: "m", owner: ALICE, identityMode: "user", identityAdmission: {} }, // no admission from the create boundary
         ]) {
             const id = sid("bad");
             const err = await caught(catalog.createSession(id, opts));

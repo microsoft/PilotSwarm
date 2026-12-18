@@ -210,7 +210,7 @@ describe("a Workflow agent step on a tree bound to a removed identity id", () =>
         sealRegistry(AMBIENT("x"));
         const kept = await workerProcess(env, stateDir, cleanup);
         const outcome = await caught(() => stepTurn(kept.manager));
-        expect(outcome?.code).not.toBe("IDENTITY_LOOKUP_UNAVAILABLE");
-        expect(kept.opened.map(([, id]) => id)).toEqual(outcome ? [] : [step.sessionId]);
+        expect(outcome, String(outcome?.message)).toBeNull();
+        expect(kept.opened).toEqual([["create", step.sessionId]]);
     });
 });

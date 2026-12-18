@@ -9,9 +9,10 @@
 import {
     registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider,
     resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity,
-    declaredToolIdentities, validateToolIdentityDeclarations,
+    declaredToolIdentities, validateToolIdentityDeclarations, admitIdentityRoot,
 } from "../../dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../dist/identity-base.js";
+import { legacyIdentityPins } from "../../dist/identity-sessions.js";
 import { sessionInteractionPermits, userSessionSettings } from "../../dist/user-session-settings.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 
@@ -122,14 +123,29 @@ export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServe
 
 /**
  * For storage-level suites that create owner-bound roots straight through the catalog with the compatibility selector
- * ({ identityMode: "user" }, stored as "@legacy-user"): such a create carries no create boundary's admission, so it is
- * marked as the catalog's explicit trusted bootstrap. Every other check of the catalog (owner, root, system, Run-as-me
- * registered) still applies. A create that names an identityId, an admission or a parent is passed through unchanged.
+ * ({ identityMode: "user" }). Such a create goes through the normal admission, as PilotSwarmClient.createSession does
+ * it: the sealed registry resolves and bind-checks the selector for the create's owner, and the admission is issued
+ * for exactly this session and identity. A create that the bind check refuses (no owner, Run-as-me not registered) is
+ * passed on without an admission, so the catalog refuses it on its own checks. No create is marked as a trusted
+ * bootstrap. A create that names an identityId, an admission or a parent is passed through unchanged.
  */
-export function trustedUserRootCreates(catalog) {
+export function admittedUserRootCreates(catalog) {
     const create = catalog.createSession.bind(catalog);
     catalog.createSession = (sessionId, opts) => create(sessionId,
         opts?.identityMode === "user" && !opts.parentSessionId && opts.identityId === undefined && opts.identityAdmission === undefined
-            ? { ...opts, trustedBootstrap: true } : opts);
+            ? admittedUserRoot(sessionId, opts) : opts);
     return catalog;
+}
+
+function admittedUserRoot(sessionId, opts) {
+    const owner = opts.owner;
+    const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
+    let bound;
+    try {
+        bound = identityRegistry().resolveCreate({ identityMode: "user" }, principal, { surface: "sdk", route: "generic" },
+            { legacyPins: legacyIdentityPins() });
+    } catch {
+        return opts;
+    }
+    return { ...opts, identityId: bound.id, identityAdmission: admitIdentityRoot(sessionId, bound.id) };
 }

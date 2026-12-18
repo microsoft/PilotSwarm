@@ -13,7 +13,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { clientWorkflowAgentChildCreator } from "../../src/workflow/agent-host.ts";
 import { WORKFLOW_STEP_PARENT } from "../../src/identity-sessions.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
-import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -37,8 +37,8 @@ async function fixture(env) {
     const root = randomUUID();
     const other = randomUUID();
     const managed = randomUUID();
-    await catalog.createSession(root, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
-    await catalog.createSession(other, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
+    await catalog.createSession(root, admittedUserRoot(root, { owner: ALICE }));
+    await catalog.createSession(other, admittedUserRoot(other, { owner: ALICE }));
     await catalog.createSession(managed, { owner: ALICE });
     const workflow = async parentSessionId => {
         const id = randomUUID();

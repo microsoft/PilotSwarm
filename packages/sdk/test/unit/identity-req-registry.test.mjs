@@ -5,7 +5,7 @@
  * - Discovery, create (selector or none) and the stored row's resolution go through the sealed registry, for registries
  *   of 1, 2 and 5 identities. The exact id is what the create writes and what the row resolves back to.
  * - Bad, unknown or disagreeing selectors refuse before the catalog is touched.
- * - A stored row whose id was removed, or rebound to another provider kind, resolves to nothing and its turn is refused
+ * - PilotSwarm rejects removed or mode-incompatible identity ids: such a stored row resolves to nothing and its turn is refused
  *   before any effect, whatever its mode.
  *
  * Run: node --test test/unit/identity-req-registry.test.mjs
@@ -238,7 +238,7 @@ test("REQ-REG-05 bad, unknown, duplicate and disagreeing selectors refuse before
     assert.equal(code(() => sealIdentityRegistry()), "IDENTITY_REGISTRY_INVALID");
 });
 
-test("REQ-REG-06 a stored row whose id was removed or rebound to another provider kind resolves to nothing", (t) => {
+test("REQ-REG-06 rejects removed or mode-incompatible identity ids: the stored row resolves to nothing", (t) => {
     fresh(t);
     sealOf(["default", "reader", "writer", "user", "x"]);
     const rows = { reader: "default", writer: "default", user: "user", x: "default" };
@@ -254,7 +254,7 @@ test("REQ-REG-06 a stored row whose id was removed or rebound to another provide
     assert.equal(sessions.resolveSessionIdentityId("user", "user"), null, "user rebound owner-token broker -> ambient");
 });
 
-test("REQ-REG-07 turn start resolves the stored id of every session: a removed or rebound default-mode identity is refused", async (t) => {
+test("REQ-REG-07 turn start resolves the stored id of every session: rejects removed or mode-incompatible identity ids of default-mode sessions", async (t) => {
     fresh(t);
     sealOf(["default", "reader", "user"]);
     const row = (identity, mode = "default") => ({ mode, provider: null, subject: null, rootSessionId: "s1", identity });

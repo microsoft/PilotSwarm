@@ -20,7 +20,7 @@ import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts"
 import { WORKFLOW_INBOX_LIMITS, WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
-import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -63,9 +63,9 @@ async function fixture(env) {
     const ALICE = { provider: "test", subject: `alice-${randomUUID()}` };
     const id = () => randomUUID();
     const s = { rootA: id(), childA: id(), rootA2: id(), childA2: id(), managedA: id(), managedA2: id() };
-    await catalog.createSession(s.rootA, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
+    await catalog.createSession(s.rootA, admittedUserRoot(s.rootA, { owner: ALICE }));
     await catalog.createSession(s.childA, { parentSessionId: s.rootA, owner: ALICE });
-    await catalog.createSession(s.rootA2, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
+    await catalog.createSession(s.rootA2, admittedUserRoot(s.rootA2, { owner: ALICE }));
     await catalog.createSession(s.childA2, { parentSessionId: s.rootA2, owner: ALICE });
     await catalog.createSession(s.managedA, { owner: ALICE });
     await catalog.createSession(s.managedA2, { owner: ALICE });
