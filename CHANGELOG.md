@@ -6,6 +6,16 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### Cross-tree session and Workflow messaging
+
+Messages between different session trees (send, request, response and Workflow input, including queued messages
+released after a resume) now pass a cross-tree step after the owner-bound check: the optional
+`registerInteractionPolicy(rule, { ..., canMessage })` predicate decides by `{ senderIdentityId, targetIdentityId }`;
+without it only default to default crosses trees (`IDENTITY_CROSS_TREE_REFUSED`). Deployments with only the default
+identity are unchanged. Two trees of the same non-default identity, or a transitional `user` tree with
+`PILOTSWARM_USER_SESSION_INTERACTION=open`, can no longer message each other unless `canMessage` allows it. Canvas
+tools reach a parent or explicit ancestor only when its trusted identity row has the writer's tree root and identity.
+
 ### Tool identity declarations replace identity scopes
 
 The inert `identityScope` metadata (`IdentityScope`, `declareToolIdentityScopes`, `toolIdentityScope`,
