@@ -531,6 +531,7 @@ test("without a token, a relay request answers sign-in pending at once, with the
 // tree only through that agent: a Generic root never gets it, a child bound to the agent does, through the relay.
 test("a user-only server limited to a named agent reaches a Run-as-me tree only through that agent's child", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
+    declareRunAsMeToolAccess({ mcpServers: ["cred", "userapi"] });
     const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
     const d = manager.workerDefaults;
     d.mcpIdentityContexts.set("userapi", new Set(["user"]));

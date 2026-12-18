@@ -15,12 +15,30 @@ import {
     identityRouteRefusal, identityToolRoute, identityUsePackageRefusal, toolCredentialClass,
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
-import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import {
+    declaredToolIdentities, declareToolIdentity, identityRegistry, registerUserIdentity, resetIdentityRegistryForTests,
+    validateToolIdentityDeclarations,
+} from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const owner = { provider: "test", subject: "alice", email: null, displayName: null };
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
 function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+// src's copy of declareRunAsMeToolAccess({ mcpServers }) in ../helpers/identity-registry.mjs: each server callable from
+// default and user, run as the caller, validated as the worker validates at startup. An undeclared server admits the
+// default identity only, so a Run-as-me session is offered only the servers declared here.
+function declareRunAsMeMcpAccess(mcpServers) {
+    if (!identityRegistry().get("user")) throw new Error("declareRunAsMeMcpAccess needs the { default, user } registry");
+    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { callableFrom: ["default", "user"], runAs: "inherit" });
+    const known = [...declaredToolIdentities().keys()];
+    const named = origin => known.filter(key => key.startsWith(`${origin}:`)).map(key => key.slice(origin.length + 1));
+    const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+    validateToolIdentityDeclarations({
+        builtins, tools: named("tool"), mcpServers: named("mcp"),
+        toolScopeOverrides: Object.fromEntries(builtins.map(name => [name, ["default", "user"]])),
+    });
+}
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
@@ -62,6 +80,7 @@ function publishedSource() {
 
 async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
     useRunAsMeRegistry();
+    declareRunAsMeMcpAccess(["public_me", "user_me"]);
     const dir = mkdtempSync(join(tmpdir(), "ps-identity-attach-"));
     const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
