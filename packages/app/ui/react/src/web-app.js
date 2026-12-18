@@ -4618,6 +4618,17 @@ function StructuredChatBlocks({ lines, theme, controller = null }) {
 const ARTIFACT_THUMB_CACHE = new Map();
 const ARTIFACT_THUMB_CACHE_MAX = 60;
 
+/** Drop one cached thumbnail (its bytes changed, or it was deleted) and free its object URL. */
+function evictArtifactThumbCache(sessionId, filename) {
+    const key = `${sessionId}/${filename}`;
+    const cached = ARTIFACT_THUMB_CACHE.get(key);
+    if (!cached) return;
+    ARTIFACT_THUMB_CACHE.delete(key);
+    Promise.resolve(cached).then((url) => {
+        if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+    }).catch(() => {});
+}
+
 function fetchArtifactObjectUrl(controller, sessionId, filename) {
     const key = `${sessionId}/${filename}`;
     const cached = ARTIFACT_THUMB_CACHE.get(key);
@@ -9909,7 +9920,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                     fromLive,
                     controller,
                     post: (message) => postToCanvas(source, message),
-                    onWatch: () => artifactWatches.watch(source),
+                    onWatch: (filenames) => artifactWatches.watch(source, filenames),
                 });
                 return;
             }
@@ -18195,6 +18206,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             window.removeEventListener("orientationchange", onResize);
         };
     }, [controller]);
+    // A watched artifact that changed or was deleted drops its cached thumbnail, so the next render reads it again.
+    React.useEffect(() => controller.registerArtifactInvalidationListener?.((sid, fname) => evictArtifactThumbCache(sid, fname)), [controller]);
     // The phone's Main layout: split | chat | sessions (cycled by the Main
     // toolbar button). Desktop has real columns and needs no such cycle.
     const [mobileSessionsOpen, setMobileSessionsOpen] = React.useState(false);

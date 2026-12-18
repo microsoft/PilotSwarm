@@ -10,13 +10,13 @@ When a session owner shares a session whose canvas loads Markdown files from ses
 
 ## Background
 
-PilotSwarm renders each session canvas inside a sandboxed iframe with a `null` origin and no `fetch` access. The portal host (`CanvasFrame`) handles `postMessage` calls from the iframe and talks to the server through `PortalController` and `HttpApiTransport`.
+PilotSwarm renders each session canvas inside a sandboxed iframe with a `null` origin. That origin blocks a credentialed same-origin `fetch()` to the portal API, and the iframe holds no token. The portal host (`CanvasFrame`) handles `postMessage` calls from the iframe and talks to the server through `PortalController` and `HttpApiTransport`.
 
 | Name | Meaning |
 |---|---|
 | `canvas-ws` | Existing `postMessage` bridge for session folders, restricted to the session owner (`session:files`). |
 | `canvas-artifact` | New read-only `postMessage` bridge (`read` and `watch`) for text artifacts in the frame's own session (`session:read`). |
-| `"artifacts"` live topic | Ephemeral `UNLOGGED` `live_state` map `{ [filename]: sha256 }` updated via `publishLive` `patch` after artifact uploads. |
+| `"artifacts"` live topic | Ephemeral `UNLOGGED` `live_state` map `{ [filename]: sha256 }` updated via `publishLive` `patch` after artifact writes. A portal delete sends `{ [filename]: null }`, which removes the name (RFC 7386). |
 | `isOwnerOnlyArtifact` | Guard blocking Workflow base-instruction files (`base-instructions-*.md`) from non-owner readers and tools. |
 | `isReservedCanvasArtifact` | Guard blocking canvas slot shell files (`canvas.html` and `canvas2.html` through `canvas10.html`) from `canvas-artifact` reads and live broadcasts. |
 
@@ -51,7 +51,7 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | 1 | **Changed:** Agent calls `write_artifact({ fromFile: "<working folder>/report/overview.md", filename: "overview.md", pin: true })`. | `resolveJailedPath` accepts the session's own folder. The file streams to storage and publishes the `"artifacts"` patch `{ "overview.md": sha1 }`. |
 | 2 | Owner shares the session (`read` or `write`) with a colleague. | Colleague opens the session and loads the canvas frame. |
 | 3 | **Changed:** Colleague's canvas posts `{ type: "canvas-artifact", id: 1, op: "read", filename: "overview.md" }`. | `CanvasFrame` validates the flat filename, ignores any forged `sessionId`, calls `downloadArtifact`, and replies with `{ filename, text, sha256, sizeBytes }`. |
-| 4 | **Changed:** Colleague's live frame posts `{ type: "canvas-artifact", id: 2, op: "watch" }`. | `CanvasFrame` registers this page document through `controller.subscribeCanvasArtifacts(sessionId, cb)` first. Only then does it reply `{ watching: true }`. The page then hears `{ "overview.md": sha1 }`, which matches its copy. |
+| 4 | **Changed:** Colleague's live frame posts `{ type: "canvas-artifact", id: 2, op: "watch", filenames: ["overview.md"] }`. | `CanvasFrame` registers this page document through `controller.subscribeCanvasArtifacts(sessionId, cb)` first. Only then does it reply `{ watching: true }`. The page then hears `{ "overview.md": sha1 }`, which matches its copy. |
 | 5 | **Changed:** Agent later overwrites `overview.md` through `write_artifact` or portal upload (`sha2`). | **Right result:** the live update pushes `canvas-artifact-change { filename, sha256: sha2 }`. The page reads the file again. A cached file-pane preview of it is read again or dropped. |
 
 ### Second Path: Staging Frame Calls `watch`
@@ -69,6 +69,22 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | 2 | A page that watches navigates to another page, or the frame unmounts. | Its watch ends the same way. |
 | 3 | The server reports that the live plane is unavailable. | The page gets `{ type: "canvas-artifact-error", code: "UNAVAILABLE" }`. Its watch ends, and a later `watch` subscribes again. |
 | 4 | Registration throws (for example, 16 live topics already open). | The page gets `{ ok: false, code: "ERROR" }` and nothing stays registered. A later `watch` tries again. |
+| 5 | Access to the session is revoked, or the socket closes with `4401` or `4403`. | The page gets `canvas-artifact-error` with `UNAVAILABLE`, and its watch ends. |
+
+### Fourth Path: The Connection Drops and Returns
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | The colleague's socket drops (for example, close code `1006`). | `ApiClient` marks the `unavailable` it sends as `reconnecting`. `subscribeArtifactUpdates` does not forward it, so the watch and the known digests stay. |
+| 2 | The agent writes `overview.md` (`sha3`) and deletes `old.md` while the colleague is away. | No push reaches the colleague. |
+| 3 | The client reconnects on its own and resubscribes `"artifacts"`. | The snapshot burst names `sha3`: the page hears `overview.md` and reads it again. `old.md` leaves the known digests with no change message. The page never calls `watch` again. |
+
+### Fifth Path: Delete, Then Write the Same Bytes Again
+
+| Step | What happens | Observed state |
+|---|---|---|
+| 1 | The owner deletes `overview.md` in the portal. | The portal host publishes `{ "overview.md": null }`. The name leaves the live map, and each watching portal forgets its digest. No page hears a change. |
+| 2 | The agent writes `overview.md` again with the same bytes. | The digest is new to each portal, so each watching page hears `overview.md` again. |
 
 ---
 
@@ -81,8 +97,8 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | Binary artifacts | `downloadArtifact` returns `ARTIFACT_IS_BINARY` for PNG or archive files; `canvas-artifact` serves UTF-8 text only. |
 | Reserved or owner-only artifacts | `canvas.html`, `canvas2.html` through `canvas10.html`, and `base-instructions-*.md` return `FORBIDDEN` and emit no `"artifacts"` live updates. |
 | Text that is not valid UTF-8 | The bridge hashes the decoded text, so its `sha256` can differ from the stored one. The page then reads the file once more after `watch`; nothing repeats. |
-| Deleted artifacts | Deleting `overview.md` sends no change. The page's next `readText` answers `NOT_FOUND`. |
-| A full live row | `live_state` caps a topic at 256 KB, about 2,500 file names. Past that, `publishLive` refuses the patch and pages hear no more changes. Reads still work. |
+| Deleted artifacts | A deletion sends no change to the page. Its next `readText` answers `NOT_FOUND`. Only the portal host's `deleteArtifact` publishes the `null` member; other deletions (session cleanup, for example) leave the name in the live map. |
+| A full live row | `live_state` caps a topic at 256 KB, about 2,500 file names. Past that, `publishLive` refuses the patch, the writer logs one `[artifact-live]` warning, and pages hear no more changes until deletions free room. Reads still work. |
 | Relative `fromFile` paths | `fromFile: "report/overview.md"` still resolves against the worker's process directory, as before. Pass an absolute path. |
 | Deployments without the live plane | `watch` answers `UNAVAILABLE` when the transport has no `subscribeArtifactUpdates` (an in-process host). `read` still works. |
 
@@ -98,6 +114,8 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | Add a public `publishLive` method to the management client | Adds a write surface that the Web API and MCP do not have. The portal host already reaches the catalog through the client's shared storage. |
 | Resolve relative `fromFile` paths against the session's working folder | Changes the meaning of an existing argument. The issue asks only for more roots. |
 | Skip the first snapshot so a watcher hears only later writes | A write between the page's read and its watch would be lost. The page compares `sha256` values instead. |
+| End the watch on every socket drop and let the page watch again | Each page needs its own retry code, and a page without it stays deaf after one network drop. The reconnect snapshot already carries every change. |
+| Delete a name by a snapshot of the whole map | A snapshot write races concurrent patches. A `null` member composes with them under the same row lock. |
 
 ---
 
@@ -109,6 +127,9 @@ Allow `write_artifact` and `read_artifact` to access the calling session's attac
 | Security boundaries | `canvas-artifact` enforces flat basename validation, refuses traversal, NUL, `canvas*.html`, and `base-instructions-*.md`, ignores caller `sessionId`, and relies on server-side `session:read`. Workspace path resolution still uses `realpathSync` to block symlink escapes outside the calling session's own roots. |
 | Session roots | Only absolute paths count as session roots. A filesystem root such as `/` is never a root, so a session whose working directory is `/` cannot end the jail. |
 | One stricter case | A `toFile` destination that is already a link is now checked where the bytes land. A link that leads outside the roots is refused; before this change, the write went through it. A link inside the roots works as before: the answer names the link, and a link to a missing file creates that file. |
+| Write-time check | `read_artifact` checks a `toFile` destination again after the download, resolves its parent once more, and opens the file with `O_NOFOLLOW`. A link or folder swapped in during the download cannot move the write outside the roots. |
+| Socket drops | A socket drop that the client reconnects from no longer ends an artifact watch. Other `unavailable` consumers (`turn`, `native-tasks`) behave as before. |
+| Read codes | A read refused because the session is not readable now answers `FORBIDDEN`, as the skill documents. A missing file still answers `NOT_FOUND`. |
 | Preview reads | A live change supersedes every preview read started before it, so an older read never replaces a newer one or brings back a dropped preview. Reads with no live change behave as before. |
 | New invocation fields | Every worker tool invocation now carries `workspaceFileRoots` and, when set, `workingDirectory`. Tools that ignore them see no change. |
 | Live-plane resilience | `publishLive` runs best-effort and swallows failures so artifact uploads succeed even when `live_state` is unavailable. |
@@ -130,37 +151,41 @@ None.
 |---|---|---|
 | Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact(filename)` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
 | Public transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
-| Internal host transport method | `NodeSdkTransport.prototype._announceArtifactChange(sessionId, filename, sha256)` | `packages/app/host/src/node-sdk-transport.js` |
-| Tool option & internal helpers | `createArtifactTools({ blobStore, catalog? })`; internal `sessionFileRoots`, `linkDestination`, `announceArtifactChange` | `packages/sdk/src/artifact-tools.ts` |
+| Internal host transport method | `NodeSdkTransport.prototype._announceArtifactChange(sessionId, filename, sha256)` (`sha256` is a digest or `null`); `copyArtifact` and `deleteArtifact` now announce | `packages/app/host/src/node-sdk-transport.js` |
+| Live message field | `reconnecting: true` on the `unavailable` message that `ApiClient` sends for a recoverable socket close, and that the live-plane relay sends before its re-`LISTEN` snapshot | `packages/sdk/api/src/api-client.js`, `packages/app/web/api/live-plane.js` |
+| Tool option & internal helpers | `createArtifactTools({ blobStore, catalog? })`; internal `sessionFileRoots`, `linkDestination`, `announceArtifactChange`, `writeJailedFile(candidate, body, sessionRoots)`; `resolveJailedPath` answers `{ path?, writePath?, error? }` | `packages/sdk/src/artifact-tools.ts` |
 | Internal session method & invocation fields | Private `ManagedSession.workspaceFileRoots(): string[]`; `workspaceFileRoots` and optional `workingDirectory` on worker tool invocations | `packages/sdk/src/managed-session.ts` |
-| Live topic | `"artifacts"` on `UNLOGGED` `live_state`: payload `{ [filename]: sha256 }` via `patch`, writer `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
-| Controller methods & helper | Public `subscribeCanvasArtifacts(sessionId, callback)`; internal `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename, cachedEntryNames?, selectedItem?)`, `isArtifactShown(sessionId, filename, selectedItem?)`, and module helper `supersedePreviewReads(previewReads, sessionId?, filename?)` | `packages/app/ui/core/src/controller.js` |
+| Live topic | `"artifacts"` on `UNLOGGED` `live_state`: payload `{ [filename]: sha256 }` via `patch` (`null` removes a name), writer `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
+| Controller methods & helper | Public `subscribeCanvasArtifacts(sessionId, callback)` and `registerArtifactInvalidationListener(listener)` (answers an unsubscriber); internal `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename, cachedEntryNames?, selectedItem?)`, `noteArtifactRemoved(sessionId, filename)`, `notifyArtifactInvalidated(sessionId, filename)`, `isArtifactShown(sessionId, filename, selectedItem?)`, and module helper `supersedePreviewReads(previewReads, sessionId?, filename?)` | `packages/app/ui/core/src/controller.js` |
 | Reducer actions | `"files/invalidatePreview"` `{ sessionId, filename }`; `"files/entryRefreshed"` `{ sessionId, entry }` | `packages/app/ui/core/src/reducer.js` |
-| React bridge module & watch registry | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, and `createCanvasArtifactWatches` returning `{ size, has(win), watch(win), release(win), releaseExcept(keepWin), releaseAll() }` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
-| Documented skill helper & proposal | `CanvasArtifact()` page helper (`{ readText(filename), onChange(fn), watch(fn?) }`) in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
+| React bridge module & watch registry | `validateCanvasArtifactFilename`, `validateCanvasArtifactWatchFilter(payload)`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, and `createCanvasArtifactWatches` returning `{ size, has(win), watch(win, filenames?), release(win), releaseExcept(keepWin), releaseAll() }` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
+| Thumbnail cache helper | Module function `evictArtifactThumbCache(sessionId, filename)`, registered with the controller by `PilotSwarmWebApp` | `packages/app/ui/react/src/web-app.js` |
+| Documented skill helper & proposal | `CanvasArtifact()` page helper (`{ readText(filename), readLatest(filename), onChange(fn), watch(fn?, filenames?) }`, with a page-wide request id prefix) in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
 
 ### Message and Callback Fields
 
 | Message or callback | Fields and values |
 |---|---|
-| Page to portal `canvas-artifact` | `type`, `id`, `op` (`"read"` or `"watch"`), `filename` (read only). Any `sessionId` is ignored. |
+| Page to portal `canvas-artifact` | `type`, `id`, `op` (`"read"` or `"watch"`), `filename` (a read's file, or a watch's optional file), `filenames` (a watch's optional, non-empty list). Any `sessionId` is ignored. |
 | Portal to page `canvas-artifact-result` | `type`, `id`, `ok`; on success `result` is `{ filename, text, sha256, sizeBytes }` or `{ watching: true }`; on failure `error` and `code` (`INVALID_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, `ARTIFACT_IS_BINARY`, `NOT_READY`, `UNAVAILABLE`, `ERROR`). |
 | Portal to page `canvas-artifact-change` | `type`, `filename`, `sha256` (64 lowercase hex digits). |
 | Portal to page `canvas-artifact-error` | `type`, `code` (`"UNAVAILABLE"`), `error`. The watch has ended. |
-| `subscribeArtifactUpdates` handler | `{ sessionId, kind, seq, updatedAt?, data }`; `kind` is `"snapshot"`, `"patch"` or `"unavailable"` (when `"unavailable"`, `seq` is 0, `data` is null, and `updatedAt` is omitted). |
-| `subscribeCanvasArtifacts` callback | `{ filename, sha256 }` for each known and each changed file, or `{ unavailable: true }`. |
+| `subscribeArtifactUpdates` handler | `{ sessionId, kind, seq, updatedAt?, data }`; `kind` is `"snapshot"`, `"patch"` or `"unavailable"` (when `"unavailable"`, `seq` is 0, `data` is null, and `updatedAt` is omitted). A patch value is a digest or `null` (deleted). A recoverable socket drop is not sent. |
+| `subscribeCanvasArtifacts` callback | `{ filename, sha256 }` for each known and each changed file, or `{ unavailable: true }`. A deleted file gets no callback. |
+| `registerArtifactInvalidationListener` listener | `(sessionId, filename)` for each changed or deleted file. |
 
 ### New Reads and Writes
 
 | Read or write | Trigger | Cost |
 |---|---|---|
-| `publishLive` on `"artifacts"` | Each successful `write_artifact` and portal `uploadArtifactContent`, except owner-only and canvas slot names | One unlogged row update and one notify |
+| `publishLive` on `"artifacts"` | Each successful `write_artifact`, portal `uploadArtifactContent`, `copyArtifact`, and `deleteArtifact` (a `null` member), except owner-only and canvas slot names | One unlogged row update and one notify |
 | Text download of one artifact | Each `canvas-artifact` `read` | One `downloadArtifact` call, gated by `session:read` |
-| Metadata read of one artifact | A failed `read` with an untyped error, to tell `NOT_FOUND` apart | One `getArtifactMetadata` call |
+| Metadata read of one artifact | A failed `read` with an untyped or `NOT_FOUND` error, to tell a missing file (`NOT_FOUND`) from an unreadable session (`FORBIDDEN`) | One `getArtifactMetadata` call |
 | Live subscription and its snapshot | The first `watch` for a session in this portal; ends with the last watching document | One `subscribeLive` and the server's snapshot burst |
 | Forced preview reread with fresh metadata | A live change to a shown file (by session or All sessions selection) that has a cached or pending preview | One `getArtifactMetadata` and one `downloadArtifact` |
 | Metadata refresh on next view | The next preview of a changed file that was not shown | One `getArtifactMetadata` |
-| `lstat`, `readlink` and `realpath` on the destination | Each `read_artifact` with `toFile` | Local filesystem calls on the worker |
+| `lstat`, `readlink` and `realpath` on the destination | Each `read_artifact` with `toFile`, once before the download and once after it, then one `realpath` of the parent and one `open` with `O_NOFOLLOW` | Local filesystem calls on the worker |
+| Reconnect snapshot | Each socket reconnect while a page watches | The server's snapshot burst for the session's live topics, as for every live topic |
 
 ---
 

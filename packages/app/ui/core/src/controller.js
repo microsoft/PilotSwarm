@@ -8448,7 +8448,8 @@ export class PilotSwarmUiController {
      * Changes to a session's artifacts, for canvas pages that watch them: `callback({ filename, sha256 })` for each
      * file whose bytes changed, and at once for each file already known. One "artifacts" live subscription serves
      * every listener of a session; the last listener to leave ends it. A cached file preview of a changed file is
-     * read again (when it is the one shown) or dropped.
+     * read again (when it is the one shown) or dropped. A deleted file (a `null` in a patch, or a known name missing
+     * from a snapshot) is forgotten without a callback, and its cached preview is dropped.
      */
     subscribeCanvasArtifacts(sessionId, callback) {
         if (!sessionId || typeof callback !== "function") return () => {};
@@ -8502,6 +8503,14 @@ export class PilotSwarmUiController {
         }
         const data = update?.data;
         if (!data || typeof data !== "object") return;
+        if (update.kind === "snapshot") {
+            // A snapshot is the whole map: a known name it no longer holds was deleted (while disconnected, say).
+            for (const knownName of [...entry.shas.keys()]) {
+                if (typeof data[knownName] === "string" && data[knownName]) continue;
+                entry.shas.delete(knownName);
+                this.noteArtifactRemoved(sessionId, knownName);
+            }
+        }
         let cachedEntryNames = null;
         let selectedItemResolved = false;
         let selectedItem = null;
@@ -8513,8 +8522,14 @@ export class PilotSwarmUiController {
             return selectedItem;
         };
         for (const [filename, sha256] of Object.entries(data)) {
-            if (typeof sha256 !== "string" || !sha256) continue;
             if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) continue;
+            if (sha256 === null) {
+                // A deleted file (RFC 7386 null): forget its digest, so the same bytes written again are a change.
+                entry.shas.delete(filename);
+                this.noteArtifactRemoved(sessionId, filename);
+                continue;
+            }
+            if (typeof sha256 !== "string" || !sha256) continue;
             if (entry.shas.get(filename) === sha256) continue;
             entry.shas.set(filename, sha256);
             if (cachedEntryNames === null) {
@@ -8532,12 +8547,13 @@ export class PilotSwarmUiController {
      * A file's bytes changed. Every preview read already started for it is superseded, and its cached metadata (type,
      * size, time) is stale. A shown file with a cached or pending preview is read again; any other cached preview is
      * dropped until its next view. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping
-     * behind.
+     * behind. Invalidation listeners (registerArtifactInvalidationListener) are told.
      */
     noteArtifactChanged(sessionId, filename, cachedEntryNames = null, selectedItem = undefined) {
         const key = `${sessionId}\u0000${filename}`;
         const pending = Boolean(this._previewReads?.get(key)?.size);
         supersedePreviewReads(this._previewReads, sessionId, filename);
+        this.notifyArtifactInvalidated(sessionId, filename);
         const files = this.getState().files?.bySessionId?.[sessionId];
         const hasCachedEntry = cachedEntryNames instanceof Set
             ? cachedEntryNames.has(filename)
@@ -8553,6 +8569,37 @@ export class PilotSwarmUiController {
             this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
         } else if (cached) {
             this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
+        }
+    }
+
+    /**
+     * A file was deleted (a live `null`). Every preview read started for it is superseded and a cached preview is
+     * dropped; nothing is read again and no watcher hears a change.
+     */
+    noteArtifactRemoved(sessionId, filename) {
+        supersedePreviewReads(this._previewReads, sessionId, filename);
+        const files = this.getState().files?.bySessionId?.[sessionId];
+        if (files?.previews && filename in files.previews) {
+            this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
+        }
+        this.notifyArtifactInvalidated(sessionId, filename);
+    }
+
+    /**
+     * Listen for artifacts whose bytes changed or that were deleted, to drop caches the controller does not hold
+     * (rendered thumbnails, say): `listener(sessionId, filename)`. Returns an unsubscriber.
+     */
+    registerArtifactInvalidationListener(listener) {
+        if (typeof listener !== "function") return () => {};
+        if (!this._artifactInvalidationListeners) this._artifactInvalidationListeners = new Set();
+        const listeners = this._artifactInvalidationListeners;
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+    }
+
+    notifyArtifactInvalidated(sessionId, filename) {
+        for (const listener of [...(this._artifactInvalidationListeners || [])]) {
+            try { listener(sessionId, filename); } catch { /* the listener's problem */ }
         }
     }
 

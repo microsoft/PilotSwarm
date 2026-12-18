@@ -375,39 +375,65 @@ names in the KV (`app/doc/<id>` with `artifact`).
 
 ```js
 function CanvasArtifact() {
-  const waiting = new Map(); let n = 0; const listeners = [];
+  // One page-wide count, so two helpers on a page never share a request id.
+  const me = "ca" + (CanvasArtifact.count = (CanvasArtifact.count || 0) + 1) + "-";
+  const waiting = new Map(); let n = 0; const listeners = []; let all = false; const names = new Set();
+  const gens = new Map(); const latest = new Map();
   const ask = (msg, tries = 20) => new Promise((res, rej) => {
-    const id = ++n; waiting.set(id, { res, rej, msg, tries });
+    const id = me + (++n); waiting.set(id, { res, rej, msg, tries });
     parent.postMessage({ type: "canvas-artifact", id, ...msg }, "*");
   });
   window.addEventListener("message", (e) => {
     const m = e.data || {};
+    if (m.type === "canvas-artifact-change" && !all && !names.has(m.filename)) return;   // another helper's file
     if (m.type === "canvas-artifact-change" || m.type === "canvas-artifact-error") { listeners.forEach((f) => f(m)); return; }
     if (m.type !== "canvas-artifact-result") return;
     const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id);
     if (!m.ok && m.code === "NOT_READY" && w.tries > 0) { setTimeout(() => ask(w.msg, w.tries - 1).then(w.res, w.rej), 250); return; }
     m.ok ? w.res(m.result) : w.rej(Object.assign(new Error(m.error || "failed"), { code: m.code }));
   });
+  const readText = (filename) => ask({ op: "read", filename });   // → { filename, text, sha256, sizeBytes }
+  // Like readText, but an older read that answers late gives the newest read's answer, never older text.
+  const readLatest = (filename) => {
+    const gen = (gens.get(filename) || 0) + 1; gens.set(filename, gen);
+    const read = readText(filename);
+    const settle = () => (gens.get(filename) === gen ? read : latest.get(filename));
+    const answer = read.then(settle, settle); latest.set(filename, answer);
+    return answer;
+  };
   return {
-    readText: (filename) => ask({ op: "read", filename }),     // → { filename, text, sha256, sizeBytes }
+    readText, readLatest,
     onChange: (f) => { listeners.push(f); },                    // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
-    watch: (f) => { if (f) listeners.push(f); return ask({ op: "watch" }); },   // → { watching: true }
+    // filenames (optional): hear only these files. → { watching: true }
+    watch: (f, filenames) => {
+      if (f) listeners.push(f);
+      if (filenames) filenames.forEach((name) => names.add(name)); else all = true;
+      return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
+    },
   };
 }
 ```
 
-After `watch`, the page hears `{ filename, sha256 }` for each artifact
-already known and for each later write (the agent's `write_artifact` or a
-portal upload), within about a second. Read a file again when its `sha256`
-differs from the one `readText` gave. A `canvas-artifact-error` with
-`UNAVAILABLE` ends the watch: watch again later. Codes: `INVALID_REQUEST`
-(not one flat name, or one holding `..`), `FORBIDDEN` (`canvas*.html`, a
-Workflow agent's base instructions, or no access), `NOT_FOUND`,
-`ARTIFACT_IS_BINARY` (text only), `NOT_READY`
-(the helper retries), `UNAVAILABLE` (no artifact store, or no live changes
-on this deployment). A link view (`?canvasShare=`) has no session access:
-keep its text in the KV. Reading another session's artifacts is a planned
-v2 step; today the page reads only its own session.
+`watch(onChange, ["report.md"])` hears only the files it names. A
+`watch` that names none hears `{ filename, sha256 }` for each artifact in
+the session's live map: every name written (by the agent's
+`write_artifact`, a copy, or a portal upload) and not deleted in the
+portal since the live plane last started, except `canvas*.html` and a
+Workflow agent's base instructions. It hears each known file at once, then each later write,
+within about a second; a deleted file is not announced, and the same bytes
+written again later are. A file may be heard again (a reconnect, or a
+second watch from the page): read it only when its `sha256` differs from
+the one you show. Use `readLatest` for those reads, so a slow first read
+never replaces newer text. A dropped connection reconnects by itself; the
+watch stays. A `canvas-artifact-error` with `UNAVAILABLE` ends the watch:
+watch again later. Codes: `INVALID_REQUEST` (not one flat name, one holding
+`..`, or an empty `filenames`), `FORBIDDEN` (`canvas*.html`, a Workflow
+agent's base instructions, or no access to the session), `NOT_FOUND`,
+`ARTIFACT_IS_BINARY` (text only), `NOT_READY` (the helper retries),
+`UNAVAILABLE` (no artifact store, or no live changes on this deployment).
+A link view (`?canvasShare=`) has no session access: keep its text in the
+KV. Reading another session's artifacts is a planned v2 step; today the
+page reads only its own session.
 
 ## Where html-visuals differs
 

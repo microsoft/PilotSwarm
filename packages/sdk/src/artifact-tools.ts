@@ -104,8 +104,9 @@ function sessionFileRoots(context: any): unknown[] {
 
 /**
  * Tell live viewers that an artifact's bytes changed: the "artifacts" live topic holds `{ [filename]: sha256 }`.
- * Best effort: the write already succeeded, so a live plane that is missing or failing changes nothing. A canvas
- * slot's document and an owner-only artifact are never announced.
+ * Best effort: the write already succeeded, so a live plane that is missing or failing changes nothing. A refusal at
+ * the live row's size cap is logged once per write. A canvas slot's document and an owner-only artifact are never
+ * announced.
  */
 async function announceArtifactChange(
     catalog: Pick<SessionCatalog, "publishLive"> | null | undefined,
@@ -117,7 +118,10 @@ async function announceArtifactChange(
     if (typeof filename !== "string" || !filename || typeof sha256 !== "string" || !sha256) return;
     if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
     try {
-        await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+        const res = await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+        if (res && "refused" in res && res.refused === true) {
+            console.warn(`[artifact-live] live_state cap reached for session ${sessionId} (${res.currentSizeBytes ?? "unknown"} bytes); skipped '${filename}'`);
+        }
     } catch {
         // The live plane is a hint; the artifact is stored.
     }
@@ -165,7 +169,15 @@ function linkDestination(start: string): { path?: string; error?: string } {
     }
 }
 
-function resolveJailedPath(candidate: string, mustExist: boolean, sessionRoots: readonly unknown[] = []): { path?: string; error?: string } {
+/**
+ * `path`: the path as given, with its existing parent resolved (what an answer names). `writePath`: for a destination,
+ * where a write lands through any links; it is the one checked against the roots.
+ */
+function resolveJailedPath(
+    candidate: string,
+    mustExist: boolean,
+    sessionRoots: readonly unknown[] = [],
+): { path?: string; writePath?: string; error?: string } {
     const resolved = path.resolve(String(candidate || ""));
     // realpath the deepest existing ancestor so symlinks can't tunnel out.
     let probe = mustExist ? resolved : path.dirname(resolved);
@@ -197,7 +209,46 @@ function resolveJailedPath(candidate: string, mustExist: boolean, sessionRoots: 
     if (mustExist && !fs.existsSync(effective)) {
         return { error: `File not found: ${candidate}` };
     }
-    return { path: effective };
+    return { path: effective, writePath: lands };
+}
+
+/**
+ * Write `body` to a jailed destination, checked again at write time: a link or folder swapped in while the bytes were
+ * downloading cannot move the write outside the roots. The parent is resolved once more after it is made, and the
+ * final open refuses a link at the leaf (O_NOFOLLOW). Answers the path as given, like resolveJailedPath.
+ */
+function writeJailedFile(candidate: string, body: Buffer, sessionRoots: readonly unknown[] = []): { path?: string; error?: string } {
+    const checked = resolveJailedPath(candidate, false, sessionRoots);
+    if (checked.error) return { error: checked.error };
+    const target = checked.writePath!;
+    const roots = allowedFileRoots(sessionRoots);
+    const inRoots = (candidatePath: string) => roots.some((root) => candidatePath === root || candidatePath.startsWith(root + path.sep));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const realParent = fs.realpathSync(path.dirname(target));
+    if (!inRoots(realParent)) {
+        return { error: `Path is outside the allowed roots (${roots.join(", ")}): ${candidate}` };
+    }
+    const finalTarget = path.join(realParent, path.basename(target));
+    let fd: number;
+    try {
+        fd = fs.openSync(
+            finalTarget,
+            fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0),
+            0o666,
+        );
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ELOOP" || code === "EMLINK") {
+            return { error: `Path became a link while the artifact was read: ${candidate}` };
+        }
+        throw error;
+    }
+    try {
+        fs.writeFileSync(fd, body);
+    } finally {
+        fs.closeSync(fd);
+    }
+    return { path: checked.path };
 }
 
 /**
@@ -492,16 +543,17 @@ export function createArtifactTools(opts: {
                 }
 
                 if (params.toFile) {
+                    // Checked before the download (fail fast) and again when the bytes are written (writeJailedFile).
                     const jailed = resolveJailedPath(params.toFile, false, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     const result = await blobStore.downloadArtifact(params.sessionId, params.filename);
-                    fs.mkdirSync(path.dirname(jailed.path!), { recursive: true });
-                    fs.writeFileSync(jailed.path!, result.body);
+                    const written = writeJailedFile(params.toFile, result.body, sessionFileRoots(context));
+                    if (written.error) return toolError("PATH_OUTSIDE_WORKDIR", written.error);
                     const { body: _body, ...metadata } = result;
                     return JSON.stringify({
                         success: true,
                         sessionId: params.sessionId,
-                        path: jailed.path,
+                        path: written.path,
                         ...metadata,
                         sha256: metadata.sha256 || crypto.createHash("sha256").update(result.body).digest("hex"),
                         artifactLink: artifactUri(params.sessionId, metadata.filename),

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
     PilotSwarmUiController,
     appReducer,
@@ -9,6 +12,7 @@ import {
 } from "../src/index.js";
 import {
     validateCanvasArtifactFilename,
+    validateCanvasArtifactWatchFilter,
     sha256HexUtf8,
     mapCanvasArtifactError,
     handleCanvasArtifactMessage,
@@ -876,4 +880,241 @@ test("evictStaleSessionState spares the displayed All sessions file preview when
     assert.equal((await activeGlobalRead)?.content, "global file content");
     assert.equal(controller.getState().files.bySessionId["s-0"].previews["global.md"].content, "global file content");
     assert.deepEqual(controller.getState().files.bySessionId["s-1"].previews, {});
+});
+
+test("a deleted file (a live null) is forgotten without a change, so the same bytes written again are announced", async () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport);
+    const invalidated = [];
+    const offInvalidation = controller.registerArtifactInvalidationListener((sessionId, filename) => invalidated.push(`${sessionId}/${filename}`));
+    const heard = [];
+    const off = controller.subscribeCanvasArtifacts("s1", (change) => heard.push(change));
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: { "a.md": "sha-a" } });
+    assert.deepEqual(heard, [{ filename: "a.md", sha256: "sha-a" }]);
+    assert.deepEqual(invalidated, ["s1/a.md"]);
+
+    // doc.md has a cached preview: its deletion drops it, and no watcher hears a change.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "doc.md": null, "a.md": null } });
+    assert.equal(heard.length, 1, "a deletion is not a change");
+    assert.equal(controller.getState().files.bySessionId.s1.previews["doc.md"], undefined);
+    assert.equal(controller.getState().files.bySessionId.s1.previews["other.md"].content, "untouched");
+    assert.deepEqual(invalidated, ["s1/a.md", "s1/doc.md", "s1/a.md"]);
+
+    // The same bytes uploaded again under the same name are a change.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 3, data: { "a.md": "sha-a" } });
+    assert.deepEqual(heard.at(-1), { filename: "a.md", sha256: "sha-a" });
+    assert.equal(heard.length, 2);
+
+    // A late listener hears only files that still exist.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 4, data: { "a.md": null } });
+    const late = [];
+    const offLate = controller.subscribeCanvasArtifacts("s1", (change) => late.push(change));
+    await Promise.resolve();
+    assert.deepEqual(late, []);
+
+    // Owner-only and canvas slot names stay invisible, deleted or not.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 5, data: { "canvas.html": null, "base-instructions-0123456789abcdef.md": null } });
+    assert.deepEqual(invalidated.slice(-1), ["s1/a.md"]);
+
+    offInvalidation();
+    live.emit({ sessionId: "s1", kind: "patch", seq: 6, data: { "z.md": "sha-z" } });
+    assert.equal(invalidated.includes("s1/z.md"), false, "an unregistered invalidation listener hears nothing");
+    offLate();
+    off();
+});
+
+test("a reconnect snapshot prunes names deleted while disconnected and announces only files that changed", () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport);
+    const invalidated = [];
+    controller.registerArtifactInvalidationListener((sessionId, filename) => invalidated.push(filename));
+    const heard = [];
+    const off = controller.subscribeCanvasArtifacts("s1", (change) => heard.push(change));
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 7, data: { "a.md": "sha-a1", "b.md": "sha-b1", "doc.md": "sha-d1" } });
+    assert.equal(heard.length, 3);
+    invalidated.length = 0;
+
+    // The socket dropped and came back: no unavailable reached the controller, so it still knows the three digests.
+    // While it was away, a.md is unchanged, b.md was rewritten and doc.md was deleted.
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: { "a.md": "sha-a1", "b.md": "sha-b2" } });
+    assert.deepEqual(heard.slice(3), [{ filename: "b.md", sha256: "sha-b2" }], "only the changed file is announced");
+    assert.deepEqual(invalidated.sort(), ["b.md", "doc.md"]);
+    assert.equal(live.subscribes, 1, "the subscription was never dropped");
+
+    // doc.md written again with the bytes it had before the deletion: a change.
+    live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "doc.md": "sha-d1" } });
+    assert.deepEqual(heard.at(-1), { filename: "doc.md", sha256: "sha-d1" });
+    off();
+});
+
+test("a scoped watch hears only its files; a wider watch from the same page replaces its subscription cleanly", async () => {
+    const { live, transport } = makeLiveTransport();
+    const controller = makeController(transport);
+    const page = {};
+    const posted = [];
+    const watches = createCanvasArtifactWatches({ controller, sessionId: "s1", post: (w, m) => posted.push(m), isCurrent: () => true });
+    const changes = () => posted.filter((m) => m.type === "canvas-artifact-change").map((m) => m.filename);
+
+    watches.watch(page, new Set(["a.md"]));
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: { "a.md": "sha-a", "b.md": "sha-b" } });
+    assert.deepEqual(changes(), ["a.md"]);
+
+    // The same or a narrower set changes nothing.
+    watches.watch(page, new Set(["a.md"]));
+    assert.equal(live.subscribes, 1);
+
+    // Widening replays the known files once through the new subscription; the old one ends without dropping the topic.
+    posted.length = 0;
+    watches.watch(page, new Set(["b.md"]));
+    await Promise.resolve();
+    assert.deepEqual(changes().sort(), ["a.md", "b.md"]);
+    assert.equal(live.subscribes, 1, "the session's live topic stays subscribed");
+    assert.equal(live.unsubscribes, 0);
+    assert.equal(watches.size, 1);
+
+    posted.length = 0;
+    live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "b.md": "sha-b2", "c.md": "sha-c" } });
+    assert.deepEqual(changes(), ["b.md"], "c.md is outside the filter");
+
+    // An unscoped watch hears every announced file, and a later scoped watch cannot narrow it.
+    posted.length = 0;
+    watches.watch(page, null);
+    await Promise.resolve();
+    assert.deepEqual(changes().sort(), ["a.md", "b.md", "c.md"]);
+    watches.watch(page, new Set(["a.md"]));
+    posted.length = 0;
+    live.emit({ sessionId: "s1", kind: "patch", seq: 3, data: { "c.md": "sha-c2" } });
+    assert.deepEqual(changes(), ["c.md"]);
+
+    watches.releaseAll();
+    assert.equal(live.unsubscribes, 1, "the last watch released the live topic once");
+});
+
+test("a watch names files with filename or filenames; a reserved, owner-only or malformed name refuses the watch", async () => {
+    const replies = [];
+    const registered = [];
+    const controller = {
+        transport: { subscribeArtifactUpdates: () => () => {} },
+        subscribeCanvasArtifacts: () => () => {},
+    };
+    const ask = (id, extra) => handleCanvasArtifactMessage({
+        payload: { type: "canvas-artifact", id, op: "watch", ...extra },
+        sessionId: "s1", fromLive: true, controller,
+        post: (msg) => replies.push(msg),
+        onWatch: (filenames) => registered.push(filenames === null ? null : [...filenames].sort()),
+    });
+    await ask(1, {});
+    await ask(2, { filenames: ["b.md", " a.md "] });
+    await ask(3, { filename: "c.md" });
+    await ask(4, { filename: "c.md", filenames: ["d.md"] });
+    assert.deepEqual(registered, [null, ["a.md", "b.md"], ["c.md"], ["c.md", "d.md"]]);
+    assert.deepEqual(replies.map((r) => r.ok), [true, true, true, true]);
+
+    for (const [id, extra, code] of [
+        [5, { filenames: ["a.md", "canvas.html"] }, "FORBIDDEN"],
+        [6, { filename: "base-instructions-0123456789abcdef.md" }, "FORBIDDEN"],
+        [7, { filenames: [] }, "INVALID_REQUEST"],
+        [8, { filenames: "a.md" }, "INVALID_REQUEST"],
+        [9, { filenames: ["../x.md"] }, "INVALID_REQUEST"],
+        [10, { filename: 42 }, "INVALID_REQUEST"],
+    ]) {
+        await ask(id, extra);
+        assert.equal(replies.at(-1).ok, false, `watch ${id}`);
+        assert.equal(replies.at(-1).code, code, `watch ${id}`);
+    }
+    assert.equal(registered.length, 4, "a refused filter registers nothing");
+    assert.deepEqual(validateCanvasArtifactWatchFilter(undefined), { ok: true, filenames: null });
+});
+
+test("a read refused because the session is not readable answers FORBIDDEN; a missing file stays NOT_FOUND", async () => {
+    const replies = [];
+    const sessionGone = Object.assign(new Error("Session not found."), { code: "NOT_FOUND", status: 404 });
+    const controller = (meta) => ({
+        transport: {
+            downloadArtifact: async () => { throw sessionGone; },
+            getArtifactMetadata: meta,
+        },
+    });
+    const read = (id, meta) => handleCanvasArtifactMessage({
+        payload: { type: "canvas-artifact", id, op: "read", filename: "doc.md" },
+        sessionId: "s1", fromLive: true, controller: controller(meta), post: (msg) => replies.push(msg),
+    });
+    await read(1, async () => { throw sessionGone; });
+    assert.equal(replies.at(-1).code, "FORBIDDEN");
+    await read(2, async () => null);
+    assert.equal(replies.at(-1).code, "NOT_FOUND");
+    await read(3, async () => { throw Object.assign(new Error("Forbidden"), { status: 403 }); });
+    assert.equal(replies.at(-1).code, "FORBIDDEN");
+    await read(4, async () => { throw new Error("network down"); });
+    assert.equal(replies.at(-1).code, "NOT_FOUND", "an unanswered probe keeps the read's own code");
+});
+
+// The CanvasArtifact() helper agents paste, from the skill itself, run against a stand-in page.
+const SKILL_TEXT = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../sdk/plugins/system/skills/canvas-apps/SKILL.md"), "utf8");
+const HELPER_SOURCE = /```js\n(function CanvasArtifact\(\)[\s\S]*?)```/.exec(SKILL_TEXT)[1];
+
+function makeHelperPage() {
+    const listeners = [];
+    const sent = [];
+    const window = { addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); } };
+    const parent = { postMessage: (message) => sent.push(message) };
+    const CanvasArtifact = new Function("window", "parent", "setTimeout", `${HELPER_SOURCE}\nreturn CanvasArtifact;`)(window, parent, setTimeout);
+    const deliver = (data) => { for (const fn of listeners) fn({ data }); };
+    const answer = (request, result) => deliver({ type: "canvas-artifact-result", id: request.id, ok: true, result });
+    return { CanvasArtifact, sent, deliver, answer };
+}
+
+test("two CanvasArtifact() helpers on one page never share a request id or each other's answers", async () => {
+    const page = makeHelperPage();
+    const one = page.CanvasArtifact();
+    const two = page.CanvasArtifact();
+    const first = one.readText("a.md");
+    const second = two.readText("a.md");
+    const [askOne, askTwo] = page.sent;
+    assert.notEqual(askOne.id, askTwo.id);
+    let firstSettled = false;
+    first.then(() => { firstSettled = true; });
+    page.answer(askTwo, { filename: "a.md", text: "two", sha256: "s2" });
+    assert.equal((await second).text, "two");
+    await Promise.resolve();
+    assert.equal(firstSettled, false, "the other helper's answer does not settle this one");
+    page.answer(askOne, { filename: "a.md", text: "one", sha256: "s1" });
+    assert.equal((await first).text, "one");
+});
+
+test("readLatest never lets a slow earlier read replace a newer one, and a scoped helper hears only its files", async () => {
+    const page = makeHelperPage();
+    const art = page.CanvasArtifact();
+    const slow = art.readLatest("doc.md");
+    const fast = art.readLatest("doc.md");
+    const [slowAsk, fastAsk] = page.sent;
+    page.answer(fastAsk, { filename: "doc.md", text: "v2", sha256: "s2" });
+    assert.equal((await fast).text, "v2");
+    page.answer(slowAsk, { filename: "doc.md", text: "v1", sha256: "s1" });
+    assert.equal((await slow).text, "v2", "the late answer gives the newest text");
+
+    // A failed newest read is the answer for the older one too.
+    const older = art.readLatest("x.md");
+    const newest = art.readLatest("x.md");
+    const [olderAsk, newestAsk] = page.sent.slice(-2);
+    const outcomes = Promise.all([assert.rejects(newest, { code: "NOT_FOUND" }), assert.rejects(older, { code: "NOT_FOUND" })]);
+    page.deliver({ type: "canvas-artifact-result", id: newestAsk.id, ok: false, code: "NOT_FOUND", error: "gone" });
+    page.answer(olderAsk, { filename: "x.md", text: "stale", sha256: "s" });
+    await outcomes;
+
+    // watch(f, filenames) asks the portal for those names and passes on only them.
+    const heardScoped = [];
+    const heardAll = [];
+    const watching = art.watch((m) => heardScoped.push(m.filename), ["doc.md"]);
+    assert.deepEqual(page.sent.at(-1), { type: "canvas-artifact", id: page.sent.at(-1).id, op: "watch", filenames: ["doc.md"] });
+    page.answer(page.sent.at(-1), { watching: true });
+    assert.deepEqual(await watching, { watching: true });
+    const other = page.CanvasArtifact();
+    other.watch((m) => heardAll.push(m.filename));
+    assert.equal("filenames" in page.sent.at(-1), false, "an unscoped watch names no files");
+    page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256: "s3" });
+    page.deliver({ type: "canvas-artifact-change", filename: "notes.md", sha256: "n1" });
+    page.deliver({ type: "canvas-artifact-error", code: "UNAVAILABLE", error: "later" });
+    assert.deepEqual(heardScoped, ["doc.md", undefined]);
+    assert.deepEqual(heardAll, ["doc.md", "notes.md", undefined]);
 });

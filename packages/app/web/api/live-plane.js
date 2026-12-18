@@ -167,8 +167,10 @@ export function createLivePlane({
                 if (topic === "session.events") continue;
                 // Release stale previews even when an UNLOGGED table was
                 // emptied by restart, then refresh events missed by LISTEN.
+                // `reconnecting`: the snapshot below follows, so a consumer
+                // that keeps state across it (artifact watches) need not end.
                 for (const callback of handlers) {
-                    try { callback({ sessionId, topic, kind: "unavailable" }); } catch {}
+                    try { callback({ sessionId, topic, kind: "unavailable", reconnecting: true }); } catch {}
                 }
                 void deliver({ schema, sessionId, topic, kind: "snapshot" });
             }

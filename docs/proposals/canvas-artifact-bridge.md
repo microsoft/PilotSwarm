@@ -26,7 +26,7 @@ This change separates private workspace browsing from intentional document shari
 
 ## 2. Background and Glossary
 
-PilotSwarm renders each session canvas inside a sandboxed `<iframe sandbox="allow-scripts">` with an opaque `null` origin. Because the iframe holds no cookies, tokens, or network `fetch` rights, every host read goes through `parent.postMessage` in the portal.
+PilotSwarm renders each session canvas inside a sandboxed `<iframe sandbox="allow-scripts">` with an opaque `null` origin. The iframe holds no cookies or tokens, and `origin: null` blocks a credentialed same-origin `fetch()` to the portal API. So every read of an authenticated session artifact goes through `parent.postMessage` in the portal.
 
 | Term | Meaning |
 |---|---|
@@ -63,7 +63,7 @@ Session folders include the owner's durable home folder, so `session:files` refu
   <rect x="20" y="46" width="230" height="210" rx="8" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
   <text x="36" y="70" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">Canvas Iframe (md-viewer)</text>
   <text x="36" y="90" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">sandbox="allow-scripts" (origin: null)</text>
-  <text x="36" y="108" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">No cookies · No Bearer · No fetch()</text>
+  <text x="36" y="108" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">No cookies · No credentialed fetch()</text>
   <rect x="36" y="124" width="198" height="34" rx="5" fill="#0d1117" stroke="#30363d"/>
   <text x="46" y="145" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="11">1. canvas-kv (get app/doc/*)</text>
   <rect x="36" y="168" width="198" height="34" rx="5" fill="#0d1117" stroke="#d29922"/>
@@ -183,7 +183,7 @@ This section defines the wire messages, KV schemas, UX states, and touched sourc
 
 ### 7.1 `canvas-artifact` `postMessage` Contract (`CanvasFrame` <-> Iframe)
 
-In `v1`, `CanvasFrame` ignores any `sessionId` on the message, binds the frame's own `sessionId`, and replies on `event.source`. A page opts into live updates with `op: "watch"`, matching `canvas-ws` so idle sessions open no extra live subscription.
+In `v1`, `CanvasFrame` ignores any `sessionId` on the message, binds the frame's own `sessionId`, and replies on `event.source`. A page opts into live updates with `op: "watch"`, matching `canvas-ws` so idle sessions open no extra live subscription. A `watch` with `filenames: ["report.md"]` scopes `canvas-artifact-change` messages to those names. An unscoped `watch` hears `{ filename, sha256 }` for every non-reserved, non-owner-only name in the session's live map. A second `watch` from the same page widens its filter, and the page hears the known files again.
 
 ```ts
 // Iframe -> Parent (v1: single-session read + watch; no list, write, or delete ops)
@@ -198,6 +198,8 @@ type CanvasArtifactRequest =
       type: "canvas-artifact";
       id: number | string;
       op: "watch";
+      filename?: string; // Optional: hear only this file (checked like a read's filename)
+      filenames?: string[]; // Optional, non-empty: hear only these files; none named hears every announced file
     };
 
 // Parent -> Iframe
@@ -216,14 +218,15 @@ type CanvasArtifactResponse =
       error: string;
     };
 
-// Parent -> Watching Live Iframe (pushed when live topic "artifacts" updates on this session)
+// Parent -> Watching Live Iframe (pushed when live topic "artifacts" updates on this session; only named files for a scoped watch)
 type CanvasArtifactChange = {
   type: "canvas-artifact-change";
   filename: string;
   sha256: string;
 };
 
-// Parent -> Watching Live Iframe (the live plane is unavailable; the watch has ended and may be requested again)
+// Parent -> Watching Live Iframe (the live plane is unavailable or access ended; the watch has ended and may be requested again.
+// A dropped socket that the portal reconnects from sends nothing: the watch stays, and the reconnect snapshot carries changes.)
 type CanvasArtifactError = {
   type: "canvas-artifact-error";
   code: "UNAVAILABLE";
@@ -233,7 +236,7 @@ type CanvasArtifactError = {
 
 ### 7.2 Ephemeral Live Topic `"artifacts"` (`UNLOGGED` `live_state`)
 
-After `write_artifact` (worker) or `uploadArtifactContent` (portal host) writes a non-owner-only, non-canvas-shell artifact, it publishes a `patch` mapping `filename` to `sha256` on topic `"artifacts"`. Using `patch` composes concurrent uploads in one turn under `cms_publish_live`'s row lock with zero WAL writes. `HttpApiTransport.subscribeArtifactUpdates(sessionId, handler)` subscribes on demand when a frame calls `watch`.
+After `write_artifact` (worker), `uploadArtifactContent` or `copyArtifact` (portal host) writes a non-owner-only, non-canvas-shell artifact, it publishes a `patch` mapping `filename` to `sha256` on topic `"artifacts"`. The portal host's `deleteArtifact` publishes `{ [filename]: null }`. `jsonb_merge_patch` (RFC 7386) then removes the name from the retained map. This frees room in the `256 KiB` row, and a later snapshot never replays the name. The portal forgets the digest, so the same bytes written again are a change. A publish that the row's size cap refuses logs one `[artifact-live]` warning. Using `patch` composes concurrent uploads in one turn under `cms_publish_live`'s row lock with zero WAL writes. `HttpApiTransport.subscribeArtifactUpdates(sessionId, handler)` subscribes on demand when a frame calls `watch`. A socket drop that the client reconnects from is not forwarded as `unavailable`. The reconnect resubscribes the topic, and its snapshot announces files changed meanwhile and prunes names deleted meanwhile.
 
 ```ts
 void catalog?.publishLive?.(
@@ -326,13 +329,13 @@ void catalog?.publishLive?.(
 
 | Scope | File | Responsibility |
 |---|---|---|
-| `microsoft/PilotSwarm` (PR) | `packages/sdk/src/managed-session.ts` + `packages/sdk/src/artifact-tools.ts` + `packages/sdk/src/worker.ts` | Pass calling session's attached workspace roots to `fromFile`/`toFile`, pass `catalog`, and call `publishLive(sessionId, "artifacts", { patch })`. |
-| `microsoft/PilotSwarm` (PR) | `packages/app/host/src/node-sdk-transport.js` | Publish the same `"artifacts"` live `patch` on portal/HTTP `uploadArtifactContent`, through the management client's catalog. |
-| `microsoft/PilotSwarm` (PR) | `packages/sdk/api/src/http-api-transport.js` | Add on-demand `subscribeArtifactUpdates(sessionId, handler)` over `api.subscribeLive(sessionId, "artifacts", ...)` without altering `subscribeSession`. |
-| `microsoft/PilotSwarm` (PR) | `packages/app/ui/core/src/controller.js` | Expose `subscribeCanvasArtifacts(sessionId, callback)` (ref-counting the transport subscription) and invalidate stale file previews. |
-| `microsoft/PilotSwarm` (PR) | `packages/app/ui/react/src/web-app.js` + `packages/app/ui/react/src/canvas-artifact-bridge.js` | Handle `payload.type === "canvas-artifact"` (`read` + `watch`) in `CanvasFrame` and forward `canvas-artifact-change` to watching live frames. |
+| `microsoft/PilotSwarm` (PR) | `packages/sdk/src/managed-session.ts` + `packages/sdk/src/artifact-tools.ts` + `packages/sdk/src/worker.ts` | Pass calling session's attached workspace roots to `fromFile`/`toFile`, check a `toFile` destination again when the bytes are written (`O_NOFOLLOW`), pass `catalog`, and call `publishLive(sessionId, "artifacts", { patch })`. |
+| `microsoft/PilotSwarm` (PR) | `packages/app/host/src/node-sdk-transport.js` | Publish the same `"artifacts"` live `patch` on portal/HTTP `uploadArtifactContent` and `copyArtifact`, and `{ [filename]: null }` on `deleteArtifact`, through the management client's catalog. |
+| `microsoft/PilotSwarm` (PR) | `packages/sdk/api/src/http-api-transport.js` | Add on-demand `subscribeArtifactUpdates(sessionId, handler)` over `api.subscribeLive(sessionId, "artifacts", ...)` without altering `subscribeSession`. A socket drop marked `reconnecting` (`api-client.js`) is not forwarded. |
+| `microsoft/PilotSwarm` (PR) | `packages/app/ui/core/src/controller.js` | Expose `subscribeCanvasArtifacts(sessionId, callback)` (ref-counting the transport subscription), invalidate stale file previews, forget deleted names, and offer `registerArtifactInvalidationListener(fn)`. |
+| `microsoft/PilotSwarm` (PR) | `packages/app/ui/react/src/web-app.js` + `packages/app/ui/react/src/canvas-artifact-bridge.js` | Handle `payload.type === "canvas-artifact"` (`read` + `watch`, optional `filenames`) in `CanvasFrame`, forward `canvas-artifact-change` to watching live frames, and drop a changed file's cached thumbnail. |
 | `microsoft/PilotSwarm` (PR) | `packages/sdk/api/src/canvas-slots.js` | Export `isReservedCanvasArtifact`: the canvas slot documents that the bridge does not serve and the live topic does not announce. |
-| `microsoft/PilotSwarm` (PR) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Document `CanvasArtifact()` (`readText`, `watch`), default-private folder tabs, and on-demand artifact sharing. |
+| `microsoft/PilotSwarm` (PR) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Document `CanvasArtifact()` (`readText`, `readLatest`, scoped `watch`), default-private folder tabs, and on-demand artifact sharing. |
 | Consumer Canvas Apps | Published `md-viewer` (`1.5.0`) catalog app & skill | Adopt `CanvasArtifact()`, `Owner-only`/`Shareable` pill, `req/*` `share` doorbell, and updated interface card. |
 
 ---

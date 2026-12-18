@@ -1871,7 +1871,9 @@ export class NodeSdkTransport {
         if (!this.artifactStore) {
             throw new Error("Artifact store is not available for this transport.");
         }
-        return this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
+        const metadata = await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
+        await this._announceArtifactChange(toSessionId, metadata?.filename || toFilename || fromFilename, metadata?.sha256);
+        return metadata;
     }
 
     async setArtifactPinned(sessionId, filename, pinned) {
@@ -1901,7 +1903,10 @@ export class NodeSdkTransport {
         if (!this.artifactStore) {
             throw new Error("Artifact store is not available for this transport.");
         }
-        return this.artifactStore.deleteArtifact(sessionId, filename);
+        const deleted = await this.artifactStore.deleteArtifact(sessionId, filename);
+        // RFC 7386: a null member removes the name from the live map, so it never replays in a later snapshot.
+        if (deleted !== false) await this._announceArtifactChange(sessionId, path.basename(String(filename || "").trim()), null);
+        return deleted;
     }
 
     async downloadArtifact(sessionId, filename) {
@@ -2100,16 +2105,21 @@ export class NodeSdkTransport {
 
     /**
      * Tell live viewers (canvas pages that watch the session's artifacts) that a file changed: the "artifacts" live
-     * topic holds `{ [filename]: sha256 }`. Best effort: the upload already succeeded. A canvas slot's document and an
+     * topic holds `{ [filename]: sha256 }`, and `sha256: null` removes a deleted file's name (RFC 7386). Best effort:
+     * the write already succeeded. A refusal at the live row's size cap is logged. A canvas slot's document and an
      * owner-only artifact are never announced.
      */
     async _announceArtifactChange(sessionId, filename, sha256) {
-        if (!sessionId || !filename || !sha256) return;
+        if (!sessionId || !filename) return;
+        if (sha256 !== null && (typeof sha256 !== "string" || !sha256)) return;
         if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
         try {
             const catalog = this.mgmt?._sharedClientStorage?.()?.catalog;
             if (typeof catalog?.publishLive !== "function") return;
-            await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+            const res = await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+            if (res?.refused === true) {
+                console.warn(`[artifact-live] live_state cap reached for session ${sessionId} (${res.currentSizeBytes ?? "unknown"} bytes); skipped '${filename}'`);
+            }
         } catch {
             // The live plane is a hint; the artifact is stored.
         }

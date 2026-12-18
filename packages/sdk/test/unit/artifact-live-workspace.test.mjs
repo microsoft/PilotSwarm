@@ -282,3 +282,107 @@ test("toFile through a link inside a session folder answers the link and creates
         h.cleanup();
     }
 });
+
+/** The tools over `store`, whose download waits for `swap` to run before it answers. */
+function toolsSwappingDuringDownload(store, swap) {
+    const blobStore = Object.create(store);
+    blobStore.downloadArtifact = async (sessionId, filename) => {
+        const result = await store.downloadArtifact(sessionId, filename);
+        await new Promise((resolve) => setImmediate(resolve));
+        swap();
+        return result;
+    };
+    const tools = createArtifactTools({ blobStore });
+    const readArtifact = tools.find((t) => t.name === "read_artifact");
+    return async (params, context) => JSON.parse(String(await readArtifact.handler(params, context)));
+}
+
+test("toFile is checked again after the download: a leaf swapped to an outside link is refused and the outside file is untouched", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "outside-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [folder] };
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "doc.md", content: "# Doc\n" })).success, true);
+        const victim = path.join(outside, "victim.txt");
+        fs.writeFileSync(victim, "keep me\n", "utf8");
+        const dest = path.join(folder, "pulled.md");
+        fs.writeFileSync(dest, "before\n", "utf8");
+
+        const read = toolsSwappingDuringDownload(h.store, () => {
+            fs.rmSync(dest);
+            fs.symlinkSync(victim, dest);
+        });
+        const res = await read({ sessionId: "sess-1", filename: "doc.md", toFile: dest }, ctx);
+        assert.equal(res.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.readFileSync(victim, "utf8"), "keep me\n", "the outside file must remain untouched");
+
+        // Positive control: with nothing swapped, the same read writes the file and names the path as given.
+        fs.rmSync(dest);
+        const ok = await toolsSwappingDuringDownload(h.store, () => {})({ sessionId: "sess-1", filename: "doc.md", toFile: dest }, ctx);
+        assert.equal(ok.success, true);
+        assert.equal(ok.path, dest);
+        assert.equal(fs.readFileSync(dest, "utf8"), "# Doc\n");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("toFile is checked again after the download: a parent folder swapped to an outside link is refused", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "outside-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [folder] };
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "doc.md", content: "# Doc\n" })).success, true);
+        const sub = path.join(folder, "sub");
+        fs.mkdirSync(sub);
+        const victim = path.join(outside, "pulled.md");
+        fs.writeFileSync(victim, "keep me\n", "utf8");
+
+        const read = toolsSwappingDuringDownload(h.store, () => {
+            fs.rmSync(sub, { recursive: true });
+            fs.symlinkSync(outside, sub);
+        });
+        const res = await read({ sessionId: "sess-1", filename: "doc.md", toFile: path.join(sub, "pulled.md") }, ctx);
+        assert.equal(res.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.readFileSync(victim, "utf8"), "keep me\n", "the outside file must remain untouched");
+        assert.deepEqual(fs.readdirSync(outside), ["pulled.md"], "nothing is created outside");
+
+        // A link inside the folder that stays inside is still written through, as before.
+        const real = path.join(folder, "real");
+        fs.mkdirSync(real);
+        fs.symlinkSync(path.join(real, "real.txt"), path.join(folder, "link.txt"));
+        const viaLink = await toolsSwappingDuringDownload(h.store, () => {})({ sessionId: "sess-1", filename: "doc.md", toFile: path.join(folder, "link.txt") }, ctx);
+        assert.equal(viaLink.success, true);
+        assert.equal(viaLink.path, path.join(folder, "link.txt"));
+        assert.equal(fs.readFileSync(path.join(real, "real.txt"), "utf8"), "# Doc\n");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("write_artifact logs a live row refused at its size cap and still succeeds", async () => {
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => { warnings.push(args.join(" ")); };
+    const h = makeHarness({ publishLive: async () => ({ refused: true, currentSizeBytes: 262_100 }) });
+    try {
+        const res = await h.call("write_artifact", { filename: "big-map.md", content: "x" });
+        assert.equal(res.success, true);
+        assert.deepEqual(warnings, ["[artifact-live] live_state cap reached for session sess-1 (262100 bytes); skipped 'big-map.md'"]);
+    } finally {
+        console.warn = originalWarn;
+        h.cleanup();
+    }
+});

@@ -149,3 +149,66 @@ test("canvas-artifact read of a missing file through the real store answers NOT_
         h.cleanup();
     }
 });
+
+test("copyArtifact publishes the copy's sha256 on the target session", async () => {
+    const h = makeTransport();
+    try {
+        await h.transport.uploadArtifactContent("sess-9", "source.md", "# Source\n", "text/markdown");
+        h.published.length = 0;
+        const copied = await h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md");
+        assert.equal(copied.filename, "copy.md");
+        assert.equal(copied.sha256, sha(Buffer.from("# Source\n")));
+        assert.deepEqual(h.published, [{
+            sessionId: "sess-10",
+            topic: "artifacts",
+            input: { patch: { "copy.md": sha(Buffer.from("# Source\n")) } },
+            updatedBy: "artifact-store",
+        }]);
+        // A copy onto a reserved or owner-only name is not announced (positive control above).
+        await h.transport.copyArtifact("sess-9", "source.md", "sess-10", "canvas.html");
+        assert.equal(h.published.length, 1);
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("deleteArtifact publishes a null member so the name leaves the live map; a missing file publishes nothing", async () => {
+    const h = makeTransport();
+    try {
+        await h.transport.uploadArtifactContent("sess-9", "gone.md", "bye", "text/markdown");
+        h.published.length = 0;
+        assert.equal(await h.transport.deleteArtifact("sess-9", "gone.md"), true);
+        assert.deepEqual(h.published, [{
+            sessionId: "sess-9",
+            topic: "artifacts",
+            input: { patch: { "gone.md": null } },
+            updatedBy: "artifact-store",
+        }]);
+        assert.equal(await h.transport.deleteArtifact("sess-9", "gone.md"), false);
+        assert.equal(h.published.length, 1, "nothing was deleted, so nothing is announced");
+        await h.transport.uploadArtifactContent("sess-9", "canvas2.html", "<p>x</p>", "text/html");
+        await h.transport.deleteArtifact("sess-9", "canvas2.html");
+        assert.equal(h.published.length, 1, "a canvas slot document is never announced");
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("a publish refused at the live row's size cap is logged once, and the write still succeeds", async () => {
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => { warnings.push(args.join(" ")); };
+    const h = makeTransport({ publishLive: async () => ({ refused: true, currentSizeBytes: 262_000 }) });
+    try {
+        const res = await h.transport.uploadArtifactContent("sess-9", "full.md", "x", "text/markdown");
+        assert.equal(res.filename, "full.md");
+        assert.deepEqual(warnings, ["[artifact-live] live_state cap reached for session sess-9 (262000 bytes); skipped 'full.md'"]);
+        // A deletion always fits (it shrinks the row), but a refusal there is logged the same way.
+        await h.transport.deleteArtifact("sess-9", "full.md");
+        assert.equal(warnings.length, 2);
+        assert.match(warnings[1], /skipped 'full\.md'/);
+    } finally {
+        console.warn = originalWarn;
+        h.cleanup();
+    }
+});

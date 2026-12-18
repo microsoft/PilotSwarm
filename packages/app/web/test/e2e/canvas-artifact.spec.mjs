@@ -8,6 +8,8 @@
 //   a watch hears the known files and each later change
 //   a redraw that does not watch releases the "artifacts" live topic
 //   an unavailable live plane ends the watch, and a new watch subscribes again
+//   a dropped socket reconnects with the watch alive: the page never watches again
+//   a slow first read that answers after a newer one never replaces the newer text
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,18 +30,19 @@ const SKILL = fs.readFileSync(path.resolve(__dirname, "../../../../sdk/plugins/s
 const HELPER = /```js\n(function CanvasArtifact\(\)[\s\S]*?)```/.exec(SKILL)[1];
 
 const WATCHER = `<!doctype html><html><body>
-<p id="text">…</p><p id="sha"></p><p id="changes">changes: 0</p><p id="err"></p><p id="missing"></p><p id="watching">no</p>
+<p id="text">…</p><p id="sha"></p><p id="changes">changes: 0</p><p id="err"></p><p id="missing"></p><p id="watching">no</p><p id="watchCalls">0</p>
 <script>
 ${HELPER}
 const art = CanvasArtifact();
 const el = (id) => document.getElementById(id);
 let changes = 0;
-const show = () => art.readText("doc.md").then((r) => { el("text").textContent = r.text; el("sha").textContent = r.sha256; });
+let watchCalls = 0;
+const show = () => art.readLatest("doc.md").then((r) => { el("text").textContent = r.text; el("sha").textContent = r.sha256; });
 // A page cannot name another session: the portal reads from the frame's own.
 parent.postMessage({ type: "canvas-artifact", id: "forged", op: "read", filename: "doc.md", sessionId: "99999999-0000-0000-0000-000000000000" }, "*");
 show();
 art.readText("missing.md").then(() => { el("missing").textContent = "found"; }, (e) => { el("missing").textContent = e.code; });
-const startWatch = () => art.watch().then(() => { el("watching").textContent = "yes"; }, (e) => { el("watching").textContent = "error " + e.code; });
+const startWatch = () => (el("watchCalls").textContent = String(++watchCalls), art.watch()).then(() => { el("watching").textContent = "yes"; }, (e) => { el("watching").textContent = "error " + e.code; });
 art.onChange((m) => {
   if (m.type === "canvas-artifact-error") { el("err").textContent = m.code; el("watching").textContent = "no"; setTimeout(startWatch, 100); return; }
   changes += 1;
@@ -54,8 +57,11 @@ ${HELPER}
 CanvasArtifact().readText("doc.md").then((r) => { document.getElementById("text").textContent = r.text; });
 </script></body></html>`;
 
-async function drawWatcher(page) {
-    const state = { html: WATCHER, doc: "# Doc v1", textReads: [], sockets: [], liveMessages: [] };
+async function drawWatcher(page, { holdReads = false } = {}) {
+    // holdReads: doc.md reads wait (with the text of when they were asked) until state.releaseReads().
+    let releaseReads;
+    const held = holdReads ? new Promise((resolve) => { releaseReads = resolve; }) : null;
+    const state = { html: WATCHER, doc: "# Doc v1", textReads: [], textAnswers: 0, sockets: [], liveMessages: [], holding: holdReads, releaseReads: () => releaseReads?.() };
     await page.routeWebSocket("**/api/v1/ws", (socket) => {
         state.sockets.push(socket);
         socket.onMessage((raw) => {
@@ -74,7 +80,10 @@ async function drawWatcher(page) {
         }
         if (url.pathname.endsWith("/artifacts/doc.md/text")) {
             state.textReads.push(url.pathname);
-            return answer(state.doc);
+            const text = state.doc;
+            if (state.holding) await held;
+            state.textAnswers += 1;
+            return answer(text);
         }
         if (url.pathname.endsWith("/artifacts/missing.md/text")) {
             return route.fulfill({ status: 400, json: { ok: false, error: { code: "INVALID_REQUEST", message: "Artifact not found: missing.md" } } });
@@ -87,7 +96,8 @@ async function drawWatcher(page) {
     await show.or(page.getByRole("button", { name: "Hide the canvas", exact: true })).first().waitFor();
     if (await show.isVisible()) await show.click();
     const frame = page.frameLocator(".ps-side-pane-layer:not(.is-parked) iframe.ps-html-preview-frame:not(.is-staging)");
-    const send = (message) => { for (const socket of state.sockets) socket.send(JSON.stringify(message)); };
+    // The portal's current socket: after a reconnect, the newest one.
+    const send = (message) => state.sockets.at(-1).send(JSON.stringify(message));
     // Whether the portal's live subscription for this session holds "artifacts" now: the last message about it wins.
     const subscribedToArtifacts = () => {
         const mine = state.liveMessages.filter((m) => m.sessionId === sessionId);
@@ -140,4 +150,51 @@ test("an unavailable live plane ends the watch with canvas-artifact-error, and t
     await expect.poll(subscribedToArtifacts).toBe(true);
     send({ type: "live", sessionId, topic: "artifacts", seq: 1, kind: "snapshot", data: { "doc.md": sha("# Doc v1") } });
     await expect(frame.locator("#changes")).toHaveText("changes: 1");
+});
+
+test("a dropped socket reconnects with the watch alive: the page never watches again and hears what changed meanwhile", async ({ page }) => {
+    const { state, frame, send, subscribedToArtifacts, artifactSubscribes } = await drawWatcher(page);
+    await expect(frame.locator("#watching")).toHaveText("yes");
+    await expect.poll(subscribedToArtifacts).toBe(true);
+    send({ type: "live", sessionId, topic: "artifacts", seq: 1, kind: "snapshot", data: { "doc.md": sha("# Doc v1") } });
+    await expect(frame.locator("#changes")).toHaveText("changes: 1");
+    const subscribesBefore = artifactSubscribes();
+
+    // The connection drops; the file changes while the portal is away.
+    state.sockets.at(-1).close({ code: 1006, reason: "network" });
+    state.doc = "# Doc v3";
+    // The portal reconnects on its own and resubscribes "artifacts"; the page did nothing.
+    await expect.poll(() => state.sockets.length, { timeout: 10_000 }).toBe(2);
+    await expect.poll(artifactSubscribes).toBeGreaterThan(subscribesBefore);
+    // The reconnect snapshot restarts the sequence and names the new digest: the page hears it and reads again.
+    send({ type: "live", sessionId, topic: "artifacts", seq: 1, kind: "snapshot", data: { "doc.md": sha("# Doc v3") } });
+    await expect(frame.locator("#text")).toHaveText("# Doc v3");
+    await expect(frame.locator("#changes")).toHaveText("changes: 2");
+    await expect(frame.locator("#watchCalls")).toHaveText("1");
+    await expect(frame.locator("#err")).toHaveText("");
+    await expect(frame.locator("#watching")).toHaveText("yes");
+});
+
+test("a slow first read that answers after a newer read never replaces the newer text", async ({ page }) => {
+    const { state, frame, send, subscribedToArtifacts } = await drawWatcher(page, { holdReads: true });
+    await expect(frame.locator("#watching")).toHaveText("yes");
+    await expect.poll(subscribedToArtifacts).toBe(true);
+    // The first reads (the page's own and the forged one) were asked while the file held v1, and still wait.
+    await expect.poll(() => state.textReads.length).toBeGreaterThanOrEqual(2);
+    const slowReads = state.textReads.length;
+    await expect(frame.locator("#text")).toHaveText("…");
+
+    // v2 is written; the change makes the page read again, and that read answers at once.
+    state.doc = "# Doc v2";
+    state.holding = false;
+    send({ type: "live", sessionId, topic: "artifacts", seq: 1, kind: "snapshot", data: { "doc.md": sha("# Doc v2") } });
+    await expect(frame.locator("#text")).toHaveText("# Doc v2");
+
+    // Now the slow v1 reads answer: the page keeps v2.
+    state.releaseReads();
+    await expect.poll(() => state.textAnswers).toBe(state.textReads.length);
+    expect(state.textReads.length).toBeGreaterThan(slowReads);
+    await page.waitForTimeout(250);
+    await expect(frame.locator("#text")).toHaveText("# Doc v2");
+    await expect(frame.locator("#sha")).toHaveText(sha("# Doc v2"));
 });

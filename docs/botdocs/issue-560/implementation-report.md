@@ -14,6 +14,11 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | File previews | Live changes, session removal, delta deletion, preview eviction, file deletion, and `stop()` supersede pending preview reads. Cached entry names index once per batch update, and shown files refresh with fresh metadata. |
 | Session folders | `write_artifact` and `read_artifact` accept paths in the calling session's own folders. A filesystem root is never a session folder. A `toFile` link is checked where the bytes land. |
 | Docs | `canvas-apps/SKILL.md` documents `CanvasArtifact()`. `docs/proposals/canvas-artifact-bridge.md` is marked `IMPLEMENTED`. |
+| Watch continuity (hardening) | A socket drop that the client reconnects from no longer ends a watch. `ApiClient` marks that `unavailable` as `reconnecting`, and `subscribeArtifactUpdates` drops it. The reconnect snapshot announces files changed meanwhile and prunes names deleted meanwhile. |
+| Write-time jail (hardening) | `read_artifact` checks a `toFile` destination again after the download (`writeJailedFile`). It resolves the parent once more and opens the leaf with `O_NOFOLLOW`. |
+| Deletions and copies (hardening) | The portal host announces `copyArtifact`, and `deleteArtifact` publishes `{ [filename]: null }`. The name leaves the live map, the portal forgets the digest, and the same bytes written again are a change. A refusal at the `256 KiB` cap logs one warning. |
+| Caches (hardening) | `registerArtifactInvalidationListener` tells the web app about changed and deleted files. It drops their cached thumbnails and revokes `blob:` URLs. |
+| Scoped watch and helper (hardening) | `watch` takes `filename` or `filenames`. `CanvasArtifact()` gives each instance its own request ids and adds `readLatest` and `watch(fn, filenames)`. |
 
 ---
 
@@ -25,6 +30,9 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | Relative `fromFile` paths still resolve against the worker's process directory | Changing that would change the meaning of an existing argument. |
 | Names holding `..` anywhere are refused | The issue lists `..` for rejection; review round 1 asked to follow it. |
 | One browser spec added | Review round 2 asked for a test through the real canvas frame. |
+| A read refused for the session answers `FORBIDDEN` | The skill already named `FORBIDDEN` for no access. A refused metadata probe tells it apart from a missing file, and the frame names its own session, so nothing is disclosed. |
+| The live-plane relay marks its re-`LISTEN` `unavailable` as `reconnecting` | A snapshot follows it, as after a socket drop. Without the mark, a database reconnect ended every artifact watch. |
+| Only the portal host publishes deletions | Other deletions (session cleanup, a failed `fromArtifact` check) leave the name in the live map. A page then reads `NOT_FOUND`, as before. |
 
 ---
 
@@ -37,6 +45,7 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | 3 | `changes_required` | 3: pending reads across session removal/`stop()`, read-inventory wording, and per-name list normalization | All 3 fixed |
 | 4 | `changes_required` | 6: pre-dispatch subscriber ordering, F6 method inventory, All-sessions eviction guard, pending report status, batch selection lookup, and eviction spec note | All 6 fixed |
 | 5 | `approved` | Cross-family verification on `fd51166c6` (`ghcp-u1:gpt-6.3-astra` `xhigh`, `0` findings) | Approved |
+| Hardening | Post-review pass | 4 items: watch continuity across reconnects, write-time `toFile` jail, deletion and copy live patches with cap logging, scoped watch with a race-safe helper | All 4 implemented with tests that failed first; awaits review |
 
 ---
 
@@ -44,18 +53,19 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 
 | Command | Result |
 |---|---|
-| `node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs` | 3 pass |
-| `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` | 5 pass |
-| `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | 5 pass |
-| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 19 pass |
-| `npx playwright test --config=web/playwright.config.mjs canvas-artifact canvas-workspace` | 11 pass (2 new) |
+| `node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs` | 6 pass (3 new) |
+| `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` | 8 pass (3 new) |
+| `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | 8 pass (3 new) |
+| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 26 pass (7 new) |
+| `node --test packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | 2 pass (new file) |
+| `npx playwright test test/e2e/canvas-artifact.spec.mjs` (`pilotswarm`) | 4 pass (2 new) |
 | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` | Pass (0 findings) |
-| `npm run test:api --workspace=pilotswarm-sdk` | 67 pass |
-| `npm run test:unit --workspace=pilotswarm-sdk` | 3,406 pass, 1 skipped, 0 fail |
-| `npm run test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp` (`pilotswarm`) | 33, 19, 334 (22 skipped), 2,174, and 1 pass; 0 fail |
+| `npm run test:api --workspace=pilotswarm-sdk` | 70 pass |
+| `npm run test:unit --workspace=pilotswarm-sdk` | 3,410 tests: 3,409 pass, 1 skipped, 0 fail |
+| `npm test --workspace=pilotswarm` (`test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp`) | 36, 19, 336 (22 skipped), 2,181, and all `test:mcp` files pass; 0 fail |
 | `./scripts/run-tests.sh` (full local suite, PostgreSQL 16 on `fd51166c6`) | 5,182 tests: 5,128 pass, 4 expected fail, 44 skipped, 6 fail across 4 live-model/contention files; all 4 files passed (`exit=0`) when re-run alone on `fd51166c6` |
 
-Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards.
+Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards. Each hardening test was first run against the previous source and failed there (see the test spec).
 
 ---
 
@@ -63,11 +73,11 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | Ran `./scripts/run-tests.sh` on `fd51166c6` (PostgreSQL 16, `max_connections = 1,600`): 5,128 of 5,182 tests passed (4 expected fail, 44 skipped). All 4 failed live-model/contention files passed (`exit=0`) when re-run alone on `fd51166c6`. |
-| F2 Existing tests | No existing test was edited or deleted: `git diff --stat origin/main...HEAD -- '*test*'` lists only 5 new test files. |
+| F1 Full local suite | Ran `./scripts/run-tests.sh` on `fd51166c6` (PostgreSQL 16, `max_connections = 1,600`): 5,128 of 5,182 tests passed (4 expected fail, 44 skipped). All 4 failed live-model/contention files passed (`exit=0`) when re-run alone on `fd51166c6`. The hardening head needs the same run at publish. |
+| F2 Existing tests | No existing test was edited or deleted: `git diff --name-status 3241b7a2c -- '*.test.*' '*.spec.*'` lists only 6 added (`A`) test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | Models in `docs/formal` cover session orchestration, turn control, Workflows, and tool composition. Touched code carries no `TLA+:` comments and adds no orchestration, lease, or Workflow engine logic. |
-| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. |
+| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. The hardening pass awaits its own review. |
 | F6 What this adds | Section "What This Adds" in `design-spec.md` and in the PR body. |
 | F7 No email address | The diff adds no person's email address; the owner is named `@affandar`. |
 
@@ -78,13 +88,15 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 - No existing test was edited or deleted (`git diff origin/main...HEAD -- '*test*'` shows new files only).
 - No existing surface changed meaning. New exports, methods, message types, reducer actions, invocation fields, and the `"artifacts"` live topic are additive.
 - One stricter security fix: a `toFile` symlink leading outside allowed roots is refused, while symlinks inside allowed roots keep existing behavior.
+- The `toFile` check runs again when the bytes are written, so a link or folder swapped in during the download is refused too.
+- A socket drop no longer ends an artifact watch; `turn` and `native-tasks` still treat every `unavailable` as before.
 - No SQL migration, no orchestration version bump, no feature flag, and no `CHANGELOG.md` edit.
 
 ---
 
 ## Changelog Entry
 
-- **Canvas apps can show shared documents.** A canvas page reads its session's text artifacts with `canvas-artifact` (`read`, `watch`) and reloads when one changes. People a session is shared with now see them. Artifact writes announce `{ filename: sha256 }` on the unlogged `"artifacts"` live topic. `write_artifact` and `read_artifact` accept files in the calling session's own folders. (#560)
+- **Canvas apps can show shared documents.** A canvas page reads its session's text artifacts with `canvas-artifact` (`read`, `watch`) and reloads when one changes. People a session is shared with now see them. Artifact writes announce `{ filename: sha256 }` on the unlogged `"artifacts"` live topic. `write_artifact` and `read_artifact` accept files in the calling session's own folders. Watches survive reconnects, follow deletions, and can name their files. (#560)
 
 ---
 

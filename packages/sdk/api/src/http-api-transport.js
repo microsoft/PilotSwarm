@@ -886,14 +886,16 @@ export class HttpApiTransport {
 
     /**
      * The session's artifact changes, from the "artifacts" live topic: `{ [filename]: sha256 }` as a snapshot (the
-     * whole map) or a patch (the files that changed), and `{ kind: "unavailable", data: null }` when the server has no
-     * live plane for it. Subscribed only while a caller holds it, never by subscribeSession. Returns the unsubscribe
-     * function.
+     * whole map) or a patch (the files that changed; `null` for a deleted file), and `{ kind: "unavailable", data:
+     * null }` when the server has no live plane for it or the subscription ended for good. A socket drop the client
+     * reconnects from is not forwarded: the reconnect resubscribes and its snapshot carries what changed meanwhile.
+     * Subscribed only while a caller holds it, never by subscribeSession. Returns the unsubscribe function.
      */
     subscribeArtifactUpdates(sessionId, handler) {
         if (!sessionId || typeof handler !== "function") return () => {};
         return this.api.subscribeLive(sessionId, "artifacts", (message) => {
             if (message?.kind === "unavailable") {
+                if (message.reconnecting === true) return;
                 handler({ sessionId, kind: "unavailable", seq: 0, data: null });
                 return;
             }

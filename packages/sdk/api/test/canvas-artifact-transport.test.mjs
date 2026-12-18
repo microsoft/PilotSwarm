@@ -102,3 +102,149 @@ test("HttpApiTransport.subscribeArtifactUpdates returns a no-op unsubscriber on 
     off2();
     assert.equal(called, false);
 });
+
+// ── The "artifacts" watch across socket drops, with the real ApiClient ──────
+
+class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 3;
+    static instances = [];
+
+    constructor(url, protocols) {
+        this.url = url;
+        this.protocols = protocols;
+        this.readyState = FakeWebSocket.CONNECTING;
+        this.sent = [];
+        this.listeners = new Map();
+        FakeWebSocket.instances.push(this);
+    }
+
+    addEventListener(type, handler) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(handler);
+    }
+
+    emit(type, event = {}) {
+        for (const handler of this.listeners.get(type) || []) handler(event);
+    }
+
+    open() {
+        this.readyState = FakeWebSocket.OPEN;
+        this.emit("open", {});
+    }
+
+    send(data) {
+        this.sent.push(JSON.parse(data));
+    }
+
+    message(payload) {
+        this.emit("message", { data: JSON.stringify(payload) });
+    }
+
+    close(code = 1000, reason = "") {
+        this.readyState = FakeWebSocket.CLOSED;
+        this.emit("close", { code, reason });
+    }
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function createSocketTransport(overrides = {}) {
+    FakeWebSocket.instances = [];
+    return new HttpApiTransport({
+        apiUrl: "https://portal.example.com",
+        getAccessToken: async () => null,
+        fetchImpl: async () => { throw new Error("unexpected fetch"); },
+        WebSocketImpl: FakeWebSocket,
+        ...overrides,
+    });
+}
+
+async function openArtifactWatch(transport, seen) {
+    const off = transport.subscribeArtifactUpdates("s1", (update) => seen.push(update));
+    await settle();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.open();
+    await settle();
+    assert.deepEqual(socket.sent, [{ type: "subscribeLive", sessionId: "s1", topics: ["artifacts"] }]);
+    socket.message({ type: "live", sessionId: "s1", topic: "artifacts", seq: 4, kind: "snapshot", data: { "a.md": "sha-a1" } });
+    await settle();
+    return { off, socket };
+}
+
+test("an artifacts watch survives a dropped socket: the reconnect resubscribes and its snapshot is delivered", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const transport = createSocketTransport();
+    const seen = [];
+    const { off, socket: first } = await openArtifactWatch(transport, seen);
+    assert.deepEqual(seen.map((u) => [u.kind, u.seq, u.data]), [["snapshot", 4, { "a.md": "sha-a1" }]]);
+
+    first.close(1006, "network");
+    await settle();
+    assert.deepEqual(seen.map((u) => u.kind), ["snapshot"], "a recoverable drop is not reported as unavailable");
+
+    t.mock.timers.tick(2000);
+    await settle();
+    const second = FakeWebSocket.instances[1];
+    assert.ok(second, "the client reconnects");
+    second.open();
+    await settle();
+    assert.deepEqual(second.sent, [{ type: "subscribeLive", sessionId: "s1", topics: ["artifacts"] }],
+        "the reconnect resubscribes the artifacts topic without a new watch");
+
+    // The server restarted its sequence: the reconnect burst is accepted, and a file changed meanwhile is in it.
+    second.message({ type: "live", sessionId: "s1", topic: "artifacts", seq: 1, kind: "snapshot", data: { "a.md": "sha-a2" } });
+    await settle();
+    second.message({ type: "live", sessionId: "s1", topic: "artifacts", seq: 2, kind: "patch", data: { "a.md": null } });
+    await settle();
+    assert.deepEqual(seen.map((u) => [u.kind, u.seq, u.data]), [
+        ["snapshot", 4, { "a.md": "sha-a1" }],
+        ["snapshot", 1, { "a.md": "sha-a2" }],
+        ["patch", 2, { "a.md": null }],
+    ]);
+    off();
+    await transport.stop();
+});
+
+test("a server relay restart marked reconnecting keeps the watch; its following snapshot is delivered", async () => {
+    const transport = createSocketTransport();
+    const seen = [];
+    const { off, socket } = await openArtifactWatch(transport, seen);
+    socket.message({ type: "live", sessionId: "s1", topic: "artifacts", kind: "unavailable", reconnecting: true });
+    await settle();
+    socket.message({ type: "live", sessionId: "s1", topic: "artifacts", seq: 4, kind: "snapshot", data: { "a.md": "sha-a1", "b.md": "sha-b1" } });
+    await settle();
+    assert.deepEqual(seen.map((u) => [u.kind, u.seq]), [["snapshot", 4], ["snapshot", 4]]);
+    off();
+    await transport.stop();
+});
+
+test("a terminal end of the artifacts subscription is still delivered as unavailable", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const terminal = [
+        ["a live-scope error (no live plane)", (socket) => socket.message({ type: "error", scope: "live", sessionId: "s1", error: "live plane unavailable" })],
+        ["ACCESS_REVOKED", (socket) => socket.message({ type: "error", scope: "live", sessionId: "s1", code: "ACCESS_REVOKED", error: "Session not found." })],
+        ["a 4403 close", (socket) => socket.close(4403, "Forbidden")],
+        ["a 4401 close", (socket) => socket.close(4401, "Unauthorized")],
+    ];
+    for (const [label, end] of terminal) {
+        let forbidden = 0;
+        let unauthorized = 0;
+        const transport = createSocketTransport({ onForbidden: () => { forbidden += 1; }, onUnauthorized: () => { unauthorized += 1; } });
+        const seen = [];
+        const { off, socket } = await openArtifactWatch(transport, seen);
+        end(socket);
+        await settle();
+        assert.deepEqual(seen.at(-1), { sessionId: "s1", kind: "unavailable", seq: 0, data: null }, label);
+        assert.equal(seen.filter((u) => u.kind === "unavailable").length, 1, label);
+        if (label.includes("close")) {
+            t.mock.timers.tick(2000);
+            await settle();
+            assert.equal(FakeWebSocket.instances.length, 1, `${label}: no reconnect`);
+            assert.equal(forbidden + unauthorized, 1, label);
+        }
+        off();
+        await transport.stop();
+    }
+});

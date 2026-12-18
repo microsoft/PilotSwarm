@@ -3,8 +3,9 @@
  *
  * A page posts `{ type: "canvas-artifact", id, op, ... }` to the portal:
  *   - `op: "read", filename`: answers `{ filename, text, sha256, sizeBytes }`. Allowed from the staging frame too.
- *   - `op: "watch"`: answers `{ watching: true }`; afterwards the page gets `{ type: "canvas-artifact-change",
- *     filename, sha256 }` for each file already known and for each later change. Live frame only (NOT_READY before).
+ *   - `op: "watch"`, optional `filename` or `filenames`: answers `{ watching: true }`; afterwards the page gets
+ *     `{ type: "canvas-artifact-change", filename, sha256 }` for each file already known and for each later change,
+ *     only for the named files when it names some. Live frame only (NOT_READY before).
  * Answers are `{ type: "canvas-artifact-result", id, ok, result }` or `{ ..., ok: false, error, code }`.
  *
  * The session is always the frame's own: a `sessionId` in the message is ignored. The server checks session:read on
@@ -29,6 +30,30 @@ export function validateCanvasArtifactFilename(value) {
         return { ok: false, code: "FORBIDDEN", error: `'${filename}' cannot be read through the canvas` };
     }
     return { ok: true, filename };
+}
+
+/**
+ * The files a `watch` names: `{ ok: true, filenames: null }` for every announced file when it names none, else a Set
+ * of checked names (`filename`, `filenames`, or both). An empty list, or any name that validateCanvasArtifactFilename
+ * refuses, refuses the watch with that name's code.
+ */
+export function validateCanvasArtifactWatchFilter(payload) {
+    if (payload?.filename === undefined && payload?.filenames === undefined) return { ok: true, filenames: null };
+    const names = [];
+    if (payload.filenames !== undefined) {
+        if (!Array.isArray(payload.filenames) || payload.filenames.length === 0) {
+            return { ok: false, code: "INVALID_REQUEST", error: "filenames must be a non-empty list of artifact names" };
+        }
+        names.push(...payload.filenames);
+    }
+    if (payload.filename !== undefined) names.push(payload.filename);
+    const validated = [];
+    for (const name of names) {
+        const checked = validateCanvasArtifactFilename(name);
+        if (!checked.ok) return checked;
+        validated.push(checked.filename);
+    }
+    return { ok: true, filenames: new Set(validated) };
 }
 
 /** SHA-256 of a string's UTF-8 bytes as lowercase hex: Web Crypto when present, else the portal's plain JavaScript one. */
@@ -57,17 +82,20 @@ export function mapCanvasArtifactError(error) {
 }
 
 /**
- * Whether a failed read failed because the file is not there. The stores do not type that error (the filesystem store
- * throws a plain "Artifact not found", which the text route answers as 400), so ask the metadata route, which answers
- * null for a missing file.
+ * The code for a failed read. The stores do not type a missing file (the filesystem store throws a plain "Artifact
+ * not found", which the text route answers as 400), and the server answers a session the caller may not read as 404
+ * too, so ask the metadata route: it answers null for a missing file, and is refused like the read when the session
+ * is not readable (FORBIDDEN: the page's frame names its own session, so nothing about it is disclosed).
  */
-async function artifactMissing(transport, sessionId, filename, error) {
-    if (mapCanvasArtifactError(error) === "NOT_FOUND") return true;
-    if (typeof transport?.getArtifactMetadata !== "function") return false;
+async function readFailureCode(transport, sessionId, filename, error) {
+    const code = mapCanvasArtifactError(error);
+    if (code !== "NOT_FOUND" && code !== "ERROR") return code;
+    if (typeof transport?.getArtifactMetadata !== "function") return code;
     try {
-        return (await transport.getArtifactMetadata(sessionId, filename)) == null;
-    } catch {
-        return false;
+        return (await transport.getArtifactMetadata(sessionId, filename)) == null ? "NOT_FOUND" : code;
+    } catch (metaError) {
+        const metaCode = mapCanvasArtifactError(metaError);
+        return metaCode === "FORBIDDEN" || metaCode === "NOT_FOUND" ? "FORBIDDEN" : code;
     }
 }
 
@@ -82,8 +110,9 @@ function artifactText(read) {
 }
 
 /**
- * Answer one canvas-artifact message. `post` sends to the window that asked; `onWatch()` registers that window for
- * change messages (the caller owns the subscription). `sessionId` is the frame's own session.
+ * Answer one canvas-artifact message. `post` sends to the window that asked; `onWatch(filenames)` registers that
+ * window for change messages, for the named files (a Set) or all (null); the caller owns the subscription.
+ * `sessionId` is the frame's own session.
  */
 export async function handleCanvasArtifactMessage({ payload, sessionId, fromLive, controller, post, onWatch }) {
     const id = payload?.id;
@@ -105,9 +134,10 @@ export async function handleCanvasArtifactMessage({ payload, sessionId, fromLive
                 result: { filename: checked.filename, text, sha256, sizeBytes: new TextEncoder().encode(text).length },
             });
         } catch (error) {
-            const code = mapCanvasArtifactError(error);
-            if (code === "ERROR" && await artifactMissing(transport, sessionId, checked.filename, error)) {
-                fail(`Artifact not found: ${checked.filename}`, "NOT_FOUND");
+            const code = await readFailureCode(transport, sessionId, checked.filename, error);
+            if (code === "NOT_FOUND") { fail(`Artifact not found: ${checked.filename}`, "NOT_FOUND"); return; }
+            if (code === "FORBIDDEN" && mapCanvasArtifactError(error) !== "FORBIDDEN") {
+                fail("this session's artifacts cannot be read by you", "FORBIDDEN");
                 return;
             }
             fail(error?.message || error, code);
@@ -116,13 +146,15 @@ export async function handleCanvasArtifactMessage({ payload, sessionId, fromLive
     }
     if (op === "watch") {
         if (!fromLive) { fail("the canvas is still loading; retry in a moment", "NOT_READY"); return; }
+        const checkedFilter = validateCanvasArtifactWatchFilter(payload);
+        if (!checkedFilter.ok) { fail(checkedFilter.error, checkedFilter.code); return; }
         if (typeof controller?.subscribeCanvasArtifacts !== "function" || typeof transport?.subscribeArtifactUpdates !== "function") {
             fail("artifact changes are not available on this deployment", "UNAVAILABLE");
             return;
         }
         try {
             // Registers the asking window before the answer: a failure here is the page's answer.
-            onWatch?.();
+            onWatch?.(checkedFilter.filenames);
         } catch (error) {
             fail(error?.message || error, error?.code === "UNAVAILABLE" ? "UNAVAILABLE" : "ERROR");
             return;
@@ -139,8 +171,12 @@ export async function handleCanvasArtifactMessage({ payload, sessionId, fromLive
  * and release all when the frame unmounts or changes session. `isCurrent(window)` says whether a window is still the
  * live canvas document; `post(window, message)` answers it.
  *
+ * `watch(window, filenames)` names the files the window hears about (a Set), or all (null). A later watch from the
+ * same window widens its filter: its subscription is replaced, so the files already known are heard again.
+ *
  * When the live plane reports it is unavailable, the window gets `{ type: "canvas-artifact-error", code:
- * "UNAVAILABLE" }` and its watch ends, so the page may watch again later.
+ * "UNAVAILABLE" }` and its watch ends, so the page may watch again later. A socket drop the client reconnects from is
+ * not such a report: the watch stays.
  */
 export function createCanvasArtifactWatches({ controller, sessionId, post, isCurrent }) {
     const watches = new Map();
@@ -153,12 +189,18 @@ export function createCanvasArtifactWatches({ controller, sessionId, post, isCur
     return {
         get size() { return watches.size; },
         has: (frameWindow) => watches.has(frameWindow),
-        watch(frameWindow) {
-            if (watches.has(frameWindow)) return;
+        watch(frameWindow, filenames = null) {
+            const existing = watches.get(frameWindow);
+            if (existing) {
+                if (existing.filter === null) return;
+                if (filenames !== null && [...filenames].every((name) => existing.filter.has(name))) return;
+            }
             if (typeof controller?.subscribeCanvasArtifacts !== "function") {
                 throw Object.assign(new Error("artifact changes are not available on this deployment"), { code: "UNAVAILABLE" });
             }
-            const entry = { off: null };
+            const filter = filenames === null ? null : new Set([...(existing?.filter || []), ...filenames]);
+            const entry = { off: null, filter };
+            // The replacement is registered before the old subscription ends, so the session's live topic stays open.
             watches.set(frameWindow, entry);
             let off;
             try {
@@ -170,14 +212,22 @@ export function createCanvasArtifactWatches({ controller, sessionId, post, isCur
                         return;
                     }
                     if (!isCurrent(frameWindow)) return;
+                    if (entry.filter && !entry.filter.has(change.filename)) return;
                     post(frameWindow, { type: "canvas-artifact-change", filename: change.filename, sha256: change.sha256 });
                 });
             } catch (error) {
-                if (watches.get(frameWindow) === entry) watches.delete(frameWindow);
+                if (watches.get(frameWindow) === entry) {
+                    if (existing) watches.set(frameWindow, existing);
+                    else watches.delete(frameWindow);
+                }
                 throw error;
             }
-            if (watches.get(frameWindow) === entry) entry.off = off;
-            else try { off?.(); } catch { /* already gone */ }
+            if (watches.get(frameWindow) === entry) {
+                entry.off = off;
+                if (existing) try { existing.off?.(); } catch { /* already gone */ }
+            } else {
+                try { off?.(); } catch { /* already gone */ }
+            }
         },
         release,
         releaseExcept(keep) {
