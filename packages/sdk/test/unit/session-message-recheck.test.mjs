@@ -272,3 +272,40 @@ test("R7-MIXED: a permission that ends during another item's refusal report refu
     assert.equal(after.some(entry => entry.startsWith("record:")), false);
     assert.equal(after[after.length - 1].startsWith("read:"), true);
 });
+
+test("row 10: a cross-tree message is decided at send and again at release after a resume, by the trusted identities", async (t) => {
+    const policy = { cross: "allow" };
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    registerInteractionPolicy(() => "allow", { refusalCodes: ["EXAMPLE_REFUSED"], version: "msg-x", canMessage: ({ senderIdentityId }) => {
+        if (policy.cross === "throw") throw new Error("policy store down");
+        return policy.cross === "allow" && senderIdentityId === "x";
+    } });
+    sealIdentityRegistry();
+    t.after(resetIdentityRegistryForTests);
+    const asX = id => ({ ...managed(id), identity: "x" });
+    const live = { [A]: asX(A), [B]: asX(B) };
+    const enqueued = [];
+    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+        enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
+    resetSessionMessageRateLimitsForTests();
+    await sendInternalSessionMessage({ catalog: catalog(live), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b" });
+    assert.equal(enqueued.length, 1, "allowed across trees: queued (and the recipient woken)");
+    const queued = { recipientSessionId: B, senderSessionId: A, admission: parseSessionMessageAdmission(enqueued[0].clientMessageIds[0]), legacy: null };
+    assert.equal(await recheckQueuedSessionMessage(catalog(live), queued), null, "released while still allowed");
+    for (const cross of ["deny", "throw"]) {
+        policy.cross = cross;
+        assert.notEqual(await recheckQueuedSessionMessage(catalog(live), queued), null, `${cross}: not released after a resume`);
+        resetSessionMessageRateLimitsForTests();
+        await assert.rejects(sendInternalSessionMessage({ catalog: catalog(live), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b" }), undefined, cross);
+        assert.equal(enqueued.length, 1, `${cross}: nothing more queued, no wake`);
+    }
+    // The reply goes back B -> A, decided like any message: the predicate allows x senders only while "allow".
+    policy.cross = "allow";
+    resetSessionMessageRateLimitsForTests();
+    await replyInternalSessionMessage({ catalog: catalog(live), duroxideClient }, { requestId: "r", fromSessionId: B, toSessionId: A, body: "b" });
+    assert.equal(enqueued.length, 2);
+    // A missing identity row on either side: refused at release.
+    assert.notEqual(await recheckQueuedSessionMessage(catalog({ [B]: asX(B) }), queued), null);
+});
