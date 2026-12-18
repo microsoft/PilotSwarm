@@ -248,6 +248,9 @@ export interface SessionInteractionOptions {
     kind?: InteractionKind;
 }
 
+/** The kinds that carry a message or input into another session (the cross-tree messaging rule applies to them). */
+const SESSION_MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "response", "input"]);
+
 /**
  * The one check before a session (or a direct contact) reaches another session: message, message_agent, control,
  * inspect, or read its artifacts, canvas or facts. The decision is the identity registry's (identity-registry.ts):
@@ -328,7 +331,13 @@ export async function checkSessionInteraction(
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
     const caller = callerSessionId ? await read(callerSessionId) : null;
-    // No calling session (or none the catalog knows) acts as a session of the default identity, with no principal.
+    // A calling session whose persisted identity (and so its tree root) cannot be read is not a sessionless caller: a
+    // message from it is refused instead of passing as a sessionless default.
+    if (callerSessionId && !caller && SESSION_MESSAGE_KINDS.has(kind)) {
+        refuse(`${action} refused: the identity of session ${callerSessionId} could not be established.`);
+    }
+    // No calling session (or, for a kind that is not a message, none the catalog knows) acts as a session of the default
+    // identity, with no principal.
     const callerParty: InteractionParty = caller
         ? interactionParty(caller, callerSessionId!)
         : { identityMode: null, identityId: identityRegistry().defaultIdentity().id };
