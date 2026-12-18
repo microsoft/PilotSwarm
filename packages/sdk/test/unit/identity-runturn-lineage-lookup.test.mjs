@@ -1,8 +1,9 @@
 /**
  * The runTurn activity reads the session's own row (its parent, tree root and owner) before it resolves workspace
- * folders or opens the session. A failed read is not "no row": the turn is refused with IDENTITY_LOOKUP_UNAVAILABLE as
- * a thrown (retryable) activity error, before the workspace provider, SessionManager.getOrCreate, the Copilot client,
- * any Copilot key read or any event. The same failure inside getOrCreate (the row read again there) is also thrown, so the
+ * folders or opens the session. A failed read is not "no row": the turn is refused with IDENTITY_LOOKUP_UNAVAILABLE
+ * before the workspace provider, SessionManager.getOrCreate, the Copilot client, any Copilot key read or any event. A
+ * transient failure is thrown (the orchestration retries it); any other is a final refusal. The catalog's error text is
+ * never in the message. The same failure inside getOrCreate (the row read again there) is also thrown, so the
  * orchestration retries it, instead of the final non-retryable result a Run-as-me refusal gets. A readable row still
  * reaches getOrCreate.
  *
@@ -19,6 +20,9 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 
 const UNREADABLE = "runturn-unreadable-row";
+const BROKEN = "runturn-row-fails-for-good";
+const RAW = "raw catalog text 7f3a";
+const transient = () => Object.assign(new Error(`${RAW}: connection reset`), { code: "ECONNRESET" });
 const READABLE = "runturn-readable-row";
 const FLAKY = "runturn-row-fails-on-second-read";
 const STOP = "stop after getOrCreate";
@@ -30,8 +34,9 @@ function harness(t, { realGetOrCreate = false } = {}) {
     const catalog = {
         getSession: async sessionId => {
             calls.getSession.push(sessionId);
-            if (sessionId === UNREADABLE) throw new Error("cms down");
-            if (sessionId === FLAKY && calls.getSession.filter(id => id === FLAKY).length > 1) throw new Error("cms down");
+            if (sessionId === UNREADABLE) throw transient();
+            if (sessionId === BROKEN) throw Object.assign(new Error(`${RAW}: relation does not exist`), { code: "42P01" });
+            if (sessionId === FLAKY && calls.getSession.filter(id => id === FLAKY).length > 1) throw transient();
             return { sessionId, model: "gpt-test", owner: null, parentSessionId: null, rootSessionId: sessionId };
         },
         getUserGitHubCopilotKey: async principal => { calls.copilotKey.push(principal); return null; },
@@ -70,17 +75,34 @@ async function outcome(call) {
     try { return { result: await call() }; } catch (error) { return { error }; }
 }
 
-test("a failed own-row read refuses the turn (retryable) before any workspace, session, credential or event", async t => {
-    const { calls, runTurn } = harness(t);
-    const { error, result } = await outcome(() => runTurn(UNREADABLE));
-    assert.equal(error?.code, "IDENTITY_LOOKUP_UNAVAILABLE",
-        `expected a thrown IDENTITY_LOOKUP_UNAVAILABLE, got ${error ? `${error.code ?? ""} ${error.message}` : JSON.stringify(result)}`);
-    assert.ok(calls.getSession.includes(UNREADABLE));
+function assertNoEffect(calls) {
     assert.deepEqual(calls.getOrCreate, [], "SessionManager.getOrCreate must not run");
     assert.equal(calls.workspaceProvider, 0, "no workspace folders are resolved or attached");
     assert.equal(calls.ensureClient, 0);
     assert.deepEqual(calls.copilotKey, []);
     assert.deepEqual(calls.events, []);
+}
+
+test("a transient own-row read failure refuses the turn as a thrown, retryable error before any effect", async t => {
+    const { calls, runTurn } = harness(t);
+    const { error, result } = await outcome(() => runTurn(UNREADABLE));
+    assert.equal(error?.code, "IDENTITY_LOOKUP_UNAVAILABLE",
+        `expected a thrown IDENTITY_LOOKUP_UNAVAILABLE, got ${error ? `${error.code ?? ""} ${error.message}` : JSON.stringify(result)}`);
+    assert.equal(error.retryable, true);
+    assert.ok(!error.message.includes(RAW), "the catalog's error text is not shown");
+    assert.ok(calls.getSession.includes(UNREADABLE));
+    assertNoEffect(calls);
+});
+
+test("a non-transient own-row read failure refuses the turn for good (not retried) before any effect", async t => {
+    const { calls, runTurn } = harness(t);
+    const { error, result } = await outcome(() => runTurn(BROKEN));
+    assert.equal(error, undefined, `expected a final refusal result, got a thrown ${error?.message}`);
+    assert.equal(result?.type, "error");
+    assert.equal(result.retryable, false);
+    assert.match(result.message, /identity cannot be established/);
+    assert.ok(!result.message.includes(RAW), "the catalog's error text is not shown");
+    assertNoEffect(calls);
 });
 
 test("a lookup failure inside getOrCreate stays a thrown, retryable refusal, not a final non-retryable turn error", async t => {
@@ -89,6 +111,8 @@ test("a lookup failure inside getOrCreate stays a thrown, retryable refusal, not
     assert.deepEqual(calls.getOrCreate, [FLAKY]);
     assert.equal(error?.code, "IDENTITY_LOOKUP_UNAVAILABLE",
         `expected a thrown IDENTITY_LOOKUP_UNAVAILABLE, got ${error ? `${error.code ?? ""} ${error.message}` : JSON.stringify(result)}`);
+    assert.equal(error.retryable, true);
+    assert.ok(!error.message.includes(RAW));
     assert.equal(calls.ensureClient, 0);
     assert.deepEqual(calls.copilotKey, []);
     assert.deepEqual(calls.events, []);

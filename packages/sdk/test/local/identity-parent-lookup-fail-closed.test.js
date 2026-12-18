@@ -130,6 +130,8 @@ for (const runAsMe of [false, true]) {
 
         function expectRefusedWithoutEffect(error, worker, sessionId, before) {
             expect(error?.code, String(error?.message ?? "the turn ran")).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
+            expect(error.retryable, "a transient read failure is retryable").toBe(true);
+            expect(error.message).not.toContain("connection terminated unexpectedly");
             expect(worker.opened).toEqual([]);
             expect(worker.calls.ensureClient).toBe(0);
             expect(worker.calls.copilotKey).toEqual([]);
