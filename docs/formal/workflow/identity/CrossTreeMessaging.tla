@@ -21,112 +21,115 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS NoCrossTreeCheck, EntryOnly, CanvasViaMessaging, FailOpen, Policies, MaxMsgs
 
-Sessions == {"a", "ac", "aw", "b", "bc", "bw", "c", "d", "u"}
+Sessions == {"a", "aw", "b", "bc", "bw", "c", "d", "u"}
 Workflows == {"aw", "bw"}
-Ident == [s \in Sessions |-> CASE s \in {"a", "ac", "aw", "d"} -> "default"
+Ident == [s \in Sessions |-> CASE s \in {"a", "aw", "d"} -> "default"
                               [] s = "u" -> "unknown"
                               [] OTHER -> "x"]
-Root == [s \in Sessions |-> CASE s \in {"a", "ac", "aw"} -> "ra"
+Root == [s \in Sessions |-> CASE s \in {"a", "aw"} -> "ra"
                              [] s \in {"b", "bc", "bw"} -> "rb"
                              [] s = "c" -> "rc"
                              [] s = "d" -> "rd"
                              [] OTHER -> "none"]
-Parent == [s \in Sessions |-> CASE s \in {"ac", "aw"} -> "a"
+Parent == [s \in Sessions |-> CASE s = "aw" -> "a"
                                [] s \in {"bc", "bw"} -> "b"
                                [] OTHER -> "none"]
 \* Sessions whose trusted lookup may fail transiently.
 Flaky == {"a", "b"}
 
 \* Policy "unset": no configured predicate (built-in default -> default only).
-\* Policy "asym": the deployment allows default -> x across trees, nothing else.
+\* Policy "asym": the deployment allows default -> default and default -> x across trees, never x -> anything.
 \* Policy "throws": the predicate fails on every call.
 AllPolicies == {"unset", "asym", "throws"}
 
 Kinds == {"send", "request", "input", "response"}
 
-VARIABLES entered, queued, delivered, refused, canvas, policy, down, n
-vars == <<entered, queued, delivered, refused, canvas, policy, down, n>>
+VARIABLES queued, delivered, badEnqueue, badDelivery, crossRefused, canvasUses, canvasBad, policy, down, n
+vars == <<queued, delivered, badEnqueue, badDelivery, crossRefused, canvasUses, canvasBad, policy, down, n>>
 
-\* A snapshot is the message plus what was true when it was decided.
-Snap == [id: 0..MaxMsgs, from: Sessions, to: Sessions, kind: Kinds,
-         pol: AllPolicies, dn: SUBSET Flaky]
+Msg == [from: Sessions, to: Sessions, kind: Kinds]
 
-TypeOK == /\ entered \subseteq Snap /\ queued \subseteq Snap /\ delivered \subseteq Snap /\ refused \subseteq Snap
-          /\ canvas \subseteq [w: Sessions, t: Sessions, pol: AllPolicies, dn: SUBSET Flaky]
+TypeOK == /\ queued \subseteq Msg /\ delivered \subseteq Msg
+          /\ badEnqueue \in BOOLEAN /\ badDelivery \in BOOLEAN /\ crossRefused \in BOOLEAN
+          /\ canvasUses \in 0..1 /\ canvasBad \in BOOLEAN
           /\ policy \in Policies /\ down \subseteq Flaky /\ n \in 0..MaxMsgs
 
 Known(s, dn) == Ident[s] # "unknown" /\ Root[s] # "none" /\ s \notin dn
 
-\* The deployment predicate. "ok" or "fail" (thrown / not a boolean).
+\* The deployment predicate: "allow", "deny" or "fail" (thrown / not a boolean).
 PolicyResult(pol, s, r) ==
     CASE pol = "throws" -> "fail"
       [] pol = "unset" -> IF Ident[s] = "default" /\ Ident[r] = "default" THEN "allow" ELSE "deny"
-      [] OTHER -> IF Ident[s] = "default" /\ Ident[r] = "x" THEN "allow"
-                  ELSE IF Ident[s] = "default" /\ Ident[r] = "default" THEN "allow" ELSE "deny"
+      [] OTHER -> IF Ident[s] = "default" /\ Ident[r] \in {"default", "x"} THEN "allow" ELSE "deny"
 
-\* What the specification requires (independent of the implementation flags).
-Authorized(s, r, pol, dn) ==
-    /\ Known(s, dn) /\ Known(r, dn)
+\* What the specification requires at the moment of the effect (independent of the implementation flags).
+Authorized(s, r) ==
+    /\ Known(s, down) /\ Known(r, down)
     /\ \/ Root[s] = Root[r]
-       \/ PolicyResult(pol, s, r) = "allow"
+       \/ PolicyResult(policy, s, r) = "allow"
 
 \* The implementation's decision (registry.interaction with the cross-tree step).
-Decide(s, r, pol, dn) ==
-    /\ Known(s, dn) /\ Known(r, dn)
+Decide(s, r) ==
+    /\ Known(s, down) /\ Known(r, down)
     /\ \/ Root[s] = Root[r]
        \/ NoCrossTreeCheck
-       \/ PolicyResult(pol, s, r) = "allow"
-       \/ FailOpen /\ PolicyResult(pol, s, r) = "fail"
+       \/ PolicyResult(policy, s, r) = "allow"
+       \/ FailOpen /\ PolicyResult(policy, s, r) = "fail"
 
-Init == /\ entered = {} /\ queued = {} /\ delivered = {} /\ refused = {} /\ canvas = {}
-        /\ policy \in Policies /\ down = {} /\ n = 0
+Init == /\ queued = {} /\ delivered = {} /\ badEnqueue = FALSE /\ badDelivery = FALSE /\ crossRefused = FALSE
+        /\ canvasUses = 0 /\ canvasBad = FALSE /\ policy \in Policies /\ down = {} /\ n = 0
+
+\* An allowed entry enqueues on the recipient and wakes it in the same step; badEnqueue records a breach.
+Admit(m) ==
+    IF Decide(m.from, m.to)
+      THEN /\ queued' = queued \cup {m} /\ badEnqueue' = (badEnqueue \/ ~Authorized(m.from, m.to))
+           /\ UNCHANGED crossRefused
+      ELSE /\ crossRefused' = (crossRefused \/ Root[m.from] # Root[m.to])
+           /\ UNCHANGED <<queued, badEnqueue>>
 
 \* Entry: send_session_message, message_agent, a Workflow send/request state, typed input.
-\* An allowed entry enqueues on the recipient and wakes it in the same step.
 Enter(s, r, k) ==
-    /\ n < MaxMsgs /\ s # r
+    /\ n < MaxMsgs /\ s # r /\ k # "response"
     /\ (k = "input") = (r \in Workflows)
-    /\ LET m == [id |-> n, from |-> s, to |-> r, kind |-> k, pol |-> policy, dn |-> down] IN
-         IF Decide(s, r, policy, down) THEN queued' = queued \cup {m} /\ entered' = entered \cup {m} /\ UNCHANGED refused
-         ELSE refused' = refused \cup {m} /\ UNCHANGED <<queued, entered>>
-    /\ n' = n + 1 /\ UNCHANGED <<delivered, canvas, policy, down>>
+    /\ Admit([from |-> s, to |-> r, kind |-> k])
+    /\ n' = n + 1 /\ UNCHANGED <<delivered, badDelivery, canvasUses, canvasBad, policy, down>>
 
 \* A reply goes back over the reversed endpoints, decided like any other message.
 Reply(m) ==
     /\ m \in delivered /\ m.kind = "request" /\ n < MaxMsgs
-    /\ LET rep == [id |-> n, from |-> m.to, to |-> m.from, kind |-> "response", pol |-> policy, dn |-> down] IN
-         IF Decide(m.to, m.from, policy, down) THEN queued' = queued \cup {rep} /\ entered' = entered \cup {rep} /\ UNCHANGED refused
-         ELSE refused' = refused \cup {rep} /\ UNCHANGED <<queued, entered>>
-    /\ n' = n + 1 /\ UNCHANGED <<delivered, canvas, policy, down>>
+    /\ Admit([from |-> m.to, to |-> m.from, kind |-> "response"])
+    /\ n' = n + 1 /\ UNCHANGED <<delivered, badDelivery, canvasUses, canvasBad, policy, down>>
 
 \* Release to the recipient after a resume: decided again under the current state.
 Deliver(m) ==
     /\ m \in queued
     /\ queued' = queued \ {m}
-    /\ LET now == [m EXCEPT !.pol = policy, !.dn = down] IN
-         IF EntryOnly \/ Decide(m.from, m.to, policy, down)
-           THEN delivered' = delivered \cup {now} /\ UNCHANGED refused
-           ELSE refused' = refused \cup {now} /\ UNCHANGED delivered
-    /\ UNCHANGED <<entered, canvas, policy, down, n>>
+    /\ IF EntryOnly \/ Decide(m.from, m.to)
+         THEN /\ delivered' = delivered \cup {m} /\ badDelivery' = (badDelivery \/ ~Authorized(m.from, m.to))
+              /\ UNCHANGED crossRefused
+         ELSE /\ crossRefused' = (crossRefused \/ Root[m.from] # Root[m.to])
+              /\ UNCHANGED <<delivered, badDelivery>>
+    /\ UNCHANGED <<badEnqueue, canvasUses, canvasBad, policy, down, n>>
 
 IsAncestor(t, w) == Parent[w] = t
+CanvasOk(w, t) == IsAncestor(t, w) /\ Known(w, down) /\ Known(t, down) /\ Root[w] = Root[t] /\ Ident[w] = Ident[t]
 
 \* draw/update/read canvas, canvas_kv, show_canvas with session_id = parent or an explicit id.
+\* One canvas effect per behaviour is enough; canvasBad records whether it broke the rule at that moment.
 Canvas(w, t) ==
-    /\ w # t
-    /\ \/ /\ IsAncestor(t, w) /\ Known(w, down) /\ Known(t, down)
-          /\ Root[w] = Root[t] /\ Ident[w] = Ident[t]
-       \/ CanvasViaMessaging /\ Decide(w, t, policy, down)
-    /\ canvas' = canvas \cup {[w |-> w, t |-> t, pol |-> policy, dn |-> down]}
-    /\ UNCHANGED <<entered, queued, delivered, refused, policy, down, n>>
+    /\ w # t /\ canvasUses = 0
+    /\ \/ CanvasOk(w, t)
+       \/ CanvasViaMessaging /\ Decide(w, t)
+    /\ canvasUses' = 1 /\ canvasBad' = ~CanvasOk(w, t)
+    /\ UNCHANGED <<queued, delivered, badEnqueue, badDelivery, crossRefused, policy, down, n>>
 
 \* A redeploy with another predicate, and transient lookup failures.
-ChangePolicy(p) == p \in Policies /\ p # policy /\ policy' = p
-                   /\ UNCHANGED <<entered, queued, delivered, refused, canvas, down, n>>
-LookupDown(s) == s \in Flaky /\ down' = down \cup {s}
-                 /\ UNCHANGED <<entered, queued, delivered, refused, canvas, policy, n>>
+ChangePolicy(p) == p # policy /\ policy' = p
+                   /\ UNCHANGED <<queued, delivered, badEnqueue, badDelivery, crossRefused, canvasUses, canvasBad, down, n>>
+LookupDown(s) == s \notin down /\ down' = down \cup {s}
+                 /\ UNCHANGED <<queued, delivered, badEnqueue, badDelivery, crossRefused, canvasUses, canvasBad, policy, n>>
 LookupUp(s) == s \in down /\ down' = down \ {s}
-               /\ UNCHANGED <<entered, queued, delivered, refused, canvas, policy, n>>
+               /\ UNCHANGED <<queued, delivered, badEnqueue, badDelivery, crossRefused, canvasUses, canvasBad, policy, n>>
 
 Next == \/ \E s, r \in Sessions, k \in Kinds : Enter(s, r, k)
         \/ \E m \in delivered : Reply(m)
@@ -139,11 +142,9 @@ Spec == Init /\ [][Next]_vars
 
 \* Safety: no unauthorized enqueue or wake (entry), no unauthorized delivery (release),
 \* no canvas effect outside a verified same-tree, same-identity ancestor.
-NoUnauthorizedEnqueue == \A m \in entered : Authorized(m.from, m.to, m.pol, m.dn)
-NoUnauthorizedDelivery == \A m \in delivered : Authorized(m.from, m.to, m.pol, m.dn)
-NoCrossTreeCanvas == \A e \in canvas :
-                        /\ IsAncestor(e.t, e.w) /\ Root[e.w] = Root[e.t] /\ Ident[e.w] = Ident[e.t]
-                        /\ Known(e.w, e.dn) /\ Known(e.t, e.dn)
+NoUnauthorizedEnqueue == ~badEnqueue
+NoUnauthorizedDelivery == ~badDelivery
+NoCrossTreeCanvas == ~canvasBad
 
 \* Non-vacuity witnesses (each must be VIOLATED: the permitted behavior is reachable).
 NoCrossTreeDefaultDelivery == \A m \in delivered :
@@ -151,6 +152,6 @@ NoCrossTreeDefaultDelivery == \A m \in delivered :
 NoSameTreeXDelivery == \A m \in delivered : ~(Ident[m.from] = "x" /\ Root[m.from] = Root[m.to] /\ m.to \notin Workflows)
 NoWorkflowDelivery == \A m \in delivered : ~(m.to \in Workflows /\ Ident[m.to] = "x")
 NoAsymCrossTreeDelivery == \A m \in delivered : ~(Root[m.from] # Root[m.to] /\ Ident[m.to] = "x")
-NoCrossTreeRefusal == \A m \in refused : Root[m.from] = Root[m.to]
-NoCanvasEffect == canvas = {}
+NoCrossTreeRefusal == ~crossRefused
+NoCanvasEffect == canvasUses = 0
 =============================================================================
