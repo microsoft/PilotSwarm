@@ -259,7 +259,9 @@ const SESSION_MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "
  * F2 (both identities registered), F3 (only the owner drives an owner-bound tree), then the deployment's sealed pair
  * rule; with nothing registered, only default sessions exist and they may interact. A person
  * authenticated as the owner of an owner-bound session reaches it whatever the rule. A missing target is not refused (the
- * caller's not-found path applies), except on the Workflow bridge for a Run-as-me caller. Throws IdentitySessionError.
+ * caller's not-found path applies), except on the Workflow bridge for a Run-as-me caller. A message kind from a session
+ * (send, request, response, input) first needs both sessions' identities to resolve: a target or caller session that
+ * exists with a missing or unknown identity, a failed lookup or no lookup support refuses it. Throws IdentitySessionError.
  */
 export async function checkSessionInteraction(
     catalog: SessionIdentityCatalog | null | undefined,
@@ -270,14 +272,26 @@ export async function checkSessionInteraction(
     const action = opts.action || "Access";
     const kind: InteractionKind = opts.kind ?? "control";
     const accessForm = typeof source === "object" && source !== null;
-    const failClosed = accessForm || opts.workflow === true || opts.failClosed === true;
     const refuse = (message: string, code: string = IDENTITY_SESSION_DENIED): never => {
         throw new IdentitySessionError(message, code);
     };
+    const sourceSessionId = accessForm
+        ? (typeof (source as { access: IdentityAccess | null | undefined }).access?.sessionId === "string"
+            ? (source as { access: IdentityAccess }).access.sessionId || null : null)
+        : ((source as string | null | undefined) || null);
+    // A message, request, reply or input from one session to another: both parties' identities must resolve before
+    // any decision, enqueue or wake, whatever the pair rule allows. A caller with no session at all (the host or the
+    // system) is not session-backed and keeps its own path below. With no catalog at all there is no store, so no
+    // identity session exists (as in dropIdentitySessionFacts); a catalog without the lookup refuses.
+    const sessionMessage = catalog != null && SESSION_MESSAGE_KINDS.has(kind) && sourceSessionId !== null && sourceSessionId !== targetSessionId;
+    const failClosed = accessForm || opts.workflow === true || opts.failClosed === true || sessionMessage;
     let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
     try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
     if (typeof lookup !== "function") {
         if (!failClosed) return;
+        if (sessionMessage && !opts.workflow) {
+            refuse(`${action} refused: the session catalog cannot report session identities, so neither party can be verified.`, IDENTITY_LOOKUP_UNAVAILABLE);
+        }
         // A missing, broken or unusable lookup is not proof that the target is managed, whatever this process's identity
         // setting: the store may hold user sessions written by another process. Every built-in catalog has the lookup
         // (one without the identity columns reports every session as managed), so the main behaviour is kept there.
@@ -295,9 +309,18 @@ export async function checkSessionInteraction(
         }
     };
     const access = accessForm ? (source as { access: IdentityAccess | null | undefined }).access : null;
-    const callerSessionId = accessForm
-        ? (typeof access?.sessionId === "string" && access.sessionId ? access.sessionId : null)
-        : ((source as string | null | undefined) || null);
+    const callerSessionId = sourceSessionId;
+    // For a session message: an identity is established only when its stored binding resolves to a registered identity
+    // (a legacy sentinel through its pin). A row the lookup does not report is a missing binding when the session exists;
+    // a session that does not exist is left to the caller's not-found path. An existence check that cannot answer refuses.
+    const unresolved = (identity: SessionIdentity | null): boolean => !identity || !resolveSessionIdentityId(identity.identity, identity.mode);
+    const sessionExists = async (sessionId: string): Promise<boolean> => {
+        // The catalog's own session read (SessionCatalog.getSession): any row means the session exists.
+        let get: ((sessionId: string) => Promise<unknown>) | undefined;
+        try { get = (catalog as { getSession?: (sessionId: string) => Promise<unknown> } | null | undefined)?.getSession; } catch { get = undefined; }
+        if (typeof get !== "function") return true;
+        try { return Boolean(await get.call(catalog, sessionId)); } catch { return true; }
+    };
 
     if (opts.workflow) {
         const denied = (why: string): never => refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: ${why}. Nothing was read or changed.`);
@@ -312,6 +335,9 @@ export async function checkSessionInteraction(
         }
         if (targetSessionId === callerSessionId) return;
         const target = await read(targetSessionId);
+        if (sessionMessage && unresolved(target) && (target || await sessionExists(targetSessionId))) {
+            denied("the Workflow's identity could not be established");
+        }
         if (!target) {
             if (!callerOwnerBound) return;
             denied("the Workflow is not in this session tree");
@@ -325,6 +351,15 @@ export async function checkSessionInteraction(
     if (!targetSessionId) return;
     if (callerSessionId && callerSessionId === targetSessionId) return;
     const target = await read(targetSessionId);
+    if (sessionMessage) {
+        if (unresolved(target) && (target || await sessionExists(targetSessionId))) {
+            refuse(`${action} refused: the identity of session ${targetSessionId} could not be established.`);
+        }
+        const sender = target ? await read(callerSessionId!) : null;
+        if (target && unresolved(sender)) {
+            refuse(`${action} refused: the identity of session ${callerSessionId} could not be established.`);
+        }
+    }
     if (!target) return;
     if (accessForm && access?.owner && principalMatchesIdentity(target, access.owner)) return;
     const targetIsUser = sessionIsOwnerBound(target);
