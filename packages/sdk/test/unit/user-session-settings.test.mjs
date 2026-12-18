@@ -201,8 +201,8 @@ test("U05 the rule: isolated refuses every binding difference, open allows it; s
     }
 });
 
-test("U06 send_session_message and replies across trees: refused when isolated (both directions, user A -> user B), allowed when open unless they drive another owner's tree", async () => {
-    for (const [settings, allowed] of [[ISOLATED, false], [OPEN, true]]) {
+test("U06 send_session_message and replies across trees: refused in both settings when a user tree is on either side (row 10: only default -> default crosses trees)", async () => {
+    for (const [settings, allowed] of [[ISOLATED, false], [OPEN, false]]) {
         await withSettings(settings, async () => {
             const enqueued = [];
             const runtime = {
@@ -220,6 +220,9 @@ test("U06 send_session_message and replies across trees: refused when isolated (
                 }
             }
             assert.equal(enqueued.length, allowed ? CROSS.filter(([, to]) => !drivesOwnerBound(to)).length * 2 : 0);
+            // Control: two default trees still message each other in both settings.
+            const control = await outcome(() => sendInternalSessionMessage(runtime, { fromSessionId: "m-root", toSessionId: "m-alice", subject: "s", body: "b" }));
+            assert.ok(!control.error, `${settings.interaction} m-root -> m-alice: ${control.error?.message}`);
         });
     }
 });

@@ -26,7 +26,7 @@ import { CANVAS_LIVE_STATE_MAX_BYTES, CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NA
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, resolveSessionIdentityId, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
+import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
@@ -446,11 +446,18 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             treeRoot: String(identity.rootSessionId || deps.writerSessionId),
         };
     };
-    /** A session's logical identity id and tree root from its trusted identity row (CMS: root ?? session id), or null. */
+    /**
+     * A session's stored logical identity (its mode class and stored identity name, as written at create) and tree root
+     * (CMS: root ?? session id) from its trusted identity row, or null when the row is missing or malformed. Compared as
+     * stored: one tree has one identity, so a difference is a different tree or an inconsistent record.
+     */
     const bindingOf = (identity: any, sessionId: string): { id: string; root: string } | null => {
-        let id: string | null = null;
-        try { id = resolveSessionIdentityId(identity?.identity ?? null, identity?.mode ?? null); } catch { id = null; }
-        return id ? { id, root: String(identity?.rootSessionId || sessionId) } : null;
+        const kind = canvasIdentityClass(identity);
+        if (!kind) return null;
+        let name: unknown;
+        try { name = identity.identity; } catch { return null; }
+        if (name !== undefined && name !== null && typeof name !== "string") return null;
+        return { id: JSON.stringify([kind, name ?? null]), root: String(identity.rootSessionId || sessionId) };
     };
     let writerBindingLookup: Promise<{ id: string; root: string } | null> | undefined;
     /** The writer's binding, read once (it cannot change); null when it cannot be read. Never cached on failure. */

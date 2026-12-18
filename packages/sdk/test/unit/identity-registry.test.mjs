@@ -548,7 +548,8 @@ test("Workflow messaging is judged in its real direction and kind: an asymmetric
     twoAmbient((caller, target, kind) => caller.identity === "alpha" && target.identity === "beta" && (kind === "send" || kind === "request")
         ? "allow" : { refuse: "EXAMPLE_REFUSED" });
     const session = (identityId, parent = null) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
-        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: `${identityId}-root` });
+        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: "tree-root" });
+    // One tree (the Workflow's parent is beta-1): the direction and kind decide, not the cross-tree step.
     const workflow = session("alpha", "beta-1");
     const other = session("beta");
     const decide = (direction) => decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1", direction });

@@ -69,7 +69,7 @@ test("an ancestor whose identity row names another root or another identity is r
     for (const [label, parentRow] of [["other root", row("default", U)], ["other identity", row("x", P)]]) {
         const out = await ops({ [P]: parentRow, [C]: row("default", P) }).showCanvas({ session_id: "parent" });
         assert.match(out.error, NOT_SAME, label);
-        assert.equal(out.code, "IDENTITY_CANVAS_FORBIDDEN", label);
+        assert.equal(out.code, "FORBIDDEN", label);
     }
 });
 
