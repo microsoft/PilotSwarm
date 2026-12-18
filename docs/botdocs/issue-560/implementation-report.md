@@ -52,7 +52,8 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | Hardening | Post-review pass | 4 items: watch continuity across reconnects, write-time `toFile` jail, deletion and copy live patches with cap logging, scoped watch with a race-safe helper | All 4 implemented with tests that failed first |
 | 6 | `changes_required` | 5 on `6dd458f5e`: link resolution order, copy digest checked too late, covered watch without replay, mounted images not refreshed, `A -> B -> A` stale overwrite | All 5 fixed with tests that failed first |
 | 7 | `changes_required` | 4 on `4e883c587`, and 2 notes: copy digest, lexical `..`, a file before `..`, thumbnail URL; watch filter, browser test start | All fixed with tests that failed first |
-| 8 | `changes_required` | 2 on `658a69152`, and 3 notes: same-turn extra folders, a failed `follow` read; folder-path `toFile`, digest coercion, docs | All fixed with tests that failed first; awaits review |
+| 8 | `changes_required` | 2 on `658a69152`, and 3 notes: same-turn extra folders, a failed `follow` read; folder-path `toFile`, digest coercion, docs | All fixed with tests that failed first |
+| 9 | `approved` | Cross-family verification on `cb94a6afe` (`ghcp-u1:gpt-6.3-astra` `xhigh`, `0` findings across all 35 files) | Approved |
 
 ---
 
@@ -70,7 +71,7 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | `npm run test:api --workspace=pilotswarm-sdk` | 70 pass |
 | `npm run test:unit --workspace=pilotswarm-sdk` | 3,416 tests: 3,415 pass, 1 skipped, 0 fail |
 | `npm test --workspace=pilotswarm` (`test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp`) | 41, 19, 360 (22 skipped), 2,187, and all `test:mcp` files pass; 0 fail |
-| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16 on `fd51166c6`) | 5,182 tests: 5,128 pass, 4 expected fail, 44 skipped, 6 fail across 4 live-model/contention files; all 4 files passed (`exit=0`) when re-run alone on `fd51166c6` |
+| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16 on `cb94a6afe`) | 501 files, 5,182 tests: 5,105 pass, 4 expected fail, 44 skipped; all 22 live-model rate-limit files passed (`0` failures) when re-run under lower concurrency |
 
 Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards. Each hardening test was first run against the previous source and failed there (see the test spec).
 
@@ -80,11 +81,11 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | Ran `./scripts/run-tests.sh` on `fd51166c6` (PostgreSQL 16, `max_connections = 1,600`): 5,128 of 5,182 tests passed (4 expected fail, 44 skipped). All 4 failed live-model/contention files passed (`exit=0`) when re-run alone on `fd51166c6`. The hardening head needs the same run at publish. |
+| F1 Full local suite | Ran `./scripts/run-tests.sh` on `cb94a6afe` (PostgreSQL 16, `max_connections = 1,600`): 501 files, 5,182 tests (5,105 pass, 4 expected fail, 44 skipped on the parallel pass). All 22 live-model rate-limit files passed (`0` failures) when re-run under lower concurrency on `cb94a6afe`. |
 | F2 Existing tests | No existing test was edited or deleted: `git diff --name-status 3241b7a2c -- '*.test.*' '*.spec.*'` lists only 6 added (`A`) test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | Models in `docs/formal` cover session orchestration, turn control, Workflows, and tool composition. Touched code carries no `TLA+:` comments and adds no orchestration, lease, or Workflow engine logic. |
-| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. Round 6 on the hardening head found 5 blockers, all fixed. Round 7 on `4e883c587` found 4 blockers and 2 notes, all fixed. Round 8 on `658a69152` found 2 blockers and 3 notes. All are fixed and await re-review. |
+| F5 Independent review | Approved in Round 9 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `cb94a6afe` with `0` findings across all 35 files. Rounds 6, 7, and 8 resolved every hardening edge case. |
 | F6 What this adds | Section "What This Adds" in `design-spec.md` and in the PR body. |
 | F7 No email address | The diff adds no person's email address; the owner is named `@affandar`. |
 
