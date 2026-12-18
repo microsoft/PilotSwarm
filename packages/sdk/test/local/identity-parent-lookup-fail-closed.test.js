@@ -56,7 +56,7 @@ async function caught(call) {
  * The real catalog with getSession wrapped at the edge: an id in `throwing` throws (the database is unreachable), an id
  * in `missing` reads as no row. Every other method is the real one. Copilot key reads are counted.
  */
-function faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless) {
+function faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless, hanging) {
     return new Proxy(real, {
         get(target, prop) {
             if (prop === "getSession") {
@@ -64,6 +64,7 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
                     calls.getSession.push(id);
                     if (throwing.has(id)) throw new Error("connection terminated unexpectedly");
                     if (missing.has(id)) return null;
+                    if (hanging.has(id)) return new Promise(() => {});
                     const row = await target.getSession(id);
                     return row && ownerless.has(id) ? { ...row, owner: null } : row;
                 };
@@ -91,11 +92,11 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
 
 /** One worker process whose only fakes are the Copilot client and the wrapped getSession. */
 async function workerProcess(env, stateDir, cleanup, { throwing = new Set(), missing = new Set(), identityThrowing = new Set(),
-    identityMissing = new Set(), keyFault = null, ownerless = new Set(), githubModels = false } = {}) {
+    identityMissing = new Set(), keyFault = null, ownerless = new Set(), githubModels = false, hanging = new Set(), parentReadTimeoutMs } = {}) {
     const real = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await real.initialize();
     const calls = { getSession: [], copilotKey: [], ensureClient: 0, tokens: [] };
-    const catalog = faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless);
+    const catalog = faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless, hanging);
     // With githubModels the session's model is a GitHub Copilot model and the worker holds its own DEFAULT token.
     const manager = githubModels
         ? new SessionManager(WORKER_DEFAULT_TOKEN, null, { frameworkBasePrompt: "base", nativeSubagents: "off",
@@ -103,6 +104,7 @@ async function workerProcess(env, stateDir, cleanup, { throwing = new Set(), mis
                 defaultModel: `github-copilot:${GITHUB_MODEL}` }) }, stateDir)
         : new SessionManager(undefined, null, { frameworkBasePrompt: "base", nativeSubagents: "off" }, stateDir);
     manager.setSessionCatalog(catalog);
+    if (parentReadTimeoutMs !== undefined) manager.parentReadTimeoutMs = parentReadTimeoutMs;
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
     const opened = [];
     const handle = config => ({ sessionId: config.sessionId, disconnect: async () => {}, registerTools: () => {},
@@ -327,3 +329,84 @@ describe("an As Me child never runs model inference on the worker's default Copi
         expect(worker.calls.tokens).toEqual(["USER_KEY"]);
     });
 });
+
+/** A turn that neither runs nor refuses within `ms` is reported as hung (fails the test instead of waiting forever). */
+function within(ms, call) {
+    return Promise.race([call(), new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("the turn hung"), { code: "HUNG" })), ms))]);
+}
+
+for (const runAsMe of [false, true]) {
+    describe(`a SYSTEM child is held to the same parent rule (Run-as-me ${runAsMe ? "on" : "off"}; Tester return of 290f445fd)`, () => {
+        const cleanup = [];
+        const stateDirs = [];
+        afterAll(async () => {
+            while (cleanup.length) await cleanup.pop()();
+            for (const dir of stateDirs) rmSync(dir, { recursive: true, force: true });
+        });
+
+        async function systemTree() {
+            const env = getEnv();
+            const stateDir = mkdtempSync(join(tmpdir(), "ps-parent-lookup-system-"));
+            stateDirs.push(stateDir);
+            sealRegistry(runAsMe);
+            const setup = await workerProcess(env, stateDir, cleanup);
+            const systemRoot = randomUUID();
+            const systemChild = randomUUID();
+            const ownedRoot = randomUUID();
+            const ownedChild = randomUUID();
+            await setup.real.createSession(systemRoot, { model: "gpt-test", isSystem: true });
+            await setup.real.createSession(systemChild, { model: "gpt-test", isSystem: true, parentSessionId: systemRoot });
+            await setup.real.createSession(ownedRoot, { model: "gpt-test", owner: ALICE });
+            await setup.real.createSession(ownedChild, { model: "gpt-test", owner: ALICE, parentSessionId: ownedRoot });
+            expect((await setup.real.getSession(systemChild))?.isSystem).toBe(true);
+            return { env, stateDir, systemRoot, systemChild, ownedRoot, ownedChild };
+        }
+
+        async function refused(t, sessionId, faults, code, parent) {
+            const worker = await workerProcess(t.env, t.stateDir, cleanup, faults);
+            const before = await eventCount(worker.real, sessionId);
+            const error = await caught(() => within(10_000, () => worker.manager.getOrCreate(sessionId, { model: "gpt-test" }, { turnIndex: 0 })));
+            expect(error?.code, String(error?.message ?? "the turn ran")).toBe(code);
+            expect(error.message).not.toContain("connection terminated unexpectedly");
+            expect(worker.calls.getSession).toContain(parent);
+            expect(worker.calls.ensureClient, "no model provider client: zero provider and tool calls").toBe(0);
+            expect(worker.opened).toEqual([]);
+            expect(worker.calls.copilotKey).toEqual([]);
+            expect(worker.manager.sessions.has(sessionId)).toBe(false);
+            expect(await eventCount(worker.real, sessionId), "nothing sent or recorded").toBe(before);
+            return error;
+        }
+
+        it("a system child whose parent row is not there is refused (PARENT_DELETED)", { timeout: TIMEOUT }, async () => {
+            const t = await systemTree();
+            await refused(t, t.systemChild, { missing: new Set([t.systemRoot]) }, "PARENT_DELETED", t.systemRoot);
+        });
+
+        it("a system child whose parent cannot be read is refused (IDENTITY_PARENT_UNAVAILABLE)", { timeout: TIMEOUT }, async () => {
+            const t = await systemTree();
+            const error = await refused(t, t.systemChild, { throwing: new Set([t.systemRoot]) }, "IDENTITY_PARENT_UNAVAILABLE", t.systemRoot);
+            expect(error.retryable).toBe(true);
+        });
+
+        it("a system child whose parent read does not answer in time is refused (IDENTITY_PARENT_UNAVAILABLE, retryable)", { timeout: TIMEOUT }, async () => {
+            const t = await systemTree();
+            const error = await refused(t, t.systemChild, { hanging: new Set([t.systemRoot]), parentReadTimeoutMs: 300 },
+                "IDENTITY_PARENT_UNAVAILABLE", t.systemRoot);
+            expect(error.retryable).toBe(true);
+        });
+
+        it("a non-system child whose parent read does not answer in time is refused the same way", { timeout: TIMEOUT }, async () => {
+            const t = await systemTree();
+            const error = await refused(t, t.ownedChild, { hanging: new Set([t.ownedRoot]), parentReadTimeoutMs: 300 },
+                "IDENTITY_PARENT_UNAVAILABLE", t.ownedRoot);
+            expect(error.retryable).toBe(true);
+        });
+
+        it("control: a system session with no parent id is still a root and runs", { timeout: TIMEOUT }, async () => {
+            const t = await systemTree();
+            const worker = await workerProcess(t.env, t.stateDir, cleanup, { throwing: new Set([randomUUID()]) });
+            await worker.manager.getOrCreate(t.systemRoot, { model: "gpt-test" }, { turnIndex: 0 });
+            expect(worker.opened).toEqual([["create", t.systemRoot]]);
+        });
+    });
+}

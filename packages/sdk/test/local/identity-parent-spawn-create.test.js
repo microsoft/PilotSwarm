@@ -87,6 +87,30 @@ describe("no child under an unreadable or missing parent", () => {
         expect(await childrenOf(catalog, env, parent)).toEqual([]);
     });
 
+    it("SDK create (new): a SYSTEM child whose parent identity read throws is refused; nothing is written", { timeout: TIMEOUT }, async () => {
+        const { env, catalog, parent } = await setup();
+        const client = await sdkClient(env);
+        const read = client._catalog.getSessionIdentity.bind(client._catalog);
+        client._catalog.getSessionIdentity = async id => {
+            if (id === parent) throw new Error(`${RAW}: connection terminated unexpectedly`);
+            return read(id);
+        };
+        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: parent, nestingLevel: 1, isSystem: true,
+            identityAccess: { sessionId: parent } }));
+        expect(error?.code, String(error?.message ?? "the child was created")).toBe("IDENTITY_PARENT_UNAVAILABLE");
+        expect(await childrenOf(catalog, env, parent)).toEqual([]);
+    });
+
+    it("SDK create (new): a SYSTEM child under a parent that is not there is refused (PARENT_DELETED); nothing is written", { timeout: TIMEOUT }, async () => {
+        const { env, catalog } = await setup();
+        const client = await sdkClient(env);
+        const missing = randomUUID();
+        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: missing, nestingLevel: 1, isSystem: true,
+            identityAccess: { sessionId: missing } }));
+        expect(error?.code, String(error?.message ?? "the child was created")).toBe("PARENT_DELETED");
+        expect(await childrenOf(catalog, env, missing)).toEqual([]);
+    });
+
     it("SDK create: a parent that is not there refuses the create (PARENT_DELETED); nothing is written", { timeout: TIMEOUT }, async () => {
         const { env, catalog } = await setup();
         const client = await sdkClient(env);
@@ -97,8 +121,7 @@ describe("no child under an unreadable or missing parent", () => {
         expect(await childrenOf(catalog, env, missing)).toEqual([]);
     });
 
-    it("sub-agent spawn: a lineage read of the parent that throws refuses the spawn; no child exists", { timeout: TIMEOUT }, async () => {
-        const { env, catalog, parent } = await setup();
+    async function spawnWith(env, catalog, parent, fault, input) {
         const stateDir = mkdtempSync(join(tmpdir(), "ps-parent-spawn-"));
         cleanup.push(async () => rmSync(stateDir, { recursive: true, force: true }));
         const realGetSession = catalog.getSession.bind(catalog);
@@ -106,7 +129,8 @@ describe("no child under an unreadable or missing parent", () => {
             get(target, prop) {
                 if (prop === "getSession") {
                     return async (id, ...rest) => {
-                        if (id === parent) throw new Error(`${RAW}: relation does not exist`);
+                        if (id === parent && fault === "throw") throw new Error(`${RAW}: relation does not exist`);
+                        if (id === parent && fault === "missing") return null;
                         return realGetSession(id, ...rest);
                     };
                 }
@@ -122,9 +146,26 @@ describe("no child under an unreadable or missing parent", () => {
             env.store, env.cmsSchema, { duroxideSchema: env.duroxideSchema, factsSchema: env.factsSchema });
         const spawn = activities.get("spawnChildSession");
         const ctx = { traceInfo() {}, traceWarn() {}, instanceId: `session-${parent}` };
-        const error = await caught(() => spawn(ctx, { parentSessionId: parent, config: {}, task: "t", nestingLevel: 1 }));
+        return caught(() => spawn(ctx, { parentSessionId: parent, config: {}, task: "t", nestingLevel: 1, ...input }));
+    }
+
+    it("sub-agent spawn: a lineage read of the parent that throws refuses the spawn; no child exists", { timeout: TIMEOUT }, async () => {
+        const { env, catalog, parent } = await setup();
+        const error = await spawnWith(env, catalog, parent, "throw", {});
         expect(error?.code, String(error?.message ?? "the child was spawned")).toBe("IDENTITY_PARENT_UNAVAILABLE");
         expect(error.message).not.toContain(RAW);
         expect(await childrenOf(catalog, env, parent)).toEqual([]);
     });
+
+    for (const [fault, code] of [["throw", "IDENTITY_PARENT_UNAVAILABLE"], ["missing", "PARENT_DELETED"]]) {
+        for (const isSystem of [true, false]) {
+            it(`spawn (new): a ${isSystem ? "system" : "non-system"} child under a parent that ${fault === "throw" ? "cannot be read" : "is not there"} is refused (${code}); no child`, { timeout: TIMEOUT }, async () => {
+                const { env, catalog, parent } = await setup();
+                const error = await spawnWith(env, catalog, parent, fault, { isSystem });
+                expect(error?.code, String(error?.message ?? "the child was spawned")).toBe(code);
+                expect(String(error.message)).not.toContain(RAW);
+                expect(await childrenOf(catalog, env, parent)).toEqual([]);
+            });
+        }
+    }
 });
