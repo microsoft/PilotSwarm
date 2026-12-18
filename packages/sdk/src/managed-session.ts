@@ -4479,7 +4479,7 @@ export class ManagedSession {
 
     /** Wrap handlers with the tool identity check (tool-identity-check.ts); it runs before every other guard and the handler. */
     private guardToolIdentity<T extends { name: string; handler?: (...args: any[]) => any }>(tools: T[]): T[] {
-        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller(), identityRestricted: this.config.identityRestricted === true });
+        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller() });
     }
 
     getWorkflowToolSession(): CopilotSession {

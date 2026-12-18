@@ -22,8 +22,6 @@ const ALLOWED = [
     ["session-manager.ts", "const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections)",
         "capability attachment: only the session's own selections, narrowed to deployment MCP servers of the me context (identityMcpSelections); no tool"],
     ["session-manager.ts", "const sessionToolAllowlist = identityRestricted", "applies identityToolPolicy"],
-    ["managed-session.ts", "return guardToolIdentityHandlers(tools,",
-        "tool identity check (tool-identity-check.ts) for every session; in a Run-as-me session an undeclared binding is left to identityToolPolicy"],
 ];
 
 function sourceFiles(dir) {

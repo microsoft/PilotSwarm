@@ -96,23 +96,6 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
     }
 }
 
-/**
- * Compatibility for an identity-restricted (Run-as-me) session: a binding nobody declared for it (a built-in without a
- * toolScopeOverrides entry, or a deployment tool without a declaration) is admitted for the caller here, and the
- * session's own identity tool allowlist (guardIdentitySessionToolHandlers), which runs after this check, decides it as
- * before. A built-in still runs as default through its derived pair; an undeclared deployment tool runs as the caller.
- * An explicit declaration or override is enforced as written.
- */
-function restrictedSessionCompat(binding: EffectiveToolIdentityDeclaration, caller: string): EffectiveToolIdentityDeclaration {
-    if (binding.source !== "builtin" && binding.source !== "omitted") return binding;
-    if (binding.callableFrom.includes(caller)) return binding;
-    const callableFrom = Object.freeze([...binding.callableFrom, caller]);
-    if (binding.source === "omitted") return Object.freeze({ ...binding, callableFrom, runAs: Object.freeze({ kind: "inherit" as const }) });
-    const executor = binding.runAs.kind === "exact" ? binding.runAs.id : caller;
-    return Object.freeze({ ...binding, callableFrom,
-        allowedPairs: Object.freeze([...binding.allowedPairs, Object.freeze([caller, executor] as const)]) });
-}
-
 /** The failed tool result of a refusal: its code and message only (no arguments, no provider detail). */
 export function toolIdentityRefusal(result: Extract<ToolIdentityCheckResult, { ok: false }>) {
     return identityToolRefusal(result.code, result.message);
@@ -121,8 +104,6 @@ export function toolIdentityRefusal(result: Extract<ToolIdentityCheckResult, { o
 export interface ToolIdentityGuardOptions {
     /** The trusted caller X; resolved per call (callers cache it per session). */
     readonly resolveCaller: () => Promise<string | null>;
-    /** An identity-restricted (Run-as-me) session: see restrictedSessionCompat. */
-    readonly identityRestricted?: boolean;
 }
 
 /**
@@ -140,8 +121,9 @@ export function guardToolIdentityHandlers<T extends { name: string; handler?: (.
             handler: async (args: unknown, invocation?: Record<string, unknown>) => {
                 let caller: string | null = null;
                 try { caller = await opts.resolveCaller(); } catch { caller = null; }
-                let binding = toolIdentityBinding(tool);
-                if (binding && caller && opts.identityRestricted === true) binding = restrictedSessionCompat(binding, caller);
+                // Every session alike: an omitted built-in override or deployment declaration admits the default caller
+                // only, and an unresolved binding fails closed. A deployment declares any other access explicitly.
+                const binding = toolIdentityBinding(tool);
                 const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name });
                 if (!decision.ok) return toolIdentityRefusal(decision);
                 return handler(args, { ...(invocation ?? {}), callerIdentityId: decision.callerIdentityId, runAsIdentityId: decision.runAsIdentityId });
