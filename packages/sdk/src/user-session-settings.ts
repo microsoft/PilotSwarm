@@ -6,7 +6,6 @@
  * |----------------------------------------|-----------------|--------------------------------|----------|
  * | PILOTSWARM_USER_SESSION_INTERACTION    | interaction     | isolated, open                 | open         |
  * | PILOTSWARM_USER_SESSION_WORKFLOWS      | workflows       | true, false                    | true         |
- * | PILOTSWARM_USER_SESSION_STEP_KINDS     | stepKinds       | comma list of script, agent    | script,agent |
  * | PILOTSWARM_USER_SESSION_CANVAS         | canvas          | true, false                    | true         |
  * | PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS | canvasScripts   | true, false                    | true         |
  * | PILOTSWARM_USER_SESSION_CANVAS_KV      | canvasKv        | true, false                    | true         |
@@ -20,7 +19,8 @@
  *
  * An option given to the worker or portal wins over its env setting. Any other env name that starts with
  * PILOTSWARM_USER_SESSION_, any unknown option key, or a bad value throws USER_SESSION_SETTINGS_INVALID, so the process
- * does not start.
+ * does not start. PILOTSWARM_USER_SESSION_STEP_KINDS is retired: Workflow step kinds no longer depend on identity
+ * (PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity), so naming it stops the process too.
  *
  * Always on, whatever the settings: a session's binding is inherited from its root and cannot change, a tree never mixes
  * bindings, and a user token never leaves the user's tree.
@@ -32,8 +32,11 @@ export const WORKFLOWS_NOT_AS_YOU = "This deployment does not run Workflows as y
 export const USER_SESSION_SETTING_PREFIX = "PILOTSWARM_USER_SESSION_";
 
 export type UserSessionInteraction = "isolated" | "open";
-export const USER_SESSION_STEP_KINDS = ["script", "agent"] as const;
-export type UserSessionStepKind = typeof USER_SESSION_STEP_KINDS[number];
+/** Retired names: a process that is given one does not start (a retired restriction is never silently dropped). */
+const RETIRED_USER_SESSION_SETTINGS: Readonly<Record<string, string>> = Object.freeze({
+    PILOTSWARM_USER_SESSION_STEP_KINDS: "Workflow step kinds no longer depend on identity. Remove it "
+        + "(PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity).",
+});
 /** A string, not a boolean, so a later value (a tree-scoped fact store) needs no rename. */
 export const USER_SESSION_FACTS_VALUES = ["off", "on"] as const;
 export type UserSessionFacts = typeof USER_SESSION_FACTS_VALUES[number];
@@ -43,8 +46,6 @@ export interface UserSessionSettings {
     readonly interaction: UserSessionInteraction;
     /** Whether user trees run their own Workflows. */
     readonly workflows: boolean;
-    /** The Workflow step kinds a user tree may run. Decision and spawn steps never run in a user tree. */
-    readonly stepKinds: ReadonlySet<UserSessionStepKind>;
     /** Whether user trees get display-only canvases. */
     readonly canvas: boolean;
     /** Whether a user tree's canvas pages and HTML previews run their own scripts in the portal. */
@@ -61,7 +62,6 @@ export interface UserSessionSettings {
 export interface UserSessionSettingsOptions {
     interaction?: UserSessionInteraction | string;
     workflows?: boolean | string;
-    stepKinds?: readonly string[] | string;
     canvas?: boolean | string;
     canvasScripts?: boolean | string;
     canvasKv?: boolean | string;
@@ -73,7 +73,6 @@ type Key = keyof UserSessionSettingsOptions;
 export const USER_SESSION_SETTING_VARIABLES: Readonly<Record<Key, string>> = Object.freeze({
     interaction: "PILOTSWARM_USER_SESSION_INTERACTION",
     workflows: "PILOTSWARM_USER_SESSION_WORKFLOWS",
-    stepKinds: "PILOTSWARM_USER_SESSION_STEP_KINDS",
     canvas: "PILOTSWARM_USER_SESSION_CANVAS",
     canvasScripts: "PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS",
     canvasKv: "PILOTSWARM_USER_SESSION_CANVAS_KV",
@@ -84,7 +83,6 @@ export const USER_SESSION_SETTING_VARIABLES: Readonly<Record<Key, string>> = Obj
 export const DEFAULT_USER_SESSION_SETTINGS: UserSessionSettings = Object.freeze({
     interaction: "open",
     workflows: true,
-    stepKinds: new Set<UserSessionStepKind>(["script", "agent"]),
     canvas: true,
     canvasScripts: true,
     canvasKv: true,
@@ -118,25 +116,9 @@ function parseFacts(name: string, value: unknown): UserSessionFacts {
     throw invalid(`${name} must be ${USER_SESSION_FACTS_VALUES.join(" or ")}, not ${JSON.stringify(value)}.`);
 }
 
-function parseStepKinds(name: string, value: unknown): ReadonlySet<UserSessionStepKind> {
-    const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : null;
-    if (!items) throw invalid(`${name} must be a comma list of ${USER_SESSION_STEP_KINDS.join(", ")}.`);
-    const kinds = new Set<UserSessionStepKind>();
-    for (const raw of items) {
-        const item = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-        if (!(USER_SESSION_STEP_KINDS as readonly string[]).includes(item)) {
-            throw invalid(`${name} has ${JSON.stringify(raw)}; allowed step kinds are ${USER_SESSION_STEP_KINDS.join(", ")}.`);
-        }
-        kinds.add(item as UserSessionStepKind);
-    }
-    if (kinds.size === 0) throw invalid(`${name} is empty; name at least one of ${USER_SESSION_STEP_KINDS.join(", ")}, or turn Workflows off.`);
-    return kinds;
-}
-
 const PARSERS: Record<Key, (name: string, value: unknown) => unknown> = {
     interaction: parseInteraction,
     workflows: parseBool,
-    stepKinds: parseStepKinds,
     canvas: parseBool,
     canvasScripts: parseBool,
     canvasKv: parseBool,
@@ -154,6 +136,7 @@ export function parseUserSessionSettings(
 ): UserSessionSettings {
     const known = new Set(Object.values(USER_SESSION_SETTING_VARIABLES));
     for (const name of Object.keys(env ?? {})) {
+        if (Object.hasOwn(RETIRED_USER_SESSION_SETTINGS, name)) throw invalid(`${name} is retired; ${RETIRED_USER_SESSION_SETTINGS[name]}`);
         if (name.startsWith(USER_SESSION_SETTING_PREFIX) && !known.has(name)) {
             throw invalid(`${name} is not a setting. Known settings: ${[...known].join(", ")}.`);
         }

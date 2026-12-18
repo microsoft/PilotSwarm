@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { requireWorkflowScripts } from "./scripts-gate.js";
 import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "./test-bench.js";
-import { resolveEffectiveSpawnOwner, type SessionCatalog } from "../cms.js";
+import { PARENT_DELETED, resolveEffectiveSpawnOwner, SPAWN_IDENTITY_MISMATCH, type SessionCatalog, type WorkflowSpawnBinding } from "../cms.js";
 import type { SessionOwnerInfo, WorkflowWorkspace } from "../types.js";
 import type { ClusterDecisionCapability, RuntimeDecisionProviderBinding } from "../provider-catalog.js";
 import { CapabilityGrantError } from "../tool-grant.js";
@@ -394,6 +394,11 @@ export interface CreateWorkflowRequest {
     sessionPin?: { ownerSessionId: string; definitionId: string; revision: number } | null;
     /** Internal spawn mode: passes the spawning nodeExecutionId to lock the exact parent run and verify the visit. */
     spawn?: { nodeExecutionId: string } | null;
+    /**
+     * Internal spawn mode: the parent's binding as its stored run recorded it. The claim compares it with the live parent
+     * and the run under the parent's lock before inserting the child; required with `spawn`.
+     */
+    spawnBinding?: WorkflowSpawnBinding | null;
     /**
      * Stage 2.2: the Workflow is an agent's test bench for this revision of a session's definition (definition-test.ts): a service
      * session (service_kind workflow-test; its definition and revision in its creation config) that no list shows, never a Workflow of the definition.
@@ -959,11 +964,37 @@ function sameOwner(stored: SessionOwnerInfo | null | undefined, requested: Sessi
     return stored.provider === requested.provider && stored.subject === requested.subject;
 }
 
+/**
+ * Defense in depth after a spawn's claim: the child row, as stored, is a child of its parent Workflow with the parent's
+ * identity, user and tree. Otherwise IDENTITY_STEP_MISMATCH, before any definition, run or queued work is written.
+ */
+async function requireSpawnedRow(host: Pick<WorkflowHost, "catalog">, sessionId: string, parentSessionId: string, expected: WorkflowSpawnBinding): Promise<void> {
+    let row: { parentSessionId?: string | null } | null = null;
+    let identity: Awaited<ReturnType<NonNullable<SessionCatalog["getSessionIdentity"]>>> | null = null;
+    try {
+        [row, identity] = await Promise.all([host.catalog.getSession(sessionId), host.catalog.getSessionIdentity?.(sessionId) ?? null]);
+    } catch {
+        row = null;
+    }
+    const root = identity?.rootSessionId ?? sessionId;
+    if (!row || row.parentSessionId !== parentSessionId || !identity
+        || (identity.identity ?? null) !== expected.identity || identity.mode !== expected.identityMode
+        || (identity.provider ?? null) !== expected.identityProvider || (identity.subject ?? null) !== expected.identitySubject
+        || (identity.mode === "user" && root !== expected.rootSessionId)) {
+        throw new WorkflowStoreError(SPAWN_IDENTITY_MISMATCH,
+            `Session ${sessionId} is not a child Workflow of ${parentSessionId} in its identity tree; nothing was started.`);
+    }
+}
+
 /** Create a workflow child: a draft by default; optionally published and started atomically. */
 export async function createWorkflow(host: WorkflowHost, request: CreateWorkflowRequest)
     : Promise<StoredOperation<WorkflowDefinitionReceipt>> {
     requireOperationId(request.operationId);
     requireStorableYaml(request.yaml);
+    // A spawned child always names its parent and the binding its parent's run recorded: missing data is never a root.
+    if (request.spawn && (typeof request.parentSessionId !== "string" || !request.parentSessionId || !request.spawnBinding)) {
+        throw new WorkflowStoreError("INVALID_REQUEST", "A spawned Workflow must name its parent Workflow and that parent's run binding. Nothing was created.");
+    }
     const structuralCompiled = compileWorkflow(request.yaml);
     // Keep fresh refusals ahead of receipt lookup and model parsing.
     requireWorkflowScripts(host, structuralCompiled.ir, request.start ? "start" : "save");
@@ -1059,8 +1090,9 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     // The session row is claimed exclusively: an existing row of any kind,
     // or one a concurrent creator inserts first, is never modified here.
     if (!host.catalog.createWorkflowSession) throw new WorkflowStoreError("WORKFLOW_UNAVAILABLE", "This session catalog cannot create Workflows.");
-    const claim = await host.catalog.createWorkflowSession(request.workflowSessionId, {
+    const claimed = host.catalog.createWorkflowSession(request.workflowSessionId, {
         parentSessionId: request.parentSessionId,
+        ...(request.spawn && request.spawnBinding ? { expectedParent: request.spawnBinding } : {}),
         owner: request.owner ?? null,
         creationConfig: {
             // The name, version and hashes are what a concurrent creation's version check reads until the definition is stored.
@@ -1088,6 +1120,17 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
         // imported definition's id ('imported-…') is not a uuid (e26fbc12 run).
         ...(request.testBench ? { service: { kind: WORKFLOW_TEST_BENCH_KIND, of: null } } : {}),
     });
+    // A spawn's refusals by the catalog (its parent was deleted, or is not the binding its run recorded) are definite: the
+    // spawn state records them; they are never retried as transient.
+    const claim = request.spawn ? await claimed.catch(error => {
+        const code = (error as { code?: unknown })?.code;
+        if (code === PARENT_DELETED || code === SPAWN_IDENTITY_MISMATCH || code === "IDENTITY_SESSION_DENIED") {
+            throw new WorkflowStoreError(code === PARENT_DELETED ? PARENT_DELETED : SPAWN_IDENTITY_MISMATCH,
+                error instanceof Error ? error.message : String(error));
+        }
+        throw error;
+    }) : await claimed;
+    if (request.spawn && request.spawnBinding) await requireSpawnedRow(host, request.workflowSessionId, request.parentSessionId!, request.spawnBinding);
     if (!claim.created) {
         // Only a retry of this exact creation (interrupted before its
         // definition or receipt) may continue on an existing row.

@@ -4,7 +4,6 @@ import { compileWorkflow, type WorkflowDiagnostic } from "./compiler.js";
 import { WORKFLOW_SCRIPTS_DISABLED, workflowScriptNodes, workflowScriptsDisabledText } from "./scripts-gate.js";
 import { workflowToolDiagnostics } from "./tool-requirements.js";
 import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindRefusalText, workflowStepKindViolation, type WorkflowStepKindPolicy } from "./step-kind-policy.js";
-import type { SessionIdentityMode } from "../identity-sessions.js";
 import { workflowGraphJson } from "./tools.js";
 
 export interface WorkflowValidationDiagnostic {
@@ -47,11 +46,8 @@ export async function validateWorkflowYaml(
     yaml: string,
     options?: {
         scripts?: boolean;
-        /**
-         * The deployment's step-kind policy and the mode of the session the definition is for. A known mode makes a
-         * refused kind an error; an unknown mode (null) a warning naming the kind a mode refuses (save and start decide).
-         */
-        stepKinds?: { policy: WorkflowStepKindPolicy; mode: SessionIdentityMode | null };
+        /** The deployment's step-kind policy: one list for every identity, so a refused kind is an error. */
+        stepKinds?: { policy: WorkflowStepKindPolicy };
         decisionCapability?: () => Promise<ClusterDecisionCapability>;
     },
 ): Promise<WorkflowValidationResult> {
@@ -76,13 +72,13 @@ export async function validateWorkflowYaml(
     }
 
     if (options?.stepKinds) {
-        const violation = workflowStepKindViolation(options.stepKinds.policy, options.stepKinds.mode, compiled.ir);
+        const violation = workflowStepKindViolation(options.stepKinds.policy, compiled.ir);
         if (violation) {
             extraDiagnostics.push({
-                severity: options.stepKinds.mode ? "error" : "warning",
+                severity: "error",
                 code: WORKFLOW_STEP_KIND_NOT_ALLOWED,
                 path: `states.${violation.nodes[0]}.type`,
-                message: workflowStepKindRefusalText(violation.kind, options.stepKinds.mode, violation.nodes),
+                message: workflowStepKindRefusalText(violation.kind, violation.nodes),
             });
         }
     }

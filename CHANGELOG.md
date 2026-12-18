@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Workflow steps run under the tree's one identity
+
+**Upgrade:** remove `PILOTSWARM_USER_SESSION_STEP_KINDS` and any `managed=` or `user=` entry of
+`PILOTSWARM_WORKFLOW_STEP_KINDS` before you roll out: each now stops the worker, portal or MCP server at startup.
+
+Workflow step kinds no longer depend on identity: `PILOTSWARM_WORKFLOW_STEP_KINDS` (`default=…`) is one list for every
+identity, and a Run-as-me tree runs Decision and spawn steps like any other (`PILOTSWARM_USER_SESSION_WORKFLOWS=false`
+still turns its Workflows off). A logical identity does not change which Decision models or providers a Workflow can use:
+every identity uses the shared Decision catalog, and Start pins the model's provider incarnation on the run; every
+delivery, retry and resume calls exactly that incarnation, or refuses with no call (no other model or provider). A spawned child
+Workflow inherits its parent's identity, tree and owner: its claim compares the stored run, the live parent and the
+spawn's binding under the parent's lock before the child row exists, and checks the stored child row again before it
+commits; a deleted, changed or missing parent refuses for good (no child, run or queued work). A Workflow's coordinating root binds its signed-in owner's identity like any root
+(`identityId`; the legacy `identityMode` selector is refused on the Workflow route).
+
 **Upgrade:** CMS migration 0111 runs when the first new worker starts. It keeps
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.

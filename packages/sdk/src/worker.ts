@@ -170,9 +170,9 @@ export function resolveWorkflowScriptSettings(
 }
 
 /**
- * @internal Step-kind policy: regular sessions follow the explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS)
- * > every kind; Run-as-me sessions follow the user-session settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID),
- * so the worker does not start rather than run without the policy.
+ * @internal Step-kind policy, one list for every identity: the explicit option > deployment env
+ * (PILOTSWARM_WORKFLOW_STEP_KINDS) > every kind; whether Run-as-me trees run Workflows at all follows the user-session
+ * settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID), so the worker does not start rather than run without it.
  */
 export function resolveWorkflowStepKindPolicy(
     config: PilotSwarmWorkerOptions["workflowStepKinds"],

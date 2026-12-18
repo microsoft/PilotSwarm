@@ -284,6 +284,13 @@ export interface WorkflowRunRow {
     agentModels: string | null;
     /** Private immutable shared-provider bindings for Decision states (migration 0100). */
     decisionProviderBindings?: string | null;
+    /**
+     * The run's persisted identity binding (migration 0116): copied from its Workflow session at insert and immutable.
+     * Undefined when the schema or the row source does not carry it.
+     */
+    identity?: string | null;
+    identityProvider?: string | null;
+    identitySubject?: string | null;
     /** Re-run from a chosen visit provenance & cut guard (migration 0104). */
     rerunOfWorkflowSessionId?: string | null;
     rerunOfRunId?: string | null;
@@ -677,6 +684,9 @@ function runFrom(row: Row): WorkflowRunRow {
         agentModels: Object.hasOwn(row, "agent_models") ? strOrNull(row, "agent_models") : null,
         decisionProviderBindings: Object.hasOwn(row, "decision_provider_bindings")
             ? strOrNull(row, "decision_provider_bindings") : null,
+        ...(Object.hasOwn(row, "identity") ? { identity: strOrNull(row, "identity"),
+            identityProvider: Object.hasOwn(row, "identity_provider") ? strOrNull(row, "identity_provider") : null,
+            identitySubject: Object.hasOwn(row, "identity_subject") ? strOrNull(row, "identity_subject") : null } : {}),
         rerunOfWorkflowSessionId: Object.hasOwn(row, "rerun_of_workflow_session_id") ? strOrNull(row, "rerun_of_workflow_session_id") : null,
         rerunOfRunId: Object.hasOwn(row, "rerun_of_run_id") ? strOrNull(row, "rerun_of_run_id") : null,
         rerunFromExecutionId: Object.hasOwn(row, "rerun_from_execution_id") ? strOrNull(row, "rerun_from_execution_id") : null,

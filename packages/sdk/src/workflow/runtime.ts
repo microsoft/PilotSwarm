@@ -16,7 +16,9 @@ import {
     WORKFLOW_EFFECT_1_2_0_NAME, WORKFLOW_EFFECT_1_2_0_VERSION, workflowEffect_1_2_0,
 } from "./effect_1_2_0/index.js";
 import type { WorkflowHost } from "./service.js";
-import { resolveEffectiveSpawnOwner } from "../cms.js";
+import { PARENT_DELETED, resolveEffectiveSpawnOwner, type WorkflowSpawnBinding } from "../cms.js";
+import { IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_STEP_MISMATCH, type SessionIdentity } from "../identity-sessions.js";
+import { IdentitySessionError } from "../identity-base.js";
 import { readWorkflowWorkspace } from "../workspace.js";
 import {
     BRANCH_ROUTE,
@@ -2331,7 +2333,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const refusal = await workflowStepKindRefusal(deps.stepKinds?.() ?? null, deps.catalog, run.workflowSessionId, kind, [node.id]);
         if (!refusal) return null;
         return runtimeError("unavailable", refusal.text,
-            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, mode: refusal.mode, state: node.id, setting: refusal.setting });
+            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, state: node.id, setting: refusal.setting });
     };
 
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
@@ -3727,6 +3729,32 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return { kind: "result", result: scriptResult(node, run, ir, ran) };
     });
 
+    /** A spawn's expected parent binding, from the stored run and the parent's persisted identity; a refusal when unreadable. */
+    const spawnBindingOf = async (run: WorkflowRunRow, owner: { provider?: string | null; subject?: string | null } | null)
+        : Promise<{ binding: WorkflowSpawnBinding } | { refused: NodeResultInput }> => {
+        const unavailable = (why: string) => ({ refused: runtimeError("unavailable",
+            `${IDENTITY_LOOKUP_UNAVAILABLE}: ${why} No child Workflow was started.`, { code: IDENTITY_LOOKUP_UNAVAILABLE }) });
+        let identity: SessionIdentity | null | undefined;
+        if (typeof deps.catalog.getSessionIdentity === "function") {
+            // A read that fails throws (the effect is retried); a Workflow with no identity row refuses for good.
+            identity = await deps.catalog.getSessionIdentity(run.workflowSessionId);
+            if (!identity) return unavailable(`the identity of Workflow ${run.workflowSessionId} could not be read.`);
+        }
+        const ownerBound = identity?.mode === "user";
+        const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
+        if (ownerBound && !principal) return unavailable(`the owner of Workflow ${run.workflowSessionId} could not be read.`);
+        const stored = run.identity !== undefined;
+        return { binding: {
+            runId: run.runId,
+            identity: stored ? run.identity ?? null : identity?.identity ?? null,
+            identityMode: identity?.mode ?? null,
+            identityProvider: stored ? run.identityProvider ?? null : identity?.provider ?? null,
+            identitySubject: stored ? run.identitySubject ?? null : identity?.subject ?? null,
+            rootSessionId: identity?.rootSessionId ?? run.workflowSessionId,
+            owner: principal,
+        } };
+    };
+
     register("spawnChild", async (actx, rawInput) => {
         const input = parseEffectInput(rawInput);
         const executed = await store.readNodeExecution(input.nodeExecutionId);
@@ -3776,7 +3804,22 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             return { ...baseBinding, parentSessionId: run.workflowSessionId };
         };
         const workspace = readWorkflowWorkspace(creation);
-        const owner = await resolveEffectiveSpawnOwner(id => deps.catalog.getSession(id), run.workflowSessionId);
+        // The owner from the lineage (item 2: a parent read that fails is retried; a parent that is not there refuses for good).
+        let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
+        try {
+            owner = await resolveEffectiveSpawnOwner(id => deps.catalog.getSession(id), run.workflowSessionId);
+        } catch (error) {
+            if (error instanceof IdentitySessionError && !error.retryable) {
+                return { kind: "result", result: runtimeError("unavailable", `${IDENTITY_LOOKUP_UNAVAILABLE}: ${error.message} No child Workflow was started.`,
+                    { code: IDENTITY_LOOKUP_UNAVAILABLE }) };
+            }
+            throw error;
+        }
+        // The child is created in its parent's identity tree: the parent's binding as its run recorded it, compared again
+        // with the live parent under the parent's lock before the child row exists (cms createWorkflowSession). Missing
+        // or unreadable parent data refuses the spawn; it never makes a root.
+        const spawnBinding = await spawnBindingOf(run, owner);
+        if ("refused" in spawnBinding) return { kind: "result", result: spawnBinding.refused };
         const spawnHost = deps.spawnChildHost ? await deps.spawnChildHost(client) : null;
         if (!spawnHost) {
             return { kind: "result", result: runtimeError("unavailable", "This Workflow worker has no spawn host configured.") };
@@ -3796,6 +3839,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actor: { kind: "system", name: "workflow-spawn" },
                 operationId: executed.nodeExecutionId,
                 ...(owner ? { owner } : {}),
+                spawnBinding: spawnBinding.binding,
                 binding: bindingProvider,
                 ...(workspace ? {
                     workspace: workspace.workspace,
@@ -3814,8 +3858,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             // Only definite WorkflowStoreError refusals become immediate terminal results; transient errors
             // (including controller dispatch failures after DB commit) rethrow so effect 1.2.0 retries via storeTagged.
             if (error instanceof WorkflowStoreError) {
-                const code = error.code === "INPUT_INVALID" || error.code === "WORKFLOW_INPUT_INVALID" || error.code === "WORKFLOW_COMMAND_INVALID" || error.code === "AGENT_MODELS_INVALID"
+                const code = error.code === "INPUT_INVALID" || error.code === "WORKFLOW_INPUT_INVALID" || error.code === "WORKFLOW_COMMAND_INVALID" || error.code === "AGENT_MODELS_INVALID" || error.code === "INVALID_REQUEST"
                     ? "invalid_input"
+                    : error.code === PARENT_DELETED ? "unavailable"
+                    : error.code === IDENTITY_STEP_MISMATCH ? "forbidden"
                     : error.code === "DEFINITION_NOT_FOUND" || error.code === "DEFINITION_DELETED" || error.code === "DEFINITION_INVALID" || error.code === "REVISION_NOT_FOUND" || error.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" || error.code === "WORKFLOW_TOOLS_UNAVAILABLE" || error.code === "WORKFLOW_PARENT_CONTEXT_UNAVAILABLE"
                         ? "unavailable"
                         : error.code === "CHILD_LIMIT"

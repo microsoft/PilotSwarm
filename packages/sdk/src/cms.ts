@@ -68,6 +68,23 @@ import { workflowEventActorView } from "./workflow/actor-view.js";
 export const SESSION_DELETED = "SESSION_DELETED" as const;
 /** Review DR-02: a child is never created under a deleted parent. */
 export const PARENT_DELETED = "PARENT_DELETED" as const;
+/** A spawned child's parent is not the binding its run recorded (identity, mode, user, tree or owner). */
+export const SPAWN_IDENTITY_MISMATCH = "IDENTITY_STEP_MISMATCH" as const;
+
+/**
+ * What a spawn state expects of its parent Workflow session, read from the parent's stored run and identity before the
+ * claim: the stored run, the identity name, mode and user, the tree root and the owner. The claim compares it with the
+ * live parent row and the stored run under the parent's lock, before the child row is inserted.
+ */
+export interface WorkflowSpawnBinding {
+    runId: string;
+    identity: string | null;
+    identityMode: string | null;
+    identityProvider: string | null;
+    identitySubject: string | null;
+    rootSessionId: string;
+    owner: { provider: string; subject: string } | null;
+}
 
 /** A persisted session event (non-ephemeral). */
 export interface SessionEvent {
@@ -1341,6 +1358,11 @@ export interface SessionCatalog {
         afterClaim?: (client: import("pg").PoolClient) => Promise<void>;
         /** Stage 2.2: the session is a service of another (service_kind, service_of), written in the claim's transaction. */
         service?: { kind: string; of: string | null } | null;
+        /**
+         * A spawned child's expected parent binding: compared with the live parent and the parent's stored run under the
+         * parent's lock, before anything is inserted (WorkflowSpawnBinding).
+         */
+        expectedParent?: WorkflowSpawnBinding | null;
     }): Promise<{ created: boolean }>;
 
     /** Stamp a session as a service session post-create (migration 0037). */
@@ -2120,13 +2142,54 @@ export class PgSessionCatalog implements SessionCatalog {
         }
     }
 
+    /**
+     * Under the parent's lock (lockLiveParent), before the child is inserted: the live parent row, the parent's stored run
+     * and the spawn's expected binding must agree on the identity name, mode and user, the tree root and the owner.
+     * Anything else (a missing run, a run of another session, a changed or missing owner of an owner-bound tree) throws
+     * IDENTITY_STEP_MISMATCH and the claim is rolled back: no child row, and so no run and no queued work.
+     */
+    private async requireSpawnBindingLocked(client: import("pg").PoolClient, parentSessionId: string, expected: WorkflowSpawnBinding): Promise<void> {
+        const s = `"${this.sql.schema}"`;
+        const { rows } = await client.query(
+            `SELECT p.identity, p.identity_mode, p.identity_provider, p.identity_subject, COALESCE(p.root_session_id, p.session_id) AS root,
+                    u.provider AS owner_provider, u.subject AS owner_subject,
+                    r.workflow_session_id AS run_session, r.identity AS run_identity,
+                    r.identity_provider AS run_provider, r.identity_subject AS run_subject
+               FROM ${s}.sessions p
+               LEFT JOIN ${s}.session_owners so ON so.session_id = p.session_id
+               LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+               LEFT JOIN ${s}.workflow_runs r ON r.run_id = $2
+              WHERE p.session_id = $1`, [parentSessionId, expected.runId]);
+        const live = rows[0];
+        const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+        const liveOwner = live?.owner_provider && live?.owner_subject ? { provider: live.owner_provider, subject: live.owner_subject } : null;
+        const ownerBound = live?.identity_mode === "user";
+        const mismatch = !live
+            || live.run_session !== parentSessionId
+            || !same(live.run_identity, live.identity) || !same(live.run_provider, live.identity_provider) || !same(live.run_subject, live.identity_subject)
+            || !same(live.identity, expected.identity) || !same(live.identity_mode, expected.identityMode)
+            || !same(live.identity_provider, expected.identityProvider) || !same(live.identity_subject, expected.identitySubject)
+            || live.root !== expected.rootSessionId
+            || (ownerBound && (!liveOwner || !expected.owner))
+            || (liveOwner !== null && (!expected.owner || liveOwner.provider !== expected.owner.provider || liveOwner.subject !== expected.owner.subject));
+        if (mismatch) {
+            throw Object.assign(new Error(`The parent Workflow ${parentSessionId.slice(0, 8)} is not the identity, tree and owner its run `
+                + "recorded; no child Workflow is created under it."), { code: SPAWN_IDENTITY_MISMATCH, status: 409 });
+        }
+    }
+
     async createWorkflowSession(sessionId: string, opts: {
         parentSessionId: string | null;
         owner: SessionOwnerInfo | null;
         creationConfig: Record<string, unknown>;
         afterClaim?: (client: import("pg").PoolClient) => Promise<void>;
         service?: { kind: string; of: string | null } | null;
+        expectedParent?: WorkflowSpawnBinding | null;
     }): Promise<{ created: boolean }> {
+        // A spawn without its parent is never a root: no bind check admitted one.
+        if (opts.expectedParent && !opts.parentSessionId) {
+            throw Object.assign(new Error("A spawned Workflow names no parent; no session is created."), { code: SPAWN_IDENTITY_MISMATCH, status: 409 });
+        }
         const client = await this.pool.connect();
         let released = false;
         try {
@@ -2134,7 +2197,8 @@ export class PgSessionCatalog implements SessionCatalog {
             // holder committed: that needs a new snapshot per statement, whatever the connection's default isolation.
             await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
             // Review DR-02: the parent first, as createSession does (FOR NO KEY UPDATE when afterClaim may take that lock).
-            if (opts.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.afterClaim));
+            if (opts.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.afterClaim) || Boolean(opts.expectedParent));
+            if (opts.expectedParent && opts.parentSessionId) await this.requireSpawnBindingLocked(client, opts.parentSessionId, opts.expectedParent);
             const { rows } = await client.query(
                 `SELECT "${this.sql.schema}".cms_create_workflow_session($1, $2, $3::jsonb) AS created`,
                 [sessionId, opts.parentSessionId, JSON.stringify(opts.creationConfig)],

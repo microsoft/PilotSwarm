@@ -1715,11 +1715,11 @@ export interface PilotSwarmWorkerOptions {
         enabled?: boolean;
     };
     /**
-     * Which Workflow step kinds regular sessions may run, in the
-     * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script`;
-     * step-kind-policy.ts). Overrides that variable; null is no limit for
-     * regular sessions. Run-as-me sessions follow userSessionSettings (it may
-     * not name `user`). A malformed value stops the worker at start.
+     * Which Workflow step kinds every session may run, whatever its identity,
+     * in the PILOTSWARM_WORKFLOW_STEP_KINDS format (`default=agent,script`;
+     * step-kind-policy.ts). Overrides that variable; null is no limit. Whether
+     * Run-as-me trees run Workflows at all follows userSessionSettings.workflows.
+     * A malformed value (or a retired mode name) stops the worker at start.
      */
     workflowStepKinds?: string | null;
     /**

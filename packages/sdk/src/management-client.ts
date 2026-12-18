@@ -3190,7 +3190,7 @@ export class PilotSwarmManagementClient {
             }
             return await validateWorkflowYaml(yaml, {
                 ...(this.config.workflowScripts !== undefined ? { scripts: this.config.workflowScripts } : {}),
-                ...(this.config.workflowStepKinds ? { stepKinds: { policy: this.config.workflowStepKinds, mode: null } } : {}),
+                ...(this.config.workflowStepKinds ? { stepKinds: { policy: this.config.workflowStepKinds } } : {}),
                 decisionCapability: () => this._workflowDecisionCapability(),
             });
         } catch (error) {

@@ -100,7 +100,7 @@ import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarni
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
-import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindAllowed, workflowStepKindModeOf, workflowStepKindRefusalText } from "./workflow/step-kind-policy.js";
+import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindRefusal } from "./workflow/step-kind-policy.js";
 import { WorkflowStoreError } from "./workflow/store-primitives.js";
 import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
 import { WORKFLOW_UPDATE_DATA_LINE, isWorkflowRuntimeSender, parseWorkflowUpdateHeader, workflowRuntimeSender } from "./workflow/parent-messages.js";
@@ -3377,13 +3377,16 @@ export function registerActivities(
         // retried; the orchestration fails the step's visit (execution_failed) so the Workflow does not wait on it.
         const stepAgentRoot = workflowLineage?.agentRoot;
         if (stepAgentRoot && sessionManager.workflowStepKinds) {
-            const mode = await workflowStepKindModeOf(catalog, stepAgentRoot.workflowSessionId);
-            if (!workflowStepKindAllowed(sessionManager.workflowStepKinds, mode, "agent")) {
+            const refused = await workflowStepKindRefusal(sessionManager.workflowStepKinds, catalog, stepAgentRoot.workflowSessionId,
+                "agent", [stepAgentRoot.nodeExecutionId]);
+            if (refused) {
                 const execution = await Promise.resolve(catalog?.workflowStore?.().readNodeExecution?.(stepAgentRoot.nodeExecutionId)).catch(() => null);
                 const state = execution?.nodeId ?? stepAgentRoot.nodeExecutionId;
+                const words = (await workflowStepKindRefusal(sessionManager.workflowStepKinds, catalog, stepAgentRoot.workflowSessionId,
+                    "agent", [state]))?.text ?? refused.text;
                 throw new WorkflowStoreError(WORKFLOW_STEP_KIND_NOT_ALLOWED,
-                    `${WORKFLOW_STEP_KIND_NOT_ALLOWED}: ${workflowStepKindRefusalText("agent", mode, [state])} This turn was not run.`,
-                    { kind: "agent", mode, nodeExecutionId: stepAgentRoot.nodeExecutionId, workflowSessionId: stepAgentRoot.workflowSessionId });
+                    `${WORKFLOW_STEP_KIND_NOT_ALLOWED}: ${words} This turn was not run.`,
+                    { kind: "agent", setting: refused.setting, nodeExecutionId: stepAgentRoot.nodeExecutionId, workflowSessionId: stepAgentRoot.workflowSessionId });
             }
         }
         const workflowAgentChild = workflowLineage?.agentRoot?.distance === 0;
