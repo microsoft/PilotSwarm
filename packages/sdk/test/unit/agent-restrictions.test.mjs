@@ -251,7 +251,9 @@ test("rootOnly: refused as a sub-agent, a Workflow agent node, or with no readab
     await assert.rejects(manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 0 }), refused);
     await assert.rejects(manager.getOrCreate("m-child", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 0 }), refused);
     await assert.rejects(manager.getOrCreate("id-root", { toolNames: [], boundAgentName: "reader-a", workflowAgentChild: true }, { turnIndex: 0 }), refused);
-    await assert.rejects(manager.getOrCreate("id-gone", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 0 }), refused);
+    // A row that cannot be read refuses the turn earlier still: its lineage is unknown (IDENTITY_LOOKUP_UNAVAILABLE).
+    await assert.rejects(manager.getOrCreate("id-gone", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 0 }),
+        (err) => err?.code === "IDENTITY_LOOKUP_UNAVAILABLE");
     // A child refused once is refused again on a later turn (cold replay).
     await assert.rejects(manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 3 }), refused);
     assert.equal(configs.length, 0, "no model session was created");
