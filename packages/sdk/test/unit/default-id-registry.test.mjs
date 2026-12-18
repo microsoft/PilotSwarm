@@ -304,8 +304,8 @@ test("DID-10 step-kind env: a 'managed=' entry is refused at startup; 'default='
     const { resolveWorkflowStepKindPolicy } = await import("../../dist/worker.js");
     assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { PILOTSWARM_WORKFLOW_STEP_KINDS: "managed=agent" }), { code: "WORKFLOW_STEP_KINDS_INVALID" });
     const parsed = stepKinds.parseWorkflowStepKindPolicy("default=agent,decision");
-    assert.deepEqual([...parsed.modes.default].sort(), ["agent", "decision"]);
-    assert.deepEqual([...stepKinds.WORKFLOW_STEP_KIND_MODES], ["default", "user"]);
+    assert.deepEqual([...parsed.kinds].sort(), ["agent", "decision"]);
+    assert.deepEqual([...stepKinds.WORKFLOW_STEP_KIND_MODES], ["default"]);
 });
 
 // ── (5) kept FLAG-OFF pieces ───────────────────────────────────────

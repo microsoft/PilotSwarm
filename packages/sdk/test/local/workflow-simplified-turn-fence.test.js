@@ -14,12 +14,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { savedTurnVisitFence } from "../../src/session-lifecycle.ts";
-import { parseWorkflowStepKindPolicy } from "../../src/workflow/step-kind-policy.ts";
+import { parseWorkflowStepKindPolicy, workflowStepKindPolicyFromEnv } from "../../src/workflow/step-kind-policy.ts";
+import { parseUserSessionSettings } from "../../src/user-session-settings.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 
 const AGENT_SESSION = "agent-continued";
 const NX1 = "nx-1111111111111111111111111111111111111111";
@@ -461,9 +464,14 @@ describe("the turn-to-visit fence of a session that continues", () => {
     // its step-kind policy is checked against the policy of the worker that runs it (after a restart, the new one), before
     // the model starts. It is refused with no model run and no retry; the orchestration then fails the step's visit.
     describe("a queued agent-step turn rechecks the step-kind policy before the model starts", () => {
-        const tightened = parseWorkflowStepKindPolicy("managed=agent,script;user=script");
-        const asMe = (sessionId) => ({ mode: sessionId === "workflow-1" ? "user" : "managed", provider: "entra", subject: "fake-sub", rootSessionId: "root" });
-        function restarted({ policy = tightened, identity = asMe, distance = 0 } = {}) {
+        // One list for every identity (owner decision STEP-KINDS-IDENTITY), run for a default and an As Me (owner-bound) tree.
+        beforeAll(() => { resetIdentityRegistryForTests(); registerRunAsMeIdentities(); });
+        afterAll(() => resetIdentityRegistryForTests());
+        const tightened = parseWorkflowStepKindPolicy("default=script");
+        const regular = () => ({ identity: "default", mode: "default", provider: null, subject: null, rootSessionId: "root" });
+        // An As Me tree with its owner: the identity the registry lists, bound to the signed-in owner of the root.
+        const asMe = () => ({ identity: "user", mode: "user", provider: "test", subject: "alice-owner", rootSessionId: "root" });
+        function restarted({ policy = tightened, identity = regular, distance = 0 } = {}) {
             const built = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false } });
             built.h.sessionManager.workflowStepKinds = policy;
             built.h.catalog.getSessionIdentity = vi.fn(async (sessionId) => identity(sessionId));
@@ -472,13 +480,28 @@ describe("the turn-to-visit fence of a session that continues", () => {
             return built;
         }
 
-        it("a Run-as-me agent step's queued turn is refused under user=script: no model run, not retried", async () => {
-            const { h } = restarted();
-            const result = await h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
-            expect(result).toMatchObject({ type: "error", retryable: false });
-            expect(result.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
-            expect(result.message).toMatch(/agent steps are not allowed in a Run-as-me session \(mode user\)/);
-            expect(h.session.runTurn).not.toHaveBeenCalled();
+        for (const [label, identity] of [["a default", regular], ["an As Me", asMe]]) {
+            it(`${label} tree's agent step: its queued turn is refused under default=script: no model run, not retried`, async () => {
+                const { h } = restarted({ identity });
+                const result = await h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+                expect(result).toMatchObject({ type: "error", retryable: false });
+                expect(result.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
+                expect(result.message).toMatch(/agent steps are not allowed: the deployment's PILOTSWARM_WORKFLOW_STEP_KINDS does not allow them/);
+                expect(h.session.runTurn).not.toHaveBeenCalled();
+            });
+        }
+
+        it("an As Me tree's agent step under Workflows off as you is refused, with no model run; a default tree's runs", async () => {
+            const off = workflowStepKindPolicyFromEnv({}, parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" }));
+            const asMeTree = restarted({ policy: off, identity: asMe });
+            const refused = await asMeTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+            expect(refused).toMatchObject({ type: "error", retryable: false });
+            expect(refused.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
+            expect(refused.message).toMatch(/PILOTSWARM_USER_SESSION_WORKFLOWS/);
+            expect(asMeTree.h.session.runTurn).not.toHaveBeenCalled();
+            const defaultTree = restarted({ policy: off, identity: regular });
+            expect((await defaultTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).type).toBe("completed");
+            expect(defaultTree.h.session.runTurn).toHaveBeenCalledTimes(1);
         });
 
         it("a sub-agent the agent step started is refused the same way", async () => {
@@ -488,13 +511,18 @@ describe("the turn-to-visit fence of a session that continues", () => {
             expect(h.session.runTurn).not.toHaveBeenCalled();
         });
 
-        it("a regular session's agent step, and any step with the setting unset, still runs", async () => {
-            const regular = restarted({ identity: (sessionId) => ({ ...asMe(sessionId), mode: "managed" }) });
-            expect((await regular.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).type).toBe("completed");
-            expect(regular.h.session.runTurn).toHaveBeenCalledTimes(1);
-            const unset = restarted({ policy: null });
-            expect((await unset.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).type).toBe("completed");
-            expect(unset.h.session.runTurn).toHaveBeenCalledTimes(1);
-        });
+        for (const [label, identity] of [["a default", regular], ["an As Me", asMe]]) {
+            it(`${label} tree's agent step runs with the step kinds unset: the worker's own policy from an empty environment, and no policy`, async () => {
+                // PILOTSWARM_WORKFLOW_STEP_KINDS unset: the policy a worker reads (no list, Workflows on as you), checked with the identity.
+                const fromEnv = workflowStepKindPolicyFromEnv({});
+                expect(fromEnv).toEqual({ kinds: null, userSessionWorkflows: true });
+                for (const policy of [fromEnv, null]) {
+                    const allowed = restarted({ policy, identity });
+                    const result = await allowed.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+                    expect(result.type, JSON.stringify(result)).toBe("completed");
+                    expect(allowed.h.session.runTurn).toHaveBeenCalledTimes(1);
+                }
+            });
+        }
     });
 });

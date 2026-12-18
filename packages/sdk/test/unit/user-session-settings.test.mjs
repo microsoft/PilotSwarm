@@ -13,6 +13,7 @@ import {
     IDENTITY_SESSION_DENIED,
     PilotSwarmWorker,
     USER_SESSION_SETTINGS_INVALID,
+    USER_SESSION_SETTING_VARIABLES,
     checkSessionInteraction,
     filterIdentityVisibleSessions,
     parseUserSessionSettings,
@@ -107,32 +108,28 @@ const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-r
 // lets it send, reply, message, control or write there; reading ("see") still follows the setting.
 const drivesOwnerBound = (to) => ROWS[to].mode === "user";
 
-test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on, canvas KV on, canvas apps on, facts on", () => {
+test("U01 defaults match regular sessions: open, Workflows, canvas on, canvas scripts on, canvas KV on, canvas apps on, facts on; no per-identity step kinds", () => {
     const s = parseUserSessionSettings({});
-    const literal = { interaction: "open", workflows: true, stepKinds: ["agent", "script"], canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" };
-    assert.deepEqual({ ...s, stepKinds: [...s.stepKinds].sort() }, literal);
-    assert.deepEqual({ ...DEFAULT_USER_SESSION_SETTINGS, stepKinds: [...DEFAULT_USER_SESSION_SETTINGS.stepKinds].sort() }, literal);
+    const literal = { interaction: "open", workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" };
+    assert.deepEqual({ ...s }, literal);
+    assert.deepEqual({ ...DEFAULT_USER_SESSION_SETTINGS }, literal);
 });
 
 test("U02 each setting takes its non-default value from env, and an option wins over env", () => {
     const s = parseUserSessionSettings({
         PILOTSWARM_USER_SESSION_INTERACTION: "isolated",
         PILOTSWARM_USER_SESSION_WORKFLOWS: "false",
-        PILOTSWARM_USER_SESSION_STEP_KINDS: " script ",
         PILOTSWARM_USER_SESSION_CANVAS: "false",
         PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "FALSE",
     });
     assert.equal(s.interaction, "isolated");
     assert.equal(s.workflows, false);
-    assert.deepEqual([...s.stepKinds], ["script"]);
     assert.equal(s.canvas, false);
     assert.equal(s.canvasScripts, false);
-    assert.deepEqual([...parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "agent" }).stepKinds], ["agent"]);
     const o = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false", PILOTSWARM_USER_SESSION_INTERACTION: "isolated" },
-        { workflows: true, interaction: "open", stepKinds: ["agent"], canvas: false, canvasScripts: false });
+        { workflows: true, interaction: "open", canvas: false, canvasScripts: false });
     assert.equal(o.workflows, true);
     assert.equal(o.interaction, "open");
-    assert.deepEqual([...o.stepKinds], ["agent"]);
     assert.equal(o.canvas, false);
     assert.equal(o.canvasScripts, false);
     assert.ok(Object.isFrozen(s));
@@ -145,6 +142,7 @@ test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unkno
         [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "" }],
         [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "script,decision" }],
         [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "" }],
+        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" }],
         [{ PILOTSWARM_USER_SESSION_CANVAS: "1" }],
         [{ PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "on" }],
         [{ PILOTSWARM_USER_SESSION_FACTS: "true" }],
@@ -152,6 +150,7 @@ test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unkno
         [{}, { facts: true }],
         [{}, { interaction: "everyone" }],
         [{}, { stepKinds: 7 }],
+        [{}, { stepKinds: ["script", "agent"] }],
     ];
     for (const [env, options] of bad) {
         assert.throws(() => parseUserSessionSettings(env, options), (e) => e.code === USER_SESSION_SETTINGS_INVALID
@@ -294,11 +293,17 @@ test("U10 list_sessions visibility follows the setting", async () => {
     assert.deepEqual(await ids(identityOf("m-root"), OPEN), Object.keys(ROWS).sort());
 });
 
-test("U11 user-session step kinds come from the settings, not from the step-kind variable", () => {
+test("U11 PILOTSWARM_USER_SESSION_STEP_KINDS is retired: naming it stops the process, whatever its value, and step kinds no longer depend on identity", () => {
+    for (const value of ["script,agent", "script", "agent,script,decision,spawn"]) {
+        assert.throws(() => parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: value }),
+            (e) => e.code === USER_SESSION_SETTINGS_INVALID && /PILOTSWARM_USER_SESSION_STEP_KINDS is retired/.test(e.message)
+                && /PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity/.test(e.message), value);
+    }
+    assert.equal("stepKinds" in USER_SESSION_SETTING_VARIABLES, false);
+    // The deployment's one list applies to every identity; Workflows off as you still runs no Run-as-me step.
     const off = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
-    const on = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "script" });
-    assert.deepEqual([...deploymentStepKindPolicy(undefined, off).modes.user].sort(), []);
-    assert.deepEqual([...deploymentStepKindPolicy(undefined, on).modes.user].sort(), ["script"]);
-    assert.throws(() => deploymentStepKindPolicy("user=script,agent", on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
-    assert.throws(() => workflowStepKindPolicyFromEnv({ PILOTSWARM_WORKFLOW_STEP_KINDS: "user=agent" }, on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
+    assert.deepEqual(deploymentStepKindPolicy(undefined, off), { kinds: null, userSessionWorkflows: false });
+    assert.deepEqual([...deploymentStepKindPolicy("default=script", off).kinds], ["script"]);
+    assert.throws(() => deploymentStepKindPolicy("user=script,agent", off), { code: "WORKFLOW_STEP_KINDS_INVALID" });
+    assert.throws(() => workflowStepKindPolicyFromEnv({ PILOTSWARM_WORKFLOW_STEP_KINDS: "user=agent" }, off), { code: "WORKFLOW_STEP_KINDS_INVALID" });
 });

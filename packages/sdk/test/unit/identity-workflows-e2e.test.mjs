@@ -44,7 +44,7 @@ const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running
 /** The deployment lets Run-as-me sessions run Workflows, with script and agent steps, in isolated trees. */
 function withUserWorkflows(t, env = {}) {
     configureUserSessionSettings(parseUserSessionSettings({
-        PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent", ...env }));
+        PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_WORKFLOWS: "true", ...env }));
     t.after(resetUserSessionSettingsForTests);
 }
 

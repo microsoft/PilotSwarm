@@ -237,7 +237,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
             withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
             // workflows=on: the deployment lets Run-as-me sessions run Workflows, with agent steps. facts: the shared-data settings.
             configureUserSessionSettings(parseUserSessionSettings({ ...sharedDataSettings(flags), ...(flags.workflows
-                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" } : {}) }));
+                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true" } : {}) }));
             t.after(resetUserSessionSettingsForTests);
             const regular = managerFixture(t, "default", flags);
             const identity = managerFixture(t, "user", flags);
