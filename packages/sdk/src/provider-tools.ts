@@ -29,7 +29,7 @@
  * @module
  * @internal
  */
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
@@ -903,12 +903,12 @@ function createProviderToolsUnscoped(opts: CreateProviderToolsOptions): Tool<any
     });
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function providerToolDefs(...args: Parameters<typeof providerToolDefsUnscoped>): ReturnType<typeof providerToolDefsUnscoped> {
-    return declareToolIdentityScopes(providerToolDefsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(providerToolDefsUnscoped(...args));
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createProviderTools(...args: Parameters<typeof createProviderToolsUnscoped>): ReturnType<typeof createProviderToolsUnscoped> {
-    return declareToolIdentityScopes(createProviderToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createProviderToolsUnscoped(...args));
 }

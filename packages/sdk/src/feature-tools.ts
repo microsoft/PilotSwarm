@@ -1,5 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { FeatureMutation, FeatureStore, FeatureViewer } from "./feature-store.js";
 
 export const FEATURE_OPERATION_SPECS = [
@@ -48,7 +48,7 @@ function createFeatureToolsUnscoped(store: FeatureStore, resolveViewer: () => Pr
     }));
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createFeatureTools(...args: Parameters<typeof createFeatureToolsUnscoped>): ReturnType<typeof createFeatureToolsUnscoped> {
-    return declareToolIdentityScopes(createFeatureToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createFeatureToolsUnscoped(...args));
 }

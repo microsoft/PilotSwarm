@@ -16,7 +16,7 @@
  * @module
  */
 
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import { defineTool } from "@github/copilot-sdk";
 import * as fs from "node:fs";
@@ -1063,7 +1063,7 @@ function createAgentManagerToolsUnscoped(opts: CreateAgentManagerToolsOptions): 
     ];
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createAgentManagerTools(...args: Parameters<typeof createAgentManagerToolsUnscoped>): ReturnType<typeof createAgentManagerToolsUnscoped> {
-    return declareToolIdentityScopes(createAgentManagerToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createAgentManagerToolsUnscoped(...args));
 }

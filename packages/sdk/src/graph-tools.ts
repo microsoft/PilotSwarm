@@ -1,5 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
@@ -676,7 +676,7 @@ function createGraphToolsUnscoped(opts: CreateGraphToolsOptions): Tool<any>[] {
     return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createGraphTools(...args: Parameters<typeof createGraphToolsUnscoped>): ReturnType<typeof createGraphToolsUnscoped> {
-    return declareToolIdentityScopes(createGraphToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createGraphToolsUnscoped(...args));
 }

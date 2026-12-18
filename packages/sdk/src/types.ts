@@ -1730,6 +1730,17 @@ export interface PilotSwarmWorkerOptions {
      */
     userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
     /**
+     * Who may call each built-in tool (PilotSwarm's own tools and the Copilot CLI built-ins in
+     * COPILOT_CLI_BUILTIN_TOOL_NAMES), by built-in name. A built-in always runs as the default identity; a present key
+     * replaces its whole caller list with registered identity ids ([] admits nobody, the default identity included), an
+     * absent key keeps ["default"]. Example: `{ bash: ["default", "reader"], web_fetch: [] }`.
+     *
+     * Validated at construction, right after the identity registry is sealed: a key that is not a built-in (deployment
+     * tools and MCP servers use declareToolIdentity()), a value that is not an array, or an unregistered or repeated id
+     * stops the worker. In this version the overrides are validated and stored; dispatch enforcement follows.
+     */
+    toolScopeOverrides?: import("./identity-registry.js").ToolScopeOverrides;
+    /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.
      * `intakeAdmissionRetryDelaysMs` replaces the in-place waits of the intake admission's transient retries

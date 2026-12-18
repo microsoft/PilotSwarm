@@ -1,5 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import { createHash } from "node:crypto";
 import type { EnhancedFactStore, FactStore } from "./facts-store.js";
@@ -1410,7 +1410,7 @@ function safeParse(s: string): any {
     try { return JSON.parse(s); } catch { return undefined; }
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createFactTools(...args: Parameters<typeof createFactToolsUnscoped>): ReturnType<typeof createFactToolsUnscoped> {
-    return declareToolIdentityScopes(createFactToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createFactToolsUnscoped(...args));
 }

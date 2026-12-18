@@ -1,5 +1,5 @@
 import { defineTool, type Tool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { CapabilityCatalog, capabilityHash, resolveCapabilitySource, visibleCapabilitySource,
     type CapabilitySource, type CapabilityState, type CapabilitySelection } from "./capability-catalog.js";
 import type { FeatureOwner } from "./feature-flags.js";
@@ -139,7 +139,7 @@ export function bindCapabilities(sources: CapabilitySource[], owner: FeatureOwne
     return { tools, mcpServers, unavailable, fingerprint: capabilityHash(bound) };
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function capabilityToolDeclarations(...args: Parameters<typeof capabilityToolDeclarationsUnscoped>): ReturnType<typeof capabilityToolDeclarationsUnscoped> {
-    return declareToolIdentityScopes(capabilityToolDeclarationsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(capabilityToolDeclarationsUnscoped(...args));
 }

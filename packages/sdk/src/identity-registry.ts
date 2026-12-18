@@ -96,9 +96,6 @@ export const IMPLICIT_IDENTITY_ID = "default";
 /** The owner-bound Run-as-me identity a deployment registers with registerUserIdentity(); PilotSwarm never adds it itself. */
 export const TRANSITIONAL_USER_IDENTITY_ID = "user";
 
-/** What a tool may act as: nothing beyond PilotSwarm storage, the session's credential handle, or the listed identities. */
-export type IdentityScope = "none" | "inherit" | readonly string[];
-
 export interface IdentityTokenProvider {
     readonly id: string;
     getToken(resource: string, ctx?: unknown): Promise<unknown>;
@@ -722,14 +719,9 @@ export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): Se
     if (sealed) return sealed;
     if (registrationFailure) throw invalid(`a registration failed before startup sealed the registry: ${registrationFailure}`);
     const state = pending;
-    const built = latched(() => buildSealed(state, opts));
-    for (const [name, scope] of toolScopes) {
-        if (Array.isArray(scope)) {
-            const unknown = scope.filter((id) => !built.get(id));
-            if (unknown.length) throw invalid(`tool ${name} names unregistered identities: ${unknown.join(", ")}.`);
-        }
-    }
-    sealed = built;
+    // Tool identity declarations are checked after the seal (validateToolIdentityDeclarations), against what the
+    // process actually defines.
+    sealed = latched(() => buildSealed(state, opts));
     pending = emptyPending();
     return sealed;
 }
@@ -806,60 +798,356 @@ export function assertIdentityFingerprint(admitted: unknown): void {
     }
 }
 
-// ── Tool identity scopes ───────────────────────────────────────────
+// ── Tool identity declarations ─────────────────────────────────────
 
 /**
- * PilotSwarm tools that read the worker's own credentials directly and so declare no scope ("needs worker
- * credentials": they match every identity on the genuine ambient provider). Each is a candidate to move to "inherit".
- * - decide: calls the deployment's Foundry endpoint with the worker's token (foundry-credentials.ts).
- * - get_infrastructure_stats, scale_workers: run kubectl with the worker's cluster credentials (resourcemgr-tools.ts).
+ * Who may call one tool binding and which identity it runs as. Trusted code declares it (declareToolIdentity); agent
+ * definitions, packages, MCP advertisements and tool arguments cannot.
+ *
+ * - callableFrom: the registered identity ids that may call the binding. [] is a deliberate deny-all, the default
+ *   identity included; it is never read as omission.
+ * - runAs: "none" (credential-free: no identity, no token), "inherit" (the caller's own identity) or a registered
+ *   identity id (exact). The escapes "exact:none" and "exact:inherit" name the identities literally called none and
+ *   inherit. Caller and pair ids are always raw ids.
+ * - allowedPairs: explicit [caller, executor] grants local to this binding, for an exact runAs whose target is not the
+ *   caller. Omitted: no grant.
+ *
+ * In this version declarations are validated and stored; dispatch enforcement follows.
  */
-export const AMBIENT_DIRECT_TOOLS: readonly string[] = Object.freeze(["decide", "get_infrastructure_stats", "scale_workers"]);
+export interface ToolIdentityDeclaration {
+    readonly callableFrom: readonly string[];
+    readonly runAs: string;
+    readonly allowedPairs?: readonly (readonly [string, string])[];
+}
 
-const toolScopes = new Map<string, IdentityScope>();
+/** The executor of a binding: credential-free, the caller's own identity, or one registered identity. */
+export type ToolRunAs = { readonly kind: "none" } | { readonly kind: "inherit" } | { readonly kind: "exact"; readonly id: string };
 
-function checkScope(scope: unknown, where: string): IdentityScope {
-    if (scope === "none" || scope === "inherit") return scope;
-    if (Array.isArray(scope) && scope.length > 0 && scope.every((id) => typeof id === "string" && IDENTITY_ID_PATTERN.test(id))) {
-        if (sealed) {
-            const unknown = scope.filter((id) => !sealed!.get(id));
-            if (unknown.length) throw invalid(`${where} names unregistered identities: ${unknown.join(", ")}.`);
-        }
-        return Object.freeze([...scope]);
-    }
-    throw invalid(`${where}: identityScope must be "none", "inherit" or a non-empty list of identity ids.`);
+/** builtin: PilotSwarm and Copilot CLI built-ins; tool: deployment tools; mcp: MCP servers (one row per server). */
+export type ToolBindingOrigin = "builtin" | "tool" | "mcp";
+
+/** The effective, normalized declaration of one canonical binding. */
+export interface EffectiveToolIdentityDeclaration {
+    /** The canonical binding key: "builtin:<name>", "tool:<name>" or "mcp:<server>". */
+    readonly binding: string;
+    readonly origin: ToolBindingOrigin;
+    readonly name: string;
+    readonly callableFrom: readonly string[];
+    readonly runAs: ToolRunAs;
+    /** tool and mcp: the declared pairs. builtin: the derived (caller, default) pair of each effective caller. */
+    readonly allowedPairs: readonly (readonly [string, string])[];
+    /**
+     * declared: a trusted declaration. builtin: the fixed default of a built-in. override: a built-in whose callers
+     * toolScopeOverrides replaces. omitted: a known binding without a declaration (callable from and run as the
+     * default identity, for compatibility).
+     */
+    readonly source: "declared" | "builtin" | "override" | "omitted";
 }
 
 /**
- * Declare the identity scope of the tools a trusted module defines (PilotSwarm's tool modules, or a deployment's own
- * tool code at startup). Declarations from agent definitions, packages, MCP advertisements or tool arguments do not
- * exist: only code calls this. A name declared twice with different scopes, or a listed ambient-direct tool, throws.
- * In this version a scope is inert metadata: nothing dispatches, consents or authorizes from it.
+ * Sparse replacement of built-in caller lists, keyed by built-in name. A present key must be an array of registered
+ * identity ids and replaces the whole list ([] admits nobody, the default identity included); an absent key keeps
+ * ["default"]. A built-in always runs as the default identity: an override cannot change the executor or add pairs.
  */
-export function declareToolIdentityScopes<T extends { name: string } | readonly { name: string }[]>(
-    tools: T, scope: IdentityScope, opts?: { except?: readonly string[] },
-): T {
-    const checked = checkScope(scope, "a tool scope declaration");
+export type ToolScopeOverrides = Readonly<Partial<Record<string, readonly string[]>>>;
+
+/** What startup validation checks the declarations against: the bindings this process actually defines. */
+export interface ToolIdentityInventory {
+    /** Built-in names (PilotSwarm and Copilot CLI built-ins), without the "builtin:" prefix. */
+    readonly builtins: readonly string[];
+    /** Deployment tool names, without the "tool:" prefix. */
+    readonly tools: readonly string[];
+    /** MCP server names, without the "mcp:" prefix. */
+    readonly mcpServers: readonly string[];
+    readonly toolScopeOverrides?: ToolScopeOverrides | null;
+}
+
+const BINDING_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const EXACT_ESCAPE_PREFIX = "exact:";
+const RUN_AS_OPERATORS = new Set(["none", "inherit"]);
+const DECLARATION_FIELDS = new Set(["callableFrom", "runAs", "allowedPairs"]);
+/** Fields of the retired identityScope metadata: a declaration carrying one mixes the old and new shapes. */
+const OLD_SCOPE_FIELDS = ["identityScope", "scope", "identityScopes"];
+const MIGRATION_HINT = "declare { callableFrom, runAs, allowedPairs? } instead of the retired identityScope "
+    + "(\"none\" | \"inherit\" | a list): choose the caller ids explicitly and runAs \"none\", \"inherit\" or an identity id";
+
+interface StoredToolIdentityRow {
+    readonly callableFrom: readonly string[];
+    readonly runAs: ToolRunAs;
+    readonly allowedPairs: readonly (readonly [string, string])[];
+}
+
+/** Trusted declarations of deployment tools and MCP servers, by canonical binding. */
+const toolIdentityRows = new Map<string, StoredToolIdentityRow>();
+/** Built-in names PilotSwarm code declared (builtinToolIdentity). */
+const builtinToolNames = new Set<string>();
+/** The inventory and overrides of the last successful validation; null before one. */
+let validatedToolIdentities: {
+    builtins: ReadonlySet<string>;
+    tools: ReadonlySet<string>;
+    mcpServers: ReadonlySet<string>;
+    overrides: ReadonlyMap<string, readonly string[]>;
+} | null = null;
+
+function parseBindingName(origin: string, name: string, where: string): string {
+    if (origin === "mcp" && name.includes("/")) {
+        throw invalid(`${where}: MCP identity declarations are per server; a method-qualified key is not accepted (declare "mcp:<server>"; method allowlists stay separate).`);
+    }
+    if (!BINDING_NAME_PATTERN.test(name)) throw invalid(`${where}: the name must be 1-128 characters of [A-Za-z0-9_.-].`);
+    return name;
+}
+
+function parseBinding(binding: unknown): { origin: ToolBindingOrigin; name: string } {
+    const text = typeof binding === "string" ? binding : "";
+    const at = text.indexOf(":");
+    const origin = at > 0 ? text.slice(0, at) : "";
+    if (origin !== "builtin" && origin !== "tool" && origin !== "mcp") {
+        throw invalid(`binding ${JSON.stringify(binding)} must be "builtin:<name>", "tool:<name>" or "mcp:<server>".`);
+    }
+    return { origin, name: parseBindingName(origin, text.slice(at + 1), `binding ${text}`) };
+}
+
+function parseRunAs(value: unknown, where: string): ToolRunAs {
+    if (typeof value !== "string") throw invalid(`${where}: runAs is missing or not a string ("none", "inherit" or an identity id).`);
+    if (RUN_AS_OPERATORS.has(value)) return Object.freeze({ kind: value as "none" | "inherit" });
+    if (value.startsWith(EXACT_ESCAPE_PREFIX)) {
+        const id = value.slice(EXACT_ESCAPE_PREFIX.length);
+        if (!RUN_AS_OPERATORS.has(id)) {
+            throw invalid(`${where}: runAs ${JSON.stringify(value)} is not valid; "exact:" only escapes the identities named none and inherit (name any other identity directly).`);
+        }
+        return Object.freeze({ kind: "exact", id });
+    }
+    if (!IDENTITY_ID_PATTERN.test(value)) throw invalid(`${where}: runAs ${JSON.stringify(value)} is not "none", "inherit" or an identity id.`);
+    return Object.freeze({ kind: "exact", id: value });
+}
+
+function parseIdList(value: unknown, where: string, field: string): readonly string[] {
+    if (!Array.isArray(value)) throw invalid(`${where}: ${field} must be an array of identity ids ([] admits nobody).`);
+    const seen = new Set<string>();
+    for (const id of value) {
+        if (typeof id !== "string" || !IDENTITY_ID_PATTERN.test(id)) throw invalid(`${where}: ${field} entry ${JSON.stringify(id)} is not an identity id.`);
+        if (seen.has(id)) throw invalid(`${where}: ${field} names ${id} twice (duplicate).`);
+        seen.add(id);
+    }
+    return Object.freeze([...seen]);
+}
+
+function normalizeDeclaration(declaration: unknown, where: string): StoredToolIdentityRow {
+    if (typeof declaration === "string" || Array.isArray(declaration) || declaration === null || typeof declaration !== "object") {
+        throw invalid(`${where}: ${MIGRATION_HINT}.`);
+    }
+    const record = declaration as Record<string, unknown>;
+    const old = OLD_SCOPE_FIELDS.filter((field) => Object.hasOwn(record, field));
+    if (old.length) throw invalid(`${where}: mixes the retired ${old.join(", ")} with the typed declaration; ${MIGRATION_HINT}.`);
+    const extra = Object.keys(record).filter((key) => !DECLARATION_FIELDS.has(key));
+    if (extra.length) throw invalid(`${where}: unknown field ${extra.join(", ")} (allowed: callableFrom, runAs, allowedPairs).`);
+    if (!Object.hasOwn(record, "callableFrom")) throw invalid(`${where}: callableFrom is missing ([] admits nobody).`);
+    const callableFrom = parseIdList(record.callableFrom, where, "callableFrom");
+    const runAs = parseRunAs(record.runAs, where);
+    const pairs: (readonly [string, string])[] = [];
+    if (record.allowedPairs !== undefined) {
+        if (!Array.isArray(record.allowedPairs)) throw invalid(`${where}: allowedPairs must be an array of [caller, executor] pairs.`);
+        if (runAs.kind !== "exact" && record.allowedPairs.length) {
+            throw invalid(`${where}: allowedPairs apply only to an exact runAs; runAs ${runAs.kind} has no other executor.`);
+        }
+        const seen = new Set<string>();
+        for (const pair of record.allowedPairs as unknown[]) {
+            if (!Array.isArray(pair) || pair.length !== 2 || pair.some((id) => typeof id !== "string" || !IDENTITY_ID_PATTERN.test(id))) {
+                throw invalid(`${where}: allowedPairs entry ${JSON.stringify(pair)} must be [caller id, executor id].`);
+            }
+            const [caller, executor] = pair as [string, string];
+            if (runAs.kind === "exact" && executor !== runAs.id) {
+                throw invalid(`${where}: allowedPairs entry [${caller}, ${executor}] conflicts with runAs ${runAs.id}; a pair's executor is the binding's runAs.`);
+            }
+            if (caller === executor) throw invalid(`${where}: allowedPairs entry [${caller}, ${executor}] is redundant; a caller always runs as itself.`);
+            const key = `${caller}\u0000${executor}`;
+            if (seen.has(key)) throw invalid(`${where}: allowedPairs names [${caller}, ${executor}] twice (duplicate).`);
+            seen.add(key);
+            pairs.push(Object.freeze([caller, executor] as const));
+        }
+    }
+    return Object.freeze({ callableFrom, runAs, allowedPairs: Object.freeze(pairs) });
+}
+
+/** Every identity a row names (callers, exact target, both pair endpoints) that the registry does not list. */
+function unregisteredIds(row: StoredToolIdentityRow, registry: SealedIdentityRegistry): string[] {
+    const ids = [...row.callableFrom, ...(row.runAs.kind === "exact" ? [row.runAs.id] : []), ...row.allowedPairs.flat()];
+    return [...new Set(ids.filter((id) => !registry.get(id)))];
+}
+
+function sameRow(a: StoredToolIdentityRow, b: StoredToolIdentityRow): boolean {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Declare who may call a deployment tool ("tool:<name>") or an MCP server ("mcp:<server>") and which identity it runs
+ * as. Trusted startup code only. A binding declared twice with a different declaration, a malformed row, the retired
+ * identityScope shape or a built-in binding throws IDENTITY_REGISTRY_INVALID; once the registry is sealed, an
+ * unregistered id throws at once as well. validateToolIdentityDeclarations() checks every row at startup.
+ */
+export function declareToolIdentity(binding: string, declaration: ToolIdentityDeclaration): void {
+    const { origin } = parseBinding(binding);
+    if (origin === "builtin") {
+        throw invalid(`${binding}: built-ins are declared by PilotSwarm and always run as the default identity; change their callers with the worker's toolScopeOverrides.`);
+    }
+    const row = normalizeDeclaration(declaration, binding);
+    if (sealed) {
+        const unknown = unregisteredIds(row, sealed);
+        if (unknown.length) throw invalid(`${binding} names unregistered identities: ${unknown.join(", ")}.`);
+    }
+    const existing = toolIdentityRows.get(binding);
+    if (existing && !sameRow(existing, row)) throw invalid(`${binding} is declared twice with different declarations.`);
+    toolIdentityRows.set(binding, row);
+}
+
+/**
+ * @internal PilotSwarm's own tool modules: mark a built-in. A built-in always runs as the default identity and is
+ * callable from the default identity unless toolScopeOverrides replaces its callers. Returns its binding key.
+ */
+export function builtinToolIdentity(name: string): string {
+    const binding = `builtin:${parseBindingName("builtin", String(name ?? ""), `built-in ${JSON.stringify(name)}`)}`;
+    builtinToolNames.add(name);
+    return binding;
+}
+
+/** @internal Mark every tool a PilotSwarm module defines as a fixed-default built-in; returns the tools unchanged. */
+export function declareBuiltinToolIdentities<T extends { name: string } | readonly { name: string }[]>(tools: T): T {
     const list = (Array.isArray(tools) ? tools : [tools]) as readonly { name: string }[];
     for (const tool of list) {
         const name = String(tool?.name ?? "");
-        if (!name || opts?.except?.includes(name)) continue;
-        if (AMBIENT_DIRECT_TOOLS.includes(name)) throw invalid(`tool ${name} reads worker credentials directly; it is listed ambient-direct and declares no scope.`);
-        const existing = toolScopes.get(name);
-        if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(checked)) throw invalid(`tool ${name} is declared with two scopes.`);
-        toolScopes.set(name, checked);
+        if (name) builtinToolIdentity(name);
     }
     return tools;
 }
 
-/** The declared identity scope of a tool, or undefined when it declares none (an ambient-direct or unknown tool). */
-export function toolIdentityScope(name: string): IdentityScope | undefined {
-    return toolScopes.get(name);
+function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: string, defaultId: string): EffectiveToolIdentityDeclaration | null {
+    const defaultExact: ToolRunAs = Object.freeze({ kind: "exact", id: defaultId });
+    if (origin === "builtin") {
+        if (!builtinToolNames.has(name) && !validatedToolIdentities?.builtins.has(name)) return null;
+        const override = validatedToolIdentities?.overrides.get(name);
+        const callableFrom = override ?? Object.freeze([defaultId]);
+        return Object.freeze({
+            binding, origin, name, callableFrom, runAs: defaultExact,
+            allowedPairs: Object.freeze(callableFrom.map((caller) => Object.freeze([caller, defaultId] as const))),
+            source: override ? "override" : "builtin",
+        });
+    }
+    const row = toolIdentityRows.get(binding);
+    if (row) return Object.freeze({ binding, origin, name, ...row, source: "declared" });
+    const known = origin === "tool" ? validatedToolIdentities?.tools : validatedToolIdentities?.mcpServers;
+    if (!known?.has(name)) return null;
+    return Object.freeze({
+        binding, origin, name, callableFrom: Object.freeze([defaultId]), runAs: defaultExact, allowedPairs: Object.freeze([]), source: "omitted",
+    });
 }
 
-/** Every declared tool scope (for the eligibility snapshot and the lint test). */
-export function declaredToolIdentityScopes(): ReadonlyMap<string, IdentityScope> {
-    return new Map(toolScopes);
+/**
+ * The effective declaration of a canonical binding, or null for a binding this process does not know (a missing
+ * catalog entry is not omission). A known binding without a declaration is callable from and runs as the default
+ * identity. "default" here is the sealed registry's default identity; the first read seals the registry. A malformed
+ * key (a method-qualified MCP key included) throws.
+ */
+export function toolIdentityDeclaration(binding: string): EffectiveToolIdentityDeclaration | null {
+    const { origin, name } = parseBinding(binding);
+    return effectiveDeclaration(binding, origin, name, identityRegistry().defaultIdentity().id);
+}
+
+/** Every known binding's effective declaration (declared rows, built-ins and the validated inventory), for listings. */
+export function declaredToolIdentities(): ReadonlyMap<string, EffectiveToolIdentityDeclaration> {
+    const defaultId = identityRegistry().defaultIdentity().id;
+    const keys = new Set<string>([
+        ...[...builtinToolNames, ...(validatedToolIdentities?.builtins ?? [])].map((name) => `builtin:${name}`),
+        ...toolIdentityRows.keys(),
+        ...[...(validatedToolIdentities?.tools ?? [])].map((name) => `tool:${name}`),
+        ...[...(validatedToolIdentities?.mcpServers ?? [])].map((name) => `mcp:${name}`),
+    ]);
+    const out = new Map<string, EffectiveToolIdentityDeclaration>();
+    for (const binding of [...keys].sort()) {
+        const { origin, name } = parseBinding(binding);
+        const effective = effectiveDeclaration(binding, origin, name, defaultId);
+        if (effective) out.set(binding, effective);
+    }
+    return out;
+}
+
+function inventoryNames(value: unknown, origin: ToolBindingOrigin, field: string, errors: string[]): Set<string> {
+    const names = new Set<string>();
+    if (!Array.isArray(value)) {
+        errors.push(`${field} must be an array of names.`);
+        return names;
+    }
+    for (const name of value) {
+        try {
+            parseBindingName(origin, typeof name === "string" ? name : "", `${field} entry ${JSON.stringify(name)}`);
+        } catch (error) {
+            errors.push(String((error as Error).message).replace(`${IDENTITY_REGISTRY_INVALID}: `, ""));
+            continue;
+        }
+        if (names.has(name)) errors.push(`${field} lists ${origin}:${name} twice (duplicate).`);
+        names.add(name);
+    }
+    return names;
+}
+
+/**
+ * Startup validation of every tool identity declaration against the sealed registry and the bindings this process
+ * defines. Every caller, exact target and pair endpoint must be registered, on [] rows too; a declared binding missing
+ * from the inventory, a malformed or duplicate entry, or a bad toolScopeOverrides value (a non-array, an unknown or
+ * non-built-in name, an unregistered or repeated id) fails with IDENTITY_REGISTRY_INVALID naming each binding and
+ * reason. Nothing is installed on failure. On success the inventory and overrides become this process's effective
+ * declarations. Never acquires a token.
+ */
+export function validateToolIdentityDeclarations(inventory: ToolIdentityInventory): ReadonlyMap<string, EffectiveToolIdentityDeclaration> {
+    if (!sealed) throw invalid("tool identity declarations are validated after sealIdentityRegistry().");
+    const registry = sealed;
+    const errors: string[] = [];
+    const input = (inventory && typeof inventory === "object" ? inventory : {}) as Partial<ToolIdentityInventory>;
+    const builtins = inventoryNames(input.builtins, "builtin", "builtins", errors);
+    const tools = inventoryNames(input.tools, "tool", "tools", errors);
+    const mcpServers = inventoryNames(input.mcpServers, "mcp", "mcpServers", errors);
+
+    for (const name of builtinToolNames) if (!builtins.has(name)) errors.push(`builtin:${name}: unknown built-in (not in the inventory).`);
+    for (const [binding, row] of toolIdentityRows) {
+        const { origin, name } = parseBinding(binding);
+        if (!(origin === "tool" ? tools : mcpServers).has(name)) errors.push(`${binding}: unknown binding (not in the inventory).`);
+        const unknown = unregisteredIds(row, registry);
+        if (unknown.length) errors.push(`${binding}: names unregistered identities: ${unknown.join(", ")}.`);
+    }
+
+    const overrides = new Map<string, readonly string[]>();
+    const raw = input.toolScopeOverrides;
+    if (raw !== undefined && raw !== null) {
+        if (typeof raw !== "object" || Array.isArray(raw)) {
+            errors.push("toolScopeOverrides must be an object mapping built-in names to arrays of identity ids.");
+        } else {
+            for (const key of Object.keys(raw)) {
+                const where = `toolScopeOverrides.${key}`;
+                if (!builtins.has(key)) {
+                    const deployment = key.includes(":") || tools.has(key) || mcpServers.has(key);
+                    errors.push(deployment
+                        ? `${where}: not a built-in; deployment tools and MCP servers declare their callers with declareToolIdentity().`
+                        : `${where}: unknown built-in.`);
+                    continue;
+                }
+                const value = (raw as Record<string, unknown>)[key];
+                if (!Array.isArray(value)) {
+                    errors.push(`${where}: must be an array of identity ids ([] admits nobody); a built-in always runs as the default identity and takes no runAs or pairs.`);
+                    continue;
+                }
+                let ids: readonly string[];
+                try { ids = parseIdList(value, where, "the caller list"); } catch (error) {
+                    errors.push(String((error as Error).message).replace(`${IDENTITY_REGISTRY_INVALID}: `, ""));
+                    continue;
+                }
+                const unknown = ids.filter((id) => !registry.get(id));
+                if (unknown.length) { errors.push(`${where}: names unregistered identities: ${unknown.join(", ")}.`); continue; }
+                overrides.set(key, ids);
+            }
+        }
+    }
+    if (errors.length) throw invalid(`tool identity declarations are invalid: ${errors.join(" ")}`);
+    validatedToolIdentities = { builtins, tools, mcpServers, overrides };
+    return declaredToolIdentities();
 }
 
 // ── Root admissions ────────────────────────────────────────────────
@@ -896,5 +1184,7 @@ export function resetIdentityRegistryForTests(): void {
     pending = emptyPending();
     sealed = null;
     registrationFailure = null;
-    toolScopes.clear();
+    toolIdentityRows.clear();
+    builtinToolNames.clear();
+    validatedToolIdentities = null;
 }

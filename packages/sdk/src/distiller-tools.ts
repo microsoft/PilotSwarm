@@ -14,7 +14,7 @@
  *
  * @internal
  */
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
@@ -118,7 +118,7 @@ function createDistillerToolsUnscoped(opts: {
     return [readTranscriptPage];
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createDistillerTools(...args: Parameters<typeof createDistillerToolsUnscoped>): ReturnType<typeof createDistillerToolsUnscoped> {
-    return declareToolIdentityScopes(createDistillerToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createDistillerToolsUnscoped(...args));
 }

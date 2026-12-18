@@ -200,9 +200,19 @@ export {
     LEGACY_USER_IDENTITY,
     systemSessionIdentityId,
     assertIdentityFingerprint,
+    declareToolIdentity,
+    toolIdentityDeclaration,
+    declaredToolIdentities,
+    validateToolIdentityDeclarations,
 } from "./identity-registry.js";
+export { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 export type {
-    IdentityScope,
+    ToolIdentityDeclaration,
+    EffectiveToolIdentityDeclaration,
+    ToolRunAs,
+    ToolBindingOrigin,
+    ToolScopeOverrides,
+    ToolIdentityInventory,
     IdentityTokenProvider,
     IdentityProviderKind,
     IdentityPolicy,

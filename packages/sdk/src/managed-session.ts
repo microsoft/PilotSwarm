@@ -1,5 +1,5 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
@@ -1274,9 +1274,9 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    /** Identity scope "none": PilotSwarm's own session tools touch only its storage and runtime (identity-registry.ts). */
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
     static systemToolDefs(...args: Parameters<typeof ManagedSession.systemToolDefsUnscoped>): ReturnType<typeof ManagedSession.systemToolDefsUnscoped> {
-        return declareToolIdentityScopes(ManagedSession.systemToolDefsUnscoped(...args), "none");
+        return declareBuiltinToolIdentities(ManagedSession.systemToolDefsUnscoped(...args));
     }
 
     static systemToolDefsUnscoped(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
@@ -1588,9 +1588,9 @@ export class ManagedSession {
      * These are the LLM-visible tools for spawning and managing sub-agents.
      * Like wait/ask_user, handlers are stubs — real handlers set per-turn in runTurn().
      */
-    /** Identity scope "none": PilotSwarm's own session tools touch only its storage and runtime (identity-registry.ts). */
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
     static subAgentToolDefs(...args: Parameters<typeof ManagedSession.subAgentToolDefsUnscoped>): ReturnType<typeof ManagedSession.subAgentToolDefsUnscoped> {
-        return declareToolIdentityScopes(ManagedSession.subAgentToolDefsUnscoped(...args), "none");
+        return declareBuiltinToolIdentities(ManagedSession.subAgentToolDefsUnscoped(...args));
     }
 
     static subAgentToolDefsUnscoped(opts?: { toolComposition?: boolean; workspaceTools?: boolean; workflowMilestone?: boolean; workflowAgentChild?: boolean; workflowInsideWorkflow?: boolean;
@@ -1792,9 +1792,9 @@ export class ManagedSession {
      * Child management tool definitions (complete, cancel, stop turn, delete).
      * Separated for clarity but included in subAgentToolDefs().
      */
-    /** Identity scope "none": PilotSwarm's own session tools touch only its storage and runtime (identity-registry.ts). */
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
     static _childManagementToolDefs(...args: Parameters<typeof ManagedSession._childManagementToolDefsUnscoped>): ReturnType<typeof ManagedSession._childManagementToolDefsUnscoped> {
-        return declareToolIdentityScopes(ManagedSession._childManagementToolDefsUnscoped(...args), "none");
+        return declareBuiltinToolIdentities(ManagedSession._childManagementToolDefsUnscoped(...args));
     }
 
     static _childManagementToolDefsUnscoped(): Tool<any>[] {
@@ -4371,9 +4371,10 @@ export class ManagedSession {
             }),
         ] : [];
 
-        // Identity scope "none": PilotSwarm's own session tools touch only its storage and runtime (identity-registry.ts).
-        declareToolIdentityScopes([...systemToolsForTurn, ...providerToolsForTurn, ...subAgentToolsForTurn, ...createAgentSessionForTurn,
-            ...messageAgentSessionForTurn, ...manageAgentSessionForTurn, ...workspaceToolsForTurn], "none");
+        // PilotSwarm's own session tools are built-ins: they run as the default identity (identity-registry.ts). User and
+        // attached tools are not marked here.
+        declareBuiltinToolIdentities([...systemToolsForTurn, ...providerToolsForTurn, ...subAgentToolsForTurn, ...createAgentSessionForTurn,
+            ...messageAgentSessionForTurn, ...manageAgentSessionForTurn, ...workspaceToolsForTurn]);
         const allTools: Tool<any>[] = [
             ...wrappedUserTools,
             ...systemToolsForTurn,

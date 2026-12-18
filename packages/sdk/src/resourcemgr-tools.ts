@@ -12,7 +12,7 @@
  * @internal
  */
 
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { parseEpochSnapshotName } from "./session-store.js";
 import { defineTool } from "@github/copilot-sdk";
 import { execSync } from "node:child_process";
@@ -752,7 +752,7 @@ function createResourceManagerToolsUnscoped(opts: {
     ];
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createResourceManagerTools(...args: Parameters<typeof createResourceManagerToolsUnscoped>): ReturnType<typeof createResourceManagerToolsUnscoped> {
-    return declareToolIdentityScopes(createResourceManagerToolsUnscoped(...args), "none", { except: ["get_infrastructure_stats", "scale_workers"] });
+    return declareBuiltinToolIdentities(createResourceManagerToolsUnscoped(...args));
 }

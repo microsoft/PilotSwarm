@@ -346,7 +346,25 @@ registerIdentity({
 });
 declareNoInteractionPolicy();       // or registerInteractionPolicy(rule, { refusalCodes: [...], version: "..." })
 
-const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
+const worker = new PilotSwarmWorker({
+    // ...
+    // Built-ins run as the default identity. A present key replaces the whole caller list ([] admits nobody);
+    // an absent key keeps the default identity only.
+    toolScopeOverrides: { bash: ["service", "reader"], web_fetch: [] },
+}); // seals the registry, then validates tool identity declarations
+```
+
+`toolScopeOverrides` keys are built-in names (PilotSwarm's tools and `COPILOT_CLI_BUILTIN_TOOL_NAMES`); each value must
+be an array of registered identity ids. A key that is not a built-in, a non-array value (including `undefined`, `null`,
+an object or a string) or an unregistered or repeated id stops the worker. Deployment tools and MCP servers declare
+their callers with `declareToolIdentity()` instead:
+
+```js
+import { declareToolIdentity } from "pilotswarm-sdk";
+
+declareToolIdentity("tool:example_lookup", { callableFrom: ["service", "reader"], runAs: "inherit" });
+declareToolIdentity("mcp:example-docs", { callableFrom: ["service", "reader"], runAs: "none" });
+declareToolIdentity("mcp:example-writes", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
 ```
 
 | Rule | Behaviour |
@@ -360,7 +378,8 @@ const worker = new PilotSwarmWorker({ /* ... */ }); // seals the registry
 | `policy.bindPrerequisite(principal, ctx)` | Optional. A local check of something without which the binding cannot be stored: `{ ok: true }` or `{ ok: false, code: "BIND_SETUP_REQUIRED" }`. It never reads tokens or grant state. |
 | Interaction | Every session-to-session check (see, send, request, response, input, spawn, resume, control) first refuses an unregistered identity on either side, then refuses anyone but the owner driving an owner-bound tree, then applies the registered rule. A rule that throws or returns anything but `"allow"` or `{ refuse: <listed code> }` refuses. |
 | Restricted clients | A create or discovery request whose verified calling client is restricted (`PORTAL_AUTH_RESTRICTED_CLIENT_IDS`, see Portal Auth Add-Ons) never reaches an owner-bound identity. The service decides from the verified token only and passes the decision to the writer, which checks again; no request header or body sets it. |
-| Tool scopes | Every PilotSwarm tool declares `identityScope` (`"none"`, `"inherit"` or a list of identity ids) through its defining module, or is listed in `AMBIENT_DIRECT_TOOLS`. In this version scopes are published metadata only: nothing dispatches or authorizes from them. |
+| Tool identity declarations | Each tool binding has one row, keyed by origin: `builtin:<name>` (PilotSwarm and Copilot CLI built-ins), `tool:<name>` (deployment tools), `mcp:<server>` (one row per MCP server; a method-qualified key such as `mcp:<server>/<method>` is refused). Trusted startup code declares deployment and MCP rows with `declareToolIdentity(binding, { callableFrom, runAs, allowedPairs? })`: `callableFrom` lists the registered identity ids that may call it (`[]` admits nobody and stays `[]`); `runAs` is `"none"` (credential-free), `"inherit"` (the caller's identity) or a registered id, with `"exact:none"` and `"exact:inherit"` naming identities literally called `none` or `inherit`; `allowedPairs` are `[caller, executor]` grants local to the binding, for an exact `runAs`. A known binding without a row is callable from and runs as the default identity. Built-ins always run as the default identity and are callable from it unless the worker's `toolScopeOverrides` replaces their caller list. "Default" means the registry's default identity. |
+| Startup validation | The worker checks every row and `toolScopeOverrides` right after it seals the registry: every caller, exact target and pair endpoint must be registered (also on `[]` rows); an unknown binding, a malformed, duplicate or retired `identityScope`-shaped row, or a bad override stops it with `IDENTITY_REGISTRY_INVALID` naming the binding and the reason. No token is requested. In this version declarations are validated and stored; dispatch enforcement follows. |
 
 `GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the
 identities the caller may bind, default first: `{ identities: [{ id, label, default, description? }] }`. `description`

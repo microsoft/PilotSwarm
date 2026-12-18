@@ -26,7 +26,7 @@
  * @internal
  */
 
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -542,7 +542,7 @@ function createArtifactToolsUnscoped(opts: {
     return [writeTool, readTool, listTool];
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createArtifactTools(...args: Parameters<typeof createArtifactToolsUnscoped>): ReturnType<typeof createArtifactToolsUnscoped> {
-    return declareToolIdentityScopes(createArtifactToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createArtifactToolsUnscoped(...args));
 }

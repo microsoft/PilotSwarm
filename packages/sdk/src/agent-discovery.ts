@@ -1,5 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { resolveAgentDefinitionForCaller } from "./session-proxy.js";
 import { readWorkflowInterfaceExport } from "./workflow/package-interface.js";
 import type { JsonValue } from "./workflow/json.js";
@@ -180,7 +180,7 @@ function createAgentDiscoveryToolUnscoped(opts: {
     });
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createAgentDiscoveryTool(...args: Parameters<typeof createAgentDiscoveryToolUnscoped>): ReturnType<typeof createAgentDiscoveryToolUnscoped> {
-    return declareToolIdentityScopes(createAgentDiscoveryToolUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createAgentDiscoveryToolUnscoped(...args));
 }

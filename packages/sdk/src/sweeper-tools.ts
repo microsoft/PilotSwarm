@@ -12,7 +12,7 @@
  * @internal
  */
 
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
 import type { FactStore } from "./facts-store.js";
@@ -702,7 +702,7 @@ function createSweeperToolsUnscoped(opts: {
     return [scanTool, cleanupTool, pruneTool, statsTool];
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createSweeperTools(...args: Parameters<typeof createSweeperToolsUnscoped>): ReturnType<typeof createSweeperToolsUnscoped> {
-    return declareToolIdentityScopes(createSweeperToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createSweeperToolsUnscoped(...args));
 }

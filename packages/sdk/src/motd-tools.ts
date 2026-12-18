@@ -1,5 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
-import { declareToolIdentityScopes } from "./identity-registry.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdCreateInput, type MotdImageInput, type MotdStore, type MotdViewer } from "./motd-store.js";
 
 export const MOTD_OPERATION_SPECS = [
@@ -92,7 +92,7 @@ function createMotdToolsUnscoped(store: MotdStore, resolveViewer: () => Promise<
     }));
 }
 
-/** Identity scope "none": these tools touch only PilotSwarm storage or the runtime (identity-registry.ts). */
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
 export function createMotdTools(...args: Parameters<typeof createMotdToolsUnscoped>): ReturnType<typeof createMotdToolsUnscoped> {
-    return declareToolIdentityScopes(createMotdToolsUnscoped(...args), "none");
+    return declareBuiltinToolIdentities(createMotdToolsUnscoped(...args));
 }

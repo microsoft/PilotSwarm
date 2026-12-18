@@ -6,6 +6,15 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### Tool identity declarations replace identity scopes
+
+The inert `identityScope` metadata (`IdentityScope`, `declareToolIdentityScopes`, `toolIdentityScope`,
+`AMBIENT_DIRECT_TOOLS`) is replaced by one typed row per tool binding (`builtin:`, `tool:`, `mcp:<server>`):
+`declareToolIdentity(binding, { callableFrom, runAs, allowedPairs? })`. Built-ins, now including `decide`,
+`get_infrastructure_stats` and `scale_workers`, run as the default identity; the new worker option
+`toolScopeOverrides` replaces their caller lists. The worker validates both at startup and refuses to start on a bad
+row or override. Dispatch does not enforce them yet.
+
 ### Deleting a provider moves its sessions to their default model
 
 Deleting a provider used to leave every session that named it waiting on a

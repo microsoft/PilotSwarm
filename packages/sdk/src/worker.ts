@@ -1,5 +1,6 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry } from "./identity-registry.js";
+import { declaredToolIdentities, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, validateToolIdentityDeclarations } from "./identity-registry.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
@@ -504,6 +505,20 @@ export class PilotSwarmWorker {
         // The identity registry is sealed here, before plugins, MCP servers or tools load and before any request is
         // served; a registration after this throws. An invalid registration stops the worker here.
         sealIdentityRegistry();
+        // Tool identity declarations and the built-in caller overrides, checked against the sealed registry and the
+        // built-ins known here: PilotSwarm's declared built-ins (the session tool definitions included) and the Copilot
+        // CLI built-ins. A bad toolScopeOverrides stops the worker. Validated and stored; dispatch enforcement follows.
+        ManagedSession.systemToolDefs();
+        ManagedSession.subAgentToolDefs();
+        ManagedSession._childManagementToolDefs();
+        const knownBindings = [...declaredToolIdentities().keys()];
+        const bindingNames = (origin: string) => knownBindings.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
+        validateToolIdentityDeclarations({
+            builtins: [...new Set([...bindingNames("builtin"), ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            tools: bindingNames("tool"),
+            mcpServers: bindingNames("mcp"),
+            toolScopeOverrides: options.toolScopeOverrides,
+        });
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
