@@ -151,12 +151,11 @@ function endsWithSeparator(p: string): boolean {
 }
 
 /**
- * Walk `segments` from `base` one component at a time, left to right, as the OS does. A link is replaced by its target
- * before the next component (`..` included) applies, so `current/..` under a link `current -> releases/v2` is
- * `releases`, not the folder holding `current`. Every component before the last must be a folder (`Not a directory`
- * otherwise, as ENOTDIR). The last component is followed through links only when `followLeaf` is set (where a write
- * lands); otherwise it is named as given. From the first missing component on, the rest is appended as written, and a
- * `.` or `..` there fails, as the OS would. `missing` tells whether some component does not exist.
+ * Walk `segments` from `base` one component at a time, left to right, matching the host OS. On POSIX, a link is
+ * replaced by its target before a later `..` applies; on Windows, NT reparse ([MS-FSA] 2.1.5.1.2.1) substitutes the
+ * link target before the remaining path and collapses `.` and `..` lexically before re-walking from the root. Every
+ * component before the last must be a folder (`Not a directory` otherwise). The last component is followed through
+ * links only when `followLeaf` is set (where a write lands); otherwise it is named as given.
  */
 function walkPath(
     base: string,
@@ -198,6 +197,19 @@ function walkPath(
             } catch {
                 return { error: "Path is not accessible" };
             }
+            if (process.platform === "win32") {
+                const cleanTarget = target.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+                const linkTrailingDir = queue.length === 0 && endsWithSeparator(cleanTarget) && cleanTarget !== path.parse(cleanTarget).root;
+                const rest = queue.join(path.sep);
+                const substituted = path.resolve(resolved, rest ? `${cleanTarget}${path.sep}${rest}` : cleanTarget);
+                const nextRoot = path.parse(substituted).root;
+                resolved = nextRoot;
+                const nextSegments = splitPathSegments(substituted.slice(nextRoot.length));
+                if (linkTrailingDir) nextSegments.push(".");
+                queue.length = 0;
+                queue.push(...nextSegments);
+                continue;
+            }
             const targetRoot = path.isAbsolute(target) ? path.parse(target).root : "";
             // An absolute target starts again at its root; a relative one at the folder holding the link (`resolved`).
             if (targetRoot) resolved = targetRoot;
@@ -214,10 +226,10 @@ function walkPath(
 }
 
 /**
- * Resolve a worker-local path against the allowed roots, one component at a time (walkPath): nothing is collapsed
- * lexically first, so a `..` after a link applies to the link's target. `path`: what an answer names, with every
- * component but a link at the leaf resolved (for `mustExist`, the file itself, fully resolved). `writePath`: where a
- * write lands through any links, the leaf included; it is the one checked against the roots.
+ * Resolve a worker-local path against the allowed roots, matching the host OS: POSIX walks components without
+ * lexical collapse first, while Win32 GetFullPathNameW normalizes `.` and `..` lexically before opening the path.
+ * `path`: what an answer names, with every component but a link at the leaf resolved (for `mustExist`, the file
+ * itself, fully resolved). `writePath`: where a write lands through any links, checked against the roots.
  */
 function resolveJailedPath(
     candidate: string,
@@ -225,17 +237,26 @@ function resolveJailedPath(
     sessionRoots: readonly unknown[] = [],
 ): { path?: string; writePath?: string; error?: string } {
     const raw = String(candidate || "");
-    const absolute = path.isAbsolute(raw);
+    const rawRoot = path.isAbsolute(raw) ? path.parse(raw).root : "";
+    const rawTail = rawRoot ? raw.slice(rawRoot.length) : raw;
+    const trailingDir = splitPathSegments(rawTail).length > 0 && endsWithSeparator(raw);
+    // A write lands in a file: a path that ends in a separator names a folder, whether or not it exists yet.
+    if (!mustExist && trailingDir) return { error: `Destination is a directory path: ${candidate}` };
     let base: string;
+    let segments: string[];
     try {
-        base = absolute ? path.parse(raw).root : fs.realpathSync(process.cwd());
+        if (process.platform === "win32") {
+            const full = path.resolve(raw);
+            base = path.parse(full).root;
+            segments = splitPathSegments(full.slice(base.length));
+        } else {
+            const absolute = path.isAbsolute(raw);
+            base = absolute ? path.parse(raw).root : fs.realpathSync(process.cwd());
+            segments = splitPathSegments(absolute ? raw.slice(base.length) : raw);
+        }
     } catch {
         return { error: `Path is not accessible: ${candidate}` };
     }
-    const segments = splitPathSegments(absolute ? raw.slice(base.length) : raw);
-    const trailingDir = segments.length > 0 && endsWithSeparator(raw);
-    // A write lands in a file: a path that ends in a separator names a folder, whether or not it exists yet.
-    if (!mustExist && trailingDir) return { error: `Destination is a directory path: ${candidate}` };
     const lands = walkPath(base, segments, true, trailingDir);
     if (lands.error) return { error: `${lands.error}: ${candidate}` };
     const named = mustExist ? lands : walkPath(base, segments, false, trailingDir);

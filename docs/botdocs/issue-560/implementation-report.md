@@ -97,7 +97,7 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 - No existing surface changed meaning. New exports, methods, message types, reducer actions, invocation fields, and the `"artifacts"` live topic are additive.
 - One stricter security fix: a `toFile` symlink leading outside allowed roots is refused, while symlinks inside allowed roots keep existing behavior.
 - The `toFile` check runs again when the bytes are written, so a link or folder swapped in during the download is refused too.
-- Paths walk as POSIX does: a file or missing folder before `..` fails.
+- Paths follow OS rules: POSIX expands links before `..`; Windows collapses `..` lexically.
 - A copy never deletes a destination; a blank, padded or non-string digest is refused.
 - A `toFile` that ends in a separator is refused, also when the folder does not exist yet.
 - A socket drop no longer ends an artifact watch; `turn` and `native-tasks` still treat every `unavailable` as before.

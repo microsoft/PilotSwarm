@@ -427,6 +427,7 @@ test("toFile through a link whose target climbs out of a linked folder lands whe
     const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
     const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
     const ws = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "outside-")));
     process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
     const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [ws] };
     try {
@@ -435,16 +436,28 @@ test("toFile through a link whose target climbs out of a linked folder lands whe
         fs.mkdirSync(path.join(ws, "releases", "v2"), { recursive: true });
         fs.writeFileSync(path.join(ws, "summary.md"), "TOP", "utf8");
         fs.writeFileSync(path.join(ws, "releases", "summary.md"), "OLD_RELEASE", "utf8");
-        fs.symlinkSync("releases/v2", path.join(ws, "current"));
-        // "current" resolves first, so ".." leaves releases/v2 for releases, not the folder itself.
+        fs.symlinkSync("releases/v2", path.join(ws, "current"), process.platform === "win32" ? "dir" : undefined);
         fs.symlinkSync("current/../summary.md", path.join(ws, "report.md"));
 
         const res = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "report.md") }, ctx);
         assert.equal(res.success, true);
         assert.equal(res.path, path.join(ws, "report.md"));
-        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "TOP", "the folder's own summary.md is untouched");
-        assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
         assert.equal(fs.readFileSync(path.join(ws, "report.md"), "utf8"), "# Downloaded\n", "reading the link gives the bytes written");
+        if (process.platform === "win32") {
+            // Windows NT collapses current\.. lexically in the reparse target to <ws>\summary.md.
+            assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "# Downloaded\n");
+            assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "OLD_RELEASE");
+            // Because Windows collapses current\.. lexically, current\..\..\outside\escape.md leaves <ws> and must be refused.
+            fs.writeFileSync(path.join(outside, "escape.md"), "UNTOUCHED", "utf8");
+            fs.symlinkSync(`current/../../${path.basename(outside)}/escape.md`, path.join(ws, "escape.md"));
+            const escaped = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "escape.md") }, ctx);
+            assert.equal(escaped.error, "PATH_OUTSIDE_WORKDIR");
+            assert.equal(fs.readFileSync(path.join(outside, "escape.md"), "utf8"), "UNTOUCHED");
+        } else {
+            // POSIX follows current -> releases/v2 first, so .. leaves releases/v2 for releases/summary.md.
+            assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "TOP", "the folder's own summary.md is untouched");
+            assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
+        }
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
@@ -452,7 +465,7 @@ test("toFile through a link whose target climbs out of a linked folder lands whe
     }
 });
 
-test("toFile walks each component as POSIX does: a file before .. is not a folder, and a direct .. after a link applies to its target", async () => {
+test("toFile walks each component as the OS does: a file is not a folder, and .. follows platform link rules", async () => {
     const h = makeHarness();
     const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
     const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
@@ -465,24 +478,35 @@ test("toFile walks each component as POSIX does: a file before .. is not a folde
         fs.writeFileSync(path.join(ws, "summary.md"), "UNTOUCHED", "utf8");
         fs.writeFileSync(path.join(ws, "plain.txt"), "a file, not a folder", "utf8");
 
-        // report.md -> plain.txt/../summary.md: plain.txt is no folder, so the OS answers ENOTDIR and nothing is written.
-        fs.symlinkSync("plain.txt/../summary.md", path.join(ws, "report.md"));
-        const viaFile = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "report.md") }, ctx);
-        assert.equal(viaFile.error, "PATH_OUTSIDE_WORKDIR");
-        assert.match(viaFile.message, /Not a directory/);
-        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED");
+        // A regular file as a parent component is never a folder on any OS.
+        const underFile = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "plain.txt", "child.md") }, ctx);
+        assert.equal(underFile.error, "PATH_OUTSIDE_WORKDIR");
+        assert.match(underFile.message, /Not a directory/);
         assert.equal(fs.readFileSync(path.join(ws, "plain.txt"), "utf8"), "a file, not a folder");
 
-        // A path given as <ws>/current/../summary.md, with current -> releases/v2, is releases/summary.md.
-        fs.symlinkSync("releases/v2", path.join(ws, "current"));
-        const direct = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: `${ws}/current/../summary.md` }, ctx);
-        assert.equal(direct.success, true);
-        assert.equal(direct.path, path.join(ws, "releases", "summary.md"));
-        assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
-        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED", "the folder's own summary.md is untouched");
+        fs.symlinkSync("releases/v2", path.join(ws, "current"), process.platform === "win32" ? "dir" : undefined);
 
-        // On POSIX a backslash is part of a file name, not a separator.
-        if (process.platform !== "win32") {
+        if (process.platform === "win32") {
+            // Win32 GetFullPathNameW collapses <ws>\current\..\summary.md lexically to <ws>\summary.md.
+            const direct = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: `${ws}\\current\\..\\summary.md` }, ctx);
+            assert.equal(direct.success, true);
+            assert.equal(direct.path, path.join(ws, "summary.md"));
+            assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "# Downloaded\n");
+        } else {
+            // POSIX checks plain.txt before .. (ENOTDIR) and follows current -> releases/v2 before ..
+            fs.symlinkSync("plain.txt/../summary.md", path.join(ws, "report.md"));
+            const viaFile = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "report.md") }, ctx);
+            assert.equal(viaFile.error, "PATH_OUTSIDE_WORKDIR");
+            assert.match(viaFile.message, /Not a directory/);
+            assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED");
+
+            const direct = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: `${ws}/current/../summary.md` }, ctx);
+            assert.equal(direct.success, true);
+            assert.equal(direct.path, path.join(ws, "releases", "summary.md"));
+            assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
+            assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED", "the folder's own summary.md is untouched");
+
+            // On POSIX a backslash is part of a file name, not a separator.
             const named = path.join(ws, "a\\b.md");
             const res = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: named }, ctx);
             assert.equal(res.success, true);
