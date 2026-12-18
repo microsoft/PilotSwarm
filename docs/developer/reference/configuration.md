@@ -611,6 +611,10 @@ new PilotSwarmWorker({
         dim: Number(process.env.HORIZON_EMBED_DIM),
         apiKey: process.env.HORIZON_EMBED_API_KEY,
     },
+    // Keyless alternative: HorizonDB embeds through ai.embed() and a model
+    // registry alias (AI model management must be enabled on the cluster):
+    // horizonEmbed: { provider: "managed", alias: "default-embedding",
+    //                 model: "text-embedding-3-small", dim: 1536 },
 
     // ── GraphStore (optional, opt-in) ──
     // Unset ⇒ no graph, no graph tools. May reuse the enhanced facts URL.

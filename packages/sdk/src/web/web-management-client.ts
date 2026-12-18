@@ -837,6 +837,10 @@ export class WebPilotSwarmManagementClient {
         return this.ops.stopFactsEmbedder({ reason });
     }
 
+    async requeueEmbedFailures(opts?: { codes?: number[] }): Promise<{ requeued: number }> {
+        return this.ops.requeueEmbedFailures({ codes: opts?.codes });
+    }
+
     // — graph —
 
     async searchGraphNodes(q: unknown): Promise<any> {

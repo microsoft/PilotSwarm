@@ -30,18 +30,24 @@
  *   HORIZON_GRAPH_REGISTRY_SCHEMA → graphRegistrySchema (default
  *                                 `${graphSchema}_registry`; MUST differ from graphSchema)
  *   HORIZON_NAMESPACE_CACHE_TTL_MS → graphNamespaceCacheTtlMs (default 60000; 0 disables cache)
+ *   HORIZON_EMBED_PROVIDER      → "http" (default) or "managed" (keyless
+ *                                 in-database embeddings; see embedding-env.ts)
  *   HORIZON_EMBED_URL/MODEL/DIM → horizonEmbed (durable embedder; all three
- *                                 required, else the embedder is omitted and
- *                                 search runs lexical-only)
+ *                                 required in http mode, else the embedder is
+ *                                 omitted and search runs lexical-only)
  *   HORIZON_EMBED_API_KEY       → horizonEmbed.apiKey
  *   HORIZON_EMBED_API_KEY_HEADER→ horizonEmbed.apiKeyHeader (default "api-key")
  *   HORIZON_EMBED_BEARER        → horizonEmbed.bearer (sends "Bearer <key>");
  *                                 inferred true when the header is "Authorization"
+ *   HORIZON_EMBED_ALIAS         → managed only: model-registry alias (default
+ *                                 "default-embedding"); URL and key are ignored
+ *   HORIZON_EMBED_TPM_BUDGET    → managed only: tokens per minute (default 60000)
  *
  * @module
  */
 
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
+import { embeddingEndpointFromEnv } from "./embedding-env.js";
 
 /** The subset of `PilotSwarmWorkerOptions` that the `HORIZON_*` env vars map to. */
 export interface HorizonEnvConfig {
@@ -54,41 +60,9 @@ export interface HorizonEnvConfig {
     graphNamespaceCacheTtlMs?: number;
 }
 
-const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
-
 function trimmed(value: string | undefined): string | undefined {
     const t = value?.trim();
     return t ? t : undefined;
-}
-
-/** Assemble the durable embedder endpoint from `HORIZON_EMBED_*`, or `undefined`. */
-function embedFromEnv(env: Record<string, string | undefined>): EmbeddingEndpointConfig | undefined {
-    const url = trimmed(env.HORIZON_EMBED_URL);
-    const model = trimmed(env.HORIZON_EMBED_MODEL);
-    const dim = Number.parseInt(env.HORIZON_EMBED_DIM ?? "", 10);
-    // The embedder needs all three of url/model/dim. Anything missing ⇒ omit it
-    // (search degrades to lexical-only) rather than crashing the worker.
-    if (!url || !model || !Number.isFinite(dim) || dim <= 0) return undefined;
-
-    const embed: EmbeddingEndpointConfig = { url, model, dim };
-
-    const apiKey = trimmed(env.HORIZON_EMBED_API_KEY);
-    if (apiKey) embed.apiKey = apiKey;
-
-    const apiKeyHeader = trimmed(env.HORIZON_EMBED_API_KEY_HEADER);
-    if (apiKeyHeader) embed.apiKeyHeader = apiKeyHeader;
-
-    // `bearer` controls whether the key is sent as "Bearer <key>". Explicit env
-    // wins; otherwise infer it for an Authorization header (OpenAI-style), where
-    // the bearer prefix is required, but not for the Azure "api-key" default.
-    const bearerRaw = trimmed(env.HORIZON_EMBED_BEARER)?.toLowerCase();
-    if (bearerRaw !== undefined) {
-        embed.bearer = TRUE_VALUES.has(bearerRaw);
-    } else if (apiKeyHeader && apiKeyHeader.toLowerCase() === "authorization") {
-        embed.bearer = true;
-    }
-
-    return embed;
 }
 
 /**
@@ -96,6 +70,7 @@ function embedFromEnv(env: Record<string, string | undefined>): EmbeddingEndpoin
  * knowledge-graph config. Pure and side-effect-free; safe to call at startup.
  *
  * @param env - Environment source (defaults to `process.env`).
+ * @throws on an unknown `HORIZON_EMBED_PROVIDER` or an invalid managed embedder.
  */
 export function horizonConfigFromEnv(
     env: Record<string, string | undefined> = process.env,
@@ -111,7 +86,7 @@ export function horizonConfigFromEnv(
         const factsSchema = trimmed(env.HORIZON_FACTS_SCHEMA);
         if (factsSchema) config.enhancedFactsSchema = factsSchema;
 
-        const embed = embedFromEnv(env);
+        const embed = embeddingEndpointFromEnv(env, "HORIZON_EMBED");
         if (embed) config.horizonEmbed = embed;
     }
 

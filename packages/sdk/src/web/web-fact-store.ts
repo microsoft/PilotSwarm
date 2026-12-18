@@ -125,8 +125,12 @@ export class WebEnhancedFactStore extends WebFactStore implements EnhancedFactSt
     }
 
     async embedderStatus(): Promise<EmbedderStatus> {
-        const st = await this.api.call("getEmbedderStatus");
-        return { running: Boolean(st?.running), instanceId: st?.instanceId, status: st?.status };
+        const { supported: _supported, ...st } = (await this.api.call("getEmbedderStatus")) ?? {};
+        return { ...st, running: Boolean(st.running) };
+    }
+
+    async requeueEmbedFailures(opts?: { codes?: number[] }): Promise<{ requeued: number }> {
+        return this.api.call("requeueEmbedFailures", { codes: opts?.codes });
     }
 }
 

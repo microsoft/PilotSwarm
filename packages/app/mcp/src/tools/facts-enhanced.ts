@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { jsonResult, withToolErrors } from "../util/respond.js";
 
+const EMBEDDER_CONFIG_ERROR_REDACTED = "the embedder configuration has an error; admins can see the details";
+
 /**
  * Enhanced-facts tools (proposal G2a). Registered ONLY when
  * `ctx.enhancedFacts` is non-null (narrowed once at boot via
@@ -67,7 +69,9 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
         }),
     );
 
-    // 3. embedder_status — durable embedder lifecycle state (read)
+    // 3. embedder_status — durable embedder lifecycle state (read). The raw
+    // provider error text (lastError.detail, and the managed configError,
+    // which repeats it) can name endpoints, so only admins see it.
     server.registerTool(
         "embedder_status",
         {
@@ -75,7 +79,14 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
             description: "Current lifecycle state of the durable facts embedder (batch + retry loops).",
             inputSchema: {},
         },
-        withToolErrors(async () => jsonResult(await store.embedderStatus())),
+        withToolErrors(async () => {
+            const status = await store.embedderStatus();
+            if (ctx.admin) return jsonResult(status);
+            const masked = { ...status };
+            if (status.lastError) masked.lastError = { ...status.lastError, detail: null };
+            if (status.configError) masked.configError = EMBEDDER_CONFIG_ERROR_REDACTED;
+            return jsonResult(masked);
+        }),
     );
 
     // [admin] start/stop — mutate a shared background loop.
@@ -104,6 +115,27 @@ export function registerEnhancedFactTools(server: McpServer, ctx: ServerContext)
                 },
             },
             withToolErrors(async ({ reason }) => jsonResult(await store.stopEmbedder(reason))),
+        );
+
+        server.registerTool(
+            "requeue_embed_failures",
+            {
+                title: "Requeue Embed Failures",
+                description:
+                    "Put facts whose embedding failed back in the embed queue. Without codes, requeues every retryable "
+                    + "error code and 1001; name 1400 (rejected input) or -1 (the retry lane) explicitly. Does not end "
+                    + "an endpoint pause. [admin]",
+                inputSchema: {
+                    codes: z.array(z.number().int()).min(1).optional()
+                        .describe("last_embed_error codes to requeue (for example [1429, 1500])"),
+                },
+            },
+            withToolErrors(async ({ codes }) => {
+                if (!store.requeueEmbedFailures) {
+                    throw new Error("requeue_embed_failures is not supported by this fact store");
+                }
+                return jsonResult(await store.requeueEmbedFailures(codes ? { codes } : {}));
+            }),
         );
     }
 }

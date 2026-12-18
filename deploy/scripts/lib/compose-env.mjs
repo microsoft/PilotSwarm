@@ -18,18 +18,30 @@
 
 import { log } from "./common.mjs";
 import { deploysPostgres } from "./database-env.mjs";
-import { validateHorizonDbConfig } from "./horizondb.mjs";
+import { horizonEmbedCustomAlias, horizonEmbedProvider, validateHorizonDbConfig } from "./horizondb.mjs";
 
 export function composeDerivedEnv(env) {
   validateHorizonDbConfig(env);
-  if (String(env.HORIZONDB_ENABLED).toLowerCase() === "true") {
+  // Managed embeddings call the database's own model alias (ai.embed), so
+  // no Foundry URL or key is derived for them.
+  const managedEmbed = horizonEmbedProvider(env) === "managed";
+  if (String(env.HORIZONDB_ENABLED).toLowerCase() === "true" && !managedEmbed) {
     if (env.FOUNDRY_ENDPOINT) {
       env.HORIZON_EMBED_URL = `${env.FOUNDRY_ENDPOINT.replace(/\/+$/, "")}/openai/v1/embeddings`;
     }
   }
+  env.HORIZON_EMBED_PROVIDER ||= "http";
+  env.HORIZON_EMBED_ALIAS ||= "default-embedding";
+  env.HORIZON_EMBED_TPM_BUDGET ||= "__PS_UNSET__";
   env.HORIZON_EMBED_URL ||= "__PS_UNSET__";
-  env.HORIZON_EMBED_MODEL ||= "text-embedding-3-small";
-  env.HORIZON_EMBED_DIM ||= "1536";
+  // A custom managed alias names its own model and dimension (validated
+  // above when HorizonDB is enabled); never label its vectors with the
+  // default model's.
+  const embedDefaults = horizonEmbedCustomAlias(env)
+    ? { model: "__PS_UNSET__", dim: "__PS_UNSET__" }
+    : { model: "text-embedding-3-small", dim: "1536" };
+  env.HORIZON_EMBED_MODEL ||= embedDefaults.model;
+  env.HORIZON_EMBED_DIM ||= embedDefaults.dim;
   env.HORIZON_EMBED_API_KEY_HEADER ||= "api-key";
   // Bring-your-own database: base-infra provisions no
   // server, so any POSTGRES_* value here is empty or a stale leftover that the

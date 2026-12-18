@@ -131,7 +131,7 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder outcomes (E4/E5/E13/E14) +
         assert.ok(res.facts.some((f) => f.key.startsWith("live/jsonb")), "rotated rows are searchable again");
     }, 240_000);
 
-    it("oversized embedding failure is isolated by batch failure -> single-row retry", async () => {
+    it("oversized input is marked 1001 locally while the rest of its batch embeds", async () => {
         // startEmbedder is deliberately idempotent: options do not reconfigure
         // live loops. Restart explicitly so this scenario really runs at batch
         // 2, and keep the rotated model so the earlier corpus does not become
@@ -158,13 +158,7 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder outcomes (E4/E5/E13/E14) +
             return byKey.get("live/oversized")?.last_embed_error === 1001
                 && byKey.get("live/retry-good")?.has_vec === true
                 && byKey.get("live/retry-good")?.last_embed_error === null;
-        // Six minutes, not three. The service's embedder loops tick about
-        // once a minute whatever intervalSeconds asks for, and this outcome
-        // is three ticks deep: the batch fails (~60s), the oversized row is
-        // marked terminal on its single-row retry (~120s), and the good row
-        // is retried alone (~210s, measured three times on 2026-08-27).
-        // 180s timed out 30s short of an outcome that does arrive.
-        }, { label: "oversized row terminally fails while good row retries successfully", timeoutMs: 360_000 });
+        }, { label: "oversized row is marked input_too_large while the good row embeds", timeoutMs: 360_000 });
 
         const { rows: failedRows } = await pool.query(
             `SELECT key, last_embed_error
@@ -173,20 +167,16 @@ describe.skipIf(!HAS_DB || !HAS_REAL_EMBED)("embedder outcomes (E4/E5/E13/E14) +
               ORDER BY key`);
         const failedByKey = new Map(failedRows.map((row) => [row.key, row]));
         assert.equal(failedByKey.get("live/oversized")?.last_embed_error, 1001, "oversized fact is marked input_too_large internally");
-        assert.equal(failedByKey.get("live/retry-good")?.last_embed_error, null, "successfully retried fact is not marked failed");
+        assert.equal(failedByKey.get("live/retry-good")?.last_embed_error, null, "the good row is not marked failed");
 
         const after = await store.embedderStatus();
         assert.equal(after.running, true, "both loops remain running after isolating failure");
         assert.ok(after.loops.every((loop) => loop.running), "batch and retry loops both still running");
-    // Ten minutes. This ceiling exists only so the poll above owns the
-    // deadline: it must clear the poll's own 360s budget PLUS the setup
-    // before it (stop, reconfigure, store two rows, start — about 90s
-    // against the live service). At 420s the ceiling fired first, so a
-    // slow run reported a bare vitest timeout instead of the poll's
-    // "oversized row terminally fails while good row retries" label, and
-    // the run had no headroom at all when the earlier tests in this file
-    // left the service a backlog. Alone this test finishes in ~160s;
-    // inside the full file it needed more than 420s on 2026-08-27.
+        assert.equal(after.failed?.["1001"], 1, "status counts the oversized row under 1001");
+    // The service's embedder loops tick about once a minute whatever
+    // intervalSeconds asks for; the poll above owns the deadline, and this
+    // ceiling leaves room for the stop/reconfigure/store/start setup and a
+    // backlog left by the earlier tests in this file.
     }, 600_000);
 
     it("S3 (neg) semantic with no endpoint configured throws (fresh store)", async () => {

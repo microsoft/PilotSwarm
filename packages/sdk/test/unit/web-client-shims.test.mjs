@@ -58,6 +58,8 @@ const SHIM_CASES = [
     { call: (c) => c.getEmbedderStatus(), op: "getEmbedderStatus", params: {} },
     { call: (c) => c.startEmbedder({ intervalSeconds: 60, batch: 10 }), op: "startFactsEmbedder", params: { intervalSeconds: 60, batch: 10 } },
     { call: (c) => c.stopEmbedder("done"), op: "stopFactsEmbedder", params: { reason: "done" } },
+    { call: (c) => c.requeueEmbedFailures({ codes: [1429, 1500] }), op: "requeueEmbedFailures", params: { codes: [1429, 1500] } },
+    { call: (c) => c.requeueEmbedFailures(), op: "requeueEmbedFailures", params: { codes: undefined } },
     // — graph —
     { call: (c) => c.searchGraphNodes({ text: "x" }), op: "searchGraphNodes", params: { query: { text: "x" } } },
     { call: (c) => c.searchGraphEdges({ text: "y" }), op: "searchGraphEdges", params: { query: { text: "y" } } },

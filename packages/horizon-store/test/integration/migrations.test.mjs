@@ -40,7 +40,8 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
             `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'facts'`,
             [names.schema]);
         const colSet = new Set(cols.map((r) => r.column_name));
-        for (const c of ["scope_key", "last_crawled_at", "embedding", "embedding_model", "last_embed_error", "search_text"]) {
+        for (const c of ["scope_key", "last_crawled_at", "embedding", "embedding_model", "last_embed_error", "search_text",
+                         "embed_attempts", "embed_retry_after"]) {
             assert.ok(colSet.has(c), `column ${c} exists`);
         }
         assert.ok(!colSet.has("content_hash"), "content_hash removed from minimal schema");
@@ -57,9 +58,29 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
                          "facts_search_lexical", "facts_search_semantic", "facts_similar",
                          "facts_read_uncrawled", "facts_set_crawled_by_keys", "facts_set_crawled_by_prefix", "facts_like_prefix",
                          "facts_touch", "embedder_workflow",
-                         "facts_acl", "embed_error_code", "embed_error_label"]) {
+                         "facts_acl", "embed_error_code", "embed_error_label",
+                         "embed_error_class", "embed_retry_after_seconds", "embed_backoff_seconds",
+                         "embed_http_prepare", "embed_http_apply", "embed_record_failure", "embed_record_success",
+                         "embedder_workflow_version", "embedder_state_fingerprint", "embedder_state_reset",
+                         "embedder_state_read", "facts_requeue_embed_failures",
+                         "embed_managed_error_code", "embed_managed_tick", "embedder_managed_workflow",
+                         "facts_search_semantic_text", "embed_registry_alias", "embedder_managed_check",
+                         "embed_managed_dimensions", "embed_managed_superseded"]) {
             assert.ok(procSet.has(p), `proc ${p} exists`);
         }
+        for (const p of ["embedder_state_reset", "embedder_state_read", "embedder_workflow"]) {
+            assert.equal(procs.filter((r) => r.proname === p).length, 1, `${p} is replaced in place: one signature`);
+        }
+        const { rows: stateRows } = await pool.query(`SELECT id FROM "${names.schema}".embedder_state`);
+        assert.deepEqual(stateRows.map((r) => r.id), [1], "embedder_state is a seeded singleton");
+        const { rows: stateCols } = await pool.query(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'embedder_state'`,
+            [names.schema]);
+        assert.ok(stateCols.some((r) => r.column_name === "config_error"), "embedder_state records a managed config error");
+        const { rows: ledger } = await pool.query(
+            `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'embedder_token_usage'`,
+            [names.schema]);
+        assert.equal(ledger.length, 1, "the managed token ledger exists");
         assert.ok(!procSet.has("facts_embedding_failures"), "embedding failure state is internal, not a public proc");
         assert.ok(!procSet.has("facts_store_batch"), "batch mode is part of facts_store, not a separate proc");
         assert.ok(!procSet.has("facts_delete_pattern"), "pattern mode is part of facts_delete, not a separate proc");
@@ -79,6 +100,8 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
             `SELECT indexname FROM pg_indexes WHERE schemaname = $1`, [names.schema]);
         assert.ok(idx.some((r) => r.indexname === "idx_facts_embedding"), "ANN index exists");
         assert.ok(idx.some((r) => r.indexname === "idx_facts_lexical"), "BM25 index exists");
+        assert.ok(idx.some((r) => r.indexname === "idx_facts_embed_retry"), "retry-lane index exists");
+        assert.ok(idx.some((r) => r.indexname === "idx_embedder_token_usage_at"), "token-ledger index exists");
     });
 
     it("MG2 idempotent re-run is a no-op", async () => {
@@ -130,13 +153,17 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
         let { rows } = await pool.query(`SELECT last_crawled_at FROM ${T} WHERE scope_key = 'shared:k/1'`);
         assert.equal(rows[0].last_crawled_at, null, "new row is uncrawled");
 
-        await pool.query(`UPDATE ${T} SET last_crawled_at = now(), embedding = '[1,0,0,0]'::vector, embedding_model = 'seeded-4', last_embed_error = 1001 WHERE scope_key = 'shared:k/1'`);
+        await pool.query(`UPDATE ${T} SET last_crawled_at = now(), embedding = '[1,0,0,0]'::vector, embedding_model = 'seeded-4', last_embed_error = 1001,
+                                          embed_attempts = 3, embed_retry_after = now() + interval '1 hour' WHERE scope_key = 'shared:k/1'`);
         await pool.query(`UPDATE ${T} SET value = '{"text":"v2"}' WHERE scope_key = 'shared:k/1'`);
-        ({ rows } = await pool.query(`SELECT last_crawled_at, embedding IS NULL AS embedding_cleared, embedding_model, last_embed_error FROM ${T} WHERE scope_key = 'shared:k/1'`));
+        ({ rows } = await pool.query(`SELECT last_crawled_at, embedding IS NULL AS embedding_cleared, embedding_model, last_embed_error,
+                                             embed_attempts, embed_retry_after FROM ${T} WHERE scope_key = 'shared:k/1'`));
         assert.equal(rows[0].last_crawled_at, null, "content change resets crawl stamp");
         assert.equal(rows[0].embedding_cleared, true, "content change clears stale embedding");
         assert.equal(rows[0].embedding_model, null, "content change clears embedding model");
         assert.equal(rows[0].last_embed_error, null, "content change clears terminal embedding error");
+        assert.equal(rows[0].embed_attempts, 0, "content change resets retry attempts");
+        assert.equal(rows[0].embed_retry_after, null, "content change clears the retry time");
 
         await pool.query(`UPDATE ${T} SET last_crawled_at = now() WHERE scope_key = 'shared:k/1'`);
         await pool.query(`UPDATE ${T} SET value = '{"text":"v2"}' WHERE scope_key = 'shared:k/1'`); // identical

@@ -66,6 +66,7 @@ packages/horizon-store/
   poc/                ← runnable harnesses (lexical/hybrid/crawler run DB-less today)
   test/               ← DB-less unit tests (run in CI without HorizonDB)
     integration/      ← live tests against a real HorizonDB (skip without HORIZON_DATABASE_URL)
+    managed-live/     ← live managed-mode (ai.embed) tests; opt-in, fail fast without the alias
 ```
 
 ## Drop-in replacement
@@ -105,6 +106,11 @@ npm run poc:crawler      # open-graph harvest scenario — runs DB-less today
 # Live integration tests against a real HorizonDB (auto-skip if unset):
 export HORIZON_DATABASE_URL=postgres://user:pw@host/db
 npm run test:integration # pg_durable HTTP embeddings, AGE Cypher, full provider
+
+# Keyless managed embeddings (ai.embed through a model-registry alias); needs
+# AI model management on the cluster and fails fast without it:
+export HORIZON_EMBED_PROVIDER=managed HORIZON_EMBED_ALIAS=default-embedding
+npm run test:managed-live
 ```
 
 ## Evaluation

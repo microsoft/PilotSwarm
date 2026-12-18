@@ -58,8 +58,61 @@ test("HorizonDB stamp fails closed on a mismatched database or unbounded public 
     { DATABASE_URL_SECRET_NAME: "other-url" },
     { FOUNDRY_ENABLED: "false" },
     { DATABASE_URL: "postgresql://user:private@host.invalid/postgres" },
+    { HORIZON_EMBED_PROVIDER: "openai" },
   ]) {
     assert.throws(() => validateHorizonDbConfig(horizonEnv(change)));
+  }
+});
+
+test("managed embeddings need no Foundry endpoint and derive no embedding URL", () => {
+  const env = horizonEnv({ HORIZON_EMBED_PROVIDER: "managed", FOUNDRY_ENABLED: "false" });
+  assert.doesNotThrow(() => validateHorizonDbConfig(env));
+  composeDerivedEnv(env);
+  assert.equal(env.HORIZON_EMBED_URL, "__PS_UNSET__", "managed mode never calls the Foundry endpoint");
+  assert.equal(env.HORIZON_EMBED_ALIAS, "default-embedding");
+  assert.equal(env.HORIZON_EMBED_TPM_BUDGET, "__PS_UNSET__");
+  assert.equal(env.HORIZON_EMBED_MODEL, "text-embedding-3-small", "the label of existing embeddings is kept");
+
+  const http = horizonEnv();
+  composeDerivedEnv(http);
+  assert.equal(http.HORIZON_EMBED_PROVIDER, "http");
+  assert.equal(http.HORIZON_EMBED_URL, "https://stamp.cognitiveservices.azure.com/openai/v1/embeddings");
+  // The provider is checked even when this stamp provisions no HorizonDB.
+  assert.throws(() => composeDerivedEnv({ HORIZON_EMBED_PROVIDER: "bogus" }), /must be "http" or "managed"/);
+});
+
+test("a custom managed alias needs its own model and dim; the default model is never assumed", () => {
+  const managed = (extra) => horizonEnv({ HORIZON_EMBED_PROVIDER: "managed", FOUNDRY_ENABLED: "false", ...extra });
+  for (const extra of [
+    { HORIZON_EMBED_ALIAS: "team-embedding" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_DIM: "3072" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "__PS_UNSET__", HORIZON_EMBED_DIM: "3072" },
+    { HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large", HORIZON_EMBED_DIM: "30.5" },
+  ]) {
+    assert.throws(() => validateHorizonDbConfig(managed(extra)), /HORIZON_EMBED_ALIAS=team-embedding needs HORIZON_EMBED_MODEL/);
+    assert.throws(() => composeDerivedEnv(managed(extra)), /needs HORIZON_EMBED_MODEL/, "composition validates before any default");
+  }
+
+  const custom = managed({ HORIZON_EMBED_ALIAS: "team-embedding", HORIZON_EMBED_MODEL: "text-embedding-3-large", HORIZON_EMBED_DIM: "3072" });
+  composeDerivedEnv(custom);
+  composeDerivedEnv(custom);
+  assert.equal(custom.HORIZON_EMBED_MODEL, "text-embedding-3-large", "a second composition pass gives the same result");
+  assert.equal(custom.HORIZON_EMBED_DIM, "3072");
+
+  // Without HorizonDB the embedder settings reach no runtime, but a custom
+  // alias still gets no default model.
+  const off = { HORIZON_EMBED_PROVIDER: "managed", HORIZON_EMBED_ALIAS: "team-embedding" };
+  composeDerivedEnv(off);
+  assert.equal(off.HORIZON_EMBED_MODEL, "__PS_UNSET__");
+  assert.equal(off.HORIZON_EMBED_DIM, "__PS_UNSET__");
+
+  for (const alias of [undefined, "default-embedding", "__PS_UNSET__"]) {
+    const env = managed(alias === undefined ? {} : { HORIZON_EMBED_ALIAS: alias });
+    assert.doesNotThrow(() => validateHorizonDbConfig(env));
+    composeDerivedEnv(env);
+    assert.equal(env.HORIZON_EMBED_MODEL, "text-embedding-3-small", `${alias}: the default alias keeps its defaults`);
+    assert.equal(env.HORIZON_EMBED_DIM, "1536");
   }
 });
 

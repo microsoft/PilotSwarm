@@ -215,7 +215,7 @@ const controls = new Set([
     "set_cluster_feature_flag", "reset_cluster_feature_flag", "set_user_feature_flag", "unset_user_feature_flag",
     "set_my_feature_flag", "unset_my_feature_flag", "create_motd", "delete_motd",
     // System maintenance.
-    "start_embedder", "stop_embedder", "facts_admin", "scale_workers", "compact_database", "purge_old_events",
+    "start_embedder", "stop_embedder", "requeue_embed_failures", "facts_admin", "scale_workers", "compact_database", "purge_old_events",
     "purge_orphaned_blobs", "facts_force_purge", "facts_purge_tombstones",
 ]);
 

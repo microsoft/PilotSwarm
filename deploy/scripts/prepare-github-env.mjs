@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REPO_ROOT } from "./lib/common.mjs";
+import { horizonEmbedProvider } from "./lib/horizondb.mjs";
 
 const ENV_NAME = "ci";
 const LOCAL_DIR = join(REPO_ROOT, "deploy", "envs", "local", ENV_NAME);
@@ -107,7 +108,11 @@ export function prepareGithubEnv({ envText, foundryText, modelText, subscription
   if (!Array.isArray(foundry) || foundry.length === 0) {
     throw new Error("AZURE_FOUNDRY_DEPLOYMENTS_JSON must be a nonempty array");
   }
-  for (const name of ["gpt-5.6-terra", "text-embedding-3-small"]) {
+  // Chat always runs on Foundry. Managed embeddings run in HorizonDB through a
+  // model alias, so only http mode needs a Foundry embedding deployment.
+  const embedProvider = horizonEmbedProvider({ HORIZON_EMBED_PROVIDER: values.get("HORIZON_EMBED_PROVIDER") });
+  const requiredModels = embedProvider === "http" ? ["gpt-5.6-terra", "text-embedding-3-small"] : ["gpt-5.6-terra"];
+  for (const name of requiredModels) {
     if (!foundry.some((deployment) => deployment?.model?.name === name && deployment.model.version)) {
       throw new Error(`AZURE_FOUNDRY_DEPLOYMENTS_JSON requires ${name}`);
     }
