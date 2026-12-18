@@ -63,6 +63,23 @@ one `<server>-` prefix. It uses that method to check grants, declared tools,
 tool ceilings and restrictions on changing Workflow definitions. No settings,
 events, public signatures or orchestration versions change.
 
+### A single-user worker can use the host's Copilot sign-in
+
+New opt-in env var `PILOTSWARM_COPILOT_SIGNED_IN_USER=1`, for a worker on a
+developer's machine that is already signed in to GitHub Copilot. With it, a
+shared `github` provider with no stored token is kept, a GitHub Copilot turn
+with no token is no longer refused, and the Copilot runtime for that work
+uses the host's sign-in instead of a `GITHUB_TOKEN`. That runtime keeps the
+user's own `COPILOT_HOME`; each session names PilotSwarm's state folder as its
+`configDirectory`, so session state lands where it did and the user's own
+Copilot settings and MCP servers are not loaded. A personal provider with no
+token is still dropped, and a token, when there is one, is used as before.
+Every token-less session runs as the signed-in person, so it is not for a
+worker that serves several people. It works on Copilot SDK 1 and SDK 2. On
+SDK 2 those sessions get a runtime of their own, so a session with a token
+never runs on the sign-in. Unset changes nothing. See
+[configuration](docs/developer/reference/configuration.md).
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

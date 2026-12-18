@@ -626,6 +626,11 @@ export const BYOK_CLIENT_PREFIX = "byok-openai\0";
 /** Pool key prefix isolating SDK v2 runtime processes from v1 pools. */
 export const COPILOT_V2_CLIENT_PREFIX = "v2:";
 
+// After the SDK v2 prefix: the runtime that runs on the host's Copilot sign-in
+// (PILOTSWARM_COPILOT_SIGNED_IN_USER), never shared with sessions that have a
+// token. NUL keeps it apart from any token, as with BYOK_CLIENT_PREFIX.
+export const COPILOT_SIGNED_IN_CLIENT_PREFIX = "signed-in\0";
+
 /** True when `value` is a real `@github/copilot-sdk` (v1) client instance. */
 export function isCopilotClientV1(value: unknown): boolean {
     return value instanceof CopilotClientV1;

@@ -19,6 +19,7 @@ import type { SectionOverride, SessionConfig, SystemMessageConfig, Tool } from "
 import type { SessionHooks as CopilotV2SessionHooks } from "@microsoft/copilot-sdk";
 import {
     BYOK_CLIENT_PREFIX,
+    COPILOT_SIGNED_IN_CLIENT_PREFIX,
     COPILOT_V2_CLIENT_PREFIX,
     buildCopilotV2SessionModelConfig,
     createCopilotClient,
@@ -46,7 +47,9 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     workflowWorkspaceSnapshot } from "./workspace.js";
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
-import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
+import {
+    applyReasoningEffortToProviderConfig, catalogModelNames, copilotSignedInUserEnabled, providerTypeUsesWorkloadIdentity,
+} from "./model-providers.js";
 import { clipDescription } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1861,14 +1864,18 @@ export class SessionManager {
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
                 const token = (await getSessionToken()) || "";
                 let byokOpenAi = false;
+                let byokProvider = false;
                 try {
-                    byokOpenAi = needsByokRequestCompatibility(this._resolveProviderConfig(normalizedRef).provider);
+                    const provider = this._resolveProviderConfig(normalizedRef).provider;
+                    byokOpenAi = needsByokRequestCompatibility(provider);
+                    byokProvider = Boolean(provider);
                 } catch {
                     byokOpenAi = false;
                 }
                 const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
                 const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
                 key = (visionSdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
+                    + (visionSdkVersion === "v2" && this._runsOnSignedInUser(token, byokProvider) ? COPILOT_SIGNED_IN_CLIENT_PREFIX : "")
                     + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
                     + (visionSdkVersion === "v2" ? "" : token)
                     + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
@@ -2267,9 +2274,23 @@ export class SessionManager {
         return undefined;
     }
 
+    /**
+     * Whether work with no token of its own runs on the host's Copilot sign-in
+     * (copilotSignedInUserEnabled): the switch is on, there is no worker default
+     * token either, and it is native GitHub Copilot work (no BYOK provider).
+     * On SDK 2 such a session gets a runtime of its own, under
+     * COPILOT_SIGNED_IN_CLIENT_PREFIX; desiredClientKey and ensureClient both
+     * decide that here, so their keys cannot drift.
+     */
+    private _runsOnSignedInUser(sessionToken: string | undefined, byokProvider: boolean): boolean {
+        return copilotSignedInUserEnabled() && !sessionToken && !byokProvider && !this._resolveDefaultGitHubToken();
+    }
+
     private _parsePoolKey(key: string): {
         sdkVersion: CopilotSdkVersion;
         byokOpenAi: boolean;
+        /** SDK 2 only: the key names the runtime on the host's Copilot sign-in. */
+        signedInUser: boolean;
         token: string | undefined;
         workspaceRoot: string | undefined;
     } {
@@ -2277,18 +2298,21 @@ export class SessionManager {
         const withoutSdk = sdkVersion === "v2" ? key.slice(COPILOT_V2_CLIENT_PREFIX.length) : key;
         const rootAt = withoutSdk.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
         const workspaceRoot = rootAt >= 0 ? withoutSdk.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
-        const base = rootAt >= 0 ? withoutSdk.slice(0, rootAt) : withoutSdk;
+        const withMarker = rootAt >= 0 ? withoutSdk.slice(0, rootAt) : withoutSdk;
+        const signedInUser = sdkVersion === "v2" && withMarker.startsWith(COPILOT_SIGNED_IN_CLIENT_PREFIX);
+        const base = signedInUser ? withMarker.slice(COPILOT_SIGNED_IN_CLIENT_PREFIX.length) : withMarker;
         const byokOpenAi = base.startsWith(BYOK_CLIENT_PREFIX);
         const token = (byokOpenAi ? base.slice(BYOK_CLIENT_PREFIX.length) : base) || undefined;
-        return { sdkVersion, byokOpenAi, token, workspaceRoot };
+        return { sdkVersion, byokOpenAi, signedInUser, token, workspaceRoot };
     }
 
     private _lookupPooledClient(key: string): CopilotClient | undefined {
         const direct = this.clients.get(key);
         if (direct && !this.runtimeMonitor.isLost(direct) && !this.retiringClients.has(direct)) return direct;
-        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
+        const { sdkVersion, byokOpenAi, signedInUser, token, workspaceRoot } = this._parsePoolKey(key);
         const effectiveToken = sdkVersion === "v2" ? undefined : (token ?? this._resolveDefaultGitHubToken());
         const canonicalKey = (sdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
+            + (signedInUser ? COPILOT_SIGNED_IN_CLIENT_PREFIX : "")
             + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
             + (effectiveToken || "")
             + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
@@ -2330,6 +2354,7 @@ export class SessionManager {
             const parsed = this._parsePoolKey(pooledKey);
             if (parsed.sdkVersion !== target.sdkVersion) continue;
             if (parsed.byokOpenAi !== target.byokOpenAi) continue;
+            if (parsed.signedInUser !== target.signedInUser) continue;
             if ((parsed.token ?? defaultToken) !== targetToken) continue;
             const cached = this.modelCatalogCaches.get(pooledKey);
             if (cached && now - cached.fetchedAt <= 5 * 60 * 1000) {
@@ -2345,6 +2370,7 @@ export class SessionManager {
         byokOpenAi = false,
         workspaceRoot?: string,
         sdkVersion: CopilotSdkVersion = "v1",
+        signedInUserV2 = false,
     ): Promise<CopilotClient> {
         // Resolve the effective token:
         // - On v1: explicit override > worker default > first registry github provider token
@@ -2355,8 +2381,22 @@ export class SessionManager {
         const defaultToken = this._resolveDefaultGitHubToken();
         const clientToken = sdkVersion === "v2" ? defaultToken : (tokenOverride || defaultToken);
 
+        // With no token and the switch on, the runtime uses the host's Copilot
+        // sign-in. That sign-in lives in the user's own COPILOT_HOME, which a
+        // moved COPILOT_HOME would hide, so this client keeps the user's home;
+        // each session then names PilotSwarm's state home as its
+        // configDirectory instead (see the session config below). On SDK 1 the
+        // token-less client is that runtime. On SDK 2 sessions share a runtime
+        // and the sign-in is per runtime, so only a caller that chose it
+        // (signedInUserV2, from the session or its pool key) gets a runtime of
+        // its own; a session with a token never runs on it.
+        const signedInUser = sdkVersion === "v2"
+            ? signedInUserV2 && this._runsOnSignedInUser(undefined, byokOpenAi)
+            : this._runsOnSignedInUser(tokenOverride, byokOpenAi);
+
         const clientKey = sdkVersion === "v2"
-            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+            ? COPILOT_V2_CLIENT_PREFIX + (signedInUser ? COPILOT_SIGNED_IN_CLIENT_PREFIX : "")
+                + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
                 + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "")
             : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (clientToken || "")
                 + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
@@ -2366,6 +2406,7 @@ export class SessionManager {
 
         const created = createCopilotClient({
             ...(clientToken ? { githubToken: clientToken, gitHubToken: clientToken } : {}),
+            ...(signedInUser ? { useLoggedInUser: true } : {}),
             logLevel: "error",
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
             // where to write per-session state. Passing `configDir` on SessionConfig
@@ -2380,7 +2421,7 @@ export class SessionManager {
             // moment (sessionClientKeys maps session_id -> pool key), and the
             // SessionManager destroys the warm handle on a client-key change before
             // the new client touches the same session id.
-            env: {
+            env: signedInUser ? { ...process.env } : {
                 ...process.env,
                 COPILOT_HOME: path.dirname(this.sessionStateDir),
             },
@@ -2799,8 +2840,9 @@ export class SessionManager {
         const cached = this.clients.get(key);
         if (cached && !this.runtimeMonitor.isLost(cached)) return cached;
         if (cached) this._evictClient(cached);
-        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
-        return this.ensureClient(token, byokOpenAi, workspaceRoot, sdkVersion);
+        // A plain SDK 2 key has no token either; only its marker names the signed-in runtime.
+        const { sdkVersion, byokOpenAi, signedInUser, token, workspaceRoot } = this._parsePoolKey(key);
+        return this.ensureClient(token, byokOpenAi, workspaceRoot, sdkVersion, signedInUser);
     }
 
     private async _ensureClientForSession(sessionId: string): Promise<CopilotClient> {
@@ -3643,7 +3685,8 @@ export class SessionManager {
         const userGithubToken = this.sessionCatalog
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
-        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
+        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken
+            && !copilotSignedInUserEnabled()) { // the host's Copilot sign-in stands in for a token
             throw Object.assign(
                 new Error(
                     "GitHub Copilot key missing or invalid. Set GITHUB_TOKEN on the worker, set your per-user GitHub Copilot key in Admin, or (for system sessions) have an admin store a System key in the Admin Console before using GitHub Copilot models.",
@@ -3667,8 +3710,11 @@ export class SessionManager {
         config.canonicalSdkModel = effectiveSdkModel || undefined;
 
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
+        // SDK 2: a token-less native session on the host's sign-in gets that runtime of its own.
+        const signedInUserV2 = sdkVersion === "v2" && this._runsOnSignedInUser(userGithubToken, Boolean(resolvedProviderConfig.provider));
         const desiredClientKey = sdkVersion === "v2"
-            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+            ? COPILOT_V2_CLIENT_PREFIX + (signedInUserV2 ? COPILOT_SIGNED_IN_CLIENT_PREFIX : "")
+                + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
                 + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "")
             : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
                 + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
@@ -3695,10 +3741,12 @@ export class SessionManager {
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
+        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion, signedInUserV2);
         // A client taken from the pool cannot be retiring, but one stopped
         // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
+        while (this.retiringClients.has(client)) {
+            client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion, signedInUserV2);
+        }
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
         this.sessionSdkVersions.set(sessionId, sdkVersion);
@@ -4379,6 +4427,17 @@ export class SessionManager {
             systemMessage: systemMessage
                 ? (typeof systemMessage === "string" ? { content: systemMessage } : systemMessage)
                 : undefined,
+            // configDir is intentionally omitted: the Copilot CLI does not honor it for
+            // state placement (verified against @github/copilot 1.0.36). State location is
+            // controlled exclusively via COPILOT_HOME, set on the spawned CLI in ensureClient().
+            // The exception is the host's Copilot sign-in (copilotSignedInUserEnabled): that client
+            // keeps the user's COPILOT_HOME, where the sign-in is, so the session names PilotSwarm's state home
+            // itself (@github/copilot 1.0.112 honors configDirectory). Its state then lands where PilotSwarm looks
+            // for it, and the user's own Copilot settings and MCP servers are not loaded into the session.
+            // SDK 1 sets it whenever the switch is on; SDK 2 only on the signed-in runtime.
+            ...((sdkVersion === "v1" ? copilotSignedInUserEnabled() : signedInUserV2)
+                ? { configDirectory: path.dirname(this.sessionStateDir) }
+                : {}),
             workingDirectory: effectiveWorkingDirectory,
             ...(workspaceAttach?.extras?.length
                 ? { additionalDirectories: workspaceAttach.extras.map((extra) => extra.path) }
