@@ -375,6 +375,107 @@ test("equivalence: the transitional user keeps today's sessionInteractionPermits
     }
 });
 
+// ── Cross-tree messaging (row 10) ─────────────────────────────────
+
+const MESSAGE_KINDS = ["send", "request", "response", "input"];
+const NON_MESSAGE_KINDS = ["see", "spawn", "resume", "control"];
+
+/** Two non-owner-bound identities, so F3 never masks the cross-tree step. */
+function registerDefaultAndX({ canMessage, rule } = {}) {
+    registerIdentity({ id: "default", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    if (rule || canMessage !== undefined) {
+        registerInteractionPolicy(rule ?? (() => "allow"), { refusalCodes: ["EXAMPLE_REFUSED"], version: "test-1", ...(canMessage !== undefined ? { canMessage } : {}) });
+    } else {
+        declareNoInteractionPolicy();
+    }
+}
+
+test("cross-tree messaging with no configured predicate: only default -> default passes, for every message kind", () => {
+    fresh(); registerDefaultAndX(); const reg = sealIdentityRegistry({ env: {} });
+    for (const kind of MESSAGE_KINDS) {
+        assert.deepEqual(reg.interaction(party("default", "r1", null), party("default", "r2", null), kind), { allow: true }, kind);
+        for (const [from, to] of [["default", "x"], ["x", "default"], ["x", "x"]]) {
+            const out = reg.interaction(party(from, "r1", null), party(to, "r2", null), kind);
+            assert.deepEqual(out, { allow: false, code: "IDENTITY_CROSS_TREE_REFUSED", fixed: "IDENTITY_CROSS_TREE_REFUSED" }, `${from}->${to} ${kind}`);
+        }
+        // Same tree: unchanged (the pair rule decides; none declared).
+        assert.deepEqual(reg.interaction(party("x", "r1", null), party("x", "r1", null), kind), { allow: true }, kind);
+    }
+    // Not messaging: the cross-tree step does not apply.
+    for (const kind of NON_MESSAGE_KINDS) {
+        assert.deepEqual(reg.interaction(party("x", "r1", null), party("x", "r2", null), kind), { allow: true }, kind);
+    }
+});
+
+test("cross-tree messaging: a pair rule without canMessage still allows only default -> default across trees", () => {
+    fresh(); registerDefaultAndX({ rule: () => "allow" }); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.interaction(party("default", "r1", null), party("default", "r2", null), "send").allow, true);
+    assert.equal(reg.interaction(party("x", "r1", null), party("x", "r2", null), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    // Two owner-bound trees of the same owner: F3 passes, the cross-tree step refuses.
+    fresh(); registerTwo({ rule: () => "allow" }); const two = sealIdentityRegistry({ env: {} });
+    assert.equal(two.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    assert.deepEqual(two.interaction(party("user", "u1", ANDREW), party("user", "u1", ANDREW), "send"), { allow: true });
+});
+
+test("cross-tree messaging: an asymmetric canMessage decides by sender and target identity ids only, and only across trees", () => {
+    const calls = [];
+    const canMessage = (parties) => { calls.push(parties); return parties.senderIdentityId === "default" && parties.targetIdentityId === "x"; };
+    fresh(); registerDefaultAndX({ canMessage }); const reg = sealIdentityRegistry({ env: {} });
+    assert.deepEqual(reg.interaction(party("default", "r1", null), party("x", "r2", null), "request"), { allow: true });
+    assert.deepEqual(Object.keys(calls[0]).sort(), ["senderIdentityId", "targetIdentityId"]);
+    assert.equal(Object.isFrozen(calls[0]), true);
+    // The reply goes back over the reversed endpoints and is refused.
+    assert.equal(reg.interaction(party("x", "r2", null), party("default", "r1", null), "response").code, "IDENTITY_CROSS_TREE_REFUSED");
+    // The predicate replaces the built-in default: default -> default across trees is now refused.
+    assert.equal(reg.interaction(party("default", "r1", null), party("default", "r2", null), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    const before = calls.length;
+    reg.interaction(party("x", "r1", null), party("x", "r1", null), "send");
+    reg.interaction(party("default", "r1", null), party("x", "r2", null), "see");
+    assert.equal(calls.length, before, "not consulted for same-tree traffic or non-message kinds");
+});
+
+test("cross-tree messaging: a predicate that throws or returns a non-boolean refuses with a fixed code", () => {
+    for (const canMessage of [() => { throw new Error("upstream"); }, () => "yes", () => 1, () => undefined, () => ({ allow: true })]) {
+        fresh(); registerDefaultAndX({ canMessage }); const reg = sealIdentityRegistry({ env: {} });
+        const out = reg.interaction(party("default", "r1", null), party("default", "r2", null), "send");
+        assert.deepEqual(out, { allow: false, code: "IDENTITY_INTERACTION_UNAVAILABLE", fixed: "IDENTITY_INTERACTION_UNAVAILABLE" });
+    }
+});
+
+test("cross-tree messaging: a party with no tree root counts as another tree", () => {
+    fresh(); registerDefaultAndX(); const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.interaction(party("x", null, null), party("x", "r1", null), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    assert.equal(reg.interaction(party("x", "r1", null), party("x", null, null), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    assert.equal(reg.interaction(party("x", null, null), party("x", null, null), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    // A sessionless default caller (no tree) still reaches a default session.
+    assert.deepEqual(reg.interaction(party("default", null, null), party("default", "r1", null), "send"), { allow: true });
+});
+
+test("cross-tree messaging: canMessage must be a function and is part of the sealed fingerprint", () => {
+    fresh(); registerIdentity({ id: "default", label: "C", provider: ambientProvider(), default: true });
+    assert.equal(code(() => registerInteractionPolicy(() => "allow", { refusalCodes: ["EXAMPLE_REFUSED"], version: "v", canMessage: "default->default" })).code, "IDENTITY_REGISTRY_INVALID");
+    fresh(); registerDefaultAndX({ rule: () => "allow" }); const without = sealIdentityRegistry({ env: {} }).fingerprint;
+    fresh(); registerDefaultAndX({ rule: () => "allow", canMessage: () => true }); const withAll = sealIdentityRegistry({ env: {} }).fingerprint;
+    fresh(); registerDefaultAndX({ rule: () => "allow", canMessage: () => false }); const withNone = sealIdentityRegistry({ env: {} }).fingerprint;
+    assert.notEqual(without, withAll);
+    assert.notEqual(withAll, withNone);
+});
+
+test("cross-tree messaging, Workflow paths: typed input, send, request and response across trees follow the same step", () => {
+    fresh(); registerDefaultAndX(); sealIdentityRegistry({ env: {} });
+    const row = (identityId, root, extra = {}) => ({ deleted: false, isSystem: false, sessionKind: "session", parentSessionId: null,
+        owner: { provider: "entra:tenant-a", subject: "andrew" }, identityMode: "default", identity: null, identityId, rootSessionId: root, ...extra });
+    const workflow = (identityId, root) => row(identityId, root, { sessionKind: "workflow", parentSessionId: root });
+    for (const direction of ["input", "send", "request", "response"]) {
+        // Same owner (so the relationship rule would allow), different trees.
+        assert.equal(decideTypedInputAuthority({ workflow: workflow("default", "r1"), definition: { parentSessionId: "r1" }, sender: row("default", "r2"), senderSessionId: "r2", direction }), "allowed", direction);
+        assert.equal(decideTypedInputAuthority({ workflow: workflow("x", "r1"), definition: { parentSessionId: "r1" }, sender: row("x", "r2"), senderSessionId: "r2", direction }), "forbidden", direction);
+        // Same tree: the Workflow's own parent.
+        assert.equal(decideTypedInputAuthority({ workflow: workflow("x", "r1"), definition: { parentSessionId: "r1" }, sender: row("x", "r1"), senderSessionId: "r1", direction }), "allowed", direction);
+    }
+});
+
 // ── Tool identity declarations ────────────────────────────────────
 
 test("tool identity declarations: declared by code only, one row per binding, ids checked against the sealed registry, built-ins run as default", () => {
