@@ -85,9 +85,14 @@ describe("resolveEffectiveSpawnOwner", () => {
         assertEqual(await resolveEffectiveSpawnOwner(catalogOf({}), undefined), null);
     });
 
-    it("a throwing lookup degrades to null instead of failing the spawn", async () => {
-        const owner = await resolveEffectiveSpawnOwner(async () => { throw new Error("cms down"); }, "parent");
-        assertEqual(owner, null, "lookup failure must not break spawning");
+    it("a throwing lookup is not an ownerless lineage: it fails with IDENTITY_LOOKUP_UNAVAILABLE", async () => {
+        let error = null;
+        try {
+            await resolveEffectiveSpawnOwner(async () => { throw new Error("cms down"); }, "parent");
+        } catch (caught) {
+            error = caught;
+        }
+        assertEqual(error?.code, "IDENTITY_LOOKUP_UNAVAILABLE", "a failed lookup must not read as no owner");
     });
 
     it("caps the walk at maxDepth on deep ownerless chains", async () => {
