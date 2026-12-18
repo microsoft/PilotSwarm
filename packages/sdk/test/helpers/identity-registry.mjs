@@ -6,7 +6,11 @@
 // useRunAsMeRegistry(on) again; one test that needs the other registry switches with
 // identityRegistryFor(t, runAsMe) or withIdentityRegistry(runAsMe, fn). defaultIdentityFakes() makes a fake catalog or
 // transport without the identity API answer "default" for every session, and refuses a base that already has it.
-import { registerUserIdentity, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../dist/identity-registry.js";
+import {
+    registerUserIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity,
+    declaredToolIdentities, validateToolIdentityDeclarations,
+} from "../../dist/identity-registry.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 
 let runAsMe = false;
 
@@ -60,4 +64,26 @@ export function defaultIdentityFakes(base) {
     base.getSessionIdentity = async (id) => answer(id);
     base.getSessionIdentities = async (ids) => new Map([...ids].map((id) => [id, answer(id)]));
     return base;
+}
+
+/**
+ * Explicit Run-as-me tool access, as a deployment declares it (WO-TOOL-DECL: an omission admits the default identity
+ * only). On the current registry, which must list `user`: every built-in callable from default and user (built-ins run
+ * as default); each of `tools` callable from both and run as the caller; each of `stampTools` callable from both and run
+ * as default through the explicit (user, default) pair. Validated as the worker validates at startup.
+ */
+export function declareRunAsMeToolAccess({ tools = [], stampTools = [] } = {}) {
+    const registry = identityRegistry();
+    if (!registry.get("user")) throw new Error("declareRunAsMeToolAccess needs the { default, user } registry");
+    for (const name of tools) declareToolIdentity(`tool:${name}`, { callableFrom: ["default", "user"], runAs: "inherit" });
+    for (const name of stampTools) {
+        declareToolIdentity(`tool:${name}`, { callableFrom: ["default", "user"], runAs: "default", allowedPairs: [["user", "default"]] });
+    }
+    const known = [...declaredToolIdentities().keys()];
+    const named = (origin) => known.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
+    const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+    validateToolIdentityDeclarations({
+        builtins, tools: named("tool"), mcpServers: named("mcp"),
+        toolScopeOverrides: Object.fromEntries(builtins.map((name) => [name, ["default", "user"]])),
+    });
 }

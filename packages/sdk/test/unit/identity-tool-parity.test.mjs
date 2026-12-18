@@ -25,7 +25,7 @@ import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { declaredToolIdentities, identityRegistry, toolIdentityDeclaration } from "../../dist/identity-registry.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
 
@@ -180,6 +180,8 @@ function managerFixture(t, mode, flags) {
     const appTools = [stubUserTool(calls), stubStampTool(calls)];
     userFetch.attachIdentityToolDelegates(appTools, flags.delegatedApp ? ownerDelegation(calls, identityOf) : null);
     manager.setToolRegistry(new Map(appTools.map(tool => [tool.name, tool])), { staticNames: new Set(APP_TOOLS) });
+    // The deployment's explicit Run-as-me access (an omission admits the default identity only).
+    declareRunAsMeToolAccess({ tools: [USER_TOOL], stampTools: [STAMP_TOOL] });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });

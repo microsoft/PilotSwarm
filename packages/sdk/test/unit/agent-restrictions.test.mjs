@@ -20,7 +20,7 @@ import { loadAgentFiles } from "../../dist/agent-loader.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { AgentPlacementError, agentCeilingToolAllowlist } from "../../dist/session-manager.js";
 import { registerActivities, resolveAgentDefinitionForCaller } from "../../dist/session-proxy.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 // The fixture's own model catalog. Without it the worker reads whatever catalog the working directory holds
@@ -110,6 +110,8 @@ function fixture(t, { rows = {} } = {}) {
         // Direct worker-config servers apply to every session (the base map).
         mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"] }) },
     });
+    // The deployment's explicit Run-as-me access (an omission admits the default identity only), so the ceiling decides.
+    declareRunAsMeToolAccess();
     // The worker's user delegation is what lets a relayed server run as you; a stand-in here, as the relay below is.
     worker._identityUserDelegation = {};
     const manager = worker.sessionManager;

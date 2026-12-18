@@ -18,7 +18,7 @@ import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
 
@@ -166,6 +166,8 @@ function managerFixture(t, calls, catalogOverrides = {}) {
     const userTool = stubUserTool(calls);
     userFetch.attachIdentityToolDelegates([userTool], ownerDelegation(calls));
     manager.setToolRegistry(new Map([[USER_TOOL, userTool]]), { staticNames: new Set([USER_TOOL]) });
+    // The deployment's explicit Run-as-me access (an omission admits the default identity only).
+    declareRunAsMeToolAccess({ tools: [USER_TOOL] });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
