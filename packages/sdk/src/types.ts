@@ -958,6 +958,12 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     nativeSubagents?: "off" | "sync";
     /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
     identityRestricted?: boolean;
+    /**
+     * Runtime-only: the trusted caller identity of this session's tool calls (its stored identity, resolved against the
+     * sealed registry), or null when it cannot be established. Every tool call is checked against it first
+     * (tool-identity-check.ts). Absent: the registry's default identity when that is the only registered identity.
+     */
+    resolveToolCallerIdentity?: () => Promise<string | null>;
     /** Runtime-only: the tools a session bound to an agent with a tool ceiling is offered; every other handler refuses. */
     agentToolCeilingAllowlist?: string[];
     /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
@@ -1737,7 +1743,8 @@ export interface PilotSwarmWorkerOptions {
      *
      * Validated at construction, right after the identity registry is sealed: a key that is not a built-in (deployment
      * tools and MCP servers use declareToolIdentity()), a value that is not an array, or an unregistered or repeated id
-     * stops the worker. In this version the overrides are validated and stored; dispatch enforcement follows.
+     * stops the worker before it serves. Every PilotSwarm built-in counts, including the tools it defines only at start()
+     * or per session (PILOTSWARM_BUILTIN_TOOL_NAMES). Dispatch refuses a caller outside the list (TOOL_CALLER_DENIED).
      */
     toolScopeOverrides?: import("./identity-registry.js").ToolScopeOverrides;
     /**

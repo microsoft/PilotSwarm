@@ -812,7 +812,7 @@ export function assertIdentityFingerprint(admitted: unknown): void {
  * - allowedPairs: explicit [caller, executor] grants local to this binding, for an exact runAs whose target is not the
  *   caller. Omitted: no grant.
  *
- * In this version declarations are validated and stored; dispatch enforcement follows.
+ * Dispatch enforces them before every handler (tool-identity-check.ts): the caller first, then the executor.
  */
 export interface ToolIdentityDeclaration {
     readonly callableFrom: readonly string[];
@@ -1010,14 +1010,33 @@ export function builtinToolIdentity(name: string): string {
     return binding;
 }
 
-/** @internal Mark every tool a PilotSwarm module defines as a fixed-default built-in; returns the tools unchanged. */
+/**
+ * The origin mark of a tool object PilotSwarm defined. Module-private: deployment and package code cannot set it, and
+ * it survives the `{ ...tool, handler }` wrapping the session layers apply, so dispatch binds a call by the tool's actual
+ * origin rather than its name.
+ */
+const BUILTIN_TOOL_ORIGIN = Symbol("pilotswarm.builtinToolOrigin");
+
+/**
+ * @internal Mark every tool a PilotSwarm module defines as a fixed-default built-in; returns the same tool objects,
+ * each carrying the built-in origin mark (isBuiltinToolDefinition).
+ */
 export function declareBuiltinToolIdentities<T extends { name: string } | readonly { name: string }[]>(tools: T): T {
     const list = (Array.isArray(tools) ? tools : [tools]) as readonly { name: string }[];
     for (const tool of list) {
         const name = String(tool?.name ?? "");
-        if (name) builtinToolIdentity(name);
+        if (!name) continue;
+        builtinToolIdentity(name);
+        if (tool && typeof tool === "object" && !Object.isFrozen(tool)) {
+            Object.defineProperty(tool, BUILTIN_TOOL_ORIGIN, { value: true, enumerable: true, configurable: false, writable: false });
+        }
     }
     return tools;
+}
+
+/** @internal True when a tool object was defined by PilotSwarm (declareBuiltinToolIdentities): its binding is "builtin:<name>". */
+export function isBuiltinToolDefinition(tool: unknown): boolean {
+    return Boolean(tool && typeof tool === "object" && (tool as Record<symbol, unknown>)[BUILTIN_TOOL_ORIGIN] === true);
 }
 
 function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: string, defaultId: string): EffectiveToolIdentityDeclaration | null {

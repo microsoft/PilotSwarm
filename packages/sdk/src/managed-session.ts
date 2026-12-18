@@ -1,6 +1,7 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
 import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
+import { defaultOnlyCallerIdentity, guardToolIdentityHandlers } from "./tool-identity-check.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
@@ -4457,8 +4458,28 @@ export class ManagedSession {
         // The pinned SDK keeps handler registration separate from RPC declarations.
         const handlerRegistry = this.copilotSession as CopilotSession & { registerTools(tools: Tool<any>[]): void };
         if (typeof handlerRegistry.registerTools !== "function") throw new Error("Copilot handler registration is unavailable.");
-        handlerRegistry.registerTools(tools);
+        // Script calls pass the same tool identity check as a turn's, before their handler.
+        handlerRegistry.registerTools(this.guardToolIdentity(tools));
         await this.copilotSession.rpc.tools.initializeAndValidate();
+    }
+
+    /** The trusted caller of this session's tool calls, resolved once from persisted session state (a failure is retried). */
+    private toolCallerIdentity: Promise<string | null> | null = null;
+
+    private resolveToolCaller(): Promise<string | null> {
+        if (this.toolCallerIdentity) return this.toolCallerIdentity;
+        const resolve = this.config.resolveToolCallerIdentity;
+        const pending = (resolve ? Promise.resolve().then(resolve) : Promise.resolve(defaultOnlyCallerIdentity()))
+            .then(id => (typeof id === "string" && id ? id : null), () => null);
+        this.toolCallerIdentity = pending;
+        // An unresolved caller is not cached: the next call reads the stored state again (and fails closed again).
+        void pending.then(id => { if (!id && this.toolCallerIdentity === pending) this.toolCallerIdentity = null; });
+        return pending;
+    }
+
+    /** Wrap handlers with the tool identity check (tool-identity-check.ts); it runs before every other guard and the handler. */
+    private guardToolIdentity<T extends { name: string; handler?: (...args: any[]) => any }>(tools: T[]): T[] {
+        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller(), identityRestricted: this.config.identityRestricted === true });
     }
 
     getWorkflowToolSession(): CopilotSession {
@@ -4507,8 +4528,11 @@ export class ManagedSession {
             treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
         // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
         const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);
-        (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
-            ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
+        const dispatchTools = this.config.nativeSubagents === "sync"
+            ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools;
+        // WO-TOOL-DECL: every call is checked first, for every session: the trusted caller must be allowed to call the
+        // tool, then to run it as its executor (tool-identity-check.ts). The checks above stay, after this one.
+        (this.copilotSession as any).registerTools(this.guardToolIdentity(dispatchTools));
 
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;

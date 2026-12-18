@@ -1,6 +1,6 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
 import { declaredToolIdentities, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, validateToolIdentityDeclarations } from "./identity-registry.js";
-import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
@@ -506,15 +506,16 @@ export class PilotSwarmWorker {
         // served; a registration after this throws. An invalid registration stops the worker here.
         sealIdentityRegistry();
         // Tool identity declarations and the built-in caller overrides, checked against the sealed registry and the
-        // built-ins known here: PilotSwarm's declared built-ins (the session tool definitions included) and the Copilot
-        // CLI built-ins. A bad toolScopeOverrides stops the worker. Validated and stored; dispatch enforcement follows.
+        // built-ins known here: PilotSwarm's static built-in inventory (tools it defines only at start() or per session
+        // included), its declared built-ins and the Copilot CLI built-ins. A bad toolScopeOverrides stops the worker
+        // before it serves. Every tool call is checked against the result (tool-identity-check.ts).
         ManagedSession.systemToolDefs();
         ManagedSession.subAgentToolDefs();
         ManagedSession._childManagementToolDefs();
         const knownBindings = [...declaredToolIdentities().keys()];
         const bindingNames = (origin: string) => knownBindings.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
         validateToolIdentityDeclarations({
-            builtins: [...new Set([...bindingNames("builtin"), ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            builtins: [...new Set([...bindingNames("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
             tools: bindingNames("tool"),
             mcpServers: bindingNames("mcp"),
             toolScopeOverrides: options.toolScopeOverrides,

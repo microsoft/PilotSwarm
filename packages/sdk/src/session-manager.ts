@@ -1,6 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
+import { defaultOnlyCallerIdentity } from "./tool-identity-check.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -1615,6 +1616,8 @@ export class SessionManager {
     private sessionLastTouchedAt = new Map<string, number>();
     /** Identity sessions: a session's identity mode never changes once created, so it is read once. */
     private sessionIdentityModes = new Map<string, SessionIdentityMode>();
+    /** The resolved trusted tool caller identity of each session (WO-TOOL-DECL); a session's identity never changes. */
+    private toolCallerIdentities = new Map<string, string>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
@@ -3418,6 +3421,36 @@ export class SessionManager {
     }
 
     /**
+     * WO-TOOL-DECL: the trusted caller identity X of a session's tool calls, from its persisted identity (the catalog's
+     * stored identity, resolved against the sealed registry), cached per session once resolved. With no catalog, no
+     * identity schema or no identity lookup, or a row carrying no identity at all, X is the default identity only when
+     * that is the only registered identity. Anything else that cannot be resolved is null: the call is refused.
+     */
+    private async _toolCallerIdentityId(sessionId: string): Promise<string | null> {
+        const cached = this.toolCallerIdentities.get(sessionId);
+        if (cached) return cached;
+        const catalog = this.sessionCatalog;
+        let id: string | null;
+        try {
+            if (!catalog || (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false)
+                || typeof catalog.getSessionIdentity !== "function") {
+                id = defaultOnlyCallerIdentity();
+            } else {
+                const stored = await catalog.getSessionIdentity(sessionId);
+                let name: unknown; let mode: unknown;
+                try { name = (stored as { identity?: unknown } | null)?.identity; mode = (stored as { mode?: unknown } | null)?.mode; }
+                catch { return null; }
+                if ((name === undefined || name === null || name === "") && (mode === undefined || mode === null)) id = defaultOnlyCallerIdentity();
+                else id = resolveSessionIdentityId(typeof name === "string" ? name : null, typeof mode === "string" ? mode : null);
+            }
+        } catch {
+            return null;
+        }
+        if (id) this.toolCallerIdentities.set(sessionId, id);
+        return id;
+    }
+
+    /**
      * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
      * positive evidence of a default session: the catalog's stored identity for this session says "default", or the
      * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and a
@@ -4185,6 +4218,8 @@ export class SessionManager {
             && (!agentCeiling || agentCeiling.includes("task"));
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
         config.identityRestricted = identityRestricted;
+        // The trusted caller of every tool call in this session: its stored identity (tool-identity-check.ts).
+        config.resolveToolCallerIdentity = () => this._toolCallerIdentityId(sessionId);
         if (identityRestricted) {
             // Display name and UPN only, for the session notice: the tree's owner when this row has none.
             const principal = catalogRow?.owner?.subject ? catalogRow.owner
@@ -6003,6 +6038,7 @@ export class SessionManager {
      */
     private _forgetTurnState(sessionId: string): void {
         this.sessionIdentityModes.delete(sessionId);
+        this.toolCallerIdentities.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);
