@@ -23,7 +23,7 @@ import * as policy from "../../dist/identity-tool-policy.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
-import { toolIdentityScope, AMBIENT_DIRECT_TOOLS } from "../../dist/identity-registry.js";
+import { declaredToolIdentities, identityRegistry, toolIdentityDeclaration } from "../../dist/identity-registry.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
@@ -324,14 +324,21 @@ test("PARITY coverage: every tool a regular session is offered has an explicit c
     assert.equal(policy.toolCredentialClass("zz_unclassified_tool"), "stamp", "an unknown tool is stamp (fail closed)");
 });
 
-test("SCOPE-LINT every PilotSwarm tool a regular session is offered declares an identity scope or is listed ambient-direct", async (t) => {
+test("SCOPE-LINT every PilotSwarm tool a regular session is offered is a fixed-default built-in binding; deployment tools are not", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const appTools = new Set([USER_TOOL, STAMP_TOOL, ...policy.delegatedToolNames()]);
     const pilotswarmTools = (await regularToolUniverse(t)).filter((name) => !appTools.has(name));
     assert.ok(pilotswarmTools.length > 20, `PilotSwarm tools are offered (${pilotswarmTools.length})`);
-    const undeclared = pilotswarmTools.filter((name) => toolIdentityScope(name) === undefined && !AMBIENT_DIRECT_TOOLS.includes(name));
-    assert.deepEqual(undeclared, [], `declare an identityScope in the defining module, or list it in AMBIENT_DIRECT_TOOLS: ${undeclared.join(", ")}`);
-    for (const name of AMBIENT_DIRECT_TOOLS) assert.equal(toolIdentityScope(name), undefined, `${name} is ambient-direct: no scope`);
+    const declared = declaredToolIdentities();
+    const undeclared = pilotswarmTools.filter((name) => !declared.has(`builtin:${name}`));
+    assert.deepEqual(undeclared, [], `declare these built-ins in the defining module (builtinToolIdentity): ${undeclared.join(", ")}`);
+    const defaultId = identityRegistry().defaultIdentity().id;
+    for (const name of pilotswarmTools) {
+        const row = toolIdentityDeclaration(`builtin:${name}`);
+        assert.deepEqual(JSON.parse(JSON.stringify(row.runAs)), { kind: "exact", id: defaultId }, `${name} runs as the default identity, never credential-free`);
+    }
+    const stamped = [...appTools].filter((name) => declared.has(`builtin:${name}`));
+    assert.deepEqual(stamped, [], `deployment tools are not stamped as built-ins: ${stamped.join(", ")}`);
 });
 
 /** Every tool a regular session is offered in any context (all settings on), plus every delegated tool. */

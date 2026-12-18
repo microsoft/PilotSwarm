@@ -72,7 +72,9 @@ test("LINT the removed per-path identity lists stay removed", () => {
     for (const name of ["IDENTITY_WORKFLOW_TOOLS", "IDENTITY_CANVAS_TREE_TOOLS", "IDENTITY_SCRIPT_BROKERED_TOOLS",
         "isIdentityScriptBrokeredTool", "IDENTITY_CANVAS_UNSUPPORTED_TOOLS", "IDENTITY_FACTS_DISABLED_TOOLS",
         "IDENTITY_FACTS_TREE_TOOLS", "IDENTITY_SESSION_CREDENTIAL_TOOLS", "IDENTITY_WORKFLOW_TREE_TOOLS", "isIdentityFactsDisabledTool",
-        "isIdentitySessionToolAllowed", "isIdentityWorkflowTool"]) {
+        "isIdentitySessionToolAllowed", "isIdentityWorkflowTool",
+        // The inert identityScope metadata, replaced by binding-keyed tool identity declarations.
+        "IdentityScope", "declareToolIdentityScopes", "toolIdentityScope", "declaredToolIdentityScopes", "AMBIENT_DIRECT_TOOLS"]) {
         assert.equal(new RegExp(`\\b${name}\\b`).test(all), false, `${name} is back`);
     }
 });
