@@ -1,6 +1,6 @@
 # Implementation Report — Issue 560: Read-Only `canvas-artifact` Bridge and Live Artifact Reload
 
-> **Base `microsoft/PilotSwarm` `main`:** `3241b7a2c` · **Issue:** `#560` · **Owner:** `@affandar` · **Open review findings:** `0`
+> **Base `microsoft/PilotSwarm` `main`:** `3241b7a2c` · **Issue:** `#560` · **Owner:** `@affandar` · **Status:** Pending Round 5 review and final Gate F1 run on this head
 
 ## What Changed and Why
 
@@ -35,6 +35,8 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | 1 | `changes_required` | 11: watch registration, subscription lifetime, stale reads, stale metadata, `NOT_FOUND`, `toFile` links, weak tests, inventory, `..`, digest reuse, anchors | All 11 fixed |
 | 2 | `changes_required` | 6: read during first metadata wait, All sessions selection, frame-level test, link test on `main`, duplicate inventory, bookkeeping growth | All 6 fixed |
 | 3 | `changes_required` | 3: pending reads across session removal/`stop()`, read-inventory wording, and per-name list normalization | All 3 fixed |
+| 4 | `changes_required` | 6: pre-dispatch subscriber ordering, F6 method inventory, All-sessions eviction guard, pending report status, batch selection lookup, and eviction spec note | All 6 fixed |
+| 5 | Pending | Verification pass on current head | Pending |
 
 ---
 
@@ -45,13 +47,13 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | `node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs` | 3 pass |
 | `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` | 5 pass |
 | `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | 5 pass |
-| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 17 pass |
+| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 19 pass |
 | `npx playwright test --config=web/playwright.config.mjs canvas-artifact canvas-workspace` | 11 pass (2 new) |
 | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` | Pass (0 findings) |
 | `npm run test:api --workspace=pilotswarm-sdk` | 67 pass |
 | `npm run test:unit --workspace=pilotswarm-sdk` | 3,406 pass, 1 skipped, 0 fail |
-| `npm run test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp` (`pilotswarm`) | 33, 19, 334 (22 skipped), 2,172, and 1 pass; 0 fail |
-| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16) | Verified on merged head (see Gates F1) |
+| `npm run test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp` (`pilotswarm`) | 33, 19, 334 (22 skipped), 2,174, and 1 pass; 0 fail |
+| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16) | Pending re-run on current head after Round 5 review (prior `e9e9878f1` run: 5,129 pass; 5 isolated flakes verified) |
 
 Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards.
 
@@ -61,11 +63,11 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | Full PostgreSQL 16 local suite (`./scripts/run-tests.sh`, `max_connections = 1,600`) run on the final merged head; any isolated flake re-verified single-file on the same head. |
+| F1 Full local suite | Pending final PostgreSQL 16 local suite (`./scripts/run-tests.sh`, `max_connections = 1,600`) on the Round 5 approved head before PR update. |
 | F2 Existing tests | No existing test was edited or deleted: `git diff --stat origin/main...HEAD -- '*test*'` lists only 5 new test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | Models in `docs/formal` cover session orchestration, turn control, Workflows, and tool composition. Touched code carries no `TLA+:` comments and adds no orchestration, lease, or Workflow engine logic. |
-| F5 Independent review | Cross-family adversarial review (`ghcp-u1:gpt-6.3-astra` `xhigh`) verified Round 4 after resolving all 20 findings across Rounds 1–3. |
+| F5 Independent review | Pending Round 5 verification pass by `ghcp-u1:gpt-6.3-astra` (`xhigh`) after fixing all 6 Round 4 findings. |
 | F6 What this adds | Section "What This Adds" in `design-spec.md` and in the PR body. |
 | F7 No email address | The diff adds no person's email address; the owner is named `@affandar`. |
 

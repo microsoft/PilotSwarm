@@ -736,8 +736,20 @@ test("applyCanvasArtifactUpdate indexes cached artifact filenames once per batch
     const { live, transport } = makeLiveTransport();
     let state = createInitialState();
     state = appReducer(state, { type: "sessions/loaded", sessions: [{ sessionId: "s1", title: "S", status: "running" }] });
+    state = appReducer(state, { type: "sessions/selected", sessionId: "s1" });
     const entries = Array.from({ length: 25 }, (_, i) => ({ filename: `f-${i}.md`, sizeBytes: i + 1 }));
     state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s1", entries });
+    state = appReducer(state, { type: "files/select", sessionId: "s1", filename: "f-0.md" });
+    for (let i = 1; i <= 10; i++) {
+        state = appReducer(state, {
+            type: "files/previewLoaded",
+            sessionId: "s1",
+            filename: `f-${i}.md`,
+            content: `old ${i}`,
+            contentType: "text/markdown",
+            renderMode: "markdown",
+        });
+    }
 
     let firstEntryReads = 0;
     const storedFirst = state.files.bySessionId.s1.entries[0];
@@ -764,6 +776,104 @@ test("applyCanvasArtifactUpdate indexes cached artifact filenames once per batch
     ]);
     live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: snapshot });
 
-    assert.equal(firstEntryReads, 1, "cached entry list must be indexed once per update batch");
+    assert.equal(firstEntryReads, 2, "1 pass for entry-name index + 1 pass for fallback selection across all 10 hidden previews");
     assert.equal(controller._staleArtifactEntries?.get("s1")?.size, 25);
+    for (let i = 1; i <= 10; i++) {
+        assert.equal(controller.getState().files.bySessionId.s1.previews[`f-${i}.md`], undefined);
+    }
+});
+
+
+test("pre-dispatch cleanup supersedes old reads without cancelling synchronous subscriber replacement reads", async () => {
+    const pending = [];
+    const controller = makeController({
+        downloadArtifact: () => { const d = deferred(); pending.push(d); return d.promise; },
+    }, "doc.md");
+
+    const oldRead = controller.ensureFilePreview("s1", "doc.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pending.length, 1);
+
+    let replacementRead = null;
+    let triggered = false;
+    const unsub = controller.subscribe(() => {
+        if (triggered) return;
+        const previews = controller.getState().files.bySessionId.s1?.previews || {};
+        if (!("doc.md" in previews)) {
+            triggered = true;
+            replacementRead = controller.ensureFilePreview("s1", "doc.md");
+        }
+    });
+
+    controller.dispatch({ type: "files/evictPreviews", sessionIds: ["s1"] });
+    unsub();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(triggered, "synchronous subscriber triggered during dispatch");
+    assert.equal(pending.length, 2, "replacement read started its download");
+
+    pending[1].resolve("replacement content");
+    assert.equal((await replacementRead)?.content, "replacement content");
+    pending[0].resolve("stale pre-eviction content");
+    assert.equal(await oldRead, null);
+
+    const preview = controller.getState().files.bySessionId.s1.previews["doc.md"];
+    assert.equal(preview.loading, false);
+    assert.equal(preview.content, "replacement content");
+});
+
+test("evictStaleSessionState spares the displayed All sessions file preview when over 20 sessions are cached", async () => {
+    const pending = [];
+    let state = createInitialState();
+    const sessions = Array.from({ length: 21 }, (_, i) => ({
+        sessionId: `s-${i}`,
+        title: `Session ${i}`,
+        status: "running",
+    }));
+    state = appReducer(state, { type: "sessions/loaded", sessions });
+    state = appReducer(state, { type: "sessions/selected", sessionId: "s-20" });
+    for (let i = 0; i < 21; i++) {
+        const sid = `s-${i}`;
+        state = appReducer(state, {
+            type: "files/sessionLoaded",
+            sessionId: sid,
+            entries: [{ filename: "local.md" }, { filename: "global.md" }],
+        });
+        state = appReducer(state, { type: "files/select", sessionId: sid, filename: "local.md" });
+        state = appReducer(state, {
+            type: "files/previewLoaded",
+            sessionId: sid,
+            filename: "local.md",
+            content: `cached ${i}`,
+            contentType: "text/markdown",
+            renderMode: "markdown",
+        });
+    }
+    state = {
+        ...state,
+        files: {
+            ...state.files,
+            selectedArtifactId: "s-0/global.md",
+            filter: { ...(state.files.filter || {}), scope: "allSessions" },
+        },
+    };
+
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: {
+            listSessions: async () => sessions,
+            subscribeSession: () => () => {},
+            stop: async () => {},
+            downloadArtifact: () => { const d = deferred(); pending.push(d); return d.promise; },
+        },
+    });
+
+    const activeGlobalRead = controller.ensureFilePreview("s-0", "global.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pending.length, 1);
+
+    controller.evictStaleSessionState();
+    pending[0].resolve("global file content");
+    assert.equal((await activeGlobalRead)?.content, "global file content");
+    assert.equal(controller.getState().files.bySessionId["s-0"].previews["global.md"].content, "global file content");
+    assert.deepEqual(controller.getState().files.bySessionId["s-1"].previews, {});
 });

@@ -128,15 +128,16 @@ None.
 
 | Kind | Name | Location |
 |---|---|---|
-| Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
-| Transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
-| Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
-| Invocation context fields | `workspaceFileRoots` (string array), `workingDirectory` (string, when set) on every worker tool invocation | `packages/sdk/src/managed-session.ts` |
-| Live topic | `"artifacts"` on the existing `UNLOGGED` `live_state` table: payload `{ [filename]: sha256 }`, written as a `patch`, writer value `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
-| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename, cachedEntryNames?)`, `isArtifactShown(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
+| Exported helper | `RESERVED_CANVAS_ARTIFACT_PATTERN`, `isReservedCanvasArtifact(filename)` | `packages/sdk/api/src/canvas-slots.js`, `packages/sdk/api/index.js`, `packages/sdk/api/index.d.ts` |
+| Public transport method | `HttpApiTransport.prototype.subscribeArtifactUpdates(sessionId, handler)` | `packages/sdk/api/src/http-api-transport.js`, `packages/sdk/api/index.d.ts` |
+| Internal host transport method | `NodeSdkTransport.prototype._announceArtifactChange(sessionId, filename, sha256)` | `packages/app/host/src/node-sdk-transport.js` |
+| Tool option & internal helpers | `createArtifactTools({ blobStore, catalog? })`; internal `sessionFileRoots`, `linkDestination`, `announceArtifactChange` | `packages/sdk/src/artifact-tools.ts` |
+| Internal session method & invocation fields | Private `ManagedSession.workspaceFileRoots(): string[]`; `workspaceFileRoots` and optional `workingDirectory` on worker tool invocations | `packages/sdk/src/managed-session.ts` |
+| Live topic | `"artifacts"` on `UNLOGGED` `live_state`: payload `{ [filename]: sha256 }` via `patch`, writer `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
+| Controller methods & helper | Public `subscribeCanvasArtifacts(sessionId, callback)`; internal `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename, cachedEntryNames?, selectedItem?)`, `isArtifactShown(sessionId, filename, selectedItem?)`, and module helper `supersedePreviewReads(previewReads, sessionId?, filename?)` | `packages/app/ui/core/src/controller.js` |
 | Reducer actions | `"files/invalidatePreview"` `{ sessionId, filename }`; `"files/entryRefreshed"` `{ sessionId, entry }` | `packages/app/ui/core/src/reducer.js` |
-| React helper module | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, `createCanvasArtifactWatches` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
-| Skill and proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
+| React bridge module & watch registry | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, and `createCanvasArtifactWatches` returning `{ size, has(win), watch(win), release(win), releaseExcept(keepWin), releaseAll() }` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
+| Documented skill helper & proposal | `CanvasArtifact()` page helper (`{ readText(filename), onChange(fn), watch(fn?) }`) in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |
 
 ### Message and Callback Fields
 
@@ -146,7 +147,7 @@ None.
 | Portal to page `canvas-artifact-result` | `type`, `id`, `ok`; on success `result` is `{ filename, text, sha256, sizeBytes }` or `{ watching: true }`; on failure `error` and `code` (`INVALID_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, `ARTIFACT_IS_BINARY`, `NOT_READY`, `UNAVAILABLE`, `ERROR`). |
 | Portal to page `canvas-artifact-change` | `type`, `filename`, `sha256` (64 lowercase hex digits). |
 | Portal to page `canvas-artifact-error` | `type`, `code` (`"UNAVAILABLE"`), `error`. The watch has ended. |
-| `subscribeArtifactUpdates` handler | `{ sessionId, kind, seq, updatedAt, data }`; `kind` is `"snapshot"`, `"patch"` or `"unavailable"` (then `seq` is 0 and `data` is null). |
+| `subscribeArtifactUpdates` handler | `{ sessionId, kind, seq, updatedAt?, data }`; `kind` is `"snapshot"`, `"patch"` or `"unavailable"` (when `"unavailable"`, `seq` is 0, `data` is null, and `updatedAt` is omitted). |
 | `subscribeCanvasArtifacts` callback | `{ filename, sha256 }` for each known and each changed file, or `{ unavailable: true }`. |
 
 ### New Reads and Writes

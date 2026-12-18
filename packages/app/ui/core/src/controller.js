@@ -1982,9 +1982,8 @@ export class PilotSwarmUiController {
     }
 
     dispatch(action) {
-        const result = this.store.dispatch(action);
         if ((this._previewReads?.size || this._staleArtifactEntries?.size) && action && typeof action === "object") {
-            if (action.type === "sessions/gone" && action.sessionId) {
+            if (action.type === "sessions/gone" && action.sessionId && !isVirtualSessionRowId(action.sessionId)) {
                 supersedePreviewReads(this._previewReads, action.sessionId);
                 this._staleArtifactEntries?.delete(action.sessionId);
             } else if (action.type === "sessions/deltaLoaded" && Array.isArray(action.sessions)) {
@@ -2005,7 +2004,7 @@ export class PilotSwarmUiController {
                 if (stale?.size === 0) this._staleArtifactEntries.delete(action.sessionId);
             }
         }
-        return result;
+        return this.store.dispatch(action);
     }
 
     batch(fn) {
@@ -3797,9 +3796,14 @@ export class PilotSwarmUiController {
         // Evict stale file previews (keep entries list, drop preview content)
         const fileEntries = Object.entries(state.files.bySessionId || {});
         if (fileEntries.length > MAX_CACHED) {
+            const selectedArtifactId = state.files?.selectedArtifactId;
+            const shownFileSessionId = selectSelectedFileBrowserItem(state)?.sessionId
+                || (typeof selectedArtifactId === "string" && selectedArtifactId.includes("/")
+                    ? selectedArtifactId.slice(0, selectedArtifactId.indexOf("/"))
+                    : null);
             const toEvict = fileEntries
-                .filter(([id]) => id !== activeSessionId)
-                .slice(0, fileEntries.length - MAX_CACHED);
+                .filter(([id]) => id !== activeSessionId && id !== shownFileSessionId)
+                .slice(0, Math.max(0, fileEntries.length - MAX_CACHED));
             if (toEvict.length > 0) {
                 this.dispatch({ type: "files/evictPreviews", sessionIds: toEvict.map(([id]) => id) });
             }
@@ -8499,6 +8503,15 @@ export class PilotSwarmUiController {
         const data = update?.data;
         if (!data || typeof data !== "object") return;
         let cachedEntryNames = null;
+        let selectedItemResolved = false;
+        let selectedItem = null;
+        const getSelectedItem = () => {
+            if (!selectedItemResolved) {
+                selectedItem = selectSelectedFileBrowserItem(this.getState()) ?? null;
+                selectedItemResolved = true;
+            }
+            return selectedItem;
+        };
         for (const [filename, sha256] of Object.entries(data)) {
             if (typeof sha256 !== "string" || !sha256) continue;
             if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) continue;
@@ -8508,7 +8521,7 @@ export class PilotSwarmUiController {
                 const entries = this.getState().files?.bySessionId?.[sessionId]?.entries;
                 cachedEntryNames = new Set(normalizeArtifactEntries(entries).map((item) => item.filename));
             }
-            this.noteArtifactChanged(sessionId, filename, cachedEntryNames);
+            this.noteArtifactChanged(sessionId, filename, cachedEntryNames, getSelectedItem);
             for (const listener of [...entry.listeners]) {
                 try { listener({ filename, sha256 }); } catch { /* the listener's problem */ }
             }
@@ -8521,7 +8534,7 @@ export class PilotSwarmUiController {
      * dropped until its next view. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping
      * behind.
      */
-    noteArtifactChanged(sessionId, filename, cachedEntryNames = null) {
+    noteArtifactChanged(sessionId, filename, cachedEntryNames = null, selectedItem = undefined) {
         const key = `${sessionId}\u0000${filename}`;
         const pending = Boolean(this._previewReads?.get(key)?.size);
         supersedePreviewReads(this._previewReads, sessionId, filename);
@@ -8536,7 +8549,7 @@ export class PilotSwarmUiController {
         }
         const cached = Boolean(files?.previews && filename in files.previews);
         if (!cached && !pending) return;
-        if (this.isArtifactShown(sessionId, filename)) {
+        if (this.isArtifactShown(sessionId, filename, selectedItem)) {
             this.ensureFilePreview(sessionId, filename, { force: true }).catch(() => {});
         } else if (cached) {
             this.dispatch({ type: "files/invalidatePreview", sessionId, filename });
@@ -8544,11 +8557,13 @@ export class PilotSwarmUiController {
     }
 
     /** Whether the file is the one a file view shows: the session's own selection, or the All sessions selection. */
-    isArtifactShown(sessionId, filename) {
+    isArtifactShown(sessionId, filename, selectedItem = undefined) {
         const state = this.getState();
         if (state.files?.bySessionId?.[sessionId]?.selectedFilename === filename) return true;
         if (state.files?.selectedArtifactId === `${sessionId}/${filename}`) return true;
-        const item = selectSelectedFileBrowserItem(state);
+        const item = typeof selectedItem === "function"
+            ? selectedItem()
+            : (selectedItem === undefined ? selectSelectedFileBrowserItem(state) : selectedItem);
         return item?.sessionId === sessionId && item?.filename === filename;
     }
 
