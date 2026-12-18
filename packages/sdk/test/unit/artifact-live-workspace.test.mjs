@@ -372,6 +372,36 @@ test("toFile is checked again after the download: a parent folder swapped to an 
     }
 });
 
+test("toFile through a link whose target climbs out of a linked folder lands where the OS resolves it", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [ws] };
+    try {
+        const seed = await h.call("write_artifact", { filename: "doc.md", content: "# Downloaded\n" });
+        assert.equal(seed.success, true);
+        fs.mkdirSync(path.join(ws, "releases", "v2"), { recursive: true });
+        fs.writeFileSync(path.join(ws, "summary.md"), "TOP", "utf8");
+        fs.writeFileSync(path.join(ws, "releases", "summary.md"), "OLD_RELEASE", "utf8");
+        fs.symlinkSync("releases/v2", path.join(ws, "current"));
+        // "current" resolves first, so ".." leaves releases/v2 for releases, not the folder itself.
+        fs.symlinkSync("current/../summary.md", path.join(ws, "report.md"));
+
+        const res = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "report.md") }, ctx);
+        assert.equal(res.success, true);
+        assert.equal(res.path, path.join(ws, "report.md"));
+        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "TOP", "the folder's own summary.md is untouched");
+        assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
+        assert.equal(fs.readFileSync(path.join(ws, "report.md"), "utf8"), "# Downloaded\n", "reading the link gives the bytes written");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
 test("write_artifact logs a live row refused at its size cap and still succeeds", async () => {
     const warnings = [];
     const originalWarn = console.warn;

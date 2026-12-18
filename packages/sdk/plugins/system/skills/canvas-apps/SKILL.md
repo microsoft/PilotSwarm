@@ -401,18 +401,45 @@ function CanvasArtifact() {
     const answer = read.then(settle, settle); latest.set(filename, answer);
     return answer;
   };
+  // filenames (optional): hear only these files. → { watching: true }
+  const watch = (f, filenames) => {
+    if (f) listeners.push(f);
+    if (filenames) filenames.forEach((name) => names.add(name)); else all = true;
+    return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
+  };
+  // Show one file and keep it current: render(doc) for the first read and for each change, never older text.
+  // wantedSha is the digest asked for last; a change back to the shown digest needs no read and drops a slow one.
+  const follow = (filename, render, onError) => {
+    let shownSha = "", wantedSha = "", gen = 0, currentDoc = null;
+    const pull = (targetSha) => {
+      wantedSha = targetSha || wantedSha;
+      if (targetSha && targetSha === shownSha && currentDoc) { gen++; return Promise.resolve(currentDoc); }
+      const myGen = ++gen;
+      return readText(filename).then((doc) => {
+        if (myGen !== gen) return currentDoc;
+        shownSha = doc.sha256; wantedSha = doc.sha256; currentDoc = doc; render(doc); return doc;
+      }, (err) => { if (myGen === gen && onError) onError(err); });
+    };
+    const first = pull("");
+    watch((m) => {
+      if (m.type === "canvas-artifact-error") { if (onError) onError(m); return; }
+      if (m.filename === filename && m.sha256 !== wantedSha) pull(m.sha256);
+    }, [filename]).catch((err) => { if (onError) onError(err); });
+    return first;
+  };
   return {
-    readText, readLatest,
+    readText, readLatest, watch, follow,
     onChange: (f) => { listeners.push(f); },                    // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
-    // filenames (optional): hear only these files. → { watching: true }
-    watch: (f, filenames) => {
-      if (f) listeners.push(f);
-      if (filenames) filenames.forEach((name) => names.add(name)); else all = true;
-      return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
-    },
   };
 }
 ```
+
+For a page that shows a document and keeps it current, `follow` is the
+whole job: `CanvasArtifact().follow("report.md", (doc) => { el.textContent
+= doc.text; }, (e) => { status.textContent = e.code; })`. It reads the file,
+watches it, and renders each newer version once. A slow read never replaces
+a newer one, and a file that changes and changes back (A, then B, then A
+before B's read answers) stays on A with no extra read.
 
 `watch(onChange, ["report.md"])` hears only the files it names. A
 `watch` that names none hears `{ filename, sha256 }` for each artifact in
@@ -423,8 +450,8 @@ Workflow agent's base instructions. It hears each known file at once, then each 
 within about a second; a deleted file is not announced, and the same bytes
 written again later are. A file may be heard again (a reconnect, or a
 second watch from the page): read it only when its `sha256` differs from
-the one you show. Use `readLatest` for those reads, so a slow first read
-never replaces newer text. A dropped connection reconnects by itself; the
+the one you show. Use `follow`, or `readLatest` for your own reads, so a
+slow first read never replaces newer text. A dropped connection reconnects by itself; the
 watch stays. A `canvas-artifact-error` with `UNAVAILABLE` ends the watch:
 watch again later. Codes: `INVALID_REQUEST` (not one flat name, one holding
 `..`, or an empty `filenames`), `FORBIDDEN` (`canvas*.html`, a Workflow

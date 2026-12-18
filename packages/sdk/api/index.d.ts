@@ -80,7 +80,8 @@ export type LiveUpdate = {
     updatedAt?: string;
 } & ({ kind: "snapshot" | "patch"; seq: number; data: Record<string, unknown> }
     | { kind: "signal"; seq?: number | null }
-    | { kind: "unavailable" });
+    /** `reconnecting`: the socket dropped and the client is reconnecting; the topic is subscribed again on its own. */
+    | { kind: "unavailable"; reconnecting?: boolean });
 
 export interface LiveStateRow {
     topic: string;

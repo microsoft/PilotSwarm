@@ -1118,3 +1118,101 @@ test("readLatest never lets a slow earlier read replace a newer one, and a scope
     assert.deepEqual(heardScoped, ["doc.md", undefined]);
     assert.deepEqual(heardAll, ["doc.md", "notes.md", undefined]);
 });
+
+/** A page running the skill's helper, wired to the real bridge and `controller` (each answer arrives as a later task, like postMessage). */
+function makeWiredHelperPage(controller, sessionId = "s1") {
+    const listeners = [];
+    const frameWindow = { addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); } };
+    const deliver = (data) => setImmediate(() => { for (const fn of listeners) fn({ data }); });
+    const watches = createCanvasArtifactWatches({ controller, sessionId, post: (_window, message) => deliver(message), isCurrent: () => true });
+    const parent = {
+        postMessage: (payload) => {
+            if (payload?.type !== "canvas-artifact") return;
+            void handleCanvasArtifactMessage({
+                payload, sessionId, fromLive: true, controller, post: deliver,
+                onWatch: (filenames) => watches.watch(frameWindow, filenames),
+            });
+        },
+    };
+    const CanvasArtifact = new Function("window", "parent", "setTimeout", `${HELPER_SOURCE}\nreturn CanvasArtifact;`)(frameWindow, parent, setTimeout);
+    return { CanvasArtifact, watches };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("a second helper whose watch an earlier helper's watch already covers still hears the current digest", async () => {
+    for (const firstFilter of [null, ["doc.md"]]) {
+        const { live, transport } = makeLiveTransport();
+        let doc = "# v1";
+        transport.downloadArtifact = async () => doc;
+        const controller = makeController(transport);
+        const page = makeWiredHelperPage(controller);
+        const helperA = page.CanvasArtifact();
+        const helperB = page.CanvasArtifact();
+
+        await helperA.watch(() => {}, firstFilter ?? undefined);
+        live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: { "doc.md": nodeSha("# v1") } });
+        const v1 = await helperB.readText("doc.md");
+        assert.equal(v1.sha256, nodeSha("# v1"));
+
+        // v2 is written in helper B's gap between its read and its watch: helper A hears it, helper B does not yet.
+        doc = "# v2";
+        live.emit({ sessionId: "s1", kind: "patch", seq: 2, data: { "doc.md": nodeSha("# v2") } });
+        await settle();
+
+        const log = [];
+        const watching = helperB.watch((m) => log.push(m), ["doc.md"]).then((result) => { log.push(result); return result; });
+        assert.deepEqual(await watching, { watching: true });
+        await settle();
+        assert.deepEqual(log, [
+            { watching: true },
+            { type: "canvas-artifact-change", filename: "doc.md", sha256: nodeSha("# v2") },
+        ], `first watch ${JSON.stringify(firstFilter)}`);
+        assert.equal(live.subscribes, 1, "the session keeps one live subscription");
+        assert.equal(controller._canvasArtifactSubscriptions.get("s1").listeners.size, 1, "no second controller listener for the window");
+        page.watches.releaseAll();
+    }
+});
+
+test("follow keeps A when the file changes to B and back to A before B's slow read answers", async () => {
+    const page = makeHelperPage();
+    const art = page.CanvasArtifact();
+    const rendered = [];
+    const errors = [];
+    const docA = { filename: "doc.md", text: "A", sha256: "sha-a", sizeBytes: 1 };
+    const docB = { filename: "doc.md", text: "B", sha256: "sha-b", sizeBytes: 1 };
+    const reads = () => page.sent.filter((m) => m.op === "read");
+
+    const first = art.follow("doc.md", (doc) => rendered.push(doc.text), (err) => errors.push(err.code));
+    const watchAsk = page.sent.find((m) => m.op === "watch");
+    assert.deepEqual(watchAsk.filenames, ["doc.md"]);
+    page.answer(watchAsk, { watching: true });
+    page.answer(reads()[0], docA);
+    assert.equal((await first).text, "A");
+    assert.deepEqual(rendered, ["A"]);
+
+    // The shown digest heard again (a replay) reads nothing.
+    page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256: "sha-a" });
+    assert.equal(reads().length, 1);
+
+    // B is written: a read starts and is held. A is written back before it answers: no read, and B is dropped.
+    page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256: "sha-b" });
+    assert.equal(reads().length, 2);
+    page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256: "sha-a" });
+    assert.equal(reads().length, 2, "a change back to the shown digest needs no read");
+    page.answer(reads()[1], docB);
+    await settle();
+    assert.deepEqual(rendered, ["A"], "the slow B read never replaces A");
+
+    // A later real change still renders.
+    page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256: "sha-c" });
+    page.answer(reads()[2], { filename: "doc.md", text: "C", sha256: "sha-c", sizeBytes: 1 });
+    await settle();
+    assert.deepEqual(rendered, ["A", "C"]);
+
+    // Another file's change and an ended watch: the first is ignored, the second reaches onError.
+    page.deliver({ type: "canvas-artifact-change", filename: "other.md", sha256: "o1" });
+    page.deliver({ type: "canvas-artifact-error", code: "UNAVAILABLE", error: "later" });
+    assert.equal(reads().length, 3);
+    assert.deepEqual(errors, ["UNAVAILABLE"]);
+});

@@ -8492,6 +8492,11 @@ export class PilotSwarmUiController {
         };
     }
 
+    /** The `[filename, sha256]` pairs the session's "artifacts" subscription knows now; empty when nothing watches it. */
+    getKnownCanvasArtifactDigests(sessionId) {
+        return [...(this._canvasArtifactSubscriptions?.get(sessionId)?.shas ?? [])];
+    }
+
     applyCanvasArtifactUpdate(sessionId, entry, update) {
         if (update?.kind === "unavailable") {
             // The live plane stopped (or never started) for this session: listeners end their watches.

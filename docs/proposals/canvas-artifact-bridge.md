@@ -183,7 +183,7 @@ This section defines the wire messages, KV schemas, UX states, and touched sourc
 
 ### 7.1 `canvas-artifact` `postMessage` Contract (`CanvasFrame` <-> Iframe)
 
-In `v1`, `CanvasFrame` ignores any `sessionId` on the message, binds the frame's own `sessionId`, and replies on `event.source`. A page opts into live updates with `op: "watch"`, matching `canvas-ws` so idle sessions open no extra live subscription. A `watch` with `filenames: ["report.md"]` scopes `canvas-artifact-change` messages to those names. An unscoped `watch` hears `{ filename, sha256 }` for every non-reserved, non-owner-only name in the session's live map. A second `watch` from the same page widens its filter, and the page hears the known files again.
+In `v1`, `CanvasFrame` ignores any `sessionId` on the message, binds the frame's own `sessionId`, and replies on `event.source`. A page opts into live updates with `op: "watch"`, matching `canvas-ws` so idle sessions open no extra live subscription. A `watch` with `filenames: ["report.md"]` scopes `canvas-artifact-change` messages to those names. An unscoped `watch` hears one `{ type: "canvas-artifact-change", filename, sha256 }` message for each non-reserved, non-owner-only name in the session's live map. A second `watch` from the same page widens its filter, and the page hears the known files again. A `watch` that the page's filter already covers opens no second subscription. It still hears the current digest of each file it names, so a change between a read and that watch is not lost.
 
 ```ts
 // Iframe -> Parent (v1: single-session read + watch; no list, write, or delete ops)
@@ -236,15 +236,20 @@ type CanvasArtifactError = {
 
 ### 7.2 Ephemeral Live Topic `"artifacts"` (`UNLOGGED` `live_state`)
 
-After `write_artifact` (worker), `uploadArtifactContent` or `copyArtifact` (portal host) writes a non-owner-only, non-canvas-shell artifact, it publishes a `patch` mapping `filename` to `sha256` on topic `"artifacts"`. The portal host's `deleteArtifact` publishes `{ [filename]: null }`. `jsonb_merge_patch` (RFC 7386) then removes the name from the retained map. This frees room in the `256 KiB` row, and a later snapshot never replays the name. The portal forgets the digest, so the same bytes written again are a change. A publish that the row's size cap refuses logs one `[artifact-live]` warning. Using `patch` composes concurrent uploads in one turn under `cms_publish_live`'s row lock with zero WAL writes. `HttpApiTransport.subscribeArtifactUpdates(sessionId, handler)` subscribes on demand when a frame calls `watch`. A socket drop that the client reconnects from is not forwarded as `unavailable`. The reconnect resubscribes the topic, and its snapshot announces files changed meanwhile and prunes names deleted meanwhile.
+After `write_artifact` (worker), `uploadArtifactContent` or `copyArtifact` (portal host) writes a non-owner-only, non-canvas-shell artifact, it publishes a `patch` mapping `filename` to `sha256` on topic `"artifacts"`. The portal host's `deleteArtifact` publishes `{ [filename]: null }`. `jsonb_merge_patch` (RFC 7386) then removes the name from the retained map. This frees room in the `256 KiB` row, and a later snapshot never replays the name. The portal forgets the digest, so the same bytes written again are a change. The cap refuses a patch only when the merged JSONB payload would exceed 262,144 bytes. A new digest for a name already in the map has the same length, so it still fits. A refused publish answers `{ refused: true }` and logs one `[artifact-live]` warning. A `copyArtifact` with `expectedSha256` checks the source digest first. A mismatch answers 409 `SHA_MISMATCH`, writes nothing and announces nothing. Using `patch` composes concurrent uploads in one turn under `cms_publish_live`'s row lock with zero WAL writes. `HttpApiTransport.subscribeArtifactUpdates(sessionId, handler)` subscribes on demand when a frame calls `watch`. A socket drop that the client reconnects from is not forwarded as `unavailable`. The reconnect resubscribes the topic, and its snapshot announces files changed meanwhile and prunes names deleted meanwhile.
 
 ```ts
-void catalog?.publishLive?.(
-  sessionId,
-  "artifacts",
-  { patch: { [metadata.filename]: metadata.sha256 } },
-  "artifact-store",
-)?.catch(() => {});
+try {
+  const res = await catalog.publishLive(
+    sessionId,
+    "artifacts",
+    { patch: { [metadata.filename]: metadata.sha256 } },
+    "artifact-store",
+  );
+  if (res?.refused) console.warn(`[artifact-live] live_state cap reached for session ${sessionId}`);
+} catch {
+  // The live plane is a hint; the artifact is stored.
+}
 ```
 
 ### 7.3 `md-viewer` `1.5.0` Manifest & Interface Card Update
@@ -329,13 +334,13 @@ void catalog?.publishLive?.(
 
 | Scope | File | Responsibility |
 |---|---|---|
-| `microsoft/PilotSwarm` (PR) | `packages/sdk/src/managed-session.ts` + `packages/sdk/src/artifact-tools.ts` + `packages/sdk/src/worker.ts` | Pass calling session's attached workspace roots to `fromFile`/`toFile`, check a `toFile` destination again when the bytes are written (`O_NOFOLLOW`), pass `catalog`, and call `publishLive(sessionId, "artifacts", { patch })`. |
-| `microsoft/PilotSwarm` (PR) | `packages/app/host/src/node-sdk-transport.js` | Publish the same `"artifacts"` live `patch` on portal/HTTP `uploadArtifactContent` and `copyArtifact`, and `{ [filename]: null }` on `deleteArtifact`, through the management client's catalog. |
+| `microsoft/PilotSwarm` (PR) | `packages/sdk/src/managed-session.ts` + `packages/sdk/src/artifact-tools.ts` + `packages/sdk/src/worker.ts` | Pass calling session's attached workspace roots to `fromFile`/`toFile`. Resolve a `toFile` link one path component at a time, as POSIX does. Check the destination again when the bytes are written (`O_NOFOLLOW`). Pass `catalog`, and call `publishLive(sessionId, "artifacts", { patch })`. |
+| `microsoft/PilotSwarm` (PR) | `packages/app/host/src/node-sdk-transport.js` | Publish the same `"artifacts"` live `patch` on portal/HTTP `uploadArtifactContent` and `copyArtifact`, and `{ [filename]: null }` on `deleteArtifact`, through the management client's catalog. A `copyArtifact` `expectedSha256` is checked before the copy and after it, and a refused copy is never announced. |
 | `microsoft/PilotSwarm` (PR) | `packages/sdk/api/src/http-api-transport.js` | Add on-demand `subscribeArtifactUpdates(sessionId, handler)` over `api.subscribeLive(sessionId, "artifacts", ...)` without altering `subscribeSession`. A socket drop marked `reconnecting` (`api-client.js`) is not forwarded. |
 | `microsoft/PilotSwarm` (PR) | `packages/app/ui/core/src/controller.js` | Expose `subscribeCanvasArtifacts(sessionId, callback)` (ref-counting the transport subscription), invalidate stale file previews, forget deleted names, and offer `registerArtifactInvalidationListener(fn)`. |
-| `microsoft/PilotSwarm` (PR) | `packages/app/ui/react/src/web-app.js` + `packages/app/ui/react/src/canvas-artifact-bridge.js` | Handle `payload.type === "canvas-artifact"` (`read` + `watch`, optional `filenames`) in `CanvasFrame`, forward `canvas-artifact-change` to watching live frames, and drop a changed file's cached thumbnail. |
+| `microsoft/PilotSwarm` (PR) | `packages/app/ui/react/src/web-app.js` + `packages/app/ui/react/src/canvas-artifact-bridge.js` | Handle `payload.type === "canvas-artifact"` (`read` + `watch`, optional `filenames`) in `CanvasFrame`, forward `canvas-artifact-change` to watching live frames, and replay known digests to a covered `watch`. Drop a changed file's cached thumbnail, and read mounted images again (`useArtifactThumbRevision`). |
 | `microsoft/PilotSwarm` (PR) | `packages/sdk/api/src/canvas-slots.js` | Export `isReservedCanvasArtifact`: the canvas slot documents that the bridge does not serve and the live topic does not announce. |
-| `microsoft/PilotSwarm` (PR) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Document `CanvasArtifact()` (`readText`, `readLatest`, scoped `watch`), default-private folder tabs, and on-demand artifact sharing. |
+| `microsoft/PilotSwarm` (PR) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Document `CanvasArtifact()` (`readText`, `readLatest`, scoped `watch`, race-safe `follow`), default-private folder tabs, and on-demand artifact sharing. |
 | Consumer Canvas Apps | Published `md-viewer` (`1.5.0`) catalog app & skill | Adopt `CanvasArtifact()`, `Owner-only`/`Shareable` pill, `req/*` `share` doorbell, and updated interface card. |
 
 ---

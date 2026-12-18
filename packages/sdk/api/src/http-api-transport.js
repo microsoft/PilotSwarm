@@ -730,8 +730,14 @@ export class HttpApiTransport {
         return this.api.call("readArtifactBase64", { sessionId, filename, maxBytes });
     }
 
-    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename) {
-        return this.api.call("copyArtifact", { fromSessionId, fromFilename, toSessionId, toFilename });
+    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, options) {
+        return this.api.call("copyArtifact", {
+            fromSessionId,
+            fromFilename,
+            toSessionId,
+            toFilename,
+            ...(options?.expectedSha256 ? { expectedSha256: options.expectedSha256 } : {}),
+        });
     }
 
     async setArtifactPinned(sessionId, filename, pinned) {

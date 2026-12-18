@@ -172,7 +172,8 @@ export async function handleCanvasArtifactMessage({ payload, sessionId, fromLive
  * live canvas document; `post(window, message)` answers it.
  *
  * `watch(window, filenames)` names the files the window hears about (a Set), or all (null). A later watch from the
- * same window widens its filter: its subscription is replaced, so the files already known are heard again.
+ * same window widens its filter: its subscription is replaced, so the files already known are heard again. A later
+ * watch the window's filter already covers keeps the subscription and replays the known files it names.
  *
  * When the live plane reports it is unavailable, the window gets `{ type: "canvas-artifact-error", code:
  * "UNAVAILABLE" }` and its watch ends, so the page may watch again later. A socket drop the client reconnects from is
@@ -191,9 +192,18 @@ export function createCanvasArtifactWatches({ controller, sessionId, post, isCur
         has: (frameWindow) => watches.has(frameWindow),
         watch(frameWindow, filenames = null) {
             const existing = watches.get(frameWindow);
-            if (existing) {
-                if (existing.filter === null) return;
-                if (filenames !== null && [...filenames].every((name) => existing.filter.has(name))) return;
+            if (existing && (existing.filter === null || (filenames !== null && [...filenames].every((name) => existing.filter.has(name))))) {
+                // Already covered (another helper on the page, say): no second subscription, but this watch still hears
+                // the files it names as they are now, as a new subscription would. A change in the asker's gap
+                // between its read and its watch is heard this way.
+                queueMicrotask(() => {
+                    if (watches.get(frameWindow) !== existing || !isCurrent(frameWindow)) return;
+                    const known = controller?.getKnownCanvasArtifactDigests?.(sessionId) || [];
+                    for (const [filename, sha256] of known) {
+                        if (!filenames || filenames.has(filename)) post(frameWindow, { type: "canvas-artifact-change", filename, sha256 });
+                    }
+                });
+                return;
             }
             if (typeof controller?.subscribeCanvasArtifacts !== "function") {
                 throw Object.assign(new Error("artifact changes are not available on this deployment"), { code: "UNAVAILABLE" });

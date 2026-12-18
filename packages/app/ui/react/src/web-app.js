@@ -3598,6 +3598,8 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
     const isRasterImage = IMAGE_CONTENT_TYPE_RE.test(String(contentType || ""))
         || IMAGE_FILENAME_RE.test(String(filename || ""));
     const [imageUrl, setImageUrl] = React.useState(null);
+    // The same name written again (or deleted) reads the image again.
+    const thumbRev = useArtifactThumbRevision(sessionId, filename ? [filename] : []);
     React.useEffect(() => {
         setImageUrl(null);
         if (!isRasterImage || !controller || !sessionId || !filename) return undefined;
@@ -3606,7 +3608,7 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
             .then((url) => { if (!cancelled) setImageUrl(url); })
             .catch(() => { if (!cancelled) setImageUrl("error"); });
         return () => { cancelled = true; };
-    }, [isRasterImage, controller, sessionId, filename]);
+    }, [isRasterImage, controller, sessionId, filename, thumbRev]);
 
     return React.createElement(Panel, { title, color, focused, theme },
         React.createElement("div", { className: "ps-binary-preview-card" },
@@ -4617,16 +4619,47 @@ function StructuredChatBlocks({ lines, theme, controller = null }) {
 // scrolling the transcript doesn't refetch; oldest entries are revoked at cap.
 const ARTIFACT_THUMB_CACHE = new Map();
 const ARTIFACT_THUMB_CACHE_MAX = 60;
+// Each file's invalidation stamp (a value of one counter, never reused), and the mounted images to tell.
+const ARTIFACT_THUMB_REVS = new Map();
+const ARTIFACT_THUMB_REVS_MAX = 500;
+let artifactThumbRevSeq = 0;
+const ARTIFACT_THUMB_LISTENERS = new Set();
 
-/** Drop one cached thumbnail (its bytes changed, or it was deleted) and free its object URL. */
+/**
+ * A file's bytes changed, or it was deleted: drop its cached thumbnail and free its object URL, stamp it so a download
+ * already under way is not kept, and tell the mounted images that show it (useArtifactThumbRevision) to read it again.
+ */
 function evictArtifactThumbCache(sessionId, filename) {
     const key = `${sessionId}/${filename}`;
+    ARTIFACT_THUMB_REVS.delete(key);
+    ARTIFACT_THUMB_REVS.set(key, ++artifactThumbRevSeq);
+    while (ARTIFACT_THUMB_REVS.size > ARTIFACT_THUMB_REVS_MAX) ARTIFACT_THUMB_REVS.delete(ARTIFACT_THUMB_REVS.keys().next().value);
     const cached = ARTIFACT_THUMB_CACHE.get(key);
-    if (!cached) return;
-    ARTIFACT_THUMB_CACHE.delete(key);
-    Promise.resolve(cached).then((url) => {
+    if (cached) {
+        ARTIFACT_THUMB_CACHE.delete(key);
+        // A download still under way sees the new stamp and frees its own URL.
+        const url = cached.settledUrl;
         if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
-    }).catch(() => {});
+    }
+    for (const listener of [...ARTIFACT_THUMB_LISTENERS]) {
+        try { listener(sessionId, filename); } catch { /* the listener's problem */ }
+    }
+}
+
+/** A number that changes each time one of `filenames` in the session is invalidated: an effect dependency that reads it again. */
+function useArtifactThumbRevision(sessionId, filenames) {
+    const [rev, setRev] = React.useState(0);
+    const key = (filenames || []).filter(Boolean).join("\u0000");
+    React.useEffect(() => {
+        if (!sessionId || !key) return undefined;
+        const names = new Set(key.split("\u0000"));
+        const listener = (sid, fname) => {
+            if (sid === sessionId && names.has(fname)) setRev((value) => value + 1);
+        };
+        ARTIFACT_THUMB_LISTENERS.add(listener);
+        return () => { ARTIFACT_THUMB_LISTENERS.delete(listener); };
+    }, [sessionId, key]);
+    return rev;
 }
 
 function fetchArtifactObjectUrl(controller, sessionId, filename) {
@@ -4642,6 +4675,17 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     if (typeof downloadResponse !== "function") {
         return Promise.reject(new Error("artifact download unavailable"));
     }
+    const startRev = ARTIFACT_THUMB_REVS.get(key) || 0;
+    // Bytes invalidated while they were downloading are never handed out or cached: free them and read again.
+    const keepUnlessStale = (url) => {
+        if ((ARTIFACT_THUMB_REVS.get(key) || 0) !== startRev) {
+            if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+            if (ARTIFACT_THUMB_CACHE.get(key) === promise) ARTIFACT_THUMB_CACHE.delete(key);
+            return fetchArtifactObjectUrl(controller, sessionId, filename);
+        }
+        promise.settledUrl = url;
+        return url;
+    };
     const promise = downloadResponse.call(controller.transport.api, sessionId, filename)
         .then(async (response) => {
             if (!response?.ok) throw new Error(`download failed (${response?.status})`);
@@ -4664,9 +4708,9 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
                 const bytes = new Uint8Array(await typedBlob.arrayBuffer());
                 let text = "";
                 for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-                return `data:image/svg+xml;base64,${btoa(text)}`;
+                return keepUnlessStale(`data:image/svg+xml;base64,${btoa(text)}`);
             }
-            return URL.createObjectURL(typedBlob);
+            return keepUnlessStale(URL.createObjectURL(typedBlob));
         })
         .catch((error) => {
             // Failed fetches must not be cached — a retry on next render is fine.
@@ -4684,6 +4728,8 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
 
 function ArtifactImageStrip({ controller, sessionId, attachments }) {
     const [urls, setUrls] = React.useState({});
+    // An attachment written again under its name shows the new image; a deleted one shows the error mark.
+    const thumbRev = useArtifactThumbRevision(sessionId, React.useMemo(() => attachments.map((a) => a?.filename).filter(Boolean), [attachments]));
     React.useEffect(() => {
         if (!controller || !sessionId) return undefined;
         let cancelled = false;
@@ -4699,7 +4745,7 @@ function ArtifactImageStrip({ controller, sessionId, attachments }) {
                 });
         }
         return () => { cancelled = true; };
-    }, [controller, sessionId, attachments]);
+    }, [controller, sessionId, attachments, thumbRev]);
 
     return React.createElement("div", { className: "ps-chat-image-strip" },
         attachments.map((attachment, index) => {

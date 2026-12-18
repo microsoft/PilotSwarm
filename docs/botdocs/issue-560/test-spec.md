@@ -19,6 +19,22 @@ This specification lists the new regression tests and the existing suites that c
 
 The guards for stale reads, stale metadata and in-root links were also checked by mutation: with each guard removed, its test fails. With the frame's release effect removed, the browser test fails because the `"artifacts"` topic stays subscribed.
 
+## Review Round 6 Tests
+
+Each test below failed on `6dd458f5e` and passes with the round 6 fixes.
+
+| Test File | Test | What It Checks |
+|---|---|---|
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `toFile through a link whose target climbs out of a linked folder lands where the OS resolves it` | With `current -> releases/v2` and `report.md -> current/../summary.md`, the bytes land in `releases/summary.md`. The folder's own `summary.md` keeps `TOP`. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact with a mismatching expectedSha256 copies nothing, keeps the destination, and announces nothing` | A wrong digest answers `SHA_MISMATCH` (409). The destination keeps its bytes, and no live patch is sent. A right digest copies and announces once. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact whose source changes between the check and the copy deletes the copy and announces nothing` | A source rewritten after the check deletes the copy, with no live patch. |
+| `packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | `a copy refused for its expected digest leaves the destination as it was and announces nothing` | Through `HttpApiTransport`, the routes and `NodeSdkTransport`, the refused copy sends no live patch. The watching viewer hears nothing new. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `a second helper whose watch an earlier helper's watch already covers still hears the current digest` | For an unscoped and a scoped first watch, the second helper hears `{ watching: true }` and then the v2 digest. The session keeps one subscription. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `follow keeps A when the file changes to B and back to A before B's slow read answers` | The change back to A reads nothing, and the slow B answer is dropped. A later change C renders. |
+| `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `follow() stays on A when the file changes to B and back to A before B's slow read answers` | The same race in the browser, through the real `CanvasFrame`. |
+| `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `a chat thumbnail shows the new picture when it is written again, and an error mark when it is deleted` | A mounted chat thumbnail changes from a 1-pixel to a 3-pixel PNG. A deletion shows the error mark. |
+| `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `an image open in Files shows the new picture when it is written again under its name` | The open SVG preview shows the new bytes. This path also passed before the fix, because the shown preview remounts. |
+
 The hardening tests were run against the previous source first. The transport reconnect, write-time jail, copy, delete and cap tests failed there. The browser reconnect test failed with two `watch` calls, and with `readText` in place of `readLatest` the out-of-order test showed v1.
 
 ```bash

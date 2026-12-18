@@ -29,7 +29,7 @@ This specification lists the ordered file and function edits for issue `#560`. E
 |---|---|
 | `allowedFileRoots(sessionRoots)` | Add the session roots to the configured or default roots. Keep only absolute paths that are not a filesystem root. Realpath and deduplicate. |
 | `sessionFileRoots(context)` | New. Read `context.workspaceFileRoots` and `context.workingDirectory`. |
-| `linkDestination(start)` | New. Follow a chain of links (at most 40) to where a write lands, and resolve the existing part of that path. |
+| `linkDestination(start)` | New. Walk the path one component at a time, left to right, as POSIX does. Replace each link by its target (at most 40 links) before the next component, `..` included. A missing component is kept as written. |
 | `resolveJailedPath(candidate, mustExist, sessionRoots)` | Pass the session roots to `allowedFileRoots`. For a destination (`mustExist === false`), check `linkDestination` against the roots, and still answer the path as given. Relative paths still resolve against the process directory. |
 | `announceArtifactChange(catalog, sessionId, filename, sha256)` | New. Skip owner-only and reserved names. Call `catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store")` and swallow every error. |
 | `createArtifactTools({ blobStore, catalog })` | Accept an optional `catalog`. Announce after a successful `content`, `fromFile` or `fromArtifact` write (after the `expectedSha256` check). Pass the session roots for `fromFile` and `toFile`. |
@@ -100,3 +100,19 @@ This specification lists the ordered file and function edits for issue `#560`. E
 | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | Add `## Session artifacts (canvas-artifact)`: when to use it, the `CanvasArtifact()` helper (`readText`, `watch`, `onChange`), codes, and the v2 note. Point to it from the `canvas-ws` section. |
 | `docs/proposals/canvas-artifact-bridge.md` | Add the HLD from `23c809c6` with `Status: IMPLEMENTED` and the corrected host file path. |
 | `docs/proposals/canvas-artifact-bridge.md` (Step 9) | Replace the `No fetch()` claim with the `origin: null` statement. Add the watch filter, `null` deletions, the cap warning and reconnect behavior. |
+
+### Step 10 — Review Round 6 Fixes
+
+| File | Function / Symbol | Change |
+|---|---|---|
+| `packages/sdk/src/artifact-tools.ts` | `linkDestination(start)` | Replace the lexical `path.resolve` of a link target with the left-to-right component walk. `ENOENT` keeps the component; another `lstat` or `readlink` error answers `Path is not accessible`. |
+| `packages/sdk/api/src/protocol.js` and `packages/sdk/src/web/generated-op-methods.ts` | `copyArtifact` | Add the optional `expectedSha256` body parameter, and regenerate the typed operations. |
+| `packages/sdk/api/src/http-api-transport.js` | `copyArtifact(from, fromName, to, toName, options)` | Send `expectedSha256` only when `options.expectedSha256` is set. |
+| `packages/app/web/runtime.js` | `copyArtifact` dispatch | Pass `{ expectedSha256 }` as a fifth argument only when the request names it. |
+| `packages/app/host/src/node-sdk-transport.js` | `copyArtifact(..., options)` | Before the copy, compare the source metadata digest. A mismatch throws `SHA_MISMATCH` (409) and writes nothing. After the copy, a mismatch deletes the copy through the store and throws. Announce only a verified copy. |
+| `packages/app/mcp/src/tools/artifacts.ts` | `copy_artifact` | Send `expectedSha256`. Answer a thrown `SHA_MISMATCH` as a tool error. Keep the post-copy check for a server that ignores the parameter. |
+| `packages/app/ui/core/src/controller.js` | `getKnownCanvasArtifactDigests(sessionId)` | New. Answer the session subscription's known `[filename, sha256]` pairs. |
+| `packages/app/ui/react/src/canvas-artifact-bridge.js` | `createCanvasArtifactWatches().watch(win, filenames)` | When the window's filter already covers the request, schedule a microtask. It posts the known digests of the named files, then returns without a second subscription. |
+| `packages/app/ui/react/src/web-app.js` | `evictArtifactThumbCache`, `fetchArtifactObjectUrl`, `useArtifactThumbRevision` | Stamp each invalidated file from one counter, free a settled `blob:` URL, and tell listeners. A download whose stamp changed frees its URL and reads again. The hook bumps a revision that both image components add to their effect dependencies. |
+| `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | `CanvasArtifact().follow(filename, render, onError?)` | New. Track the shown digest, the wanted digest and a generation. A change back to the shown digest bumps the generation with no read, so a slow older read is dropped. |
+| `packages/sdk/api/index.d.ts` | `LiveUpdate` | Add `reconnecting?: boolean` to the `unavailable` variant. |

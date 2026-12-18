@@ -44,6 +44,7 @@ let dir;
 let server;
 let plane;
 let base;
+let liveCatalog;
 const serverSockets = [];
 const clients = [];
 
@@ -96,6 +97,7 @@ function createCatalog() {
 before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-canvas-artifact-shared-"));
     const store = createCatalog();
+    liveCatalog = store.catalog;
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     // No embedded workers or database: everything the artifact path needs is set below.
     runtime.start = async function start() { this.started = true; };
@@ -249,6 +251,36 @@ test("a shared viewer reads and watches the owner's artifact through reconnects,
     await waitFor(() => bob.changes().length === 4, "the re-upload to be heard");
     assert.deepEqual(bob.changes().at(-1), { type: "canvas-artifact-change", filename: "report.md", sha256: sha("# Report v3\n") });
     assert.deepEqual(bob.errors(), []);
+});
+
+test("a copy refused for its expected digest leaves the destination as it was and announces nothing", async () => {
+    const alice = signIn("alice");
+    const bob = signIn("bob");
+    await alice.transport.uploadArtifactContent(SESSION, "published.md", "# Published v1\n", "text/markdown");
+    await alice.transport.uploadArtifactContent(SESSION, "draft.md", "# Draft v2\n", "text/markdown");
+    assert.deepEqual((await bob.watch({ filenames: ["published.md"] })).result, { watching: true });
+    await waitFor(() => bob.changes().some((change) => change.filename === "published.md"), "Bob to hear published.md");
+    const announced = [];
+    const publishLive = liveCatalog.publishLive;
+    liveCatalog.publishLive = async (...args) => { announced.push(args[2]?.patch); return publishLive(...args); };
+    try {
+        await assert.rejects(
+            alice.transport.copyArtifact(SESSION, "draft.md", SESSION, "published.md", { expectedSha256: sha("# Draft v1\n") }),
+            (error) => error.code === "SHA_MISMATCH" && error.status === 409 && /Nothing was copied/.test(error.message),
+        );
+        assert.equal((await bob.read("published.md")).result.text, "# Published v1\n", "the destination keeps its bytes");
+        assert.deepEqual(announced, [], "a refused copy is never announced");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepEqual(bob.changes().map((change) => change.sha256), [sha("# Published v1\n")], "Bob hears nothing new");
+
+        // The right digest copies, and Bob hears the copy.
+        const copied = await alice.transport.copyArtifact(SESSION, "draft.md", SESSION, "published.md", { expectedSha256: sha("# Draft v2\n") });
+        assert.equal(copied.sha256, sha("# Draft v2\n"));
+        await waitFor(() => bob.changes().some((change) => change.sha256 === sha("# Draft v2\n")), "Bob to hear the copy");
+        assert.deepEqual(announced, [{ "published.md": sha("# Draft v2\n") }]);
+    } finally {
+        liveCatalog.publishLive = publishLive;
+    }
 });
 
 test("a person the session is not shared with reads FORBIDDEN and the watch ends UNAVAILABLE", async () => {

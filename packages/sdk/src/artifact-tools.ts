@@ -141,32 +141,55 @@ function artifactDestinationName(filename: unknown, fallback: string | null): st
 
 /**
  * Where a write to `start` lands: through any chain of links (a link to a file not yet there creates it there), with
- * the existing part of the path resolved. `start` itself when it is no link.
+ * the existing part of the path resolved. `start` itself when it is no link. The path is walked one component at a
+ * time, left to right, as the OS does: a link is replaced by its target before the next component (`..` included)
+ * applies, so `current/..` under a link `current -> releases/v2` is `releases`, not the folder holding `current`.
  */
 function linkDestination(start: string): { path?: string; error?: string } {
-    let current = start;
-    for (let hops = 0; ; hops++) {
+    const abs = path.resolve(start);
+    const root = path.parse(abs).root;
+    let resolved = root;
+    const queue = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
+    let hops = 0;
+    while (queue.length > 0) {
+        const seg = queue.shift()!;
+        if (!seg || seg === ".") continue;
+        if (seg === "..") {
+            resolved = path.dirname(resolved);
+            continue;
+        }
+        const next = path.join(resolved, seg);
         let stat: fs.Stats;
         try {
-            stat = fs.lstatSync(current);
-        } catch {
-            break;
+            stat = fs.lstatSync(next);
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+                resolved = next;
+                continue;
+            }
+            return { error: "Path is not accessible" };
         }
-        if (!stat.isSymbolicLink()) break;
-        if (hops >= 40) return { error: "Too many levels of links" };
-        current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+        if (stat.isSymbolicLink()) {
+            if (++hops > 40) return { error: "Too many levels of links" };
+            let target: string;
+            try {
+                target = fs.readlinkSync(next);
+            } catch {
+                return { error: "Path is not accessible" };
+            }
+            if (path.isAbsolute(target)) {
+                const targetRoot = path.parse(target).root;
+                resolved = targetRoot;
+                queue.unshift(...target.slice(targetRoot.length).split(/[\\/]+/).filter(Boolean));
+            } else {
+                // A relative target is relative to the folder holding the link: `resolved` still names it.
+                queue.unshift(...target.split(/[\\/]+/).filter(Boolean));
+            }
+        } else {
+            resolved = next;
+        }
     }
-    let probe = current;
-    while (!fs.existsSync(probe)) {
-        const parent = path.dirname(probe);
-        if (parent === probe) break;
-        probe = parent;
-    }
-    try {
-        return { path: path.join(fs.realpathSync(probe), path.relative(probe, current)) };
-    } catch {
-        return { error: "Path is not accessible" };
-    }
+    return { path: resolved };
 }
 
 /**

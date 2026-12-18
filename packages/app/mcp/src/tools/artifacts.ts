@@ -127,16 +127,28 @@ export function registerArtifactTools(server: McpServer, ctx: ServerContext) {
                 from_filename: z.string().min(1).describe("Source artifact filename"),
                 to_session_id: sessionIdShape().describe("Destination session"),
                 to_filename: z.string().optional().describe("Destination filename (defaults to the source name)"),
-                expected_sha256: z.string().optional().describe("Fail (and delete the copy) if the copied bytes hash differently"),
+                expected_sha256: z.string().optional().describe("Fail if the source bytes hash differently: nothing is copied (a source rewritten during the copy deletes the copy)"),
             },
         },
         withToolErrors(async ({ from_session_id, from_filename, to_session_id, to_filename, expected_sha256 }) => {
-            const meta = await ops.copyArtifact({
-                fromSessionId: from_session_id,
-                fromFilename: from_filename,
-                toSessionId: to_session_id,
-                toFilename: to_filename,
-            }) as { filename?: string; sha256?: string } | null;
+            let meta: { filename?: string; sha256?: string } | null;
+            try {
+                // The server checks the digest before it writes or announces anything.
+                meta = await ops.copyArtifact({
+                    fromSessionId: from_session_id,
+                    fromFilename: from_filename,
+                    toSessionId: to_session_id,
+                    toFilename: to_filename,
+                    ...(expected_sha256 ? { expectedSha256: expected_sha256 } : {}),
+                }) as { filename?: string; sha256?: string } | null;
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                if ((err as any)?.code === "SHA_MISMATCH" || message.includes("SHA_MISMATCH")) {
+                    return errorResult(message, { from_session_id, from_filename });
+                }
+                throw err;
+            }
+            // A server that ignored the digest: check the copy here, as before.
             if (expected_sha256 && meta?.sha256 !== expected_sha256) {
                 await ops.deleteArtifact({ sessionId: to_session_id, filename: meta?.filename ?? to_filename ?? from_filename });
                 return errorResult(

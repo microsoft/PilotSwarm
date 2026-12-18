@@ -17,8 +17,9 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | Watch continuity (hardening) | A socket drop that the client reconnects from no longer ends a watch. `ApiClient` marks that `unavailable` as `reconnecting`, and `subscribeArtifactUpdates` drops it. The reconnect snapshot announces files changed meanwhile and prunes names deleted meanwhile. |
 | Write-time jail (hardening) | `read_artifact` checks a `toFile` destination again after the download (`writeJailedFile`). It resolves the parent once more and opens the leaf with `O_NOFOLLOW`. |
 | Deletions and copies (hardening) | The portal host announces `copyArtifact`, and `deleteArtifact` publishes `{ [filename]: null }`. The name leaves the live map, the portal forgets the digest, and the same bytes written again are a change. A refusal at the `256 KiB` cap logs one warning. |
-| Caches (hardening) | `registerArtifactInvalidationListener` tells the web app about changed and deleted files. It drops their cached thumbnails and revokes `blob:` URLs. |
-| Scoped watch and helper (hardening) | `watch` takes `filename` or `filenames`. `CanvasArtifact()` gives each instance its own request ids and adds `readLatest` and `watch(fn, filenames)`. |
+| Caches (hardening) | `registerArtifactInvalidationListener` tells the web app about changed and deleted files. It drops their cached thumbnails and revokes `blob:` URLs. Mounted preview images and chat thumbnails read the file again (`useArtifactThumbRevision`), and a download under way at the change is never shown. |
+| Scoped watch and helper (hardening) | `watch` takes `filename` or `filenames`. `CanvasArtifact()` gives each instance its own request ids and adds `readLatest`, `watch(fn, filenames)` and the race-safe `follow(filename, render)`. A covered `watch` replays the known digests it names (`getKnownCanvasArtifactDigests`). |
+| Link order and copy digest (round 6) | `toFile` links resolve one path component at a time, as POSIX does. `copyArtifact` checks `expectedSha256` before it writes, so a refused copy keeps the destination and announces nothing. |
 
 ---
 
@@ -45,7 +46,8 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | 3 | `changes_required` | 3: pending reads across session removal/`stop()`, read-inventory wording, and per-name list normalization | All 3 fixed |
 | 4 | `changes_required` | 6: pre-dispatch subscriber ordering, F6 method inventory, All-sessions eviction guard, pending report status, batch selection lookup, and eviction spec note | All 6 fixed |
 | 5 | `approved` | Cross-family verification on `fd51166c6` (`ghcp-u1:gpt-6.3-astra` `xhigh`, `0` findings) | Approved |
-| Hardening | Post-review pass | 4 items: watch continuity across reconnects, write-time `toFile` jail, deletion and copy live patches with cap logging, scoped watch with a race-safe helper | All 4 implemented with tests that failed first; awaits review |
+| Hardening | Post-review pass | 4 items: watch continuity across reconnects, write-time `toFile` jail, deletion and copy live patches with cap logging, scoped watch with a race-safe helper | All 4 implemented with tests that failed first |
+| 6 | `changes_required` | 5 on `6dd458f5e`: link resolution order, copy digest checked too late, covered watch without replay, mounted images not refreshed, `A -> B -> A` stale overwrite | All 5 fixed with tests that failed first; awaits review |
 
 ---
 
@@ -54,15 +56,15 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | Command | Result |
 |---|---|
 | `node --test packages/sdk/api/test/canvas-artifact-transport.test.mjs` | 6 pass (3 new) |
-| `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` | 8 pass (3 new) |
-| `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | 8 pass (3 new) |
-| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 26 pass (7 new) |
-| `node --test packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | 2 pass (new file) |
-| `npx playwright test test/e2e/canvas-artifact.spec.mjs` (`pilotswarm`) | 4 pass (2 new) |
+| `node --test packages/sdk/test/unit/artifact-live-workspace.test.mjs` | 9 pass (1 new in round 6) |
+| `node --test packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | 10 pass (2 new in round 6) |
+| `node --test packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | 28 pass (2 new in round 6) |
+| `node --test packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | 3 pass (1 new in round 6) |
+| `npx playwright test test/e2e/canvas-artifact.spec.mjs` (`pilotswarm`) | 7 pass (3 new in round 6) |
 | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` | Pass (0 findings) |
 | `npm run test:api --workspace=pilotswarm-sdk` | 70 pass |
-| `npm run test:unit --workspace=pilotswarm-sdk` | 3,410 tests: 3,409 pass, 1 skipped, 0 fail |
-| `npm test --workspace=pilotswarm` (`test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp`) | 36, 19, 336 (22 skipped), 2,181, and all `test:mcp` files pass; 0 fail |
+| `npm run test:unit --workspace=pilotswarm-sdk` | 3,411 tests: 3,410 pass, 1 skipped, 0 fail |
+| `npm test --workspace=pilotswarm` (`test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp`) | 38, 19, 359 (22 skipped), 2,183, and all `test:mcp` files pass; 0 fail |
 | `./scripts/run-tests.sh` (full local suite, PostgreSQL 16 on `fd51166c6`) | 5,182 tests: 5,128 pass, 4 expected fail, 44 skipped, 6 fail across 4 live-model/contention files; all 4 files passed (`exit=0`) when re-run alone on `fd51166c6` |
 
 Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards. Each hardening test was first run against the previous source and failed there (see the test spec).
@@ -77,7 +79,7 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 | F2 Existing tests | No existing test was edited or deleted: `git diff --name-status 3241b7a2c -- '*.test.*' '*.spec.*'` lists only 6 added (`A`) test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | Models in `docs/formal` cover session orchestration, turn control, Workflows, and tool composition. Touched code carries no `TLA+:` comments and adds no orchestration, lease, or Workflow engine logic. |
-| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. The hardening pass awaits its own review. |
+| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. Round 6 on the hardening head found 5 blockers. All 5 are fixed and await re-review. |
 | F6 What this adds | Section "What This Adds" in `design-spec.md` and in the PR body. |
 | F7 No email address | The diff adds no person's email address; the owner is named `@affandar`. |
 
@@ -96,7 +98,7 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 
 ## Changelog Entry
 
-- **Canvas apps can show shared documents.** A canvas page reads its session's text artifacts with `canvas-artifact` (`read`, `watch`) and reloads when one changes. People a session is shared with now see them. Artifact writes announce `{ filename: sha256 }` on the unlogged `"artifacts"` live topic. `write_artifact` and `read_artifact` accept files in the calling session's own folders. Watches survive reconnects, follow deletions, and can name their files. (#560)
+- **Canvas apps can show shared documents.** A canvas page reads its session's text artifacts with `canvas-artifact` (`read`, `watch`) and reloads when one changes. People a session is shared with now see them. Artifact writes announce `{ [filename]: sha256 }` on the unlogged `"artifacts"` live topic. Pages hear `{ type: "canvas-artifact-change", filename, sha256 }`. `write_artifact` and `read_artifact` accept files in the calling session's own folders. Watches survive reconnects, follow deletions, and can name their files. (#560)
 
 ---
 
