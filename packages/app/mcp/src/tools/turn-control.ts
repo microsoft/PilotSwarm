@@ -167,6 +167,36 @@ export function registerTurnControlTools(server: McpServer, ctx: ServerContext) 
         }),
     );
 
+    server.registerTool(
+        "raise_signal",
+        {
+            title: "Raise Durable Signal",
+            description:
+                "Raise a typed durable signal (SessionSignalV1) into a PilotSwarm session. "
+                + "Buffered durably if the session is not yet waiting; resumes wait_for_signal or participates in wait_for_any.",
+            inputSchema: {
+                session_id: sessionIdShape().describe("Target session id"),
+                name: z.string().min(1).max(64).describe("Signal name matching /^[a-z0-9_-]{1,64}$/"),
+                data: z.any().optional().describe("Optional inline JSON payload (<= 32 KiB)"),
+                payload_ref: z.string().max(1024).optional().describe("Optional durable reference for large external payloads"),
+                signal_id: z.string().max(128).optional().describe("Optional idempotency key for deduplication"),
+                wake: z.boolean().optional().describe("Default false. When true, wakes the session even without an active wait"),
+            },
+        },
+        withToolErrors(async ({ session_id, name, data, payload_ref, signal_id, wake }) => {
+            if (!(await requireSession(session_id))) {
+                return errorResult("session not found", { session_id });
+            }
+            const receipt = await (ctx.mgmt as any).raiseSignal(session_id, name, {
+                ...(data !== undefined ? { data } : {}),
+                ...(payload_ref !== undefined ? { payloadRef: payload_ref } : {}),
+                ...(signal_id !== undefined ? { signalId: signal_id } : {}),
+                ...(wake !== undefined ? { wake } : {}),
+            });
+            return jsonResult(receipt);
+        }),
+    );
+
     // sendSessionEvent is a Web API session operation; in direct mode there is
     // no equivalent seam (events are worker-internal), so web-only.
     if (ctx.api) {

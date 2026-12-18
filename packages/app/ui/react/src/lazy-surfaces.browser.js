@@ -41,7 +41,7 @@ export class LazySurfaceErrorBoundary extends React.Component {
                     "button",
                     {
                         type: "button",
-                        className: "ps-btn",
+                        className: "ps-mini-button",
                         onClick: () => {
                             if (typeof window !== "undefined" && window.location) {
                                 window.location.reload();
@@ -61,6 +61,7 @@ const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then(
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
+const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -99,5 +100,13 @@ export function FeatureFlagsPanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Feature flags" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props)),
+    );
+}
+
+export function WebhookPanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Webhooks" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWebhookPanel, props)),
     );
 }

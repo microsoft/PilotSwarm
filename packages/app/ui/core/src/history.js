@@ -9,6 +9,7 @@ import { appendChatCall, CHAT_CALL_EVENT_TYPES } from "./chat-activity.js";
 import { describeWorkflowEvent, isWorkflowEvent, WORKFLOW_EVENT_TYPES } from "./workflow-sessions.js";
 import { appendWorkflowProgress } from "./workflow-progress.js";
 import { buildFifoOverflowItem, formatFifoOverflowActivityDetail } from "./fifo-overflow.js";
+import { formatSignalEventText } from "./session-signals.js";
 
 export const DEFAULT_HISTORY_EVENT_LIMIT = 300;
 export const HISTORY_EVENT_LIMIT_STEPS = [
@@ -1784,6 +1785,19 @@ function formatActivity(event) {
             runs = buildLabeledActivityRuns(time, "[wait]", "yellow", `${seconds}${preserve}${reason}`.trim());
             break;
         }
+
+        case "session.signal_received":
+        case "session.signal_consumed":
+        case "session.signal_dropped":
+        case "session.signal_duplicate":
+        case "session.signal_wait_started":
+        case "session.signal_wait_interrupted":
+        case "session.signal_wait_rearmed":
+        case "session.signal_wait_timeout":
+        case "session.signal_wait_cancelled":
+        case "session.signal_race_resolved":
+            runs = buildLabeledActivityRuns(time, "[signal]", "cyan", formatSignalEventText(event.eventType, event.data));
+            break;
 
         case "session.input_required_started":
             runs = buildLabeledActivityRuns(time, "[input]", "yellow", body);

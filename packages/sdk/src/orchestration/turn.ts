@@ -72,6 +72,13 @@ import {
 } from "./utils.js";
 import { intakeBeforeAttempt, intakeResultEvent, intakeReusesThrownTurnKey, noteIntakeAttempt, noteIntakeResult, noteIntakeThrew } from "./intake-wiring.js";
 import { dropWorkflowTurnFailure, oweWorkflowTurnFailure, settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
+import {
+    armSignalWait,
+    cancelSignalWait,
+    rearmSignalWaitAfterTurn,
+    resolveSignalWaitTimeout,
+} from "./signals.js";
+import { systemSender } from "../message-sender.js";
 
 // ─── runTurn error / retry handling ─────────────────────────
 
@@ -930,6 +937,12 @@ function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generato
         return;
     }
 
+    // 1.0.89: re-arm an interrupted wait_for_signal with its exact original deadline
+    // (or deliver a matching signal that arrived during the interrupting turn).
+    if (yield* rearmSignalWaitAfterTurn(runtime)) {
+        return;
+    }
+
     if (state.interruptedCronTimer && state.interruptedCronTimer.remainingMs > 0) {
         const saved = state.interruptedCronTimer;
         state.interruptedCronTimer = null;
@@ -1533,10 +1546,51 @@ export function* handleTurnResult(
             yield* applyCronAtAction(runtime, result, sourcePrompt);
             return;
 
+        case "signal_wait": {
+            state.retryCount = 0;
+            if (result.content) {
+                yield* writeLatestResponse(runtime, {
+                    iteration: state.iteration,
+                    type: "wait",
+                    content: result.content,
+                    waitReason: result.reason,
+                    ...(result.timeoutSeconds !== undefined ? { waitSeconds: result.timeoutSeconds } : {}),
+                    model: (result as any).model,
+                });
+            }
+            if (result.action === "cancel") {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: result.reason ?? "Cancelled by agent",
+                    publishIdle: false,
+                });
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
+                yield* schedulePostTurnContinuation(runtime);
+                return;
+            }
+            state.interruptedWaitTimer = null;
+            ensureTaskContext(runtime, sourcePrompt);
+            yield* armSignalWait(runtime, {
+                mode: result.mode,
+                names: result.names ?? [],
+                timeoutSeconds: result.timeoutSeconds,
+                reason: result.reason,
+            });
+            yield runtime.manager.updateCmsState(runtime.input.sessionId, "waiting");
+            return;
+        }
+
         case "wait": {
             if (gate === "workspace") {
                 yield* holdForWorkspace(runtime, result, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, sender, attachments);
                 return;
+            }
+            if (!budgetRefusal && state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait",
+                    publishIdle: false,
+                });
             }
             state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
@@ -1643,6 +1697,13 @@ export function* handleTurnResult(
         }
 
         case "input_required": {
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by ask_user",
+                    publishIdle: false,
+                });
+            }
             ctx.traceInfo(`[orch] waiting for user input: ${result.question}`);
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
@@ -1808,6 +1869,21 @@ export function* processTimer(
     const { ctx, state } = runtime;
     const timer = timerItem.timer;
     switch (timer.type) {
+        case "signal-timeout": {
+            const timeoutPrompt = yield* resolveSignalWaitTimeout(runtime, timerItem.firedAtMs, timer.waitId);
+            if (!timeoutPrompt) return;
+            runtime.intakeStimulus = "timer";
+            yield* processPrompt(
+                runtime,
+                flushPendingChildDigestIntoPrompt(runtime, timeoutPrompt) ?? timeoutPrompt,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                systemSender("signal"),
+            );
+            return;
+        }
         case "wait": {
             const seconds = Math.round(timer.originalDurationMs / 1000);
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{

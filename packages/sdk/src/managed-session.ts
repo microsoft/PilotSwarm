@@ -25,6 +25,11 @@ import { holdsManagerBundle } from "./agent-manager-tools.js";
 import { holdsProviderTools, providerToolDefs, providerToolsUnavailable } from "./provider-tools.js";
 import type { CycleReport, TurnAction, TurnResult, TurnOptions, ManagedSessionConfig, CapturedEvent } from "./types.js";
 import { INTAKE_ENDED_BEFORE_SEND_MESSAGE } from "./types.js";
+import {
+    sanitizeSignalWaitReason,
+    validateSignalWaitNames,
+    validateSignalWaitTimeout,
+} from "./session-signals.js";
 import type { MessageAgentDelivery } from "./parent-turn-control.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
@@ -652,7 +657,7 @@ function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknow
     return true;
 }
 
-const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
+const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "signal_wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
 
 // ── Session workspaces (docs/proposals/session-workspaces.md 4.3) ──
 // One spec per tool: the declaration and the per-turn handler build from it.
@@ -1270,7 +1275,7 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
+    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; signals?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
         const waitTool = defineTool("wait", {
             // Defensive override: the Copilot SDK ships built-in tools named
             // `wait` in some configurations (e.g. the desktop-automation MCP
@@ -1318,6 +1323,103 @@ export class ManagedSession {
                     reason: { type: "string", description: "Why you're waiting on worker-local state" },
                 },
                 required: ["seconds"],
+            },
+            handler: async () => "stub",
+        });
+
+        const waitForSignalTool = defineTool("wait_for_signal", {
+            description:
+                "Durably park this session until one of the named external signals arrives, with an optional timeout. " +
+                "Omit timeout_seconds to wait indefinitely without polling or model turns. " +
+                "If a matching signal is already buffered, it is consumed immediately in FIFO order. " +
+                "User input interrupts the wait for one turn and automatically re-arms with the original deadline unless cancelled via action='cancel'.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active or interrupted signal wait.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite durable wait.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed in session status while waiting.",
+                    },
+                },
+            },
+            handler: async () => "stub",
+        });
+
+        const waitForAnyTool = defineTool("wait_for_any", {
+            description:
+                "Explicit first-winner durable race among named external signals, user input, optional timeout, and Stop/cancel. " +
+                "Deterministic replay precedence: Stop/cancel > accepted user input > matching signal > timeout. " +
+                "Returns one typed winner and tombstones losing timers while keeping unconsumed signals buffered.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active race.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite race.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed while racing.",
+                    },
+                },
+            },
+            handler: async () => "stub",
+        });
+
+        const createSignalWebhookTool = defineTool("create_signal_webhook", {
+            description:
+                "Mint a revocable capability webhook URL bound to one signal name on this session. " +
+                "External services can POST JSON to the returned URL to raise that signal. " +
+                "The raw capability URL is returned once and never stored in plaintext or transcripts.",
+            parameters: {
+                type: "object",
+                properties: {
+                    signal_name: {
+                        type: "string",
+                        description: "Signal name matching /^[a-z0-9_-]{1,64}$/.",
+                    },
+                    label: {
+                        type: "string",
+                        description: "Optional human-readable label (for example 'GitHub Actions deploy hook').",
+                    },
+                    expires_in_seconds: {
+                        type: "number",
+                        description: "Optional expiry in seconds (default 30 days, max 90 days).",
+                    },
+                    max_uses: {
+                        type: "number",
+                        description: "Optional maximum number of accepted deliveries (omit for unlimited).",
+                    },
+                    wake: {
+                        type: "boolean",
+                        description: "Default false. When true, arriving deliveries wake the session even without an active wait.",
+                    },
+                },
+                required: ["signal_name"],
             },
             handler: async () => "stub",
         });
@@ -1562,7 +1664,7 @@ export class ManagedSession {
         const findCanvasAppTool = defineTool("find_canvas_app", FIND_CANVAS_APP_TOOL_SPEC);
         const loadSkillTool = defineTool("load_skill", opts?.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC);
 
-        return [waitTool, waitOnWorkerTool, cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
+        return [waitTool, waitOnWorkerTool, ...(opts?.signals ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []), cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
             ...(holdsProviderTools(opts?.agentIdentity) ? providerToolDefs() : []),
             // Session workspaces: only for a session that has a workspace or
             // whose agent lists set_session_workspace. Every other session keeps
@@ -2622,6 +2724,162 @@ export class ManagedSession {
                     preserveWorkerAffinity: true,
                 });
                 return acknowledgeTurnBoundary("wait_on_worker");
+            },
+        });
+
+        const handleSignalWaitCall = async (
+            mode: "signal" | "any",
+            toolName: "wait_for_signal" | "wait_for_any",
+            args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string },
+        ) => {
+            if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(toolName);
+            const action = args?.action === "cancel" ? "cancel" : "wait";
+            if (action === "cancel") {
+                const reason = sanitizeSignalWaitReason(args?.reason, `Cancelled by ${toolName}`);
+                turnState.pendingActions.push({
+                    type: "signal_wait",
+                    mode,
+                    action: "cancel",
+                    reason,
+                });
+                return acknowledgeTurnBoundary(toolName);
+            }
+            let names: string[];
+            let timeoutSeconds: number | undefined;
+            try {
+                names = validateSignalWaitNames(args?.names);
+                timeoutSeconds = validateSignalWaitTimeout(args?.timeout_seconds);
+            } catch (err: any) {
+                return failureToolResult(err?.message ?? `Invalid arguments to ${toolName}.`);
+            }
+            if (controlBridge?.workflowScheduleDeadline && timeoutSeconds !== undefined) {
+                const refusal = await workflowScheduleRefusal(controlBridge.workflowScheduleDeadline, { seconds: timeoutSeconds });
+                if (refusal) return refusal;
+            }
+            const reason = sanitizeSignalWaitReason(args?.reason, `waiting for signal: ${names.join(", ")}`);
+            turnState.pendingActions.push({
+                type: "signal_wait",
+                mode,
+                action: "wait",
+                names,
+                ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+                reason,
+            });
+            return acknowledgeTurnBoundary(toolName);
+        };
+
+        const waitForSignalTool = defineTool("wait_for_signal", {
+            description:
+                "Durably park this session until one of the named external signals arrives, with an optional timeout. " +
+                "Omit timeout_seconds to wait indefinitely without polling or model turns. " +
+                "If a matching signal is already buffered, it is consumed immediately in FIFO order. " +
+                "User input interrupts the wait for one turn and automatically re-arms with the original deadline unless cancelled via action='cancel'.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active or interrupted signal wait.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite durable wait.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed in session status while waiting.",
+                    },
+                },
+            },
+            handler: (args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string }) =>
+                handleSignalWaitCall("signal", "wait_for_signal", args),
+        });
+
+        const waitForAnyTool = defineTool("wait_for_any", {
+            description:
+                "Explicit first-winner durable race among named external signals, user input, optional timeout, and Stop/cancel. " +
+                "Deterministic replay precedence: Stop/cancel > accepted user input > matching signal > timeout. " +
+                "Returns one typed winner and tombstones losing timers while keeping unconsumed signals buffered.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active race.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite race.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed while racing.",
+                    },
+                },
+            },
+            handler: (args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string }) =>
+                handleSignalWaitCall("any", "wait_for_any", args),
+        });
+
+        const createSignalWebhookTool = defineTool("create_signal_webhook", {
+            description:
+                "Mint a revocable capability webhook URL bound to one signal name on this session. " +
+                "External services can POST JSON to the returned URL to raise that signal. " +
+                "The raw capability URL is returned once and never stored in plaintext or transcripts.",
+            parameters: {
+                type: "object",
+                properties: {
+                    signal_name: {
+                        type: "string",
+                        description: "Signal name matching /^[a-z0-9_-]{1,64}$/.",
+                    },
+                    label: {
+                        type: "string",
+                        description: "Optional human-readable label (for example 'GitHub Actions deploy hook').",
+                    },
+                    expires_in_seconds: {
+                        type: "number",
+                        description: "Optional expiry in seconds (default 30 days, max 90 days).",
+                    },
+                    max_uses: {
+                        type: "number",
+                        description: "Optional maximum number of accepted deliveries (omit for unlimited).",
+                    },
+                    wake: {
+                        type: "boolean",
+                        description: "Default false. When true, arriving deliveries wake the session even without an active wait.",
+                    },
+                },
+                required: ["signal_name"],
+            },
+            handler: async (args: {
+                signal_name: string;
+                label?: string;
+                expires_in_seconds?: number;
+                max_uses?: number;
+                wake?: boolean;
+            }) => {
+                if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("create_signal_webhook");
+                if (!controlBridge?.createSignalWebhook) {
+                    return failureToolResult("create_signal_webhook is unavailable in this deployment (webhook ingress is disabled).");
+                }
+                try {
+                    return await controlBridge.createSignalWebhook(args);
+                } catch (err: any) {
+                    return failureToolResult(err?.message ?? "create_signal_webhook failed.");
+                }
             },
         });
 
@@ -3838,10 +4096,11 @@ export class ManagedSession {
         // that exists-but-is-hidden in an ordinary session.
         const isManagerSession = holdsManagerBundle(this.config.agentIdentity);
         const mutatingSystemToolNames = new Set(["send_session_message", "reply_session_message", "draw_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "use_package", "load_agent",
-    "update_canvas"]);
+    "update_canvas", "create_signal_webhook"]);
         const systemToolsForTurn: Tool<any>[] = isServiceSession ? [] : [
             waitTool,
             waitOnWorkerTool,
+            ...(this.config.signalsTurn === true ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []),
             cronTool,
             cronAtTool,
             askUserTool,
@@ -5788,6 +6047,7 @@ export class ManagedSession {
                 case "input_required":
                     return { ...firstAction, events: collectedEvents, queuedActions };
                 case "wait":
+                case "signal_wait":
                     return { ...firstAction, content: finalContent, events: collectedEvents, queuedActions };
                 case "cron":
                     return { ...firstAction, events: collectedEvents, queuedActions };
