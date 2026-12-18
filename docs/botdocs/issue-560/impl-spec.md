@@ -131,3 +131,13 @@ This specification lists the ordered file and function edits for issue `#560`. E
 | `packages/app/mcp/src/tools/artifacts.ts` | `copy_artifact` | Send `expected_sha256` whenever it is not `undefined`. Remove the delete: a server that ignored the digest gets `SHA_MISMATCH`, and the copy is kept. |
 | `packages/app/ui/react/src/web-app.js` | `fetchArtifactObjectUrl` LRU loop | On eviction, revoke only the entry's own `settledUrl`, after it settles. A download invalidated in flight never sets `settledUrl`, so the newer URL it hands out stays live. |
 | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | `CanvasArtifact()` | Keep `{ fn, filter }` per listener. Each `watch(fn, filenames)` hears only its own names; `onChange` and an error reach every listener. |
+
+### Step 12 — Review Round 8 Fixes
+
+| File | Function / Symbol | Change |
+|---|---|---|
+| `packages/sdk/src/managed-session.ts` | `workspaceFileRoots(turnState?)` and the wrapped user tool handler | Pass the turn state. With no change in the turn, answer as before. After `set_session_workspace` changed extra folders, answer the working folder and its `realPath`. Add each extra folder in `workspaceDraft.extra`: the path in `workspaceDraftPaths` when this turn attached it, else its turn-start path. Add each default folder that no extra folder of the same name replaces. Deduplicate. |
+| `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md` | `CanvasArtifact().follow(filename, render, onError?)` | Replace the wanted digest with `shownSha`, `inflightSha` and `queuedSha`. A failed read clears the digest being read, so the same digest heard later is read again. That digest heard again during the read is queued, and a failed read retries it at once. A change back to the shown digest clears both and drops the read. |
+| `packages/sdk/src/artifact-tools.ts` | `resolveJailedPath(candidate, mustExist, sessionRoots)` | For a write, refuse a path that ends in a separator before the walk, whether or not the folder exists. |
+| `packages/app/host/src/node-sdk-transport.js` | `copyArtifact(..., options)` | Pass `expectedSha256` on as given. Drop the `String` coercion of Step 11. |
+| `packages/sdk/src/session-store.ts` | `assertArtifactCopyDigest(body, expectedSha256)` | Accept only a string equal to the hash. Any other value throws the same 409 `SHA_MISMATCH`. |

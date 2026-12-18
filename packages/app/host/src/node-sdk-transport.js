@@ -1868,9 +1868,10 @@ export class NodeSdkTransport {
     }
 
     /**
-     * Copy an artifact across sessions. With `options.expectedSha256` (compared exactly, never trimmed), the store hashes
-     * the source bytes it read and compares them before it writes: a mismatch throws `SHA_MISMATCH` (409), leaves an
-     * existing destination as it was, and is never announced on the live plane.
+     * Copy an artifact across sessions. With `options.expectedSha256` (passed on as given and compared exactly, never
+     * trimmed or coerced: only a string can match), the store hashes the source bytes it read and compares them before
+     * it writes: a mismatch throws `SHA_MISMATCH` (409), leaves an existing destination as it was, and is never
+     * announced on the live plane.
      */
     async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, options = undefined) {
         if (!this.artifactStore) {
@@ -1878,7 +1879,7 @@ export class NodeSdkTransport {
         }
         // Four arguments unless a digest is asked for, so a store without the option sees the call as before.
         const metadata = options?.expectedSha256 !== undefined
-            ? await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, { expectedSha256: String(options.expectedSha256) })
+            ? await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, { expectedSha256: options.expectedSha256 })
             : await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
         await this._announceArtifactChange(toSessionId, metadata?.filename || toFilename || fromFilename, metadata?.sha256);
         return metadata;

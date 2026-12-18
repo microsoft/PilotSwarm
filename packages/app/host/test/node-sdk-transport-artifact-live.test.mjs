@@ -285,6 +285,23 @@ test("copyArtifact compares expectedSha256 exactly: a padded or blank digest is 
     }
 });
 
+test("copyArtifact passes expectedSha256 on as given: an array holding the digest is refused, never coerced", async () => {
+    const h = makeTransport();
+    try {
+        await h.transport.uploadArtifactContent("sess-9", "source.md", "# Source\n", "text/markdown");
+        await seedPinnedDestination(h);
+        const valid = sha(Buffer.from("# Source\n"));
+        await assert.rejects(
+            h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md", { expectedSha256: [valid] }),
+            (error) => error.code === "SHA_MISMATCH" && error.status === 409
+                && error.actualSha256 === valid && Array.isArray(error.expectedSha256),
+        );
+        await assertDestinationKept(h);
+    } finally {
+        h.cleanup();
+    }
+});
+
 test("deleteArtifact publishes a null member so the name leaves the live map; a missing file publishes nothing", async () => {
     const h = makeTransport();
     try {

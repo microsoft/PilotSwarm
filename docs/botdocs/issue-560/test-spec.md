@@ -53,6 +53,18 @@ Each test below failed on `4e883c587` and passes with the round 7 fixes.
 
 A control test, `a thumbnail evicted while it downloads, and not invalidated, still frees its own URL when it settles`, passes before and after. The browser follow test now sets the first text before the page opens.
 
+## Review Round 8 Tests
+
+Each test below failed on `658a69152` and passes with the round 8 fixes.
+
+| Test File | Test | What It Checks |
+|---|---|---|
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `extra folders that set_session_workspace attaches in a turn take file paths at once; replaced and removed ones do not` | A real `ManagedSession` tool path. `set_session_workspace` replaces `extra-a` and adds `extra-b`. In the same turn, `fromFile` in `extra-b` and `toFile` in the new `extra-a` work. The old `extra-a` path and an outside path answer `PATH_OUTSIDE_WORKDIR`. The working and default folders stay. Removing `extra-b` refuses its path at once. |
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `toFile ending in a separator names a folder and is refused, even when that folder does not exist yet` | `<ws>/missing-dir/` answers `PATH_OUTSIDE_WORKDIR`, and nothing is made. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact passes expectedSha256 on as given: an array holding the digest is refused, never coerced` | `[digest]` answers 409 `SHA_MISMATCH`. The pinned destination stays, and nothing is announced. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `follow reads a digest again after its read failed, and a re-upload heard during a failing read retries it at once` | A failed B read, then the same B heard again, renders B. A C read that fails after C is heard again retries at once. `D -> E -> D` stays on D, and E's failing read neither reports nor retries. |
+| `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `follow() reads a digest again after its read failed, and retries at once when it is uploaded again during that read` | The same cases in the browser, with live `null` deletions and `NOT_FOUND` answers from the routes. |
+
 The hardening tests were run against the previous source first. The transport reconnect, write-time jail, copy, delete and cap tests failed there. The browser reconnect test failed with two `watch` calls, and with `readText` in place of `readLatest` the out-of-order test showed v1.
 
 ```bash

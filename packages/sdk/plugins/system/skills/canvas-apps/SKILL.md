@@ -412,22 +412,37 @@ function CanvasArtifact() {
     return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
   };
   // Show one file and keep it current: render(doc) for the first read and for each change, never older text.
-  // wantedSha is the digest asked for last; a change back to the shown digest needs no read and drops a slow one.
+  // shownSha is on screen, inflightSha is the digest the running read was asked for, and queuedSha is that digest
+  // heard again while the read runs (a re-upload): it is read again if the read fails. A failed read leaves nothing
+  // behind. A change back to the shown digest needs no read and drops a slow one.
   const follow = (filename, render, onError) => {
-    let shownSha = "", wantedSha = "", gen = 0, currentDoc = null;
+    let shownSha = "", inflightSha = "", queuedSha = "", gen = 0, currentDoc = null;
     const pull = (targetSha) => {
-      wantedSha = targetSha || wantedSha;
-      if (targetSha && targetSha === shownSha && currentDoc) { gen++; return Promise.resolve(currentDoc); }
-      const myGen = ++gen;
+      if (targetSha && targetSha === shownSha && currentDoc) { inflightSha = ""; queuedSha = ""; gen++; return Promise.resolve(currentDoc); }
+      const myGen = ++gen; inflightSha = targetSha; queuedSha = "";
       return readText(filename).then((doc) => {
         if (myGen !== gen) return currentDoc;
-        shownSha = doc.sha256; wantedSha = doc.sha256; currentDoc = doc; render(doc); return doc;
-      }, (err) => { if (myGen === gen && onError) onError(err); });
+        inflightSha = ""; shownSha = doc.sha256; currentDoc = doc; render(doc);
+        if (queuedSha && queuedSha !== shownSha) pull(queuedSha);
+        return doc;
+      }, (err) => {
+        if (myGen !== gen) return;
+        inflightSha = "";
+        const next = queuedSha; queuedSha = "";
+        if (onError) onError(err);
+        if (next && next !== shownSha) pull(next);
+      });
     };
     const first = pull("");
     watch((m) => {
       if (m.type === "canvas-artifact-error") { if (onError) onError(m); return; }
-      if (m.filename === filename && m.sha256 !== wantedSha) pull(m.sha256);
+      if (m.filename !== filename) return;
+      if (inflightSha) {
+        if (m.sha256 === shownSha && currentDoc) { pull(m.sha256); return; }
+        if (m.sha256 !== inflightSha) pull(m.sha256); else queuedSha = m.sha256;
+        return;
+      }
+      if (m.sha256 !== shownSha) pull(m.sha256);
     }, [filename]).catch((err) => { if (onError) onError(err); });
     return first;
   };
@@ -443,7 +458,10 @@ whole job: `CanvasArtifact().follow("report.md", (doc) => { el.textContent
 = doc.text; }, (e) => { status.textContent = e.code; })`. It reads the file,
 watches it, and renders each newer version once. A slow read never replaces
 a newer one, and a file that changes and changes back (A, then B, then A
-before B's read answers) stays on A with no extra read.
+before B's read answers) stays on A with no extra read. A read that fails
+(the file was deleted just then) goes to `onError` and is forgotten: the
+same bytes uploaded again are read and shown, also when the upload is heard
+while the failing read still runs.
 
 `watch(onChange, ["report.md"])` hears only the files it names, also
 when the same helper has other watches for other files. `onChange(f)`

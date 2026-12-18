@@ -247,7 +247,8 @@ function createArtifactError(code: string, message: string, extra: Record<string
 export function assertArtifactCopyDigest(body: Buffer, expectedSha256: unknown): void {
     if (expectedSha256 === undefined) return;
     const actualSha256 = crypto.createHash("sha256").update(body).digest("hex");
-    if (actualSha256 === expectedSha256) return;
+    // Only a string can match: a value of another type (an array holding the digest, say) is refused, never coerced.
+    if (typeof expectedSha256 === "string" && actualSha256 === expectedSha256) return;
     throw createArtifactError(
         "SHA_MISMATCH",
         `SHA_MISMATCH: source bytes hash ${actualSha256}, expected ${expectedSha256}. Nothing was copied.`,

@@ -1235,6 +1235,67 @@ test("follow keeps A when the file changes to B and back to A before B's slow re
     assert.deepEqual(errors, ["UNAVAILABLE"]);
 });
 
+test("follow reads a digest again after its read failed, and a re-upload heard during a failing read retries it at once", async () => {
+    const page = makeHelperPage();
+    const art = page.CanvasArtifact();
+    const rendered = [];
+    const errors = [];
+    const doc = (text) => ({ filename: "doc.md", text, sha256: `sha-${text.toLowerCase()}`, sizeBytes: 1 });
+    const reads = () => page.sent.filter((m) => m.op === "read");
+    const change = (sha256) => page.deliver({ type: "canvas-artifact-change", filename: "doc.md", sha256 });
+    const fail = (request) => page.deliver({ type: "canvas-artifact-result", id: request.id, ok: false, code: "NOT_FOUND", error: "gone" });
+
+    const first = art.follow("doc.md", (shown) => rendered.push(shown.text), (err) => errors.push(err.code));
+    page.answer(page.sent.find((m) => m.op === "watch"), { watching: true });
+    page.answer(reads()[0], doc("A"));
+    assert.equal((await first).text, "A");
+
+    // (a) B is announced, and its read fails: the file was deleted just then. A stays.
+    change("sha-b");
+    assert.equal(reads().length, 2);
+    fail(reads()[1]);
+    await settle();
+    assert.deepEqual(errors, ["NOT_FOUND"]);
+    assert.deepEqual(rendered, ["A"]);
+    // The same B is uploaded again: the failed read left nothing behind, so B is read and shown.
+    change("sha-b");
+    assert.equal(reads().length, 3, "the digest of a failed read is read again");
+    page.answer(reads()[2], doc("B"));
+    await settle();
+    assert.deepEqual(rendered, ["A", "B"]);
+
+    // (b) C is announced and its read fails, but C is deleted and uploaded again while that read runs.
+    change("sha-c");
+    assert.equal(reads().length, 4);
+    change("sha-c");
+    assert.equal(reads().length, 4, "the digest being read, heard again, waits for that read");
+    fail(reads()[3]);
+    await settle();
+    assert.deepEqual(errors, ["NOT_FOUND", "NOT_FOUND"]);
+    assert.equal(reads().length, 5, "the failed read is retried as soon as it fails");
+    page.answer(reads()[4], doc("C"));
+    await settle();
+    assert.deepEqual(rendered, ["A", "B", "C"]);
+    // A read that succeeds with the waiting digest reads nothing more.
+    change("sha-d");
+    change("sha-d");
+    page.answer(reads()[5], doc("D"));
+    await settle();
+    assert.equal(reads().length, 6);
+    assert.deepEqual(rendered, ["A", "B", "C", "D"]);
+
+    // D -> E (held, heard twice) -> D: the page stays on D, and E's failing read neither reports nor retries.
+    change("sha-e");
+    change("sha-e");
+    change("sha-d");
+    assert.equal(reads().length, 7);
+    fail(reads()[6]);
+    await settle();
+    assert.equal(reads().length, 7, "a dropped read is not retried");
+    assert.deepEqual(errors, ["NOT_FOUND", "NOT_FOUND"], "a dropped read reports nothing");
+    assert.deepEqual(rendered, ["A", "B", "C", "D"]);
+});
+
 // The portal's thumbnail cache, from web-app.js itself, with a URL stand-in that names each object URL by its file and
 // download number and records the URLs it frees.
 const WEB_APP_TEXT = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../react/src/web-app.js"), "utf8");

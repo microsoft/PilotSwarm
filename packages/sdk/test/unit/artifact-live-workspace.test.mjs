@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
+import { ManagedSession } from "../../dist/managed-session.js";
 import { FilesystemArtifactStore } from "../../dist/session-store.js";
 
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
@@ -489,6 +490,118 @@ test("toFile walks each component as POSIX does: a file before .. is not a folde
             assert.equal(fs.readFileSync(named, "utf8"), "# Downloaded\n");
             assert.equal(fs.existsSync(path.join(ws, "a")), false, "no folder named a is made");
         }
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("toFile ending in a separator names a folder and is refused, even when that folder does not exist yet", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [ws] };
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "doc.md", content: "# Doc\n" })).success, true);
+        const res = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: `${ws}/missing-dir/` }, ctx);
+        assert.equal(res.error, "PATH_OUTSIDE_WORKDIR");
+        assert.match(res.message, /directory path/);
+        assert.deepEqual(fs.readdirSync(ws), [], "no file or folder is made");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("extra folders that set_session_workspace attaches in a turn take file paths at once; replaced and removed ones do not", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const made = (name) => fs.realpathSync(fs.mkdtempSync(path.join(h.root, `${name}-`)));
+    const rootPath = made("root");
+    const dirWork = made("work");
+    const dirOldExtra = made("old-a");
+    const dirShared = made("shared");
+    const dirNewExtraA = made("new-a");
+    const dirExtraB = made("b");
+    const dirOutside = made("outside");
+    const folderPaths = { "new-a": dirNewExtraA, b: dirExtraB };
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = made("configured");
+    const checks = [];
+    const controlToolBridge = {
+        checkWorkspace: async ({ workspace, extras, skipWorkingFolder }) => {
+            checks.push({ extras: [...extras].sort(), skipWorkingFolder });
+            return { ok: true, extras: extras.map((name) => ({ name, path: folderPaths[workspace.extra[name].folder] })) };
+        },
+    };
+    const cli = { abort: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }) } } };
+    const managed = new ManagedSession("sess-1", cli, {
+        tools: createArtifactTools({ blobStore: h.store }),
+        workspaceTools: true,
+        workspace: { schema: 1, root: "r", folder: "work", extra: { "extra-a": { root: "r", folder: "old-a" } } },
+        workspaceAttach: {
+            root: "r",
+            rootPath,
+            path: dirWork,
+            realPath: dirWork,
+            extras: [
+                { name: "extra-a", root: "r", folder: "old-a", rootPath, path: dirOldExtra, realPath: dirOldExtra, required: true },
+                { name: "shared", root: "s", rootPath, path: dirShared, realPath: dirShared, required: false },
+            ],
+            defaultExtras: ["shared"],
+        },
+    });
+    const turnState = { pendingActions: [], queuedActions: [], subAgents: [], session: null, waitThreshold: 30, stop: new AbortController() };
+    managed.activeTurnState = turnState;
+    const handlers = Object.fromEntries(managed.buildToolHandlers(turnState, { controlToolBridge }).map((tool) => [tool.name, tool.handler]));
+    let calls = 0;
+    const run = async (name, args) => String(await handlers[name](args, { toolCallId: `call-${++calls}` }));
+    const fromFile = async (file) => JSON.parse(await run("write_artifact", { fromFile: file, filename: `${path.basename(path.dirname(file))}.md` }));
+    const write = (dir, name) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, `# ${name}\n`, "utf8");
+        return file;
+    };
+    try {
+        const oldFile = write(dirOldExtra, "old.md");
+        const sharedFile = write(dirShared, "note.md");
+        const workFile = write(dirWork, "work.md");
+        const reportFile = write(dirExtraB, "report.md");
+        const secretFile = write(dirOutside, "secret.md");
+        // Positive control: at the start of the turn the old extra folder is attached.
+        assert.equal((await fromFile(oldFile)).success, true);
+
+        const changed = await run("set_session_workspace", {
+            extra: { "extra-a": { root: "r", folder: "new-a" }, "extra-b": { root: "r", folder: "b" } },
+        });
+        assert.match(changed, /Extra folders changed/);
+        assert.deepEqual(checks, [{ extras: ["extra-a", "extra-b"], skipWorkingFolder: true }]);
+
+        // The added and the replaced folder take paths in the same turn.
+        const fromB = await fromFile(reportFile);
+        assert.equal(fromB.success, true, JSON.stringify(fromB));
+        const out = path.join(dirNewExtraA, "out.md");
+        const toA = JSON.parse(await run("read_artifact", { sessionId: "sess-1", filename: fromB.filename, toFile: out }));
+        assert.equal(toA.success, true, JSON.stringify(toA));
+        assert.equal(fs.readFileSync(out, "utf8"), "# report.md\n");
+
+        // The replaced folder's old path and an unrelated folder are refused; the working and default folders stay.
+        assert.equal((await fromFile(oldFile)).error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal((await fromFile(secretFile)).error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal((await fromFile(sharedFile)).success, true);
+        assert.equal((await fromFile(workFile)).success, true);
+
+        // Removing extra-b in the same turn takes its path away at once.
+        assert.match(await run("set_session_workspace", { extra: { "extra-b": null } }), /Removed: extra-b/);
+        assert.equal((await fromFile(reportFile)).error, "PATH_OUTSIDE_WORKDIR");
+        const refusedTo = JSON.parse(await run("read_artifact", { sessionId: "sess-1", filename: fromB.filename, toFile: path.join(dirExtraB, "again.md") }));
+        assert.equal(refusedTo.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.existsSync(path.join(dirExtraB, "again.md")), false);
+        assert.equal((await fromFile(sharedFile)).success, true);
+        assert.equal((await fromFile(path.join(dirNewExtraA, "out.md"))).success, true);
+        assert.equal(checks.length, 1, "a removal attaches nothing");
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;

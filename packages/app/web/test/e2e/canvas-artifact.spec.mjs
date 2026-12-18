@@ -11,6 +11,7 @@
 //   a dropped socket reconnects with the watch alive: the page never watches again
 //   a slow first read that answers after a newer one never replaces the newer text
 //   follow() stays on A when the file changes to B and back to A before B's slow read answers
+//   follow() reads a digest again after its read failed, and retries at once when it is uploaded again during that read
 //   an image open in Files shows the new picture when it is written again under its name
 //   a chat thumbnail shows the new picture when it is written again, and an error mark when it is deleted
 import crypto from "node:crypto";
@@ -63,14 +64,14 @@ CanvasArtifact().readText("doc.md").then((r) => { document.getElementById("text"
 
 // The race-safe live reload from the skill: follow() reads, watches and renders, never older text.
 const FOLLOWER = `<!doctype html><html><body>
-<p id="text">…</p><p id="renders">0</p><p id="err"></p>
+<p id="text">…</p><p id="renders">0</p><p id="err"></p><p id="errors">0</p>
 <script>
 ${HELPER}
-let renders = 0;
+let renders = 0, errors = 0;
 CanvasArtifact().follow("doc.md", (doc) => {
   document.getElementById("text").textContent = doc.text;
   document.getElementById("renders").textContent = String(++renders);
-}, (e) => { document.getElementById("err").textContent = e.code; });
+}, (e) => { document.getElementById("err").textContent = e.code; document.getElementById("errors").textContent = String(++errors); });
 </script></body></html>`;
 
 /** A `width` x 1 RGB PNG of one colour. */
@@ -110,11 +111,12 @@ function png(width, rgb) {
 async function drawWatcher(page, { holdReads = false, html = WATCHER, doc = "# Doc v1", artifacts = {}, query = "", events = null } = {}) {
     // holdReads: doc.md reads wait (with the text of when they were asked) until state.releaseReads().
     // state.gate: when set, a doc.md read asked now waits for that promise (with the text of when it was asked).
+    // state.missing: when set, a doc.md read asked now answers NOT_FOUND (the file was deleted just then).
     // artifacts: more files, { [filename]: { contentType, body } }, listed and served by state.files.
     // doc: doc.md's text from the first read on, set before the page is opened.
     let releaseReads;
     const held = holdReads ? new Promise((resolve) => { releaseReads = resolve; }) : null;
-    const state = { html, doc, textReads: [], textAnswers: 0, sockets: [], liveMessages: [], holding: holdReads, releaseReads: () => releaseReads?.(), gate: null, files: { ...artifacts }, downloads: [] };
+    const state = { html, doc, missing: false, textReads: [], textAnswers: 0, sockets: [], liveMessages: [], holding: holdReads, releaseReads: () => releaseReads?.(), gate: null, files: { ...artifacts }, downloads: [] };
     const entry = (filename) => ({ filename, contentType: state.files[filename].contentType, sizeBytes: state.files[filename].body.length, uploadedAt: "2026-12-01T00:00:00.000Z", source: "agent", isBinary: false });
     await page.routeWebSocket("**/api/v1/ws", (socket) => {
         state.sockets.push(socket);
@@ -150,10 +152,12 @@ async function drawWatcher(page, { holdReads = false, html = WATCHER, doc = "# D
         if (url.pathname.endsWith("/artifacts/doc.md/text")) {
             state.textReads.push(url.pathname);
             const text = state.doc;
+            const missing = state.missing;
             const gate = state.gate;
             if (state.holding) await held;
             if (gate) await gate;
             state.textAnswers += 1;
+            if (missing) return route.fulfill({ status: 404, json: { ok: false, error: { code: "NOT_FOUND", message: "Artifact not found: doc.md" } } });
             return answer(text);
         }
         if (url.pathname.endsWith("/artifacts/missing.md/text")) {
@@ -304,6 +308,74 @@ test("follow() stays on A when the file changes to B and back to A before B's sl
     send({ type: "live", sessionId, topic: "artifacts", seq: 4, kind: "patch", data: { "doc.md": sha("# C") } });
     await expect(frame.locator("#text")).toHaveText("# C");
     await expect(frame.locator("#renders")).toHaveText("2");
+});
+
+test("follow() reads a digest again after its read failed, and retries at once when it is uploaded again during that read", async ({ page }) => {
+    const { state, frame, send, subscribedToArtifacts } = await drawWatcher(page, { html: FOLLOWER, doc: "# A" });
+    await expect(frame.locator("#text")).toHaveText("# A");
+    await expect.poll(subscribedToArtifacts).toBe(true);
+    let seq = 0;
+    const live = (kind, value) => send({ type: "live", sessionId, topic: "artifacts", seq: ++seq, kind, data: { "doc.md": value } });
+    live("snapshot", sha("# A"));
+    const base = state.textReads.length;
+
+    // (a) B is written and deleted before its read runs: the read answers NOT_FOUND, and A stays.
+    state.doc = "# B";
+    state.missing = true;
+    live("patch", sha("# B"));
+    await expect(frame.locator("#errors")).toHaveText("1");
+    await expect(frame.locator("#err")).toHaveText("NOT_FOUND");
+    expect(state.textReads.length).toBe(base + 1);
+    await expect(frame.locator("#text")).toHaveText("# A");
+    // The same B is uploaded again: the failed read left nothing behind, so the page reads B and shows it.
+    state.missing = false;
+    live("patch", null);
+    live("patch", sha("# B"));
+    await expect(frame.locator("#text")).toHaveText("# B");
+    expect(state.textReads.length).toBe(base + 2);
+    await expect(frame.locator("#renders")).toHaveText("2");
+
+    // (b) C is written; its read is held and will answer NOT_FOUND. C is deleted and uploaded again meanwhile.
+    let releaseC;
+    state.gate = new Promise((resolve) => { releaseC = resolve; });
+    state.doc = "# C";
+    state.missing = true;
+    live("patch", sha("# C"));
+    await expect.poll(() => state.textReads.length).toBe(base + 3);
+    state.gate = null;
+    state.missing = false;
+    live("patch", null);
+    live("patch", sha("# C"));
+    await page.waitForTimeout(250);
+    expect(state.textReads.length, "the digest being read, heard again, waits for that read").toBe(base + 3);
+    // The held read fails: the page retries at once and shows C.
+    releaseC();
+    await expect(frame.locator("#text")).toHaveText("# C");
+    await expect(frame.locator("#errors")).toHaveText("2");
+    expect(state.textReads.length).toBe(base + 4);
+    await expect(frame.locator("#renders")).toHaveText("3");
+
+    // C -> D (held, failing, uploaded again) -> C: the page stays on C, and D's read neither reports nor retries.
+    let releaseD;
+    state.gate = new Promise((resolve) => { releaseD = resolve; });
+    state.doc = "# D";
+    state.missing = true;
+    live("patch", sha("# D"));
+    await expect.poll(() => state.textReads.length).toBe(base + 5);
+    state.gate = null;
+    state.missing = false;
+    live("patch", null);
+    live("patch", sha("# D"));
+    state.doc = "# C";
+    live("patch", sha("# C"));
+    await page.waitForTimeout(250);
+    releaseD();
+    await expect.poll(() => state.textAnswers).toBe(state.textReads.length);
+    await page.waitForTimeout(250);
+    expect(state.textReads.length).toBe(base + 5);
+    await expect(frame.locator("#text")).toHaveText("# C");
+    await expect(frame.locator("#renders")).toHaveText("3");
+    await expect(frame.locator("#errors")).toHaveText("2");
 });
 
 test("an image open in Files shows the new picture when it is written again under its name", async ({ page }) => {

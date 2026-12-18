@@ -234,6 +234,8 @@ function resolveJailedPath(
     }
     const segments = splitPathSegments(absolute ? raw.slice(base.length) : raw);
     const trailingDir = segments.length > 0 && endsWithSeparator(raw);
+    // A write lands in a file: a path that ends in a separator names a folder, whether or not it exists yet.
+    if (!mustExist && trailingDir) return { error: `Destination is a directory path: ${candidate}` };
     const lands = walkPath(base, segments, true, trailingDir);
     if (lands.error) return { error: `${lands.error}: ${candidate}` };
     const named = mustExist ? lands : walkPath(base, segments, false, trailingDir);
