@@ -103,7 +103,9 @@ export function interactionDecision(
     kind: InteractionKind,
     settings?: Pick<UserSessionSettings, "interaction">,
 ): InteractionDecision {
-    return identityRegistry().interaction(interactionPartyRef(caller), interactionPartyRef(target), kind, settings ? { settings } : undefined);
+    // `settings` is no longer read: the sealed registry's rule decides (kept so existing callers compile).
+    void settings;
+    return identityRegistry().interaction(interactionPartyRef(caller), interactionPartyRef(target), kind);
 }
 
 /** True when the interaction is allowed. */
@@ -242,7 +244,7 @@ export interface SessionInteractionOptions {
     failClosed?: boolean;
     /** The Workflow bridge: the caller must have a known mode, and a Run-as-me caller must name a known target. */
     workflow?: boolean;
-    /** Defaults to this process's settings (user-session-settings.ts); read by the transitional rule only. */
+    /** No longer read: the sealed registry's rule decides. Kept so existing callers compile. */
     settings?: Pick<UserSessionSettings, "interaction">;
     /** What the caller does to the target. Omitted: "control", which drives the target (fail closed). */
     kind?: InteractionKind;
@@ -255,7 +257,7 @@ const SESSION_MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "
  * The one check before a session (or a direct contact) reaches another session: message, message_agent, control,
  * inspect, or read its artifacts, canvas or facts. The decision is the identity registry's (identity-registry.ts):
  * F2 (both identities registered), F3 (only the owner drives an owner-bound tree), then the deployment's sealed pair
- * rule; with nothing registered, today's rule (PILOTSWARM_USER_SESSION_INTERACTION) for the transitional user. A person
+ * rule; with nothing registered, only default sessions exist and they may interact. A person
  * authenticated as the owner of an owner-bound session reaches it whatever the rule. A missing target is not refused (the
  * caller's not-found path applies), except on the Workflow bridge for a Run-as-me caller. Throws IdentitySessionError.
  */
@@ -351,7 +353,7 @@ export async function checkSessionInteraction(
 /**
  * Filter session rows for a caller session: a managed (or unknown) caller
  * sees no identity rows; a caller inside an identity tree sees only its own tree.
- * With PILOTSWARM_USER_SESSION_INTERACTION=open, every row is visible.
+ * Whether rows of another tree are visible is the registry's interaction rule ("see").
  */
 /**
  * The stored identity of a listed row (its name and owner binding), attached by the client under a symbol so it never

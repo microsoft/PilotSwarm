@@ -1,22 +1,52 @@
 // Test-only identity-registry set-up (never exported from src/index.ts or the package exports).
 //
 // The sealed identity registry decides whether Run-as-me exists: { default } when the deployment registers nothing,
-// { default, user } when it registers user (registerUserIdentity). A suite that needs Run-as-me calls
-// useRunAsMeRegistry() once at the top (a per-file set-up line); a test that switches mid-way calls
-// useRunAsMeRegistry(on) again; one test that needs the other registry switches with
+// { default, user } when it registers an owner-bound "user" with registerIdentity() (registerRunAsMeIdentities()). A
+// suite that needs Run-as-me calls useRunAsMeRegistry() once at the top (a per-file set-up line); a test that switches
+// mid-way calls useRunAsMeRegistry(on) again; one test that needs the other registry switches with
 // identityRegistryFor(t, runAsMe) or withIdentityRegistry(runAsMe, fn). defaultIdentityFakes() makes a fake catalog or
 // transport without the identity API answer "default" for every session, and refuses a base that already has it.
 import {
-    registerUserIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity,
+    registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider,
+    resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity,
     declaredToolIdentities, validateToolIdentityDeclarations,
 } from "../../dist/identity-registry.js";
+import { identityPlatformRefusal } from "../../dist/identity-base.js";
+import { sessionInteractionPermits, userSessionSettings } from "../../dist/user-session-settings.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
+
+/**
+ * The { default, user } registry as an ordinary deployment registers it: the ambient default, an owner-bound "user" on
+ * the owner-token broker (bindable by a signed-in person when the platform keeps tokens apart), and an interaction rule
+ * equal to the old built-in one (two default sessions, or one owner's own tree, always; anything else only when
+ * PILOTSWARM_USER_SESSION_INTERACTION is open).
+ */
+export function registerRunAsMeIdentities({ defaultLabel = "Default" } = {}) {
+    registerIdentity({ id: "default", label: defaultLabel, provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({
+        id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(),
+        policy: {
+            ownerBound: true, sharing: "private",
+            canBind: (principal) => identityPlatformRefusal(process.env) === null
+                && typeof principal?.provider === "string" && principal.provider.trim() !== ""
+                && typeof principal?.subject === "string" && principal.subject.trim() !== "",
+        },
+    });
+    const asParty = (party) => party.ownerBound
+        ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
+        : { identityMode: "default" };
+    registerInteractionPolicy(
+        (caller, target) => (sessionInteractionPermits(asParty(caller), asParty(target), userSessionSettings())
+            ? "allow" : { refuse: "IDENTITY_INTERACTION_REFUSED" }),
+        { refusalCodes: ["IDENTITY_INTERACTION_REFUSED"], version: "test-run-as-me-v1" },
+    );
+}
 
 let runAsMe = false;
 
 function install(on) {
     resetIdentityRegistryForTests();
-    if (on) registerUserIdentity();
+    if (on) registerRunAsMeIdentities();
 }
 
 /**

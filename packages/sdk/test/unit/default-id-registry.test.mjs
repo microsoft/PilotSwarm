@@ -27,6 +27,7 @@ import { classifyScriptIdentity } from "../../dist/workflow/script-sandbox.js";
 import { sessionIdentityMode } from "../../dist/regen-worker.js";
 import { canvasIdentityClass } from "../../dist/canvas-operations.js";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
+import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 
 const {
@@ -47,10 +48,10 @@ function fresh(t) {
     sessions.setLegacyIdentityPins(null);
     t?.after(() => { resetIdentityRegistryForTests(); sessions.setLegacyIdentityPins(null); });
 }
-/** PilotSwarm's Run-as-me identity, registered by the deployment (it is never registered by PilotSwarm itself). */
-function registerUser() {
-    assert.equal(typeof registryModule.registerUserIdentity, "function", "registerUserIdentity is exported");
-    registryModule.registerUserIdentity();
+/** The Run-as-me identity, registered by the deployment with registerIdentity (PilotSwarm never registers it itself). */
+function registerUser(opts) {
+    assert.equal("registerUserIdentity" in registryModule, false, "PilotSwarm has no built-in user registration");
+    registerRunAsMeIdentities(opts);
 }
 function code(fn) {
     try { fn(); } catch (error) { return error.code ?? String(error); }
@@ -106,7 +107,7 @@ test("DID-03 a deployment that registers user (owner-token broker) enables Run-a
     assert.equal(user.providerKind, "owner-token-broker");
     assert.equal(user.ownerBound, true);
     assert.equal(user.sharing, "private");
-    assert.equal(reg.interactionMode, "transitional");
+    assert.equal(reg.interactionMode, "rule");
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default", "user"]);
     assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"], "only a signed-in person binds user");
     assert.equal(reg.resolveCreate({ identityId: "user" }, ANDREW, REST).id, "user");
@@ -479,10 +480,9 @@ test("DID-15 configureDefaultIdentity({ label }) labels the implicit default in 
     for (const principal of [ANDREW, null]) {
         assert.deepEqual(reg.listBindable(principal, LIST).identities, [{ id: "default", label: "As Cluster", default: true }]);
     }
-    // With registerUserIdentity() too: only the implicit default changes; user keeps its own label.
+    // A deployment that registers user also registers its default, with its own label; user keeps its own label.
     fresh();
-    configureDefault({ label: "As Cluster" });
-    registerUser();
+    registerUser({ defaultLabel: "As Cluster" });
     const both = sealIdentityRegistry().listBindable(ANDREW, LIST).identities.map((row) => [row.id, row.label]);
     assert.deepEqual(both, [["default", "As Cluster"], ["user", "Run as me"]]);
     // Without it PilotSwarm keeps the neutral label.
@@ -535,8 +535,8 @@ test("DID-18 changing only the default label changes no bind or visibility decis
         { identityMode: "default" }, { identityMode: "user" }, { identityMode: "managed" }, { identityId: "default", identityMode: "user" }];
     const decisions = (label, withUser) => {
         fresh();
-        if (label !== undefined) configureDefault({ label });
-        if (withUser) registerUser();
+        if (withUser) registerUser(label !== undefined ? { defaultLabel: label } : undefined);
+        else if (label !== undefined) configureDefault({ label });
         const reg = sealIdentityRegistry({ env: {}, settings: { interaction: "same-owner" } });
         const out = { ids: reg.ids(), implicit: reg.implicit, interactionMode: reg.interactionMode, default: reg.defaultIdentity().id };
         out.rows = [];

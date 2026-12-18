@@ -21,6 +21,17 @@ Each registered identity's `policy.sharing` now decides sharing for its sessions
 anyone access; an `"allowed"` identity shares normally. CMS migration 0117 adds `identity_sharing`, which each process
 writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
 
+### Deployment-defined identities
+
+`default` is the only identity PilotSwarm adds itself. `registerUserIdentity()` and `TRANSITIONAL_USER_IDENTITY_ID`
+were removed, with the transitional interaction rule they carried (`PILOTSWARM_USER_SESSION_INTERACTION` no longer
+decides interaction). A deployment that enables Run-as-me registers its owner-bound identity
+(`ownerTokenBrokerProvider()`, `ownerBound: true`, `sharing: "private"`) with `registerIdentity()`, together with its
+default and its interaction rule. A literal `user` selector binds only when `user` is registered. At turn start every
+session's stored identity id is resolved against the registry: a row whose id was removed, or rebound to a provider kind
+of another mode, is refused (`IDENTITY_LOOKUP_UNAVAILABLE`) before any effect, also for default-mode sessions. A
+deployment that registers nothing keeps its configuration fingerprint.
+
 ### Cross-tree session and Workflow messaging
 
 Messages between different session trees (send, request, response and Workflow input, including queued messages

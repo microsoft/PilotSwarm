@@ -12,7 +12,8 @@ import { PilotSwarmClient } from "../helpers/local-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { clientWorkflowAgentChildCreator } from "../../src/workflow/agent-host.ts";
 import { WORKFLOW_STEP_PARENT } from "../../src/identity-sessions.ts";
-import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -20,7 +21,7 @@ const TIMEOUT = 120_000;
 
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
-function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(); }
 beforeAll(() => useRunAsMeRegistry());
 afterAll(() => useRunAsMeRegistry(false));
 

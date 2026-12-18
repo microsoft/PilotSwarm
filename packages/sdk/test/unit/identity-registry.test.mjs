@@ -7,12 +7,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     registerIdentity, registerInteractionPolicy, declareNoInteractionPolicy, sealIdentityRegistry, identityRegistry,
-    resetIdentityRegistryForTests, registerUserIdentity, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
+    resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
     LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
     declareToolIdentity, toolIdentityDeclaration, validateToolIdentityDeclarations, builtinToolIdentity,
 } from "../../dist/identity-registry.js";
 import { filterIdentityVisibleSessions, SESSION_IDENTITY_ROW } from "../../dist/identity-sessions.js";
 import { decideTypedInputAuthority } from "../../dist/workflow/authority.js";
+import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
+import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const OTHER = Object.freeze({ provider: "entra:tenant-a", subject: "someone-else" });
@@ -50,18 +52,18 @@ test("a deployment that registers nothing (flag off): the implicit ambient defau
     assert.deepEqual(reg.ids(), ["default"]);
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default"]);
     assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)).code, "IDENTITY_NOT_BINDABLE");
-    assert.equal(reg.interactionMode, "transitional");
+    assert.equal(reg.interactionMode, "none");
 });
 
-test("with the identity flag on and nothing registered, the transitional owner-bound user is added, private", () => {
+test("a deployment that registers an owner-bound user with registerIdentity: { default, user }, private", () => {
     fresh();
-    registerUserIdentity(); const reg = sealIdentityRegistry({ env: {}, settings: { interaction: "isolated" } });
+    registerRunAsMeIdentities(); const reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(reg.ids(), ["default", "user"]);
     const user = reg.get("user");
     assert.equal(user.ownerBound, true);
     assert.equal(user.sharing, "private");
     assert.equal(user.providerKind, "owner-token-broker");
-    assert.equal(reg.interactionMode, "transitional");
+    assert.equal(reg.interactionMode, "rule");
     assert.equal(reg.projectedMode("user"), "user");
     assert.equal(reg.projectedMode("default"), "default");
 });
@@ -284,10 +286,13 @@ test("canBind permission changed between GET bindable and POST create: the same 
     assert.equal(revoked.status, 403);
 });
 
-test("the transitional user's canBind keeps today's rule: identity flag on and a signed-in principal", () => {
+test("a registered user's canBind keeps today's rule: the platform keeps tokens apart and a signed-in principal", (t) => {
     fresh();
-    registerUserIdentity(); const env = {};
-    const reg = sealIdentityRegistry({ env, settings: { interaction: "isolated" } });
+    const saved = process.env.PILOTSWARM_USE_MANAGED_IDENTITY;
+    delete process.env.PILOTSWARM_USE_MANAGED_IDENTITY;
+    t.after(() => { if (saved === undefined) delete process.env.PILOTSWARM_USE_MANAGED_IDENTITY; else process.env.PILOTSWARM_USE_MANAGED_IDENTITY = saved; });
+    registerRunAsMeIdentities(); const env = process.env;
+    const reg = sealIdentityRegistry({ env });
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default", "user"]);
     assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"]);
     assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, null, REST)).code, "IDENTITY_NOT_BINDABLE");
@@ -354,10 +359,12 @@ test("deny-all is observable at every kind; allow-all still refuses F2 and F3; p
     assert.equal(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "see").code, "EXAMPLE_REFUSED");
 });
 
-test("equivalence: the transitional user keeps today's sessionInteractionPermits results, minus the insecure drive", () => {
+test("equivalence: a registered rule over sessionInteractionPermits keeps today's results, minus the insecure drive", (t) => {
+    t.after(() => { resetUserSessionSettingsForTests(); fresh(); });
     for (const setting of ["isolated", "open"]) {
         fresh();
-        registerUserIdentity(); const reg = sealIdentityRegistry({ env: {}, settings: { interaction: setting } });
+        configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: setting }));
+        registerRunAsMeIdentities(); const reg = sealIdentityRegistry({ env: {} });
         const managed = party("default", "m1", null);
         const otherManaged = party("default", "m2", null);
         const userTree = party("user", "u1", ANDREW);
@@ -572,23 +579,6 @@ test("listing decides from each row's stored identity: opposite see rules for tw
     assert.deepEqual(as("beta"), ["b1"]);
     // The hidden stored identity is never serialized.
     assert.equal(JSON.stringify(rows[0]).includes("alpha"), false);
-});
-
-test("IDR-SEAL-1 a registry sealed from the process settings refuses once the live interaction setting departs from the sealed one", async (t) => {
-    const { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } = await import("../../dist/user-session-settings.js");
-    fresh();
-    t.after(() => { resetUserSessionSettingsForTests(); fresh(); });
-    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
-    registerUserIdentity(); const reg = sealIdentityRegistry({ env: {} });
-    const managed = party("default", "m1", null);
-    const userTree = party("user", "u1", ANDREW);
-    assert.equal(reg.interaction(managed, userTree, "see").allow, true, "sealed open: allowed");
-    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
-    const drifted = reg.interaction(managed, userTree, "see");
-    assert.equal(drifted.allow, false);
-    assert.equal(drifted.code, "IDENTITY_INTERACTION_UNAVAILABLE", "a departed live setting refuses; it never decides under the unsealed value");
-    configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "open" }));
-    assert.equal(reg.interaction(managed, userTree, "see").allow, true);
 });
 
 test("description: optional display text, trimmed 1-200 characters without control characters, frozen, listed only when present", () => {

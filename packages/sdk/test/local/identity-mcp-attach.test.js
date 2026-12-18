@@ -16,15 +16,16 @@ import {
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import {
-    declaredToolIdentities, declareToolIdentity, identityRegistry, registerUserIdentity, resetIdentityRegistryForTests,
+    declaredToolIdentities, declareToolIdentity, identityRegistry, resetIdentityRegistryForTests,
     validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 
 const owner = { provider: "test", subject: "alice", email: null, displayName: null };
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
-function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(); }
 // src's copy of declareRunAsMeToolAccess({ mcpServers }) in ../helpers/identity-registry.mjs: each server callable from
 // default and user, run as the caller, validated as the worker validates at startup. An undeclared server admits the
 // default identity only, so a Run-as-me session is offered only the servers declared here.

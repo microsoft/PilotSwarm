@@ -175,7 +175,6 @@ export {
     configureDefaultIdentity,
     registerInteractionPolicy,
     declareNoInteractionPolicy,
-    registerUserIdentity,
     sealIdentityRegistry,
     identityRegistry,
     identityRegistrySealed,

@@ -3524,6 +3524,34 @@ export class SessionManager {
     }
 
     /**
+     * A default-mode session's stored identity id, resolved against the sealed registry before any turn: a named id that
+     * was removed, or rebound to a provider kind of the other mode, refuses (it never runs as another identity), as does
+     * a lookup that fails. A catalog without the identity schema or lookup, no row, or a legacy row without a name keeps
+     * today's behaviour.
+     */
+    private async _assertStoredIdentityRegistered(sessionId: string): Promise<void> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") return;
+        const refuse = () => new IdentitySessionError(
+            `Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`, IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        let name: unknown;
+        let storedMode: unknown;
+        try {
+            if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return;
+            const stored = await catalog.getSessionIdentity(sessionId);
+            if (!stored) return;
+            name = (stored as { identity?: unknown }).identity;
+            storedMode = (stored as { mode?: unknown }).mode;
+        } catch {
+            throw refuse();
+        }
+        if (name === undefined || name === null || name === "") return;
+        if (typeof name !== "string" || resolveSessionIdentityId(name, typeof storedMode === "string" ? storedMode : DEFAULT_IDENTITY_MODE) === null) {
+            throw refuse();
+        }
+    }
+
+    /**
      * Identity sessions: with no Run-as-me identity in the sealed registry, an
      * existing identity session does not run. Nor does it run when the
      * platform uses managed identity (Entra) database auth (env, or as the
@@ -3533,7 +3561,11 @@ export class SessionManager {
      */
     private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
         const mode = await this._identityModeOf(sessionId);
-        if (mode === DEFAULT_IDENTITY_MODE || (!this.sessionCatalog && mode === null)) return false;
+        if (mode === DEFAULT_IDENTITY_MODE) {
+            await this._assertStoredIdentityRegistered(sessionId);
+            return false;
+        }
+        if (!this.sessionCatalog && mode === null) return false;
         if (mode !== "user") {
             throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
         }

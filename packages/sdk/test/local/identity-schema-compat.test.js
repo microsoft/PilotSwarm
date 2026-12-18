@@ -11,14 +11,15 @@ import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts"
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
-import { registerUserIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 // The stock host and portal load the SDK package (dist): the shared helper sets that registry.
 import { useRunAsMeRegistry as useHostRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
-function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerUserIdentity(); }
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(); }
 const OWNER = { provider: "compat", subject: "alice" };
 const SCHEMA_ENV = ["PILOTSWARM_CMS_SCHEMA", "PILOTSWARM_DUROXIDE_SCHEMA"];
 const SENDS = `
