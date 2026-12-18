@@ -19,8 +19,8 @@
 import { qualifyDecisionProvider } from "./decision-provider.js";
 import type { DecisionModelDescriptor, ModelDescriptor, ModelProviderConfig, ModelProvidersFile, ResolvedProvider } from "./model-providers.js";
 import {
-    effectiveWireApi, ModelProviderRegistry, providerHeaders, providerTypeUsesWorkloadIdentity, resolveEnvValue,
-    toSdkProviderType,
+    effectiveWireApi, ModelProviderRegistry, normalizeProviderEndpoints, providerHeaders,
+    providerTypeUsesWorkloadIdentity, resolveEnvValue, toSdkProviderType,
 } from "./model-providers.js";
 import type { DefaultTuple, ProviderCredential, ProviderStore } from "./provider-store.js";
 import { WORKLOAD_IDENTITY_KIND } from "./provider-store.js";
@@ -101,11 +101,12 @@ export function bootstrapSeedFromConfig(config: ModelProvidersFile): {
     for (const p of config.providers ?? []) {
         const secretRef = configSecretRef(p);
         if (!secretRef) continue;
+        const firstEndpointBaseUrl = p.type === "github" ? null : (normalizeProviderEndpoints(p)[0]?.baseUrl ?? null);
         instances.push({
             name: p.id,
             typeId: p.id,
             secretRef,
-            baseUrl: p.baseUrl ?? null,
+            baseUrl: p.baseUrl ?? firstEndpointBaseUrl,
         });
     }
     // `defaultModel` is already `provider:model`, and after the seed above
@@ -141,9 +142,16 @@ function configSecretRef(p: ModelProviderConfig): Record<string, unknown> | null
     if (providerTypeUsesWorkloadIdentity(p.type)) {
         return { kind: WORKLOAD_IDENTITY_KIND, source: CONFIG_ORIGIN };
     }
-    return p.apiKey && resolveEnvValue(p.apiKey)
-        ? {
+    if (p.apiKey && resolveEnvValue(p.apiKey)) {
+        return {
             kind: "apiKey", ref: p.apiKey, source: CONFIG_ORIGIN,
+            ...(p.apiVersion ? { apiVersion: p.apiVersion } : {}),
+        };
+    }
+    const firstKeyEp = normalizeProviderEndpoints(p).find((ep) => ep.apiKey && resolveEnvValue(ep.apiKey));
+    return firstKeyEp?.apiKey
+        ? {
+            kind: "apiKey", ref: firstKeyEp.apiKey, source: CONFIG_ORIGIN,
             ...(p.apiVersion ? { apiVersion: p.apiVersion } : {}),
         }
         : null;
@@ -249,12 +257,35 @@ export function buildRuntimeRegistry(
                 resolveQualifiedDecisionProviderCredential(types, inst, entry.name))
             : [];
         if (!hasResolvableChatModel && qualifiedDecisionModels.length === 0) continue;
+        const normUrl = (u?: string | null) => (typeof u === "string" ? u.trim().replace(/\/+$/, "") : "");
+        const instanceOverridesBaseUrl = Boolean(inst.baseUrl && !workloadIdentity && normUrl(inst.baseUrl) !== normUrl(type.baseUrl));
+        const isConfigOrigin = inst.secretRef?.source === CONFIG_ORIGIN;
+        const typeEndpointsHavePerEndpointKeys = Array.isArray(type.endpoints)
+            && type.endpoints.some((ep) => typeof ep === "object" && ep !== null && typeof ep.apiKey === "string" && ep.apiKey.length > 0);
+        // Personal instances never inherit a shared type's multi-endpoint pool.
+        // Non-WIF shared instances created with their own single DB key only
+        // inherit the type's endpoint URLs when the type does not declare
+        // per-endpoint apiKeys (different accounts/keys per endpoint would
+        // reject a single DB key with 401).
+        const effectiveEndpoints = inst.class === "personal" || instanceOverridesBaseUrl
+            ? undefined
+            : Array.isArray(type.endpoints)
+                ? (workloadIdentity || isConfigOrigin
+                    ? type.endpoints
+                    : typeEndpointsHavePerEndpointKeys
+                        ? undefined
+                        : type.endpoints.map((ep) => (typeof ep === "string" ? ep : {
+                            baseUrl: ep.baseUrl,
+                            ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
+                            ...(ep.headers ? { headers: { ...ep.headers } } : {}),
+                        })))
+                : undefined;
         providers.push({
             ...type,
             id: inst.name,
             providerInstanceId: inst.instanceId,
             ...(type.decisionModels ? { decisionModels: qualifiedDecisionModels } : {}),
-            // A workload-identity provider is PINNED to the endpoint its type
+            // A workload-identity provider is PINNED to the endpoint(s) its type
             // declares; a per-instance override is ignored.
             //
             // Everywhere else an override is harmless, because the row
@@ -267,6 +298,7 @@ export function buildRuntimeRegistry(
             // Anthropic token to it. Only the deployment's own config file
             // may say where this credential is allowed to go.
             ...(inst.baseUrl && !workloadIdentity ? { baseUrl: inst.baseUrl } : {}),
+            endpoints: effectiveEndpoints,
             ...(workloadIdentity
                 ? {}
                 : type.type === "github" ? { githubToken: secret } : { apiKey: secret }),

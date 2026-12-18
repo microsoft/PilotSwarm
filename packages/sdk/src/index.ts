@@ -349,8 +349,10 @@ export { bootstrapProviders, buildRuntimeRegistry, loadProviderTypes, resolveDec
 // Resource Manager Agent tools
 export { createResourceManagerTools } from "./resourcemgr-tools.js";
 // Model providers
-export { loadModelProviders, loadModelProviderTypes, ModelProviderRegistry } from "./model-providers.js";
+export { loadModelProviders, loadModelProviderTypes, ModelProviderRegistry, normalizeProviderEndpoints } from "./model-providers.js";
 export { providerTypeUsesWorkloadIdentity, toSdkProviderType } from "./model-providers.js";
+export { DEFAULT_ENDPOINT_RATE_LIMIT_COOLDOWN_MS, ProviderEndpointPool } from "./provider-endpoint-pool.js";
+export type { EndpointCandidate, EndpointReservation, SessionEndpointPin } from "./provider-endpoint-pool.js";
 // Workload Identity Federation — a provider type that stores no key and mints
 // a short-lived token per request from the identity the worker already holds.
 export {
@@ -369,7 +371,7 @@ export {
     decodeReasoningEffortFromBaseUrl,
     encodeReasoningEffortInBaseUrl,
 } from "./model-providers.js";
-export type { ModelEntry, ModelDescriptor, DecisionModelEntry, DecisionModelDescriptor, ModelProviderConfig, ModelProvidersFile, ProviderType, ResolvedProvider, ReasoningEffort, ContextTier, ToolCatalogCapability } from "./model-providers.js";
+export type { ModelEntry, ModelDescriptor, DecisionModelEntry, DecisionModelDescriptor, ModelProviderConfig, ModelProviderEndpointConfig, ModelProviderEndpointEntry, ModelProvidersFile, ProviderType, ResolvedProvider, ReasoningEffort, ContextTier, ToolCatalogCapability } from "./model-providers.js";
 export { composeSystemPrompt, extractPromptContent, mergePromptSections } from "./prompt-layering.js";
 export type { PromptLayeringKind } from "./prompt-layering.js";
 export {

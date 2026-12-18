@@ -53,6 +53,7 @@ import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
 import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
+import { isRateLimitError, parseRateLimitRetryAfterSeconds } from "./provider-endpoint-pool.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
 import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
 import {
@@ -6656,10 +6657,29 @@ export function registerActivities(
             // Not published (stopped, cancelled, a lost runtime, superseded or replaced by an older build's cancelled
             // commit): nothing of this turn's model memory survives, so its cursor is not credited, and for the replaced
             // commit (review SF-2) neither are its carried steers.
-            return tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
+            const out = tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
+            if (out.type === "error" && isRateLimitError(out.message)) {
+                const hintSeconds = parseRateLimitRetryAfterSeconds(out.message);
+                const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+            }
+            return out;
         }
-        return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+        const out = tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+        if (out.type === "error" && isRateLimitError(out.message)) {
+            const hintSeconds = parseRateLimitRetryAfterSeconds(out.message);
+            const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+            await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+        }
+        return out;
+            } catch (lockedErr: any) {
+                if (isRateLimitError(lockedErr?.message || String(lockedErr))) {
+                    const hintSeconds = parseRateLimitRetryAfterSeconds(lockedErr?.message || String(lockedErr));
+                    const cooldownMs = hintSeconds ? hintSeconds * 1000 : undefined;
+                    await sessionManager.noteSessionRateLimit?.(input.sessionId, cooldownMs, { lockHeld: true }).catch(() => {});
+                }
+                throw lockedErr;
             } finally {
                 if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
                 if (cutTaskCancel) await cutTaskCancel;
