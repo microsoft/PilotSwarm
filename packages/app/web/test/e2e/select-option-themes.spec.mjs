@@ -10,6 +10,8 @@ import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 import { listThemes } from "../../../ui/core/src/themes/index.js";
 
+test.use({ browserName: process.env.PS_TEST_BROWSER || "chromium" });
+
 const SESSION = "11111110-2222-3333-4444-555555555550";
 
 for (const { id: themeId } of listThemes()) test(`${themeId}: the canvas picker's options are readable when the list opens`, async ({ page }) => {
