@@ -131,6 +131,8 @@ test("Session-backed messaging resolves both identities before any enqueue or wa
             const out = await run(op, from, to, opts);
             assert.ok(out.error, `${op}: ${label}: refused`);
             assert.match(String(out.error?.message), /refused/, `${op}: ${label}: an identity refusal, got ${out.error?.message}`);
+            const code = label === "lookup support unavailable" ? "IDENTITY_LOOKUP_UNAVAILABLE" : "IDENTITY_SESSION_DENIED";
+            assert.equal(out.error?.code, code, `${op}: ${label}: refusal code`);
             assert.deepEqual([out.enqueue, out.beforeEnqueue, out.events], [0, 0, 0], `${op}: ${label}: zero queue writes and zero wakes`);
         }
         // Positive controls: valid cross-tree (permissive rule), valid same-tree, and a valid legacy pin.
