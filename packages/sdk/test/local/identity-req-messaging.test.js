@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
+import pg from "pg";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,8 +24,37 @@ import {
 import { checkSessionInteraction } from "../../src/identity-sessions.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
 import { createCanvasOperations } from "../../src/canvas-operations.ts";
+import { compileWorkflow } from "../../src/workflow/compiler.ts";
+import { canonicalJson } from "../../src/workflow/json.ts";
+import { WORKFLOW_ACTIVITIES, registerWorkflow, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { sendWorkflowInputFromTool } from "../../src/workflow/tools.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
+const ACTOR = { kind: "system", name: "identity-req-messaging-test" };
+const SIGNALS = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: identity-req-signals, version: "1.0.0" }
+initial: tell
+contracts:
+  Note@1: { schema: true }
+states:
+  tell:
+    type: messaging
+    mode: send
+    recipient: { parent: true }
+    contract: Note@1
+    input: { note: "hello" }
+    transition: { next: { sent: hear, failure: failed } }
+  hear:
+    type: messaging
+    mode: receive
+    contract: Note@1
+    transition: { next: { received: done } }
+  done: { type: terminal, outcome: succeeded }
+  failed: { type: terminal, outcome: failed }
+`;
 const TIMEOUT = 120_000;
 const OWNED = "personal";
 /** The predicate reads this each call (its source, and so the fingerprint, never changes). */
@@ -98,7 +128,72 @@ async function fixture(env) {
         }
         return { item: enqueued.at(-1), wakes: enqueued.length - before };
     };
-    return { catalog, ids, enqueued, send, reply, release, close: () => catalog.close() };
+    const pool = new pg.Pool({ connectionString: env.store, max: 2, connectionTimeoutMillis: 10_000 });
+    const close = async () => { try { await catalog.close(); } finally { await pool.end(); } };
+    return { catalog, ids, enqueued, send, reply, release, owner: alice, cmsSchema: env.cmsSchema, duroxideClient, pool, close };
+}
+
+/** Workflows with a run each, a recording session queue for the script path's deliver activity, and the agent tool. */
+async function signalHarness(fx) {
+    const store = fx.catalog.workflowStore();
+    const compiled = compileWorkflow(SIGNALS);
+    expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
+    const workflowUnder = async (parentSessionId) => {
+        const workflowSessionId = randomUUID();
+        const runId = randomUUID();
+        expect(await fx.catalog.createWorkflowSession(workflowSessionId, { parentSessionId, owner: fx.owner,
+            creationConfig: { workflow: { requestSha256: "req-signals" } } })).toEqual({ created: true });
+        await store.createDefinition({
+            workflowSessionId, parentSessionId, notifyParent: false, yaml: SIGNALS, compiled, actor: ACTOR,
+            operationId: "create", requestSha256: "req-signals", publish: true, title: "Workflow: req signals",
+            start: { runId, mode: "live", controllerInstanceId: workflowLiveControllerInstanceId(workflowSessionId),
+                inputsText: "{}", kvText: "{}", testAgentMode: null },
+        });
+        return { workflowSessionId, runId };
+    };
+    const refusal = (code, winner) => ({ result: { outcome: code, resultKind: "runtime_error", valueText: canonicalJson({ code, message: code }), winner } });
+    let ordinal = 0;
+    const enterSend = async (wf, recipient) => {
+        ordinal += 1;
+        const exchangeId = nodeExecutionIdFor(wf.runId, "root", "tell", ordinal);
+        const payloadText = canonicalJson({ note: `item ${ordinal}` });
+        await store.enterNode({ runId: wf.runId, nodeExecutionId: exchangeId, scopeId: "root", nodeId: "tell", ordinal,
+            nodeType: "messaging", predecessorId: null, arrivalRoute: null, inputText: payloadText, kvRevision: 1,
+            waitSeconds: null, immediate: null, send: { recipient, contract: "Note@1", payloadText, correlationText: "{}",
+                refused: { unavailable: refusal("unavailable", "controller"), forbidden: refusal("forbidden", "controller") } } });
+        return exchangeId;
+    };
+    const enterReceive = async (wf) => {
+        ordinal += 1;
+        await store.enterNode({ runId: wf.runId, nodeExecutionId: nodeExecutionIdFor(wf.runId, "root", "hear", ordinal), scopeId: "root",
+            nodeId: "hear", ordinal, nodeType: "messaging", predecessorId: null, arrivalRoute: null, inputText: "null", kvRevision: 1,
+            waitSeconds: null, immediate: null, receive: { contract: "Note@1", from: null, refused: null, correlationText: "{}" } });
+    };
+    const q = async (sql, params) => (await fx.pool.query(sql.replaceAll("SCHEMA.", `"${fx.cmsSchema}".`), params)).rows;
+    const outbox = (exchangeId) => q("SELECT recipient_session_id FROM SCHEMA.workflow_outbox WHERE exchange_id = $1", [exchangeId]);
+    const outcome = async (exchangeId) => (await q("SELECT outcome FROM SCHEMA.workflow_node_executions WHERE node_execution_id = $1", [exchangeId]))[0]?.outcome;
+    const inbox = (wf) => q("SELECT message_id FROM SCHEMA.workflow_inbox WHERE run_id = $1", [wf.runId]);
+    // Script path: the runtime's deliver activity with a recording session queue (every recipient wake goes through it).
+    const recipientWakes = [];
+    const activities = {};
+    const view = Object.create(store);
+    let afterBegin = null;
+    view.beginDelivery = async (...args) => { const out = await store.beginDelivery(...args); afterBegin?.(); return out; };
+    registerWorkflow({ registerActivity: (name, fn) => { activities[name] = fn; }, registerOrchestrationVersioned: () => {} }, {
+        store: view, catalog: fx.catalog, enabled: () => true,
+        resolveToolBinding: async () => null, openToolExecutor: async () => { throw new Error("no tool runs here"); },
+        authorizeParentNotification: async () => false, notifyParent: async () => {}, deleteSession: async () => {},
+        sessionQueue: { status: async () => "Running", version: async () => "1.0.89",
+            enqueue: async (sessionId, message) => { recipientWakes.push({ sessionId, message }); } },
+    });
+    const deliver = (wf, exchangeId) => activities[WORKFLOW_ACTIVITIES.deliver]({ getClient: () => ({}) },
+        { runId: wf.runId, nodeExecutionId: exchangeId, controllerInstanceId: workflowLiveControllerInstanceId(wf.workflowSessionId) });
+    // Agent path: send_workflow_input's handler; its wake is an enqueue on the duroxide client.
+    const sendInput = async (from, wf) => JSON.parse(await sendWorkflowInputFromTool(
+        { workflow_id: wf.workflowSessionId, contract: "Note@1", operation_id: randomUUID(), payload: { note: "in" } },
+        { callerSessionId: fx.ids[from], host: { catalog: fx.catalog, store, duroxideClient: fx.duroxideClient } }));
+    return { workflowUnder, enterSend, enterReceive, outbox, outcome, inbox, deliver, recipientWakes, sendInput,
+        setAfterBegin: (fn) => { afterBegin = fn; } };
 }
 
 describe("identity-req-messaging (row 10, real store)", () => {
@@ -166,6 +261,59 @@ describe("identity-req-messaging (row 10, real store)", () => {
             }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
+            await fx.close();
+        }
+    }, TIMEOUT);
+
+    it("Denied Workflow signals: zero enqueue and zero wake (agent and script paths)", async () => {
+        const env = getEnv();
+        const fx = await fixture(env);
+        try {
+            const h = await signalHarness(fx);
+            const wf1 = await h.workflowUnder(fx.ids.me1);
+            const wfD = await h.workflowUnder(fx.ids.d1);
+            await h.enterReceive(wf1);
+            const wakesTo = (sessionId) => fx.enqueued.filter((e) => e.instance === `session-${sessionId}`).length;
+
+            // Agent path, refused: the owner's other As Me root, and a default session, give the Workflow input.
+            for (const from of ["me2", "d1"]) {
+                const out = await h.sendInput(from, wf1);
+                expect(out.ok, from).toBe(false);
+                expect(out.error?.code, from).toBe("FORBIDDEN");
+            }
+            expect(await h.inbox(wf1)).toEqual([]);
+            expect(wakesTo(wf1.workflowSessionId)).toBe(0);
+            // Agent path, allowed control: a session of its own tree; one input, one wake of the waiting run.
+            const ok = await h.sendInput("me1child", wf1);
+            expect(ok.ok, JSON.stringify(ok)).toBe(true);
+            expect(await h.inbox(wf1)).toHaveLength(1);
+            expect(wakesTo(wf1.workflowSessionId)).toBe(1);
+
+            // Script path, refused at entry: a send state to another tree writes no outbox row; deliver has nothing to send.
+            for (const target of ["me2", "d2"]) {
+                const x = await h.enterSend(wf1, fx.ids[target]);
+                expect(await h.outbox(x), target).toEqual([]);
+                expect(await h.outcome(x), target).toBe("forbidden");
+            }
+            // Script path, refused on a later attempt: entered while allowed, refused when the attempt is decided.
+            policy.cross = "all";
+            const later = await h.enterSend(wfD, fx.ids.d2);
+            expect(await h.outbox(later)).toHaveLength(1);
+            policy.cross = "none";
+            await h.deliver(wfD, later);
+            // Script path, refused at the last check before the enqueue (the rule changes after the attempt began).
+            policy.cross = "all";
+            const last = await h.enterSend(wfD, fx.ids.d2);
+            h.setAfterBegin(() => { policy.cross = "none"; });
+            await h.deliver(wfD, last);
+            h.setAfterBegin(null);
+            expect(h.recipientWakes).toEqual([]);
+            // Script path, allowed control: inside the tree, one delivery and one recipient wake.
+            policy.cross = "default-only";
+            const inTree = await h.enterSend(wf1, fx.ids.me1child);
+            await h.deliver(wf1, inTree);
+            expect(h.recipientWakes.map((w) => w.sessionId)).toEqual([fx.ids.me1child]);
+        } finally {
             await fx.close();
         }
     }, TIMEOUT);

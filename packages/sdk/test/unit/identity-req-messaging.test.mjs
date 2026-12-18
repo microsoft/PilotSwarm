@@ -48,3 +48,39 @@ test("Direction matters on replies", async (t) => {
     await assert.rejects(sendInternalSessionMessage(runtime, { fromSessionId: X, toSessionId: D, subject: "s", body: "b" }));
     assert.equal(enqueued.length, 1, "x -> default: neither the reply nor a send is queued; no wake");
 });
+
+test("A failed persisted root lookup gets no sessionless default", async (t) => {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    registerInteractionPolicy(() => "allow", { refusalCodes: ["EXAMPLE_REFUSED"], version: "req-root-1" });
+    sealIdentityRegistry({ env: {} });
+    t.after(resetIdentityRegistryForTests);
+    const D2 = "dddddddd-0000-4000-8000-000000000003";
+    // Without a configured canMessage only default -> default crosses trees: a sessionless default caller would pass.
+    const run = async (live, failFor = null) => {
+        const enqueued = [];
+        const catalog = {
+            getSessionIdentity: async (id) => { if (id === failFor) throw new Error("lookup down"); return live[id] ?? null; },
+            getSession: async (id) => ({ sessionId: id, title: id.slice(0, 4), state: "running", sessionKind: "agent" }),
+            recordEvents: async () => {},
+        };
+        const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+            enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
+        resetSessionMessageRateLimitsForTests();
+        let error = null;
+        try { await sendInternalSessionMessage({ catalog, duroxideClient }, { fromSessionId: D, toSessionId: D2, subject: "s", body: "b" }); }
+        catch (e) { error = e; }
+        return { error, enqueued: enqueued.length };
+    };
+    // Control: both rows readable, default -> default across trees, queued once.
+    const ok = await run({ [D]: row("default", D), [D2]: row("default", D2) });
+    assert.equal(ok.error, null);
+    assert.equal(ok.enqueued, 1);
+    // The sender's row is gone, or its lookup fails: refused, nothing queued (it is not treated as a sessionless default).
+    for (const [label, live, failFor] of [["row missing", { [D2]: row("default", D2) }, null], ["lookup throws", { [D]: row("default", D), [D2]: row("default", D2) }, D]]) {
+        const out = await run(live, failFor);
+        assert.ok(out.error, label);
+        assert.equal(out.enqueued, 0, label);
+    }
+});
