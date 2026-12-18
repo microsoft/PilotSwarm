@@ -1938,22 +1938,42 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /**
      * Migration 0117: record each stored identity name's sharing policy from this process's sealed registry, so the
-     * database share, canvas-link and visibility guards follow it. Replaces the whole set; a name that maps to no
-     * registered identity gets no row (the guards keep the owner-bound rule for it).
+     * database share, canvas-link and visibility guards follow it. Replaces the whole set. A legacy sentinel that maps to
+     * no registered identity gets no row (the guards keep the owner-bound rule for it). A named identity stored on a
+     * session that this registry does not know is recorded "private" (fail closed).
+     *
+     * Revocation: every tree whose identity is recorded "private" loses its grants (session_shares rows deleted), its
+     * shared visibility (reset to 'private') and its public canvas links (rows deleted), in the same transaction. The
+     * guards refuse new ones while it stays private, so this is exactly the tightening (allowed or unknown -> private);
+     * it repeats harmlessly at each startup. Nothing returns if the identity is allowed again: the owner must share anew.
+     * Owner and same-tree access are unchanged.
      */
     async recordIdentitySharing(): Promise<void> {
         const names: string[] = [];
         const values: string[] = [];
         for (const name of [...identityRegistry().ids(), ...LEGACY_IDENTITY_SENTINELS]) {
-            const sharing = identitySharingFor(name, DEFAULT_IDENTITY_MODE);
+            const sharing = identitySharingFor(name, null);
             if (sharing === null) continue;
             names.push(name);
             values.push(sharing);
         }
-        const table = `"${this.sql.schema}".identity_sharing`;
+        const S = `"${this.sql.schema}"`;
+        const table = `${S}.identity_sharing`;
         const client = await this.pool.connect();
         try {
             await client.query("BEGIN");
+            // One recorder at a time per schema: processes starting together never interleave their writes.
+            await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`pilotswarm:identity-sharing:${this.sql.schema}`]);
+            // Stored named identities this registry does not know: private (legacy sentinels keep their own rules).
+            const { rows: unknown } = await client.query(
+                `SELECT DISTINCT identity FROM ${S}.sessions
+                  WHERE identity IS NOT NULL AND identity NOT LIKE '@legacy-%' AND NOT (identity = ANY($1::text[]))`,
+                [[...identityRegistry().ids()]],
+            );
+            for (const row of unknown) {
+                names.push(String(row.identity));
+                values.push("private");
+            }
             await client.query(`DELETE FROM ${table} WHERE NOT (identity = ANY($1::text[]))`, [names]);
             await client.query(
                 `INSERT INTO ${table} (identity, sharing)
@@ -1962,6 +1982,22 @@ export class PgSessionCatalog implements SessionCatalog {
                  WHERE ${table}.sharing IS DISTINCT FROM EXCLUDED.sharing`,
                 [names, values],
             );
+            const privateNames = names.filter((_, i) => values[i] === "private");
+            if (privateNames.length) {
+                const tree = `COALESCE((SELECT r.identity FROM ${S}.sessions r WHERE r.session_id = x.root_session_id), x.identity) = ANY($1::text[])`;
+                await client.query(
+                    `DELETE FROM ${S}.session_shares sh USING ${S}.sessions x WHERE x.session_id = sh.session_id AND ${tree}`,
+                    [privateNames],
+                );
+                await client.query(
+                    `DELETE FROM ${S}.canvas_share_links l USING ${S}.sessions x WHERE x.session_id = l.session_id AND ${tree}`,
+                    [privateNames],
+                );
+                await client.query(
+                    `UPDATE ${S}.sessions x SET visibility = 'private' WHERE x.visibility <> 'private' AND ${tree}`,
+                    [privateNames],
+                );
+            }
             await client.query("COMMIT");
         } catch (error) {
             await client.query("ROLLBACK").catch(() => {});
@@ -3674,14 +3710,21 @@ export class PgSessionCatalog implements SessionCatalog {
     async resolveCanvasShareToken(tokenHash: string): Promise<{ sessionId: string; slot: number } | null> {
         const hash = String(tokenHash || "").trim();
         if (!hash) return null;
+        // The tree identity's CURRENT policy decides at read time: this process's sealed registry, and the recorded
+        // settings the database guards follow. A private or unresolved named identity's link is dead.
         const { rows } = await this.pool.query(
-            `SELECT l.session_id, l.slot
+            `SELECT l.session_id, l.slot, COALESCE(r.identity, s.identity) AS identity,
+                    COALESCE(r.identity_mode, s.identity_mode) AS identity_mode
                FROM "${this.sql.schema}".canvas_share_links l
                JOIN "${this.sql.schema}".sessions s ON s.session_id = l.session_id
-              WHERE l.token_hash = $1 AND s.identity_mode = 'default' AND s.deleted_at IS NULL`,
+               LEFT JOIN "${this.sql.schema}".sessions r ON r.session_id = s.root_session_id
+              WHERE l.token_hash = $1 AND s.identity_mode = 'default' AND s.deleted_at IS NULL
+                AND NOT "${this.sql.schema}".cms_is_identity_session(l.session_id)`,
             [hash],
         );
-        return rows.length > 0 ? { sessionId: String(rows[0].session_id), slot: Number(rows[0].slot) } : null;
+        if (rows.length === 0) return null;
+        if (identitySharingFor(rows[0].identity ?? null, rows[0].identity_mode) === "private") return null;
+        return { sessionId: String(rows[0].session_id), slot: Number(rows[0].slot) };
     }
 
     async getSessionEvents(sessionId: string, afterSeq?: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]> {

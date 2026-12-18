@@ -407,8 +407,11 @@ export function identityDenialFor(
     if (!identity) return null;
     const id = resolveSessionIdentityId(identity.identity, identity.mode);
     const registered = id ? identityRegistry().get(id) : null;
-    // A row whose identity cannot be established is treated as private and owner-bound when its mode says so.
-    const privateTree = registered ? registered.sharing === "private" : identity.mode === "user";
+    // A row whose identity cannot be established: a named identity is private (fail closed); a legacy row is private
+    // and owner-bound when its mode says so.
+    const privateTree = registered
+        ? registered.sharing === "private"
+        : identity.mode === "user" || !isLegacyIdentityName(identity.identity);
     const ownerBound = registered ? registered.ownerBound : identity.mode === "user";
     if (opts?.isShareOrVisibility && privateTree) return "Identity sessions cannot be shared.";
     if (!ownerBound) return null;
@@ -417,14 +420,21 @@ export function identityDenialFor(
     return "Session not found.";
 }
 
+/** A legacy row: no stored name, or a legacy sentinel ('@legacy-default', '@legacy-user', '@legacy-unbound-orphan'). */
+export function isLegacyIdentityName(stored: string | null | undefined): boolean {
+    return typeof stored !== "string" || !stored || stored.startsWith("@legacy-");
+}
+
 /**
  * The sharing policy of a stored identity name under this process's sealed registry: "private" for an owner-bound or
- * private identity, "allowed" otherwise, null when the name maps to no registered identity (existing rules apply).
+ * private identity, "allowed" otherwise. A named identity that does not resolve (not registered here, or its mode
+ * disagrees) is "private": it keeps no share permissions. A legacy row that does not resolve returns null (its
+ * mode-based rules apply); one whose pin resolves follows the pinned identity.
  */
 export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined): "allowed" | "private" | null {
     const id = resolveSessionIdentityId(stored, mode);
     const entry = id ? identityRegistry().get(id) : null;
-    if (!entry) return null;
+    if (!entry) return isLegacyIdentityName(stored) ? null : "private";
     return entry.ownerBound || entry.sharing === "private" ? "private" : "allowed";
 }
 

@@ -2,7 +2,7 @@ import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
 import { isRestrictedClient } from "./auth/client-restriction.js";
-import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
+import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
@@ -3057,9 +3057,12 @@ export class PortalRuntime {
             const scope = await this.transport.resolveCanvasShareTokenHash(hash);
             // A scope that names no session cannot be checked for identity: a dead link.
             if (!scope?.sessionId) return null;
-            // Identity sessions have no public links; a failed lookup is a dead link (fail closed).
+            // Identity sessions have no public links; a failed lookup is a dead link (fail closed). The tree identity's
+            // current sharing policy decides at each read: a private or unresolved named identity's link is dead.
             const identities = await this._sessionIdentities([String(scope.sessionId)]);
-            if (identities?.get(String(scope.sessionId))?.mode === "user") return null;
+            const identity = identities?.get(String(scope.sessionId));
+            if (identity?.mode === "user") return null;
+            if (identity && identitySharingFor(identity.identity ?? null, identity.mode) === "private") return null;
             return scope;
         } catch {
             return null;
