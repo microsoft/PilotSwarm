@@ -79,7 +79,9 @@ describe("no child under an unreadable or missing parent", () => {
             if (id === parent) throw new Error(`${RAW}: connection terminated unexpectedly`);
             return read(id);
         };
-        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: parent, nestingLevel: 1, owner: ALICE }));
+        // As spawn_agent creates a child: the parent is the caller, so the interaction check reads nothing (client.ts:278).
+        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: parent, nestingLevel: 1, owner: ALICE,
+            identityAccess: { sessionId: parent } }));
         expect(error?.code, String(error?.message ?? "the child was created")).toBe("IDENTITY_PARENT_UNAVAILABLE");
         expect(error.message).not.toContain(RAW);
         expect(await childrenOf(catalog, env, parent)).toEqual([]);
@@ -89,7 +91,8 @@ describe("no child under an unreadable or missing parent", () => {
         const { env, catalog } = await setup();
         const client = await sdkClient(env);
         const missing = randomUUID();
-        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: missing, nestingLevel: 1, owner: ALICE }));
+        const error = await caught(() => client.createSession({ sessionId: randomUUID(), parentSessionId: missing, nestingLevel: 1, owner: ALICE,
+            identityAccess: { sessionId: missing } }));
         expect(error?.code, String(error?.message ?? "the child was created")).toBe("PARENT_DELETED");
         expect(await childrenOf(catalog, env, missing)).toEqual([]);
     });
@@ -119,7 +122,7 @@ describe("no child under an unreadable or missing parent", () => {
             env.store, env.cmsSchema, { duroxideSchema: env.duroxideSchema, factsSchema: env.factsSchema });
         const spawn = activities.get("spawnChildSession");
         const ctx = { traceInfo() {}, traceWarn() {}, instanceId: `session-${parent}` };
-        const error = await caught(() => spawn(ctx, { parentSessionId: parent, config: { model: "gpt-test" }, task: "t", nestingLevel: 1 }));
+        const error = await caught(() => spawn(ctx, { parentSessionId: parent, config: {}, task: "t", nestingLevel: 1 }));
         expect(error?.code, String(error?.message ?? "the child was spawned")).toBe("IDENTITY_PARENT_UNAVAILABLE");
         expect(error.message).not.toContain(RAW);
         expect(await childrenOf(catalog, env, parent)).toEqual([]);
