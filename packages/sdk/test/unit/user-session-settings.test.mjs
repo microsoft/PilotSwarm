@@ -230,25 +230,23 @@ test("U06 send_session_message and replies across trees: refused in both setting
 test("U07 message_agent and session control across trees: refused when isolated, allowed when open unless they drive another owner's tree", async () => {
     for (const action of ["message_agent", "Session control"]) {
         for (const [a, b] of CROSS) {
-            await assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: ISOLATED }),
-                { code: IDENTITY_SESSION_DENIED }, `${action} ${a} -> ${b}`);
-            const open = () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: OPEN });
+            // The registered rule reads the process setting (the per-call settings override went with the transitional rule).
+            await withSettings(ISOLATED, () => assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }),
+                { code: IDENTITY_SESSION_DENIED }, `${action} ${a} -> ${b}`));
+            const open = () => withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }));
             if (drivesOwnerBound(b)) await assert.rejects(open(), { code: IDENTITY_SESSION_DENIED }, `open ${action} ${a} -> ${b}`);
             else await open();
-            // The process setting is what call sites read when they pass none.
-            await withSettings(ISOLATED, () => assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }), { code: IDENTITY_SESSION_DENIED }));
-            if (!drivesOwnerBound(b)) await withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }));
         }
-        await checkSessionInteraction(fakeCatalog(), "ua-root", "ua-child", { action, failClosed: true, settings: ISOLATED });
+        await withSettings(ISOLATED, () => checkSessionInteraction(fakeCatalog(), "ua-root", "ua-child", { action, failClosed: true }));
     }
 });
 
 test("U08 direct contact as a principal: open lets a managed caller see, never drive, a user tree; only its owner may reach it without a session", async () => {
     const access = (provider, subject, sessionId) => ({ access: { owner: { provider, subject }, ...(sessionId ? { sessionId } : {}) } });
-    await assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: ISOLATED }), { code: IDENTITY_SESSION_DENIED });
-    await checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN, kind: "see" });
-    await assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN }), { code: IDENTITY_SESSION_DENIED });
-    for (const s of [ISOLATED, OPEN]) await checkSessionInteraction(fakeCatalog(), access("dev", "alice"), "ua-root", { settings: s });
+    await withSettings(ISOLATED, () => assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root"), { code: IDENTITY_SESSION_DENIED }));
+    await withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { kind: "see" }));
+    await withSettings(OPEN, () => assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root"), { code: IDENTITY_SESSION_DENIED }));
+    for (const s of [ISOLATED, OPEN]) await withSettings(s, () => checkSessionInteraction(fakeCatalog(), access("dev", "alice"), "ua-root"));
 });
 
 test("U09 artifacts, facts, canvas and inspect across trees: refused when isolated, allowed when open", async () => {
@@ -286,13 +284,14 @@ test("U09 artifacts, facts, canvas and inspect across trees: refused when isolat
     }
 });
 
-test("U10 list_sessions visibility follows the setting", () => {
+test("U10 list_sessions visibility follows the setting", async () => {
     const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode }));
-    const ids = (caller, s) => filterIdentityVisibleSessions(rows, caller, s).map((r) => r.sessionId).sort();
-    assert.deepEqual(ids(identityOf("m-root"), ISOLATED), ["m-alice", "m-child", "m-root"]);
-    assert.deepEqual(ids(identityOf("ua-child"), ISOLATED), ["ua-child", "ua-root"]);
-    assert.deepEqual(ids(identityOf("ua-child"), OPEN), Object.keys(ROWS).sort());
-    assert.deepEqual(ids(identityOf("m-root"), OPEN), Object.keys(ROWS).sort());
+    // The registered rule reads the process setting (the per-call settings override went with the transitional rule).
+    const ids = (caller, s) => withSettings(s, () => filterIdentityVisibleSessions(rows, caller).map((r) => r.sessionId).sort());
+    assert.deepEqual(await ids(identityOf("m-root"), ISOLATED), ["m-alice", "m-child", "m-root"]);
+    assert.deepEqual(await ids(identityOf("ua-child"), ISOLATED), ["ua-child", "ua-root"]);
+    assert.deepEqual(await ids(identityOf("ua-child"), OPEN), Object.keys(ROWS).sort());
+    assert.deepEqual(await ids(identityOf("m-root"), OPEN), Object.keys(ROWS).sort());
 });
 
 test("U11 user-session step kinds come from the settings, not from the step-kind variable", () => {

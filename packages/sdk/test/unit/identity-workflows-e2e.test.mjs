@@ -274,8 +274,12 @@ test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fail
     const catalog = { getSessionIdentity: async (id) => { if (id === "boom") throw new Error("db down"); return ids[id] ?? null; } };
     const isolated = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
     const open = parseUserSessionSettings({});
-    const check = (caller, target, cat = catalog, settings = isolated) => identitySessions.checkSessionInteraction(cat, caller, target,
-        { action: "Workflow access", workflow: true, settings });
+    // The registered rule reads the process setting (the per-call settings override went with the transitional rule).
+    const check = async (caller, target, cat = catalog, settings = isolated) => {
+        configureUserSessionSettings(settings);
+        try { return await identitySessions.checkSessionInteraction(cat, caller, target, { action: "Workflow access", workflow: true }); }
+        finally { resetUserSessionSettingsForTests(); }
+    };
     await check("a", "a-wf");
     await check("a", "a");
     await check("m", "missing"); // a regular caller keeps its own not-found path
