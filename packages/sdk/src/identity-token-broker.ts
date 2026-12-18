@@ -125,6 +125,15 @@ export interface IdentityTokenStore {
         /** What the request is for, for the owner's approval queue: plain strings and the bound scope, never a token, body or header. */
         context?: IdentityTokenRequestContext;
     }): Promise<{ generation: number; ownerGeneration?: number } | void>;
+    /**
+     * createRequest for an approval, atomically unless one is already pending: while an unexpired, unanswered approval
+     * of the same (tree, resource, owner) and target binding is pending under the current generations, nothing is
+     * created and that request is returned instead. Two workers that find no open request at the same moment then
+     * still leave one request. Optional: without it the broker uses createRequest.
+     */
+    createApprovalRequestOnce?(row: Parameters<IdentityTokenStore["createRequest"]>[0]): Promise<
+        | { created: true; generation: number; ownerGeneration?: number }
+        | { created: false; open: { requestId: string; action: string; expiresAt: number; generation: number; ownerGeneration?: number } }>;
     /** Single use: the handoff of this request only, deleted by the read. */
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
     /**
@@ -367,6 +376,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             ? { evictStoredToken: (input: Parameters<NonNullable<IdentityTokenStore["evictStoredToken"]>>[0]) => guarded(() => rawStore.evictStoredToken!(input)) }
             : {}),
         createRequest: (row) => guarded(() => rawStore.createRequest(row)),
+        ...(typeof rawStore.createApprovalRequestOnce === "function"
+            ? { createApprovalRequestOnce: (row: Parameters<IdentityTokenStore["createRequest"]>[0]) => guarded(() => rawStore.createApprovalRequestOnce!(row)) }
+            : {}),
         takeHandoff: (id, n) => guarded(() => rawStore.takeHandoff(id, n)),
         ...(typeof rawStore.getRequest === "function"
             ? { getRequest: (id: string) => guarded(() => rawStore.getRequest!(id)) }
@@ -567,8 +579,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         };
     }
 
+    /**
+     * Ask the owner. With `once` (a deferred approval) a store that can do it creates the request only while no approval
+     * of the same tree, resource, owner and target is pending, and otherwise answers with that one: no second prompt.
+     */
     async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        kind: "approval" | "renewal", ttlMs: number = approvalTimeoutMs): Promise<PendingRequest> {
+        kind: "approval" | "renewal", ttlMs: number = approvalTimeoutMs, once = false): Promise<PendingRequest> {
         const requestId = crypto.randomUUID();
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
@@ -578,10 +594,26 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const targetBinding = identityTokenTargetBinding(resource);
         const callContext = identityTokenCallContext(resource, req.call);
         const context: IdentityTokenRequestContext = { ...callContext, requestedScope: scope, targetBinding };
-        const created = await store.createRequest({
+        const row = {
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
             action, agent, kind, expiresAt, context,
-        });
+        };
+        let created: unknown;
+        if (once && kind === "approval" && store.createApprovalRequestOnce) {
+            const result = await store.createApprovalRequestOnce(row);
+            if (result && result.created === false) {
+                const open = result.open;
+                return {
+                    requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                    action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
+                    ...(Number.isSafeInteger(open.ownerGeneration) ? { ownerGeneration: open.ownerGeneration } : {}),
+                    kind: "approval", targetBinding,
+                };
+            }
+            created = result;
+        } else {
+            created = await store.createRequest(row);
+        }
         const generation = Number.isSafeInteger((created as any)?.generation) ? (created as any).generation : 0;
         const ownerGeneration = Number.isSafeInteger((created as any)?.ownerGeneration) ? (created as any).ownerGeneration as number : undefined;
         const event = {
@@ -666,7 +698,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 targetBinding: String(open.targetBinding ?? (open as any).context?.targetBinding ?? ""),
             };
             if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
-                const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
+                const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS, true);
                 throwIfAborted(signal);
                 return awaitDeferred(req, resource, fresh, checkGrant, run, signal);
             }
@@ -678,7 +710,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
             if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant, run, signal);
         }
-        const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
+        const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS, true);
         throwIfAborted(signal);
         return awaitDeferred(req, resource, fresh, checkGrant, run, signal);
     }

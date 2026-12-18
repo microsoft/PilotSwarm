@@ -161,6 +161,14 @@ export interface IdentityTokenConnectedRow {
 
 export interface IdentityTokenStore {
     createRequest(row: IdentityTokenRequestRow): Promise<{ generation: number; ownerGeneration: number }>;
+    /**
+     * createRequest for an approval under the tree lock, unless an unexpired, unanswered approval of the same tree,
+     * resource, owner and target binding is pending under the current generations: then nothing is written and that
+     * request is returned. Two workers that ask at the same moment leave one request.
+     */
+    createApprovalRequestOnce(row: IdentityTokenRequestRow): Promise<
+        | { created: true; generation: number; ownerGeneration: number }
+        | { created: false; open: { requestId: string; action: string; expiresAt: number; generation: number; ownerGeneration: number } }>;
     getRequest(requestId: string): Promise<IdentityTokenRequestRecord | null>;
     /** The newest unexpired approval request of (tree, resource, owner), pending or answered, under the current generations. */
     findOpenRequest(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{
@@ -368,6 +376,55 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                     contextJson(row.context)],
             );
             return { generation: Number(rows[0]?.generation ?? 0), ownerGeneration: Number(rows[0]?.owner_generation ?? 0) };
+        },
+
+        async createApprovalRequestOnce(row) {
+            const owner = requireOwner(row.owner);
+            const targetBinding = requestBindingOf(row.context).targetBinding ?? null;
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                let result: Awaited<ReturnType<IdentityTokenStore["createApprovalRequestOnce"]>>;
+                try {
+                    // The tree lock first (the order of every token-row write, migration 0112): a second asker waits here
+                    // and then sees the first one's committed request.
+                    await client.query(`SELECT ${s}.cms_identity_token_lock_tree($1)`, [row.rootSessionId]);
+                    const { rows: open } = await client.query(
+                        `SELECT request_id, action, r.generation, r.owner_generation, ${MS("r.expires_at")} AS expires_ms
+                           FROM ${s}.identity_token_requests r
+                          WHERE r.root_session_id = $1 AND r.resource = $2 AND r.owner_provider = $3 AND r.owner_subject = $4
+                            AND r.kind = 'approval' AND r.status = 'pending' AND r.expires_at > now()
+                            AND (r.context ->> 'targetBinding') IS NOT DISTINCT FROM $5::text AND ${CURRENT(s, "r")}
+                          ORDER BY r.expires_at DESC LIMIT 1`,
+                        [row.rootSessionId, row.resource, owner.provider, owner.subject, targetBinding],
+                    );
+                    if (open[0]) {
+                        const r = open[0];
+                        result = { created: false, open: {
+                            requestId: r.request_id, action: r.action, expiresAt: Math.round(Number(r.expires_ms)),
+                            generation: Number(r.generation ?? 0), ownerGeneration: Number(r.owner_generation ?? 0),
+                        } };
+                    } else {
+                        const { rows } = await client.query(
+                            `INSERT INTO ${s}.identity_token_requests
+                                (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation, owner_generation, context, writer_epoch)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'approval', ${TS("$9")}, ${GEN(s, "$3")}, ${OGEN(s, "$5", "$6")}, $10::jsonb, ${WRITER_EPOCH})
+                             RETURNING generation, owner_generation`,
+                            [row.requestId, row.sessionId, row.rootSessionId, row.resource, owner.provider, owner.subject,
+                                String(row.action ?? "").slice(0, 500), String(row.agent ?? "").slice(0, 200), row.expiresAt,
+                                contextJson(row.context)],
+                        );
+                        result = { created: true, generation: Number(rows[0]?.generation ?? 0), ownerGeneration: Number(rows[0]?.owner_generation ?? 0) };
+                    }
+                } catch (err) {
+                    await client.query("ROLLBACK").catch(() => {});
+                    return mapDbError(err);
+                }
+                await client.query("COMMIT");
+                return result;
+            } finally {
+                client.release();
+            }
         },
 
         async getRequest(requestId) {
