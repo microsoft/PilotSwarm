@@ -75,7 +75,7 @@ import {
     selectVisibleSessionRows,
     sessionListHighlightedId,
 } from "./selectors.js";
-import { findArtifactEntry } from "./state.js";
+import { findArtifactEntry, normalizeArtifactEntries } from "./state.js";
 import { isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
@@ -85,6 +85,32 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
+
+function supersedePreviewReads(previewReads, sessionId = null, filename = null) {
+    if (!previewReads || previewReads.size === 0) return;
+    if (sessionId == null) {
+        for (const reads of previewReads.values()) {
+            for (const read of reads) read.superseded = true;
+        }
+        previewReads.clear();
+        return;
+    }
+    if (filename != null) {
+        const key = `${sessionId}\u0000${filename}`;
+        const reads = previewReads.get(key);
+        if (reads) {
+            for (const read of reads) read.superseded = true;
+            previewReads.delete(key);
+        }
+        return;
+    }
+    const prefix = `${sessionId}\u0000`;
+    for (const [key, reads] of previewReads) {
+        if (!key.startsWith(prefix)) continue;
+        for (const read of reads) read.superseded = true;
+        previewReads.delete(key);
+    }
+}
 
 function preserveNativeTaskProgress(history, current, sessionId) {
     const retained = current?.nativeTaskSnapshot;
@@ -1956,7 +1982,30 @@ export class PilotSwarmUiController {
     }
 
     dispatch(action) {
-        return this.store.dispatch(action);
+        const result = this.store.dispatch(action);
+        if ((this._previewReads?.size || this._staleArtifactEntries?.size) && action && typeof action === "object") {
+            if (action.type === "sessions/gone" && action.sessionId) {
+                supersedePreviewReads(this._previewReads, action.sessionId);
+                this._staleArtifactEntries?.delete(action.sessionId);
+            } else if (action.type === "sessions/deltaLoaded" && Array.isArray(action.sessions)) {
+                for (const row of action.sessions) {
+                    if (row?.sessionId && (row.deletedAt != null || row.deleted === true)) {
+                        supersedePreviewReads(this._previewReads, row.sessionId);
+                        this._staleArtifactEntries?.delete(row.sessionId);
+                    }
+                }
+            } else if (action.type === "files/evictPreviews" && Array.isArray(action.sessionIds)) {
+                for (const id of action.sessionIds) {
+                    if (id) supersedePreviewReads(this._previewReads, id);
+                }
+            } else if (action.type === "files/deleted" && action.sessionId && action.filename) {
+                supersedePreviewReads(this._previewReads, action.sessionId, action.filename);
+                const stale = this._staleArtifactEntries?.get(action.sessionId);
+                stale?.delete(action.filename);
+                if (stale?.size === 0) this._staleArtifactEntries.delete(action.sessionId);
+            }
+        }
+        return result;
     }
 
     batch(fn) {
@@ -3138,7 +3187,7 @@ export class PilotSwarmUiController {
             try { entry.unsubscribe?.(); } catch { /* already gone */ }
         }
         this._canvasArtifactSubscriptions?.clear();
-        this._previewReads?.clear();
+        supersedePreviewReads(this._previewReads);
         this._staleArtifactEntries?.clear();
         await this.transport.stop();
     }
@@ -3173,6 +3222,7 @@ export class PilotSwarmUiController {
         // A folder row can never be "gone" from the session catalog: it is not
         // a session. Only sessions/groupsLoaded may remove one. Nor can a Terminated row (R4).
         if (isVirtualSessionRowId(sessionId)) return;
+        supersedePreviewReads(this._previewReads, sessionId);
         this._staleArtifactEntries?.delete(sessionId);
         // An older in-flight catalog read must not undo an access revocation.
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
@@ -8448,12 +8498,17 @@ export class PilotSwarmUiController {
         }
         const data = update?.data;
         if (!data || typeof data !== "object") return;
+        let cachedEntryNames = null;
         for (const [filename, sha256] of Object.entries(data)) {
             if (typeof sha256 !== "string" || !sha256) continue;
             if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) continue;
             if (entry.shas.get(filename) === sha256) continue;
             entry.shas.set(filename, sha256);
-            this.noteArtifactChanged(sessionId, filename);
+            if (cachedEntryNames === null) {
+                const entries = this.getState().files?.bySessionId?.[sessionId]?.entries;
+                cachedEntryNames = new Set(normalizeArtifactEntries(entries).map((item) => item.filename));
+            }
+            this.noteArtifactChanged(sessionId, filename, cachedEntryNames);
             for (const listener of [...entry.listeners]) {
                 try { listener({ filename, sha256 }); } catch { /* the listener's problem */ }
             }
@@ -8466,16 +8521,15 @@ export class PilotSwarmUiController {
      * dropped until its next view. Only files the portal holds (a cached entry, preview or read) leave any bookkeeping
      * behind.
      */
-    noteArtifactChanged(sessionId, filename) {
+    noteArtifactChanged(sessionId, filename, cachedEntryNames = null) {
         const key = `${sessionId}\u0000${filename}`;
-        const reads = this._previewReads?.get(key);
-        const pending = Boolean(reads && reads.size > 0);
-        if (reads) {
-            for (const read of reads) read.superseded = true;
-            this._previewReads.delete(key);
-        }
+        const pending = Boolean(this._previewReads?.get(key)?.size);
+        supersedePreviewReads(this._previewReads, sessionId, filename);
         const files = this.getState().files?.bySessionId?.[sessionId];
-        if (findArtifactEntry(files?.entries, filename)) {
+        const hasCachedEntry = cachedEntryNames instanceof Set
+            ? cachedEntryNames.has(filename)
+            : Boolean(findArtifactEntry(files?.entries, filename));
+        if (hasCachedEntry) {
             if (!this._staleArtifactEntries) this._staleArtifactEntries = new Map();
             if (!this._staleArtifactEntries.has(sessionId)) this._staleArtifactEntries.set(sessionId, new Set());
             this._staleArtifactEntries.get(sessionId).add(filename);

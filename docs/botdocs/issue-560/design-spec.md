@@ -133,7 +133,7 @@ None.
 | Tool option | `createArtifactTools({ blobStore, catalog? })` optional `catalog` parameter | `packages/sdk/src/artifact-tools.ts` |
 | Invocation context fields | `workspaceFileRoots` (string array), `workingDirectory` (string, when set) on every worker tool invocation | `packages/sdk/src/managed-session.ts` |
 | Live topic | `"artifacts"` on the existing `UNLOGGED` `live_state` table: payload `{ [filename]: sha256 }`, written as a `patch`, writer value `"artifact-store"` | `packages/sdk/src/artifact-tools.ts`, `packages/app/host/src/node-sdk-transport.js` |
-| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename)`, `isArtifactShown(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
+| Controller methods | `subscribeCanvasArtifacts(sessionId, callback)`, `applyCanvasArtifactUpdate(sessionId, entry, update)`, `noteArtifactChanged(sessionId, filename, cachedEntryNames?)`, `isArtifactShown(sessionId, filename)` | `packages/app/ui/core/src/controller.js` |
 | Reducer actions | `"files/invalidatePreview"` `{ sessionId, filename }`; `"files/entryRefreshed"` `{ sessionId, entry }` | `packages/app/ui/core/src/reducer.js` |
 | React helper module | `validateCanvasArtifactFilename`, `sha256HexUtf8`, `mapCanvasArtifactError`, `handleCanvasArtifactMessage`, `createCanvasArtifactWatches` | `packages/app/ui/react/src/canvas-artifact-bridge.js` |
 | Skill and proposal docs | `CanvasArtifact()` section in `canvas-apps/SKILL.md`; `docs/proposals/canvas-artifact-bridge.md` (`Status: IMPLEMENTED`) | `packages/sdk/plugins/system/skills/canvas-apps/SKILL.md`, `docs/proposals/canvas-artifact-bridge.md` |

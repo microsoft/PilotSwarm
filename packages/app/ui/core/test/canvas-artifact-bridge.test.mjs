@@ -626,3 +626,144 @@ test("preview bookkeeping holds only files the portal caches and is released on 
     await controller.stop();
     assert.equal(controller._staleArtifactEntries.size, 0);
 });
+
+test("handleSessionGone and delta deletion supersede pending preview reads without affecting other sessions", async () => {
+    const byCall = new Map();
+    let seq = 0;
+    let state = createInitialState();
+    const s1Row = { sessionId: "s1", title: "S1", status: "running", updatedAt: "2026-12-17T20:00:00.000Z" };
+    const s2Row = { sessionId: "s2", title: "S2", status: "running", updatedAt: "2026-12-17T20:00:00.000Z" };
+    const s3Row = { sessionId: "s3", title: "S3", status: "running", updatedAt: "2026-12-17T20:00:00.000Z" };
+    state = appReducer(state, { type: "sessions/loaded", sessions: [s1Row, s2Row, s3Row] });
+    state = appReducer(state, { type: "sessions/selected", sessionId: "s2" });
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s1", entries: [{ filename: "doc.md" }] });
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s2", entries: [{ filename: "keep.md" }] });
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s3", entries: [{ filename: "delta.md" }] });
+
+    let deltaBatch = [];
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: {
+            listSessions: async () => [s1Row, s2Row, s3Row],
+            listSessionsPage: async () => ({ sessions: deltaBatch, nextCursor: null }),
+            subscribeSession: () => () => {},
+            stop: async () => {},
+            downloadArtifact: (sessionId, filename) => {
+                const id = `${sessionId}/${filename}#${++seq}`;
+                const d = deferred();
+                byCall.set(id, d);
+                return d.promise;
+            },
+        },
+    });
+    controller.recordCatalogHighWater([s1Row, s2Row, s3Row]);
+
+    const s1Old = controller.ensureFilePreview("s1", "doc.md");
+    const s2Pending = controller.ensureFilePreview("s2", "keep.md");
+    const s3Old = controller.ensureFilePreview("s3", "delta.md");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual([...byCall.keys()], ["s1/doc.md#1", "s2/keep.md#2", "s3/delta.md#3"]);
+
+    // Remove s1 via handleSessionGone, then re-list s1 and start a fresh preview read B.
+    controller.handleSessionGone("s1");
+    controller.dispatch({ type: "sessions/loaded", sessions: [s1Row, s2Row, s3Row] });
+    controller.dispatch({ type: "files/sessionLoaded", sessionId: "s1", entries: [{ filename: "doc.md" }] });
+    const s1Fresh = controller.ensureFilePreview("s1", "doc.md");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(byCall.has("s1/doc.md#4"));
+
+    // Complete B first, then the pre-removal read A in reverse order; also finish unrelated s2.
+    byCall.get("s1/doc.md#4").resolve("fresh B");
+    assert.equal((await s1Fresh)?.content, "fresh B");
+    byCall.get("s1/doc.md#1").resolve("stale A");
+    assert.equal(await s1Old, null, "read started before handleSessionGone must be superseded");
+    assert.equal(controller.getState().files.bySessionId.s1.previews["doc.md"].content, "fresh B");
+
+    byCall.get("s2/keep.md#2").resolve("unrelated s2");
+    assert.equal((await s2Pending)?.content, "unrelated s2");
+    assert.equal(controller.getState().files.bySessionId.s2.previews["keep.md"].content, "unrelated s2");
+
+    // Non-active s3 deleted via delta sync, then re-listed and completed in reverse order.
+    deltaBatch = [{ sessionId: "s3", deleted: true, deletedAt: "2026-12-17T20:05:00.000Z", updatedAt: "2026-12-17T20:05:00.000Z" }];
+    await controller.refreshSessions({ mode: "delta" });
+    controller.dispatch({ type: "sessions/loaded", sessions: [s1Row, s2Row, s3Row] });
+    controller.dispatch({ type: "files/sessionLoaded", sessionId: "s3", entries: [{ filename: "delta.md" }] });
+    const s3Fresh = controller.ensureFilePreview("s3", "delta.md");
+    await new Promise((r) => setTimeout(r, 0));
+    byCall.get("s3/delta.md#5").resolve("fresh D");
+    await s3Fresh;
+    byCall.get("s3/delta.md#3").resolve("stale C");
+    assert.equal(await s3Old, null, "read started before delta deletion must be superseded");
+    assert.equal(controller.getState().files.bySessionId.s3.previews["delta.md"].content, "fresh D");
+
+    // Evicting s3 previews or deleting a file also supersedes an in-flight read.
+    const evictedOld = controller.ensureFilePreview("s3", "delta.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.dispatch({ type: "files/evictPreviews", sessionIds: ["s3"] });
+    byCall.get("s3/delta.md#6").resolve("stale after evict");
+    assert.equal(await evictedOld, null);
+    assert.equal(controller.getState().files.bySessionId.s3.previews["delta.md"], undefined);
+
+    const deletedOld = controller.ensureFilePreview("s2", "keep.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.dispatch({ type: "files/deleted", sessionId: "s2", filename: "keep.md" });
+    byCall.get("s2/keep.md#7").resolve("stale after delete");
+    assert.equal(await deletedOld, null);
+    assert.equal(controller.getState().files.bySessionId.s2.previews["keep.md"], undefined);
+});
+
+test("stop() supersedes in-flight preview reads so late completions dispatch nothing", async () => {
+    const pending = [];
+    const controller = makeController({
+        downloadArtifact: () => { const d = deferred(); pending.push(d); return d.promise; },
+    });
+    const okRead = controller.ensureFilePreview("s1", "doc.md", { force: true });
+    const errRead = controller.ensureFilePreview("s1", "other.md", { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pending.length, 2);
+
+    await controller.stop();
+    const stateAfterStop = controller.getState();
+
+    pending[0].resolve("late success");
+    pending[1].reject(new Error("late failure"));
+    assert.equal(await okRead, null);
+    assert.equal(await errRead, null);
+    assert.equal(controller.getState(), stateAfterStop, "no reducer state mutation after stop()");
+});
+
+test("applyCanvasArtifactUpdate indexes cached artifact filenames once per batch update", () => {
+    const { live, transport } = makeLiveTransport();
+    let state = createInitialState();
+    state = appReducer(state, { type: "sessions/loaded", sessions: [{ sessionId: "s1", title: "S", status: "running" }] });
+    const entries = Array.from({ length: 25 }, (_, i) => ({ filename: `f-${i}.md`, sizeBytes: i + 1 }));
+    state = appReducer(state, { type: "files/sessionLoaded", sessionId: "s1", entries });
+
+    let firstEntryReads = 0;
+    const storedFirst = state.files.bySessionId.s1.entries[0];
+    const firstName = storedFirst.filename;
+    Object.defineProperty(storedFirst, "filename", {
+        enumerable: true,
+        configurable: true,
+        get() {
+            firstEntryReads += 1;
+            return firstName;
+        },
+    });
+
+    const controller = new PilotSwarmUiController({
+        store: createStore(appReducer, state),
+        transport: { listSessions: async () => [], subscribeSession: () => () => {}, stop: async () => {}, ...transport },
+    });
+    controller.subscribeCanvasArtifacts("s1", () => {});
+    firstEntryReads = 0;
+
+    const snapshot = Object.fromEntries([
+        ...Array.from({ length: 25 }, (_, i) => [`f-${i}.md`, `sha-${i}`]),
+        ...Array.from({ length: 10 }, (_, i) => [`uncached-${i}.md`, `sha-u-${i}`]),
+    ]);
+    live.emit({ sessionId: "s1", kind: "snapshot", seq: 1, data: snapshot });
+
+    assert.equal(firstEntryReads, 1, "cached entry list must be indexed once per update batch");
+    assert.equal(controller._staleArtifactEntries?.get("s1")?.size, 25);
+});
