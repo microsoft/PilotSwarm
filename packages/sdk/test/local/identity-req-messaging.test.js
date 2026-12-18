@@ -331,11 +331,26 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
             try { await client.query("SET session_replication_role = replica"); await client.query(sql, params); }
             finally { await client.query("SET session_replication_role = DEFAULT").catch(() => {}); client.release(); }
         };
-        const queueRows = async () => Number((await fx.pool.query(`SELECT count(*)::int AS n FROM "${fx.cmsSchema}".session_events`).catch(() => ({ rows: [{ n: 0 }] }))).rows[0].n);
+        // The message path writes nothing to the session catalog: its one write is the queue (the counting client).
+        // So the no-write proof is a content fingerprint of every catalog table, not a row count of one table.
+        // A failed read fails the test; it is never read as "unchanged".
+        const tables = (await fx.pool.query(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name",
+            [fx.cmsSchema])).rows.map((r) => r.table_name);
+        expect(tables).toContain("sessions");
+        const fingerprint = async () => {
+            const parts = [];
+            for (const t of tables) {
+                const { rows } = await fx.pool.query(
+                    `SELECT count(*)::int AS n, coalesce(md5(string_agg(md5(x::text), ',' ORDER BY md5(x::text))), '') AS h FROM "${fx.cmsSchema}"."${t}" x`);
+                parts.push(`${t}:${rows[0].n}:${rows[0].h}`);
+            }
+            return parts.join("|");
+        };
         const attempt = async (op, from, to) => {
-            const eventsBefore = await queueRows();
+            const before = await fingerprint();
             const out = op === "reply" ? await fx.reply(from, to) : await fx.send(from, to, op === "request" ? { expectsResponse: true } : {});
-            return { ...out, catalogWrites: (await queueRows()) - eventsBefore };
+            return { ...out, catalogChanged: (await fingerprint()) !== before };
         };
         const expectRefused = async (label, from, to) => {
             for (const op of ["send", "request", "reply"]) {
@@ -343,7 +358,7 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
                 expect(out.refused, `${label}: ${op}`).toBeTruthy();
                 expect(String(out.refused?.message), `${label}: ${op}`).toMatch(/refused/);
                 expect(out.wakes, `${label}: ${op}: zero enqueues/wakes`).toBe(0);
-                expect(out.catalogWrites, `${label}: ${op}: zero catalog writes`).toBe(0);
+                expect(out.catalogChanged, `${label}: ${op}: no catalog write`).toBe(false);
             }
         };
         const expectAdmitted = async (label, from, to) => {
@@ -353,6 +368,12 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
                 expect(out.wakes, `${label}: ${op}`).toBe(1);
             }
         };
+        // The fingerprint sees a real catalog write: one changed column on one row moves it.
+        {
+            const before = await fingerprint();
+            await raw(`UPDATE ${S} SET updated_at = updated_at + interval '1 second' WHERE session_id = $1`, [fx.ids.d1]);
+            expect(await fingerprint(), "fingerprint detects a one-row catalog write").not.toBe(before);
+        }
         try {
             // Positive controls on the real rows.
             await expectAdmitted("valid default -> default across trees", "d1", "d2");

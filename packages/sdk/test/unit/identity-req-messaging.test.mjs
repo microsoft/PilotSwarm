@@ -157,5 +157,7 @@ test("Session-backed messaging resolves both identities before any enqueue or wa
     // The Workflow bridge: an existing Workflow session whose identity cannot be resolved refuses input.
     const wf = "eeeeeeee-0000-4000-8000-000000000014";
     const wfCatalog = { getSessionIdentity: async (id) => valid()[id] ?? null, getSession: async (id) => ({ sessionId: id, sessionKind: id === wf ? "workflow" : "agent" }) };
-    assert.notEqual(await codeOf(checkSessionInteraction(wfCatalog, A, wf, { workflow: true, kind: "input" })), null, "Workflow input to an unresolved Workflow");
+    const wfRefusal = await checkSessionInteraction(wfCatalog, A, wf, { workflow: true, kind: "input" }).then(() => null, (e) => e);
+    assert.equal(wfRefusal?.code, "IDENTITY_SESSION_DENIED", "Workflow input to an unresolved Workflow");
+    assert.match(String(wfRefusal?.message), /the Workflow's identity could not be established/);
 });
