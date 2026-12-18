@@ -53,6 +53,7 @@ import {
     getPromptInputRows,
     getTheme,
     isThemeLight,
+    isThemeSurfaceLight,
     themeCodeColors,
     themeWorkflowColors,
     WORKFLOW_COLOR_NAMES,
@@ -1308,6 +1309,8 @@ function applyDocumentTheme(themeId) {
     // UX test 2026-11-30: the Workflow viewer's selects draw their native parts (WebKit's open list, a phone's) in the
     // theme's light or dark.
     root.style.setProperty("--wf-color-scheme", isThemeLight(theme) ? "light" : "dark");
+    // Every other select's native parts follow the pane its controls sit on, not the page (win95's page is teal).
+    root.style.setProperty("--ps-control-scheme", isThemeSurfaceLight(theme) ? "light" : "dark");
     // Expose the theme id so a theme can carry CHROME, not just colours. Win95
     // is defined by its bevels — raised faces, inset wells, square corners —
     // and none of that is expressible as a palette entry.
