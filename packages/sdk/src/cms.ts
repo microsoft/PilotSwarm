@@ -34,6 +34,8 @@ import {
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
     identityDenialFor,
+    applyIdentitySharing,
+    identitySharingFor,
     identityRequestValue,
     setLegacyIdentityPins,
     identitySessionsDisabledReason,
@@ -281,6 +283,11 @@ export interface SessionAccessSnapshot {
     identityOwner?: { provider: string; subject: string } | null;
     /** True when the viewer is the identity owner of a user-mode session. */
     viewerIsIdentityOwner?: boolean;
+    /**
+     * The tree's registered identity sharing policy. "private": its grants and shared visibility are not applied
+     * (visibility reads "private", viewerShareAccess null) and nobody may share it. Absent: the name is not registered.
+     */
+    sharing?: "allowed" | "private";
 }
 
 /** Trusted actor metadata for a catalog-level sharing refusal audit. */
@@ -1925,7 +1932,43 @@ export class PgSessionCatalog implements SessionCatalog {
         // registry gates behaviour, never the schema (cms-migrator.ts).
         await runCmsMigrations(this.pool, this.sql.schema);
         await this.pinLegacyIdentities();
+        await this.recordIdentitySharing();
         this.initialized = true;
+    }
+
+    /**
+     * Migration 0117: record each stored identity name's sharing policy from this process's sealed registry, so the
+     * database share, canvas-link and visibility guards follow it. Replaces the whole set; a name that maps to no
+     * registered identity gets no row (the guards keep the owner-bound rule for it).
+     */
+    async recordIdentitySharing(): Promise<void> {
+        const names: string[] = [];
+        const values: string[] = [];
+        for (const name of [...identityRegistry().ids(), ...LEGACY_IDENTITY_SENTINELS]) {
+            const sharing = identitySharingFor(name, DEFAULT_IDENTITY_MODE);
+            if (sharing === null) continue;
+            names.push(name);
+            values.push(sharing);
+        }
+        const table = `"${this.sql.schema}".identity_sharing`;
+        const client = await this.pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query(`DELETE FROM ${table} WHERE NOT (identity = ANY($1::text[]))`, [names]);
+            await client.query(
+                `INSERT INTO ${table} (identity, sharing)
+                 SELECT * FROM unnest($1::text[], $2::text[])
+                 ON CONFLICT (identity) DO UPDATE SET sharing = EXCLUDED.sharing, updated_at = now()
+                 WHERE ${table}.sharing IS DISTINCT FROM EXCLUDED.sharing`,
+                [names, values],
+            );
+            await client.query("COMMIT");
+        } catch (error) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
     }
 
     /**
@@ -2934,7 +2977,22 @@ export class PgSessionCatalog implements SessionCatalog {
             `SELECT * FROM ${this.sql.fn.filterVisibleSessionIds}($1, $2, $3, $4)`,
             [sessionIds, viewer.provider, viewer.subject, systemVisible],
         );
-        return rows.map((row: { session_id: string }) => row.session_id);
+        const visible = rows.map((row: { session_id: string }) => row.session_id);
+        if (!visible.length) return visible;
+        // A private identity's tree is visible only to its owner: its grants and shared visibility do not apply.
+        const { rows: identities } = await this.pool.query(
+            `SELECT x.session_id, x.identity_mode, x.identity,
+                    EXISTS (SELECT 1 FROM "${this.sql.schema}".session_owners so
+                              JOIN "${this.sql.schema}".users u ON u.user_id = so.user_id
+                             WHERE so.session_id = COALESCE(x.root_session_id, x.session_id)
+                               AND u.provider = BTRIM($2) AND u.subject = BTRIM($3)) AS viewer_is_owner
+               FROM "${this.sql.schema}".sessions x WHERE x.session_id = ANY($1::text[])`,
+            [visible, viewer.provider ?? "", viewer.subject ?? ""],
+        );
+        const hidden = new Set(identities
+            .filter((r: any) => !r.viewer_is_owner && identitySharingFor(r.identity ?? null, r.identity_mode) === "private")
+            .map((r: any) => String(r.session_id)));
+        return visible.filter((id: string) => !hidden.has(id));
     }
 
     async getSessionAccess(
@@ -2976,7 +3034,8 @@ export class PgSessionCatalog implements SessionCatalog {
         access.viewerIsIdentityOwner = identityOwner !== null
             && identityOwner.provider === String(viewer.provider ?? "").trim()
             && identityOwner.subject === String(viewer.subject ?? "").trim();
-        return access;
+        // Each registered identity's own sharing policy decides whether grants and shared visibility apply.
+        return applyIdentitySharing(access, row.identity ?? null, identityMode);
     }
 
     async recordAuthzAudit(entry: {

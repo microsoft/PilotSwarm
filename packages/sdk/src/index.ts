@@ -156,6 +156,8 @@ export {
     checkSessionInteraction,
     filterIdentityVisibleSessions,
     identityDenialFor,
+    identitySharingFor,
+    applyIdentitySharing,
     isIdentitySessionRefusal,
     rethrowIdentityError,
     IDENTITY_TRANSPORT_INCOMPATIBLE,

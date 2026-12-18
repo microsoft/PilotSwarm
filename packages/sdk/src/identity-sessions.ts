@@ -415,6 +415,32 @@ export function identityDenialFor(
     return "Session not found.";
 }
 
+/**
+ * The sharing policy of a stored identity name under this process's sealed registry: "private" for an owner-bound or
+ * private identity, "allowed" otherwise, null when the name maps to no registered identity (existing rules apply).
+ */
+export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined): "allowed" | "private" | null {
+    const id = resolveSessionIdentityId(stored, mode);
+    const entry = id ? identityRegistry().get(id) : null;
+    if (!entry) return null;
+    return entry.ownerBound || entry.sharing === "private" ? "private" : "allowed";
+}
+
+/**
+ * Apply the tree's identity sharing policy to a raw access snapshot. A private identity's grants and shared visibility
+ * give nobody access: the viewer's share and the tree's visibility read as none. Ownership is untouched.
+ */
+export function applyIdentitySharing<T extends { visibility: string; viewerShareAccess: "read" | "write" | null; sharing?: "allowed" | "private" }>(
+    access: T,
+    stored: string | null | undefined,
+    mode: string | null | undefined,
+): T {
+    const sharing = identitySharingFor(stored, mode);
+    if (sharing === null) return access;
+    if (sharing === "allowed") return { ...access, sharing };
+    return { ...access, sharing, visibility: "private", viewerShareAccess: null };
+}
+
 const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:"];
 
 /** True for an identity-session trigger RAISE (migration 0112) or an IdentitySessionError. */

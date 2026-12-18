@@ -14,6 +14,13 @@ owner and resource. The call answers `IDENTITY_SIGNIN_PENDING` at once and sends
 that request. After the owner approves, the next explicit call sends once with the fresh token. A denied or cancelled
 request stays refused, and no other credential is ever used.
 
+### Sharing per session identity
+
+Each registered identity's `policy.sharing` now decides sharing for its sessions, not the stored identity mode. A
+`"private"` identity's sessions cannot be shared, and their existing grants and shared visibility no longer give
+anyone access; an `"allowed"` identity shares normally. CMS migration 0117 adds `identity_sharing`, which each process
+writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
+
 ### Cross-tree session and Workflow messaging
 
 Messages between different session trees (send, request, response and Workflow input, including queued messages

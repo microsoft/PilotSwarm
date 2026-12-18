@@ -21,7 +21,7 @@ import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "order_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
-const IDENTITY = ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility", "0116:identity_names"];
+const IDENTITY = ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility", "0116:identity_names", "0117:identity_sharing"];
 const LAST_CORE_BEFORE_IDENTITY = "0111:provider_delete_moves_sessions";
 const label = (m) => `${m.version}:${m.name}`;
 const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));

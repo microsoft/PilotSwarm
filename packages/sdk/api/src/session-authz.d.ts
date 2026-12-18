@@ -21,6 +21,8 @@ export interface SessionAccessSnapshot {
     identityMode?: "default" | "user";
     identityOwner?: { provider: string; subject: string } | null;
     viewerIsIdentityOwner?: boolean;
+    /** The tree's registered identity sharing policy; "private": nobody may share it. */
+    sharing?: "allowed" | "private";
 }
 
 export interface SessionAccessDecision {
