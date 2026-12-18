@@ -51,4 +51,33 @@ while IFS='|' read -r n cd ir inv want; do
   [ "$got" = "$want" ] || fails=$((fails+1))
   echo "$n $got expected=$want $st"
 done <<<"$MCASES"
+# Cross-tree: CrossTreeMessaging.tla | NoCrossTreeCheck | EntryOnly | CanvasViaMessaging | FailOpen | Policies | invariants | expected
+XSAFE="TypeOK NoUnauthorizedEnqueue NoUnauthorizedDelivery NoCrossTreeCanvas"
+XALL='{"unset", "asym", "throws"}'
+XCASES="
+xt_main|FALSE|FALSE|FALSE|FALSE|$XALL|$XSAFE|PASS
+xt_unset|FALSE|FALSE|FALSE|FALSE|{\"unset\"}|$XSAFE NoAsymCrossTreeDelivery|PASS
+xt_nocheck|TRUE|FALSE|FALSE|FALSE|$XALL|NoUnauthorizedEnqueue|VIOLATED
+xt_entryonly|FALSE|TRUE|FALSE|FALSE|$XALL|NoUnauthorizedDelivery|VIOLATED
+xt_canvasmsg|FALSE|FALSE|TRUE|FALSE|$XALL|NoCrossTreeCanvas|VIOLATED
+xt_failopen|FALSE|FALSE|FALSE|TRUE|$XALL|NoUnauthorizedEnqueue|VIOLATED
+xt_witness_NoCrossTreeDefaultDelivery|FALSE|FALSE|FALSE|FALSE|$XALL|NoCrossTreeDefaultDelivery|VIOLATED
+xt_witness_NoSameTreeXDelivery|FALSE|FALSE|FALSE|FALSE|$XALL|NoSameTreeXDelivery|VIOLATED
+xt_witness_NoWorkflowDelivery|FALSE|FALSE|FALSE|FALSE|$XALL|NoWorkflowDelivery|VIOLATED
+xt_witness_NoAsymCrossTreeDelivery|FALSE|FALSE|FALSE|FALSE|$XALL|NoAsymCrossTreeDelivery|VIOLATED
+xt_witness_NoCrossTreeRefusal|FALSE|FALSE|FALSE|FALSE|$XALL|NoCrossTreeRefusal|VIOLATED
+xt_witness_NoCanvasEffect|FALSE|FALSE|FALSE|FALSE|$XALL|NoCanvasEffect|VIOLATED
+"
+while IFS='|' read -r n nc eo cm fo pol inv want; do
+  [ -n "$n" ] || continue
+  cfg="CrossTreeMessaging_$n.cfg"
+  printf 'SPECIFICATION Spec\nCONSTANTS NoCrossTreeCheck = %s\n          EntryOnly = %s\n          CanvasViaMessaging = %s\n          FailOpen = %s\n          Policies = %s\n          MaxMsgs = 2\nINVARIANTS %s\n' "$nc" "$eo" "$cm" "$fo" "$pol" "$inv" > "$cfg"
+  out=$(java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto -metadir "/tmp/tlc-$n" -config "$cfg" CrossTreeMessaging.tla 2>&1)
+  if grep -q "No error has been found" <<<"$out"; then got=PASS
+  elif grep -q "is violated" <<<"$out"; then got=VIOLATED
+  else got=ERROR; fi
+  st=$(grep -o '[0-9,]* distinct states found' <<<"$out" | head -1)
+  [ "$got" = "$want" ] || fails=$((fails+1))
+  echo "$n $got expected=$want $st"
+done <<<"$XCASES"
 echo "unexpected=$fails"; exit $fails
