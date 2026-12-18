@@ -504,7 +504,16 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         }
         const kind = canvasIdentityClass(identity);
         if (!kind) return { ...treeRefusal(action, tail), error: `${action} refused: the target session's identity could not be verified. ${tail ?? "Nothing was drawn."}` };
-        // Every writer: the target is in the writer's own tree under the same logical identity, from trusted rows.
+        if (!writer) {
+            if (kind === "user") return treeRefusal(action, tail);
+        } else {
+            const sameTree = kind === "user"
+                && String(identity.provider ?? "") === writer.provider
+                && String(identity.subject ?? "") === writer.subject
+                && String(identity.rootSessionId || target) === writer.treeRoot;
+            if (!sameTree) return treeRefusal(action, tail);
+        }
+        // Then every writer: the target is in the writer's own tree under the same logical identity, from trusted rows.
         // Messaging permission never widens this.
         const own = await writerBinding();
         const other = bindingOf(identity, target);
@@ -514,12 +523,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                 code: IDENTITY_CANVAS_FORBIDDEN,
             };
         }
-        if (!writer) return kind === "user" ? treeRefusal(action, tail) : null;
-        const sameTree = kind === "user"
-            && String(identity.provider ?? "") === writer.provider
-            && String(identity.subject ?? "") === writer.subject
-            && String(identity.rootSessionId || target) === writer.treeRoot;
-        return sameTree ? null : treeRefusal(action, tail);
+        return null;
     };
     /**
      * The policy's refusal for a Run-as-me writer whose setting is off (PILOTSWARM_USER_SESSION_CANVAS_KV or _CANVAS_APPS):
