@@ -79,7 +79,7 @@ export function workflowDefinitionToolSpec(options: { milestone?: boolean } = {}
                     + "null pins no workspace record but keeps captured default folders; \"none\" removes both the workspace record and defaults." },
                 agent_models: { type: "object", description: "start, or a compatible model choice for test: only when the person asks." },
                 decision_models: { type: "object", description: "start or test: additive Decision-node model overrides; model only." },
-                fixtures: { type: "array", items: { type: "object" }, description: "test: prepared answers (call load_skill with name workflow-tools)." },
+                fixtures: { type: "array", items: { type: "object" }, description: "test: prepared answers; tool.call may select script state, visit and call (1-based across all tools in that visit). For matching priority, call load_skill with name workflow-tools." },
                 expect: { type: "string", maxLength: WORKFLOW_DEFINITION_TEST_EXPECT_MAX_CHARS,
                     description: "test: the terminal state or outcome it must end at (default: succeeded)." },
                 test_id: { type: "string", description: "test: a test still running." },

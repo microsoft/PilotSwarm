@@ -78,7 +78,7 @@ const ALL_FIXTURES = Object.values(F);
 const grant = session => ({ policy: WORKFLOW_TOOL_POLICY, parentSessionId: session, owner: OWNER, config: {}, capabilities: { selections: [] },
     tools: [{ name: "read_build", schemaHash: "h" }], sourceRevisions: {}, excludedTools: [], boundAgentFingerprint: "test" });
 
-async function harness(env) {
+async function harness(env, docs = [LOOP, CONTROL]) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -87,6 +87,7 @@ async function harness(env) {
     const runtime = new Runtime(provider, {
         dispatcherPollIntervalMs: 10, logLevel: "error", workerTagFilter: { defaultAnd: [WORKFLOW_REQUEST_CAPABILITY] },
     });
+    let liveToolOpens = 0;
     registerWorkflow({
         registerActivity: (name, fn) => runtime.registerActivity(name, fn),
         registerOrchestrationVersioned: (name, version, fn) => runtime.registerOrchestrationVersioned(name, version, fn),
@@ -94,7 +95,7 @@ async function harness(env) {
         store, catalog, enabled: () => true,
         // As a worker reads it: the Workflow's own creation config (the bench keeps the session's grant).
         resolveToolBinding: async sessionId => readWorkflowToolBinding((await catalog.getSessionCreationConfig(sessionId))?.workflowToolBinding),
-        openToolExecutor: async () => { throw new Error("A test run never opens the live tool executor."); },
+        openToolExecutor: async () => { liveToolOpens++; throw new Error("A test run never opens the live tool executor."); },
         authorizeParentNotification: async () => true,
         notifyParent: async () => undefined,
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
@@ -106,7 +107,7 @@ async function harness(env) {
     const host = { catalog, store, duroxideClient: client, scripts: true };
     const session = randomUUID();
     await catalog.createSession(session, { owner: OWNER });
-    for (const doc of [LOOP, CONTROL]) {
+    for (const doc of docs) {
         const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: doc.metadata.name, yaml: yamlOf(doc), expected: null,
             actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
         expect(saved.valid, JSON.stringify(saved.diagnostics)).toBe(true);
@@ -119,6 +120,7 @@ async function harness(env) {
         .then(text => JSON.parse(text));
     return {
         catalog, store, session, tool, host,
+        get liveToolOpens() { return liveToolOpens; },
         async stop() {
             await runtime.shutdown(100);
             await catalog.close();
@@ -127,6 +129,123 @@ async function harness(env) {
 }
 
 describe("an agent's test of a revision: receive fixtures, visits, tools the session lacks, the expected end, the report (G1-G5)", () => {
+    it("does not count caught oversized arguments before the first admitted call, with or without a grant", { timeout: TIMEOUT }, async () => {
+        const doc = {
+            apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "oversize-read", version: "1.0.0" }, initial: "poll",
+            states: {
+                poll: { type: "script", source:
+                    'let refused;\ntry { await callTool("read_build", { payload: "x".repeat(300 * 1024) }); } catch (error) { refused = error.message; }\n'
+                    + 'const value = await callTool("read_build", { id: 7 });\nawait setResult("ok", { value, refused });',
+                    transition: { next: { ok: "done", failure: "failed" } } },
+                done: { type: "terminal", outcome: "succeeded", output: "${input}" },
+                failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
+            },
+        };
+        const fixtures = [{ tool: "read_build", state: "poll", call: 1, arguments: { id: 7 }, response: success("first admitted") }];
+        const h = await harness(getEnv(), [doc]);
+        try {
+            for (const granted of [true, false]) {
+                const report = await h.tool({ name: "oversize-read", fixtures, expect: "done" }, { granted });
+                expect(report, JSON.stringify(report)).toMatchObject({ status: "passed", run: { terminalState: "done" } });
+                expect(await h.store.readTestFixtures(report.runId)).toMatchObject({ version: 2,
+                    fixtures: [{ operation: "tool.call", tool: "read_build", state: "poll", call: 1 }] });
+                const output = JSON.parse(report.path.find(step => step.step === "poll").output);
+                expect(output.value).toBe("first admitted");
+                expect(output.refused).toMatch(granted
+                    ? /The arguments of tool call 1 is 307214 bytes; the limit is 262144/
+                    : /no delegated tool grant/);
+                const records = await h.store.listInterceptions(report.runId);
+                expect(records).toHaveLength(1);
+                expect(records[0].interceptionId).toMatch(/\/call-1$/);
+                expect(records[0]).toMatchObject({ arguments: { id: 7 }, response: { value: "first admitted" } });
+                expect(h.liveToolOpens).toBe(0);
+            }
+        } finally { await h.stop(); }
+    });
+
+    it("reports the second identical granted call's exact fixture and passes when that answer is added", { timeout: TIMEOUT }, async () => {
+        const doc = {
+            apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "missing-second-read", version: "1.0.0" }, initial: "poll",
+            states: {
+                poll: { type: "script", source:
+                    'const first = await callTool("read_build", { id: 7 });\nconst second = await callTool("read_build", { id: 7 });\n'
+                    + 'await setResult("ok", { first, second });',
+                    transition: { next: { ok: "done", failure: "failed" } } },
+                done: { type: "terminal", outcome: "succeeded", output: "${input}" },
+                failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
+            },
+        };
+        const fixtures = [{ tool: "read_build", state: "poll", call: 1, arguments: { id: 7 }, response: success(null) }];
+        const h = await harness(getEnv(), [doc]);
+        try {
+            const missing = await h.tool({ name: "missing-second-read", fixtures, expect: "done" });
+            expect(missing, JSON.stringify(missing)).toMatchObject({ status: "failed", run: { status: "cancelled" },
+                unanswered: { call: "tool call read_build in step poll", arguments: '{"id":7}' } });
+            expect(missing.unanswered.fixture).toEqual({ operation: "tool.call", tool: "read_build", state: "poll", call: 2,
+                arguments: { id: 7 }, response: success("<what the tool returns>") });
+            expect(h.liveToolOpens).toBe(0);
+            const repaired = await h.tool({ name: "missing-second-read", expect: "done",
+                fixtures: [...fixtures, { ...missing.unanswered.fixture, response: success({ rev: 2 }) }] });
+            expect(repaired, JSON.stringify(repaired)).toMatchObject({ status: "passed", run: { terminalState: "done" } });
+            expect(JSON.parse(repaired.path.find(step => step.step === "poll").output)).toEqual({ first: null, second: { rev: 2 } });
+            expect(h.liveToolOpens).toBe(0);
+        } finally { await h.stop(); }
+    });
+
+    it("scopes identical reads by script and call independently in parallel items, with durable replay and no live grant",
+        { timeout: TIMEOUT }, async () => {
+            const doc = {
+                apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "scoped-reads", version: "1.0.0" },
+                initial: "fan", initialInput: { items: [1, 2] },
+                states: {
+                    fan: { type: "parallel", forEach: "${input.items}", concurrency: 2, body: {
+                        initial: "prepare", states: {
+                            prepare: { type: "script", source:
+                                'const first = await callTool("read_job", { id: 7 });\n'
+                                + 'await callTool("audit", {});\n'
+                                + 'const second = await callTool("read_job", { id: 7 });\n'
+                                + 'if (first !== null || second.rev !== 1) throw new Error("wrong prepare answers");\n'
+                                + 'await setResult("ok", { first, second });',
+                                transition: { next: { ok: "next", failure: "branch_failed" } } },
+                            next: { type: "script", source:
+                                'const job = await callTool("read_job", { id: 7 });\n'
+                                + 'if (job.rev !== 2) throw new Error("wrong next answer");\nawait setResult("ok", job);',
+                                transition: { next: { ok: "branch_done", failure: "branch_failed" } } },
+                            branch_done: { type: "terminal", outcome: "succeeded", output: "${input}" },
+                            branch_failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
+                        } }, transition: { next: { joined: "done", blocked: "failed", failure: "failed" } } },
+                    done: { type: "terminal", outcome: "succeeded", output: "${input}" },
+                    failed: { type: "terminal", outcome: "failed", output: "${runtime.error}" },
+                },
+            };
+            const fixtures = [
+                { tool: "audit", response: success(null) },
+                { tool: "read_job", state: "prepare", visit: 1, call: 1, arguments: { id: 7 }, response: success(null) },
+                { tool: "read_job", state: "prepare", visit: 1, call: 3, arguments: { id: 7 }, response: success({ rev: 1 }) },
+                { tool: "read_job", state: "next", visit: 1, call: 1, arguments: { id: 7 }, response: success({ rev: 2 }) },
+            ];
+            const h = await harness(getEnv(), [doc]);
+            try {
+                const report = await h.tool({ name: "scoped-reads", fixtures, expect: "done" }, { granted: false });
+                expect(report, JSON.stringify(report)).toMatchObject({ status: "passed", run: { terminalState: "done" } });
+                expect(report.path.filter(step => step.step === "prepare").map(step => step.output))
+                    .toEqual(['{"first":null,"second":{"rev":1}}', '{"first":null,"second":{"rev":1}}']);
+                expect(report.path.filter(step => step.step === "next").map(step => step.output)).toEqual(['{"rev":2}', '{"rev":2}']);
+                const records = await h.store.listInterceptions(report.runId);
+                expect(records).toHaveLength(8);
+                const first = records.find(item => item.tool === "read_job" && item.response.value === null);
+                const replay = await h.store.interceptToolCall({ runId: report.runId, nodeExecutionId: first.nodeExecutionId, call: 1,
+                    tool: first.tool, argumentsText: JSON.stringify(first.arguments),
+                    fixture: { kind: "success", valueText: '{"rev":999}' } });
+                expect(replay).toMatchObject({ inserted: false, mismatch: false, record: { response: { value: null } } });
+                expect(await h.store.listInterceptions(report.runId)).toHaveLength(8);
+                const missing = await h.tool({ name: "scoped-reads", fixtures: fixtures.filter(item => item.call !== 3), expect: "done" },
+                    { granted: false });
+                expect(missing.status, JSON.stringify(missing)).toBe("failed");
+                expect(JSON.stringify(missing.firstError?.words)).toMatch(/no delegated tool grant/);
+            } finally { await h.stop(); }
+        });
+
     it("runs a loop to its expected end with per-visit messages and answers; tells which tools a run needs", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {
