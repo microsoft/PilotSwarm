@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { SessionManager } from "../../src/session-manager.ts";
+import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
     sealIdentityRegistry, admitIdentityRoot,
@@ -33,6 +34,8 @@ import {
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
 const ALICE = Object.freeze({ provider: "test", subject: "alice-parent-lookup" });
+const WORKER_DEFAULT_TOKEN = "worker-default-copilot-token";
+const GITHUB_MODEL = "claude-sonnet-5";
 const DEFAULT = { id: "default", label: "Default", provider: ambientProvider(), default: true };
 const OWNER_BOUND = id => ({ id, label: id.toUpperCase(), provider: ownerTokenBrokerProvider(),
     policy: { ownerBound: true, sharing: "private", canBind: principal => principal !== null } });
@@ -53,7 +56,7 @@ async function caught(call) {
  * The real catalog with getSession wrapped at the edge: an id in `throwing` throws (the database is unreachable), an id
  * in `missing` reads as no row. Every other method is the real one. Copilot key reads are counted.
  */
-function faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing) {
+function faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless) {
     return new Proxy(real, {
         get(target, prop) {
             if (prop === "getSession") {
@@ -61,7 +64,8 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
                     calls.getSession.push(id);
                     if (throwing.has(id)) throw new Error("connection terminated unexpectedly");
                     if (missing.has(id)) return null;
-                    return target.getSession(id);
+                    const row = await target.getSession(id);
+                    return row && ownerless.has(id) ? { ...row, owner: null } : row;
                 };
             }
             if (prop === "getSessionIdentity") {
@@ -72,7 +76,12 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
                 };
             }
             if (prop === "getUserGitHubCopilotKey") {
-                return async principal => { calls.copilotKey.push(principal); return target.getUserGitHubCopilotKey(principal); };
+                return async principal => {
+                    calls.copilotKey.push(principal);
+                    if (keyFault === "throw") throw new Error("connection terminated unexpectedly");
+                    if (typeof keyFault === "string") return keyFault;
+                    return target.getUserGitHubCopilotKey(principal);
+                };
             }
             const value = Reflect.get(target, prop, target);
             return typeof value === "function" ? value.bind(target) : value;
@@ -82,19 +91,25 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
 
 /** One worker process whose only fakes are the Copilot client and the wrapped getSession. */
 async function workerProcess(env, stateDir, cleanup, { throwing = new Set(), missing = new Set(), identityThrowing = new Set(),
-    identityMissing = new Set() } = {}) {
+    identityMissing = new Set(), keyFault = null, ownerless = new Set(), githubModels = false } = {}) {
     const real = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await real.initialize();
-    const calls = { getSession: [], copilotKey: [], ensureClient: 0 };
-    const catalog = faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing);
-    const manager = new SessionManager(undefined, null, { frameworkBasePrompt: "base", nativeSubagents: "off" }, stateDir);
+    const calls = { getSession: [], copilotKey: [], ensureClient: 0, tokens: [] };
+    const catalog = faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing, keyFault, ownerless);
+    // With githubModels the session's model is a GitHub Copilot model and the worker holds its own DEFAULT token.
+    const manager = githubModels
+        ? new SessionManager(WORKER_DEFAULT_TOKEN, null, { frameworkBasePrompt: "base", nativeSubagents: "off",
+            modelProviders: new ModelProviderRegistry({ providers: [{ id: "github-copilot", type: "github", models: [GITHUB_MODEL] }],
+                defaultModel: `github-copilot:${GITHUB_MODEL}` }) }, stateDir)
+        : new SessionManager(undefined, null, { frameworkBasePrompt: "base", nativeSubagents: "off" }, stateDir);
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
     const opened = [];
     const handle = config => ({ sessionId: config.sessionId, disconnect: async () => {}, registerTools: () => {},
         rpc: { tasks: { list: async () => ({ tasks: [] }) } } });
-    manager.ensureClient = async () => {
+    manager.ensureClient = async token => {
         calls.ensureClient++;
+        calls.tokens.push(token ?? WORKER_DEFAULT_TOKEN);
         return {
             createSession: async config => { mkdirSync(join(stateDir, config.sessionId), { recursive: true }); opened.push(["create", config.sessionId]); return handle(config); },
             resumeSession: async (id, config) => { opened.push(["resume", id]); return handle(config); },
@@ -244,5 +259,71 @@ describe("a child of an As Me root never resolves to default", () => {
 
     it("when its own stored identity cannot be read", { timeout: TIMEOUT }, async () => {
         await refusedNotDefault(t => ({ identityThrowing: new Set([t.child]) }), null);
+    });
+});
+
+describe("an As Me child never runs model inference on the worker's default Copilot token", () => {
+    const cleanup = [];
+    const stateDirs = [];
+    afterAll(async () => {
+        while (cleanup.length) await cleanup.pop()();
+        for (const dir of stateDirs) rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function asMeTree() {
+        const env = getEnv();
+        const stateDir = mkdtempSync(join(tmpdir(), "ps-parent-lookup-token-"));
+        stateDirs.push(stateDir);
+        sealRegistry(true);
+        const setup = await workerProcess(env, stateDir, cleanup);
+        const root = randomUUID();
+        const child = randomUUID();
+        const model = `github-copilot:${GITHUB_MODEL}`;
+        await setup.real.createSession(root, { model, owner: ALICE, identityMode: "user", identityId: "me",
+            identityAdmission: admitIdentityRoot(root, "me") });
+        await setup.real.createSession(child, { model, owner: ALICE, parentSessionId: root });
+        return { env, stateDir, root, child, model };
+    }
+
+    async function run(t, faults) {
+        const worker = await workerProcess(t.env, t.stateDir, cleanup, { githubModels: true, ...faults(t) });
+        const before = await eventCount(worker.real, t.child);
+        const error = await caught(() => worker.manager.getOrCreate(t.child, { model: t.model }, { turnIndex: 0 }));
+        return { worker, error, before };
+    }
+
+    async function expectNoDefaultToken(t, faults, code) {
+        const { worker, error, before } = await run(t, faults);
+        expect(error, `the turn ran on ${JSON.stringify(worker.calls.tokens)}`).not.toBe(null);
+        if (code) expect(error.code, String(error.message)).toBe(code);
+        expect(error.message).not.toContain("connection terminated unexpectedly");
+        expect(worker.calls.ensureClient, "no model provider client, so no provider call").toBe(0);
+        expect(worker.calls.tokens).not.toContain(WORKER_DEFAULT_TOKEN);
+        expect(worker.opened).toEqual([]);
+        expect(await eventCount(worker.real, t.child)).toBe(before);
+    }
+
+    it("when its owner's Copilot key cannot be read", { timeout: TIMEOUT }, async () => {
+        await expectNoDefaultToken(await asMeTree(), () => ({ keyFault: "throw" }), "IDENTITY_LOOKUP_UNAVAILABLE");
+    });
+
+    it("when its parent (owner lineage) read fails", { timeout: TIMEOUT }, async () => {
+        await expectNoDefaultToken(await asMeTree(), t => ({ keyFault: "USER_KEY", throwing: new Set([t.root]) }), "IDENTITY_PARENT_UNAVAILABLE");
+    });
+
+    it("when its row carries no owner and its parent read fails", { timeout: TIMEOUT }, async () => {
+        await expectNoDefaultToken(await asMeTree(), t => ({ keyFault: "USER_KEY", ownerless: new Set([t.child]), throwing: new Set([t.root]) }),
+            "IDENTITY_PARENT_UNAVAILABLE");
+    });
+
+    it("when neither its row nor its lineage has an owner", { timeout: TIMEOUT }, async () => {
+        await expectNoDefaultToken(await asMeTree(), t => ({ keyFault: "USER_KEY", ownerless: new Set([t.child, t.root]) }), null);
+    });
+
+    it("control: with its owner's key it runs on that key, never the default", { timeout: TIMEOUT }, async () => {
+        const t = await asMeTree();
+        const { worker, error } = await run(t, () => ({ keyFault: "USER_KEY" }));
+        expect(error, String(error?.message)).toBe(null);
+        expect(worker.calls.tokens).toEqual(["USER_KEY"]);
     });
 });
