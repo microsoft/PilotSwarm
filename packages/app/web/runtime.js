@@ -2656,12 +2656,21 @@ export class PortalRuntime {
                     safeParams.ifAbsent === true,
                 );
             case "copyArtifact":
-                return this.transport.copyArtifact(
-                    safeParams.fromSessionId,
-                    safeParams.fromFilename,
-                    safeParams.toSessionId,
-                    safeParams.toFilename,
-                );
+                // Four arguments unless a digest is asked for, so a transport without the option sees the call as before.
+                return safeParams.expectedSha256 !== undefined
+                    ? this.transport.copyArtifact(
+                        safeParams.fromSessionId,
+                        safeParams.fromFilename,
+                        safeParams.toSessionId,
+                        safeParams.toFilename,
+                        { expectedSha256: safeParams.expectedSha256 },
+                    )
+                    : this.transport.copyArtifact(
+                        safeParams.fromSessionId,
+                        safeParams.fromFilename,
+                        safeParams.toSessionId,
+                        safeParams.toFilename,
+                    );
             case "setArtifactPinned":
                 return this.transport.setArtifactPinned(safeParams.sessionId, safeParams.filename, safeParams.pinned);
             case "readArtifactBase64":

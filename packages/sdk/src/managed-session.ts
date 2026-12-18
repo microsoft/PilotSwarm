@@ -3834,6 +3834,10 @@ export class ManagedSession {
                     const augmented = {
                         ...invocation,
                         durableSessionId,
+                        // This turn's own folders, with the extra folders attached earlier in this turn:
+                        // the artifact tools accept file paths inside them.
+                        workspaceFileRoots: this.workspaceFileRoots(turnState),
+                        ...(this.config.workingDirectory ? { workingDirectory: this.config.workingDirectory } : {}),
                         workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
@@ -6060,6 +6064,42 @@ export class ManagedSession {
             return;
         } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
         fallbackKill();
+    }
+
+    /**
+     * The folders this turn attached (working folder first, then extra folders), as the provider gave their paths.
+     * After set_session_workspace changed extra folders in this turn, an added or replaced folder counts at its new
+     * path, a replaced or removed folder's old path no longer counts, and the working folder stays as it was.
+     */
+    private workspaceFileRoots(turnState?: TurnState): string[] {
+        const attach = this.config.workspaceAttach;
+        const unique = (paths: string[]) => [...new Set(paths.filter((entry) => typeof entry === "string" && entry.length > 0))];
+        if (turnState?.workspaceDraft === undefined) {
+            if (!attach) return [];
+            const paths = attachedFoldersOf(attach).map((folder) => folder.path);
+            if (attach.realPath) paths.push(attach.realPath);
+            return unique(paths);
+        }
+        const paths: string[] = [];
+        // The working folder changes only after the turn ends.
+        if (attach?.path) paths.push(attach.path);
+        if (attach?.realPath) paths.push(attach.realPath);
+        const draftExtras = turnState.workspaceDraft?.extra ?? {};
+        const draftPaths = turnState.workspaceDraftPaths;
+        for (const name of Object.keys(draftExtras)) {
+            if (draftPaths && Object.prototype.hasOwnProperty.call(draftPaths, name)) {
+                paths.push(draftPaths[name]);
+            } else {
+                const prev = attach?.extras?.find((extra) => extra.name === name);
+                if (prev?.path) paths.push(prev.path);
+            }
+        }
+        for (const name of attach?.defaultExtras ?? []) {
+            if (Object.prototype.hasOwnProperty.call(draftExtras, name)) continue;
+            const def = attach?.extras?.find((extra) => extra.name === name);
+            if (def?.path) paths.push(def.path);
+        }
+        return unique(paths);
     }
 
     /** Session workspaces: this session's workspace and its last attach on this worker. */

@@ -361,10 +361,13 @@ export class ApiClient {
             socket.addEventListener("close", (event) => {
                 this.socket = null;
                 this.socketOpenPromise = null;
+                // A close the client recovers from (anything but stop() and an auth close) is marked `reconnecting`:
+                // the reconnect resubscribes every live topic and its snapshot burst brings the value back.
+                const reconnecting = !this.stopped && event.code !== 4401 && event.code !== 4403;
                 for (const [key, handlers] of this.liveSubscribers) {
                     const [sessionId, topic] = key.split("\u0000");
                     for (const handler of handlers) {
-                        try { handler({ kind: "unavailable", sessionId, topic }); } catch {}
+                        try { handler({ kind: "unavailable", sessionId, topic, ...(reconnecting ? { reconnecting: true } : {}) }); } catch {}
                     }
                 }
                 this.liveValues.clear();

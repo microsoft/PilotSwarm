@@ -25,6 +25,7 @@ import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
 import { TWO_FINGER_SWIPE_EVENT, classifyTwoFinger, useSwipeNavigation } from "./swipe-navigation.js";
 import { WORKSPACE_CHANGED_EVENT, announceWorkspaceChange, downloadBase64, workspaceToolActivity } from "./workspace-events.js";
+import { createCanvasArtifactWatches, handleCanvasArtifactMessage } from "./canvas-artifact-bridge.js";
 // createPortal is only invoked by browser-only surfaces (tooltips, toolbar
 // slots, and viewport-level dialogs); the import itself is side-effect-free
 // and react-dom is a dependency wherever this file loads, so it is safe in the
@@ -3637,6 +3638,8 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
     const isRasterImage = IMAGE_CONTENT_TYPE_RE.test(String(contentType || ""))
         || IMAGE_FILENAME_RE.test(String(filename || ""));
     const [imageUrl, setImageUrl] = React.useState(null);
+    // The same name written again (or deleted) reads the image again.
+    const thumbRev = useArtifactThumbRevision(sessionId, filename ? [filename] : []);
     React.useEffect(() => {
         setImageUrl(null);
         if (!isRasterImage || !controller || !sessionId || !filename) return undefined;
@@ -3645,7 +3648,7 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
             .then((url) => { if (!cancelled) setImageUrl(url); })
             .catch(() => { if (!cancelled) setImageUrl("error"); });
         return () => { cancelled = true; };
-    }, [isRasterImage, controller, sessionId, filename]);
+    }, [isRasterImage, controller, sessionId, filename, thumbRev]);
 
     return React.createElement(Panel, { title, color, focused, theme },
         React.createElement("div", { className: "ps-binary-preview-card" },
@@ -4635,6 +4638,48 @@ function StructuredChatBlocks({ lines, theme, controller = null }) {
 // scrolling the transcript doesn't refetch; oldest entries are revoked at cap.
 const ARTIFACT_THUMB_CACHE = new Map();
 const ARTIFACT_THUMB_CACHE_MAX = 60;
+// Each file's invalidation stamp (a value of one counter, never reused), and the mounted images to tell.
+const ARTIFACT_THUMB_REVS = new Map();
+const ARTIFACT_THUMB_REVS_MAX = 500;
+let artifactThumbRevSeq = 0;
+const ARTIFACT_THUMB_LISTENERS = new Set();
+
+/**
+ * A file's bytes changed, or it was deleted: drop its cached thumbnail and free its object URL, stamp it so a download
+ * already under way is not kept, and tell the mounted images that show it (useArtifactThumbRevision) to read it again.
+ */
+function evictArtifactThumbCache(sessionId, filename) {
+    const key = `${sessionId}/${filename}`;
+    ARTIFACT_THUMB_REVS.delete(key);
+    ARTIFACT_THUMB_REVS.set(key, ++artifactThumbRevSeq);
+    while (ARTIFACT_THUMB_REVS.size > ARTIFACT_THUMB_REVS_MAX) ARTIFACT_THUMB_REVS.delete(ARTIFACT_THUMB_REVS.keys().next().value);
+    const cached = ARTIFACT_THUMB_CACHE.get(key);
+    if (cached) {
+        ARTIFACT_THUMB_CACHE.delete(key);
+        // A download still under way sees the new stamp and frees its own URL.
+        const url = cached.settledUrl;
+        if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+    }
+    for (const listener of [...ARTIFACT_THUMB_LISTENERS]) {
+        try { listener(sessionId, filename); } catch { /* the listener's problem */ }
+    }
+}
+
+/** A number that changes each time one of `filenames` in the session is invalidated: an effect dependency that reads it again. */
+function useArtifactThumbRevision(sessionId, filenames) {
+    const [rev, setRev] = React.useState(0);
+    const key = (filenames || []).filter(Boolean).join("\u0000");
+    React.useEffect(() => {
+        if (!sessionId || !key) return undefined;
+        const names = new Set(key.split("\u0000"));
+        const listener = (sid, fname) => {
+            if (sid === sessionId && names.has(fname)) setRev((value) => value + 1);
+        };
+        ARTIFACT_THUMB_LISTENERS.add(listener);
+        return () => { ARTIFACT_THUMB_LISTENERS.delete(listener); };
+    }, [sessionId, key]);
+    return rev;
+}
 
 function fetchArtifactObjectUrl(controller, sessionId, filename) {
     const key = `${sessionId}/${filename}`;
@@ -4649,6 +4694,17 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     if (typeof downloadResponse !== "function") {
         return Promise.reject(new Error("artifact download unavailable"));
     }
+    const startRev = ARTIFACT_THUMB_REVS.get(key) || 0;
+    // Bytes invalidated while they were downloading are never handed out or cached: free them and read again.
+    const keepUnlessStale = (url) => {
+        if ((ARTIFACT_THUMB_REVS.get(key) || 0) !== startRev) {
+            if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+            if (ARTIFACT_THUMB_CACHE.get(key) === promise) ARTIFACT_THUMB_CACHE.delete(key);
+            return fetchArtifactObjectUrl(controller, sessionId, filename);
+        }
+        promise.settledUrl = url;
+        return url;
+    };
     const promise = downloadResponse.call(controller.transport.api, sessionId, filename)
         .then(async (response) => {
             if (!response?.ok) throw new Error(`download failed (${response?.status})`);
@@ -4671,9 +4727,9 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
                 const bytes = new Uint8Array(await typedBlob.arrayBuffer());
                 let text = "";
                 for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-                return `data:image/svg+xml;base64,${btoa(text)}`;
+                return keepUnlessStale(`data:image/svg+xml;base64,${btoa(text)}`);
             }
-            return URL.createObjectURL(typedBlob);
+            return keepUnlessStale(URL.createObjectURL(typedBlob));
         })
         .catch((error) => {
             // Failed fetches must not be cached — a retry on next render is fine.
@@ -4684,13 +4740,21 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     while (ARTIFACT_THUMB_CACHE.size > ARTIFACT_THUMB_CACHE_MAX) {
         const [oldestKey, oldest] = ARTIFACT_THUMB_CACHE.entries().next().value;
         ARTIFACT_THUMB_CACHE.delete(oldestKey);
-        Promise.resolve(oldest).then((url) => URL.revokeObjectURL(url)).catch(() => {});
+        // Free only the URL this entry made (settledUrl). An entry invalidated while it downloaded settles to a newer
+        // entry's URL and never sets settledUrl: that URL belongs to the newer entry and stays live.
+        Promise.resolve(oldest).then(() => {
+            const url = oldest.settledUrl;
+            oldest.settledUrl = null;
+            if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+        }).catch(() => {});
     }
     return promise;
 }
 
 function ArtifactImageStrip({ controller, sessionId, attachments }) {
     const [urls, setUrls] = React.useState({});
+    // An attachment written again under its name shows the new image; a deleted one shows the error mark.
+    const thumbRev = useArtifactThumbRevision(sessionId, React.useMemo(() => attachments.map((a) => a?.filename).filter(Boolean), [attachments]));
     React.useEffect(() => {
         if (!controller || !sessionId) return undefined;
         let cancelled = false;
@@ -4706,7 +4770,7 @@ function ArtifactImageStrip({ controller, sessionId, attachments }) {
                 });
         }
         return () => { cancelled = true; };
-    }, [controller, sessionId, attachments]);
+    }, [controller, sessionId, attachments, thumbRev]);
 
     return React.createElement("div", { className: "ps-chat-image-strip" },
         attachments.map((attachment, index) => {
@@ -9770,6 +9834,17 @@ function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom,
         try { frameWindow.postMessage(message, "*"); } catch { /* frame mid-teardown */ }
     }, []);
     const canvasDownloadRef = React.useRef(false);
+    // canvas-artifact: the page windows that watch the session's artifacts, each while it is the live canvas document.
+    const artifactWatches = React.useMemo(() => createCanvasArtifactWatches({
+        controller,
+        sessionId,
+        post: postToCanvas,
+        isCurrent: (frameWindow) => {
+            const el = liveIframeElRef.current;
+            return Boolean(el && el.contentWindow === frameWindow && !el.dataset.leftPage);
+        },
+    }), [controller, sessionId, postToCanvas]);
+    React.useEffect(() => () => artifactWatches.releaseAll(), [artifactWatches]);
     // canvas-ws: why the server refused this app's manifest, shown until a redraw.
     // A page shows only its own guess; the owner needs the real reason.
     const [brokenManifest, setBrokenManifest] = React.useState(null);
@@ -10012,6 +10087,21 @@ function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom,
                 fail(`unknown canvas-kv op ${op}`, "INVALID_REQUEST");
                 return;
             }
+            // The artifact bridge (canvas-artifact): read-only text artifacts of
+            // THIS frame's session, for anyone who may read the session. The
+            // page never names the session; the server checks session:read.
+            if (payload.type === "canvas-artifact") {
+                const source = event.source;
+                void handleCanvasArtifactMessage({
+                    payload,
+                    sessionId,
+                    fromLive,
+                    controller,
+                    post: (message) => postToCanvas(source, message),
+                    onWatch: (filenames) => artifactWatches.watch(source, filenames),
+                });
+                return;
+            }
             // The workspace bridge (canvas-ws): the session's folders, and the
             // commands the app's manifest declared. The SERVER checks every
             // call against that declaration, read from the drawn document;
@@ -10074,7 +10164,7 @@ function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom,
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-    }, [controller, sessionId, slot, postToCanvas]);
+    }, [controller, sessionId, slot, postToCanvas, artifactWatches]);
 
     // canvas-ws watch: tell a page that asked when the session's files may
     // have changed — an agent tool call finished, or someone changed files
@@ -10109,6 +10199,13 @@ function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom,
             window.removeEventListener(WORKSPACE_CHANGED_EVENT, onChange);
         };
     }, [sessionId, tellWatchers]);
+
+    // canvas-artifact: a watch belongs to one live canvas document. A replacement revision, or the page leaving
+    // for another one, ends the old document's watch (and, with the last one, the live subscription).
+    React.useEffect(() => {
+        const el = liveIframeElRef.current;
+        artifactWatches.releaseExcept(el && !leftPage && !el.dataset.leftPage ? el.contentWindow : null);
+    }, [artifactWatches, live?.url, leftPage]);
 
     // Live KV changes for this slot → the page, as `canvas-kv-change`. A
     // pointer-only ping (value too big for the notify) fetches that one key.
@@ -18400,6 +18497,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             window.removeEventListener("orientationchange", onResize);
         };
     }, [controller]);
+    // A watched artifact that changed or was deleted drops its cached thumbnail, so the next render reads it again.
+    React.useEffect(() => controller.registerArtifactInvalidationListener?.((sid, fname) => evictArtifactThumbCache(sid, fname)), [controller]);
     // The phone's Main layout: split | chat | sessions (cycled by the Main
     // toolbar button). Desktop has real columns and needs no such cycle.
     const [mobileSessionsOpen, setMobileSessionsOpen] = React.useState(false);

@@ -30,3 +30,13 @@ export function normalizeCanvasSlot(value) {
 export function canvasArtifactFilename(slot) {
     return slot <= 1 ? "canvas.html" : `canvas${slot}.html`;
 }
+
+/** A canvas slot's document: canvas.html, or canvas2.html .. canvas10.html (any letter case). */
+export const RESERVED_CANVAS_ARTIFACT_PATTERN = /^canvas(?:10|[2-9])?\.html$/i;
+
+/** Whether `filename` (its last path part, trimmed) is a canvas slot's document, which the canvas-artifact bridge does not serve. */
+export function isReservedCanvasArtifact(filename) {
+    if (typeof filename !== "string") return false;
+    const last = filename.trim().split(/[\\/]/).pop()?.trim() ?? "";
+    return RESERVED_CANVAS_ARTIFACT_PATTERN.test(last);
+}

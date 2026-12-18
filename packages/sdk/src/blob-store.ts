@@ -59,9 +59,11 @@ import {
     type SessionStateStore,
     type ArtifactStore,
     type ArtifactUploadOptions,
+    type ArtifactCopyOptions,
     DEFAULT_SNAPSHOT_CODEC,
     archiveSessionDir,
     artifactAlreadyExistsError,
+    assertArtifactCopyDigest,
     buildMetadata,
     extractSessionArchive,
     legacyWriteLostError,
@@ -974,20 +976,24 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
     /**
      * Server-side copy between sessions. Bytes move store-to-store through
-     * this process; no model tokens, no worker filesystem.
+     * this process; no model tokens, no worker filesystem. `expectedSha256`
+     * is compared with the hash of the bytes read, before anything is written.
      */
     async copyArtifact(
         fromSessionId: string,
         fromFilename: string,
         toSessionId: string,
         toFilename?: string,
-        opts: ArtifactUploadOptions = {},
+        opts: ArtifactCopyOptions = {},
     ): Promise<ArtifactMetadata> {
+        const { expectedSha256, ...uploadOpts } = opts;
         const source = await this.downloadArtifact(fromSessionId, fromFilename);
+        // The digest is checked on the bytes read here, before the upload: a mismatch leaves the destination as it was.
+        assertArtifactCopyDigest(source.body, expectedSha256);
         return this.uploadArtifact(toSessionId, toFilename || source.filename, source.body, source.contentType, {
             source: "copy",
             sourceDetail: artifactUri(fromSessionId, source.filename),
-            ...opts,
+            ...uploadOpts,
         });
     }
 

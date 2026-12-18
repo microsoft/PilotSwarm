@@ -35,7 +35,9 @@ import { extractCanvasAppManifest, normalizeCanvasResponseContract } from "./can
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
+import type { SessionCatalog } from "./cms.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
+import { isReservedCanvasArtifact } from "../api/src/canvas-slots.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
 import { checkSessionInteraction, IDENTITY_SESSION_DENIED, type SessionIdentityCatalog } from "./identity-sessions.js";
 
@@ -45,6 +47,8 @@ const INLINE_READ_MAX_BYTES = 262_144;
 function toolError(code: string, message: string, hint?: string): string {
     return JSON.stringify({ error: code, message, ...(hint ? { hint } : {}) });
 }
+
+const SHA_MISMATCH_HINT = "The source artifact is not the bytes you believed. Re-verify the source with read_artifact({metaOnly: true}).";
 
 /**
  * A Workflow agent's whole base instructions (isOwnerOnlyArtifact) are its Workflow owner's to read, in the portal
@@ -91,15 +95,22 @@ async function identityRefusal(
 /**
  * Worker-local paths handed to fromFile/toFile are jailed to a set of allowed
  * roots (default: the process working directory and the OS temp dir, where
- * session `bash` work lands). Symlink escapes are rejected via realpath.
+ * session `bash` work lands), plus the calling session's own folders (its
+ * working directory and attached workspace folders). Symlink escapes are
+ * rejected: a path is resolved through its links one component at a time.
  */
-function allowedFileRoots(): string[] {
+function allowedFileRoots(sessionRoots: readonly unknown[] = []): string[] {
     const configured = (process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS || "")
         .split(path.delimiter)
         .map((entry) => entry.trim())
         .filter(Boolean);
     const roots = configured.length > 0 ? configured : [process.cwd(), os.tmpdir()];
-    return roots.map((root) => {
+    // A session folder is an absolute path and never a filesystem root: a root of "/" would end the jail.
+    const own = sessionRoots
+        .filter((root): root is string => typeof root === "string" && path.isAbsolute(root))
+        .map((root) => path.resolve(root))
+        .filter((root) => root !== path.parse(root).root);
+    const resolvedRoots = [...roots, ...own].map((root) => {
         const resolved = path.resolve(root);
         try {
             return fs.realpathSync(resolved);
@@ -107,6 +118,39 @@ function allowedFileRoots(): string[] {
             return resolved;
         }
     });
+    return [...new Set(resolvedRoots)];
+}
+
+/** The calling session's own folders, as the session runtime puts them on the tool invocation. */
+function sessionFileRoots(context: any): unknown[] {
+    const roots = Array.isArray(context?.workspaceFileRoots) ? [...context.workspaceFileRoots] : [];
+    if (context?.workingDirectory) roots.push(context.workingDirectory);
+    return roots;
+}
+
+/**
+ * Tell live viewers that an artifact's bytes changed: the "artifacts" live topic holds `{ [filename]: sha256 }`.
+ * Best effort: the write already succeeded, so a live plane that is missing or failing changes nothing. A refusal at
+ * the live row's size cap is logged once per write. A canvas slot's document and an owner-only artifact are never
+ * announced.
+ */
+async function announceArtifactChange(
+    catalog: Partial<Pick<SessionCatalog, "publishLive">> | null | undefined,
+    sessionId: string,
+    filename: unknown,
+    sha256: unknown,
+): Promise<void> {
+    if (typeof catalog?.publishLive !== "function") return;
+    if (typeof filename !== "string" || !filename || typeof sha256 !== "string" || !sha256) return;
+    if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
+    try {
+        const res = await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+        if (res && "refused" in res && res.refused === true) {
+            console.warn(`[artifact-live] live_state cap reached for session ${sessionId} (${res.currentSizeBytes ?? "unknown"} bytes); skipped '${filename}'`);
+        }
+    } catch {
+        // The live plane is a hint; the artifact is stored.
+    }
 }
 
 /**
@@ -121,31 +165,178 @@ function artifactDestinationName(filename: unknown, fallback: string | null): st
     return fallback ? path.basename(String(fallback).trim()).trim() : "";
 }
 
-function resolveJailedPath(candidate: string, mustExist: boolean): { path?: string; error?: string } {
-    const resolved = path.resolve(String(candidate || ""));
-    // realpath the deepest existing ancestor so symlinks can't tunnel out.
-    let probe = mustExist ? resolved : path.dirname(resolved);
-    while (!fs.existsSync(probe)) {
-        const parent = path.dirname(probe);
-        if (parent === probe) break;
-        probe = parent;
+/** A path's components as the platform separates them: on POSIX a backslash is part of a name, not a separator. */
+function splitPathSegments(p: string): string[] {
+    return (process.platform === "win32" ? p.split(/[\\/]+/) : p.split(/\/+/)).filter(Boolean);
+}
+
+function endsWithSeparator(p: string): boolean {
+    return process.platform === "win32" ? /[\\/]$/.test(p) : p.endsWith("/");
+}
+
+/**
+ * Walk `segments` from `base` one component at a time, left to right, matching the host OS. On POSIX, a link is
+ * replaced by its target before a later `..` applies; on Windows, NT reparse ([MS-FSA] 2.1.5.1.2.1) substitutes the
+ * link target before the remaining path and collapses `.` and `..` lexically before re-walking from the root. Every
+ * component before the last must be a folder (`Not a directory` otherwise). The last component is followed through
+ * links only when `followLeaf` is set (where a write lands); otherwise it is named as given.
+ */
+function walkPath(
+    base: string,
+    segments: readonly string[],
+    followLeaf: boolean,
+    trailingDir: boolean,
+): { path?: string; missing?: boolean; mustBeDir?: boolean; error?: string } {
+    let resolved = base;
+    const queue = [...segments];
+    let hops = 0;
+    let missing = false;
+    let mustBeDir = trailingDir;
+    while (queue.length > 0) {
+        const seg = queue.shift()!;
+        const isLast = queue.length === 0 && !mustBeDir;
+        if (seg === "." || seg === "..") {
+            if (missing) return { error: "Path does not exist" };
+            if (seg === "..") resolved = path.dirname(resolved);
+            continue;
+        }
+        const next = path.join(resolved, seg);
+        if (missing) {
+            resolved = next;
+            continue;
+        }
+        let stat: fs.Stats;
+        try {
+            stat = fs.lstatSync(next);
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return { error: "Path is not accessible" };
+            missing = true;
+            resolved = next;
+            continue;
+        }
+        if (stat.isSymbolicLink() && (followLeaf || !isLast)) {
+            if (++hops > 40) return { error: "Too many levels of links" };
+            let target: string;
+            try {
+                target = fs.readlinkSync(next);
+            } catch {
+                return { error: "Path is not accessible" };
+            }
+            if (process.platform === "win32") {
+                const cleanTarget = target.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+                if (queue.length === 0 && endsWithSeparator(cleanTarget) && cleanTarget !== path.parse(cleanTarget).root) {
+                    mustBeDir = true;
+                }
+                const rest = queue.join(path.sep);
+                const substituted = path.resolve(resolved, rest ? `${cleanTarget}${path.sep}${rest}` : cleanTarget);
+                const nextRoot = path.parse(substituted).root;
+                resolved = nextRoot;
+                const nextSegments = splitPathSegments(substituted.slice(nextRoot.length));
+                queue.length = 0;
+                queue.push(...nextSegments);
+                continue;
+            }
+            const targetRoot = path.isAbsolute(target) ? path.parse(target).root : "";
+            // An absolute target starts again at its root; a relative one at the folder holding the link (`resolved`).
+            if (targetRoot) resolved = targetRoot;
+            const targetSegments = splitPathSegments(target.slice(targetRoot.length));
+            // A target ending in a separator must resolve to a folder across all remaining link hops.
+            if (queue.length === 0 && endsWithSeparator(target)) mustBeDir = true;
+            queue.unshift(...targetSegments);
+            continue;
+        }
+        if (!isLast && !stat.isDirectory()) return { error: "Not a directory" };
+        resolved = next;
     }
-    let real: string;
+    if (mustBeDir && missing) return { error: "Path does not exist" };
+    return { path: resolved, missing, mustBeDir };
+}
+
+/**
+ * Resolve a worker-local path against the allowed roots, matching the host OS: POSIX walks components without
+ * lexical collapse first, while Win32 GetFullPathNameW normalizes `.` and `..` lexically before opening the path.
+ * `path`: what an answer names, with every component but a link at the leaf resolved (for `mustExist`, the file
+ * itself, fully resolved). `writePath`: where a write lands through any links, checked against the roots.
+ */
+function resolveJailedPath(
+    candidate: string,
+    mustExist: boolean,
+    sessionRoots: readonly unknown[] = [],
+): { path?: string; writePath?: string; error?: string } {
+    const raw = String(candidate || "");
+    const rawRoot = path.isAbsolute(raw) ? path.parse(raw).root : "";
+    const rawTail = rawRoot ? raw.slice(rawRoot.length) : raw;
+    const trailingDir = splitPathSegments(rawTail).length > 0 && endsWithSeparator(raw);
+    // A write lands in a file: a path that ends in a separator names a folder, whether or not it exists yet.
+    if (!mustExist && trailingDir) return { error: `Destination is a directory path: ${candidate}` };
+    let base: string;
+    let segments: string[];
     try {
-        real = fs.realpathSync(probe);
+        if (process.platform === "win32") {
+            const full = path.resolve(raw);
+            base = path.parse(full).root;
+            segments = splitPathSegments(full.slice(base.length));
+        } else {
+            const absolute = path.isAbsolute(raw);
+            base = absolute ? path.parse(raw).root : fs.realpathSync(process.cwd());
+            segments = splitPathSegments(absolute ? raw.slice(base.length) : raw);
+        }
     } catch {
         return { error: `Path is not accessible: ${candidate}` };
     }
-    const effective = mustExist ? real : path.join(real, path.relative(probe, resolved));
-    const roots = allowedFileRoots();
-    const inJail = roots.some((root) => effective === root || effective.startsWith(root + path.sep));
+    const lands = walkPath(base, segments, true, trailingDir);
+    if (lands.error) return { error: `${lands.error}: ${candidate}` };
+    if (!mustExist && lands.mustBeDir) return { error: `Destination is a directory path: ${candidate}` };
+    const named = mustExist ? lands : walkPath(base, segments, false, trailingDir);
+    if (named.error) return { error: `${named.error}: ${candidate}` };
+    const roots = allowedFileRoots(sessionRoots);
+    const inJail = roots.some((root) => lands.path === root || lands.path!.startsWith(root + path.sep));
     if (!inJail) {
         return { error: `Path is outside the allowed roots (${roots.join(", ")}): ${candidate}` };
     }
-    if (mustExist && !fs.existsSync(effective)) {
+    if (mustExist && lands.missing) {
         return { error: `File not found: ${candidate}` };
     }
-    return { path: effective };
+    return { path: named.path, writePath: lands.path };
+}
+
+/**
+ * Write `body` to a jailed destination, checked again at write time: a link or folder swapped in while the bytes were
+ * downloading cannot move the write outside the roots. The parent is resolved once more after it is made, and the
+ * final open refuses a link at the leaf (O_NOFOLLOW). Answers the path as given, like resolveJailedPath.
+ */
+function writeJailedFile(candidate: string, body: Buffer, sessionRoots: readonly unknown[] = []): { path?: string; error?: string } {
+    const checked = resolveJailedPath(candidate, false, sessionRoots);
+    if (checked.error) return { error: checked.error };
+    const target = checked.writePath!;
+    const roots = allowedFileRoots(sessionRoots);
+    const inRoots = (candidatePath: string) => roots.some((root) => candidatePath === root || candidatePath.startsWith(root + path.sep));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const realParent = fs.realpathSync(path.dirname(target));
+    if (!inRoots(realParent)) {
+        return { error: `Path is outside the allowed roots (${roots.join(", ")}): ${candidate}` };
+    }
+    const finalTarget = path.join(realParent, path.basename(target));
+    let fd: number;
+    try {
+        fd = fs.openSync(
+            finalTarget,
+            fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0),
+            0o666,
+        );
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ELOOP" || code === "EMLINK") {
+            return { error: `Path became a link while the artifact was read: ${candidate}` };
+        }
+        throw error;
+    }
+    try {
+        fs.writeFileSync(fd, body);
+    } finally {
+        fs.closeSync(fd);
+    }
+    return { path: checked.path };
 }
 
 /**
@@ -155,8 +346,12 @@ function resolveJailedPath(candidate: string, mustExist: boolean): { path?: stri
  */
 function createArtifactToolsUnscoped(opts: {
     blobStore: ArtifactStore;
-    /** Identity sessions: resolves session identities for the tree check on foreign session ids. */
-    catalog?: SessionIdentityCatalog | null;
+    /**
+     * The worker's session catalog, in two roles. Identity sessions: it resolves session identities for the tree check
+     * on foreign session ids (a catalog without the lookup refuses those). When it has publishLive, each write announces
+     * `{ [filename]: sha256 }` on the session's "artifacts" live topic.
+     */
+    catalog?: (SessionIdentityCatalog & Partial<Pick<SessionCatalog, "publishLive">>) | null;
 }): Tool<any>[] {
     const { blobStore, catalog } = opts;
 
@@ -205,7 +400,7 @@ function createArtifactToolsUnscoped(opts: {
                         filename: { type: "string", description: "Source artifact filename." },
                         expectedSha256: {
                             type: "string",
-                            description: "Optional precondition: fail with SHA_MISMATCH if the copied bytes hash differently (sha256 of the stored bytes, as reported by list_artifacts/read_artifact metaOnly).",
+                            description: "Optional precondition: fail with SHA_MISMATCH, writing nothing, if the source bytes hash differently (sha256 of the stored bytes, as reported by list_artifacts/read_artifact metaOnly).",
                         },
                     },
                     required: ["filename"],
@@ -259,7 +454,7 @@ function createArtifactToolsUnscoped(opts: {
 
             try {
                 if (params.fromFile) {
-                    const jailed = resolveJailedPath(params.fromFile, true);
+                    const jailed = resolveJailedPath(params.fromFile, true, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     // Review DSS-001, DS2-001: the name the store writes, after the path is resolved (a link's target names it,
                     // and a blank filename falls back to it).
@@ -268,6 +463,7 @@ function createArtifactToolsUnscoped(opts: {
                     const metadata = await blobStore.uploadArtifactFromFile(
                         sessionId, filename, jailed.path!, contentType, { pinned },
                     );
+                    await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                     return JSON.stringify({
                         success: true,
                         sessionId,
@@ -285,17 +481,29 @@ function createArtifactToolsUnscoped(opts: {
                     // Source session defaults to self: the canonical save-as
                     // ("copy my canvas.html to app-<name>.html") should not
                     // require the model to know its own session id.
-                    const metadata = await blobStore.copyArtifact(
-                        from.sessionId || sessionId, from.filename, sessionId, filename, { pinned },
-                    );
-                    if (from.expectedSha256 && metadata.sha256 !== from.expectedSha256) {
-                        await blobStore.deleteArtifact(sessionId, metadata.filename);
+                    // The store hashes the source bytes it read and compares them before it writes: a mismatch throws
+                    // SHA_MISMATCH and leaves an existing destination as it was.
+                    let metadata;
+                    try {
+                        metadata = await blobStore.copyArtifact(
+                            from.sessionId || sessionId, from.filename, sessionId, filename,
+                            { pinned, ...(from.expectedSha256 !== undefined ? { expectedSha256: from.expectedSha256 } : {}) },
+                        );
+                    } catch (err: any) {
+                        if (err?.code === "SHA_MISMATCH") return toolError("SHA_MISMATCH", err.message, SHA_MISMATCH_HINT);
+                        throw err;
+                    }
+                    if (from.expectedSha256 !== undefined && metadata.sha256 !== from.expectedSha256) {
+                        // A store that ignores the option wrote the copy. It is not deleted (it may have replaced a
+                        // file) and not announced.
                         return toolError(
                             "SHA_MISMATCH",
-                            `Copied bytes hash ${metadata.sha256}, expected ${from.expectedSha256}. The copy was deleted.`,
-                            "The source artifact is not the bytes you believed. Re-verify the source with read_artifact({metaOnly: true}).",
+                            `Copied bytes hash ${metadata.sha256}, expected ${from.expectedSha256}. `
+                                + "This store did not check the digest before it wrote; the copy was kept and not announced.",
+                            SHA_MISMATCH_HINT,
                         );
                     }
+                    await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                     return JSON.stringify({
                         success: true,
                         sessionId,
@@ -316,6 +524,7 @@ function createArtifactToolsUnscoped(opts: {
                     sessionId, filename, params.content!, contentType,
                     { encoding: params.encoding, pinned },
                 );
+                await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
                 return JSON.stringify({
                     success: true,
                     sessionId,
@@ -441,16 +650,17 @@ function createArtifactToolsUnscoped(opts: {
                 }
 
                 if (params.toFile) {
-                    const jailed = resolveJailedPath(params.toFile, false);
+                    // Checked before the download (fail fast) and again when the bytes are written (writeJailedFile).
+                    const jailed = resolveJailedPath(params.toFile, false, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     const result = await blobStore.downloadArtifact(params.sessionId, params.filename);
-                    fs.mkdirSync(path.dirname(jailed.path!), { recursive: true });
-                    fs.writeFileSync(jailed.path!, result.body);
+                    const written = writeJailedFile(params.toFile, result.body, sessionFileRoots(context));
+                    if (written.error) return toolError("PATH_OUTSIDE_WORKDIR", written.error);
                     const { body: _body, ...metadata } = result;
                     return JSON.stringify({
                         success: true,
                         sessionId: params.sessionId,
-                        path: jailed.path,
+                        path: written.path,
                         ...metadata,
                         sha256: metadata.sha256 || crypto.createHash("sha256").update(result.body).digest("hex"),
                         artifactLink: artifactUri(params.sessionId, metadata.filename),
