@@ -334,10 +334,7 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
         // The message path writes nothing to the session catalog: its one write is the queue (the counting client).
         // So the no-write proof is a content fingerprint of every catalog table, not a row count of one table.
         // A failed read fails the test; it is never read as "unchanged".
-        const tables = (await fx.pool.query(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name",
-            [fx.cmsSchema])).rows.map((r) => r.table_name);
-        expect(tables).toContain("sessions");
+        let tables = [];
         const fingerprint = async () => {
             const parts = [];
             for (const t of tables) {
@@ -368,13 +365,17 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
                 expect(out.wakes, `${label}: ${op}`).toBe(1);
             }
         };
-        // The fingerprint sees a real catalog write: one changed column on one row moves it.
-        {
-            const before = await fingerprint();
-            await raw(`UPDATE ${S} SET updated_at = updated_at + interval '1 second' WHERE session_id = $1`, [fx.ids.d1]);
-            expect(await fingerprint(), "fingerprint detects a one-row catalog write").not.toBe(before);
-        }
         try {
+            tables = (await fx.pool.query(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' ORDER BY table_name",
+                [fx.cmsSchema])).rows.map((r) => r.table_name);
+            expect(tables).toContain("sessions");
+            // The fingerprint sees a real catalog write: one changed column on one row moves it.
+            {
+                const before = await fingerprint();
+                await raw(`UPDATE ${S} SET updated_at = updated_at + interval '1 second' WHERE session_id = $1`, [fx.ids.d1]);
+                expect(await fingerprint(), "fingerprint detects a one-row catalog write").not.toBe(before);
+            }
             // Positive controls on the real rows.
             await expectAdmitted("valid default -> default across trees", "d1", "d2");
             await expectAdmitted("valid same tree", "me1", "me1child");
