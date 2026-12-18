@@ -306,7 +306,7 @@ test("REG-10 the deadline is checked after decrypt: an answer that decrypts past
     assert.equal(s.tokens.size, 0);
 });
 
-test("REG-11 sign-in expired pauses the session through onSignInExpired", async () => {
+test("REG-11 an expired grant asks for approval again (pending) and does not pause the session through onSignInExpired", async () => {
     const s = memoryStore();
     const paused = [];
     let clock = Date.now();
@@ -317,8 +317,8 @@ test("REG-11 sign-in expired pauses the session through onSignInExpired", async 
     const { sealIdentityToken } = await load("identity-token-crypto");
     const binding = { purpose: "cache", rootSessionId: "root-1", resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject };
     s.tokens.set(`root-1|${FIXTURE_RESOURCE_KEY}|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY, storedBearerCredential()), expiresAt: clock - 1 });
-    await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_SIGNIN_EXPIRED"));
-    assert.deepEqual(paused, ["s1"]);
+    await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_SIGNIN_PENDING"));
+    assert.deepEqual(paused, []);
 });
 
 // ── error-and-observability ─────────────────────────────────────────────
