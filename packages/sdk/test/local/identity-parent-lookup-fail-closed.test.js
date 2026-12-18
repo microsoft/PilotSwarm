@@ -1,13 +1,17 @@
 /**
- * A lineage lookup that fails is not "no parent". On the real SessionManager and the real PgSessionCatalog, with only
- * the Copilot client faked and the catalog's getSession wrapped so chosen ids throw (or read as missing):
+ * A session that has a parent id is never a root (Andrew, 2026-12-18: "we cannot tolerate this sort of binding to wrong
+ * logical identity"). On the real SessionManager and the real PgSessionCatalog, with only the Copilot client faked and
+ * the catalog's reads wrapped so chosen ids throw (or read as missing):
  *
- * - The session's own row cannot be read: the turn is refused with IDENTITY_LOOKUP_UNAVAILABLE before the client is
- *   created or opened, no event is written, no Copilot key is requested and no warm session exists. It never runs as a
- *   root on the default identity.
- * - An ownerless sub-agent of a system session whose parent row cannot be read: refused the same way, never bound
- *   ownerless (it would lose the SYSTEM principal and run on the default credential).
- * - Controls: a real root (no parent) still runs; a parent row that is truly missing keeps today's behaviour (runs).
+ * - The session's own row cannot be read: refused (IDENTITY_LOOKUP_UNAVAILABLE).
+ * - Its parent row cannot be read (owned or ownerless child): refused (IDENTITY_PARENT_UNAVAILABLE).
+ * - Its parent row is not there: refused (PARENT_DELETED). This was a "runs as before" control; Andrew's instruction
+ *   made it a refusal.
+ * - Each refusal: the client is never created or opened (no model provider call, no token), no event, no Copilot key
+ *   read, no warm session. The catalog's error text is not in the message.
+ * - A child of an As Me root never resolves to default: refused when its parent read fails, when its own stored
+ *   identity is missing, and when that identity cannot be read.
+ * - Control: a real root (no parent id) still runs.
  *
  * Each case runs with Run-as-me off (only the default identity registered) and on (an owner-bound identity registered).
  *
@@ -23,7 +27,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
-    sealIdentityRegistry,
+    sealIdentityRegistry, admitIdentityRoot,
 } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -49,7 +53,7 @@ async function caught(call) {
  * The real catalog with getSession wrapped at the edge: an id in `throwing` throws (the database is unreachable), an id
  * in `missing` reads as no row. Every other method is the real one. Copilot key reads are counted.
  */
-function faultyCatalog(real, throwing, missing, calls) {
+function faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing) {
     return new Proxy(real, {
         get(target, prop) {
             if (prop === "getSession") {
@@ -58,6 +62,13 @@ function faultyCatalog(real, throwing, missing, calls) {
                     if (throwing.has(id)) throw new Error("connection terminated unexpectedly");
                     if (missing.has(id)) return null;
                     return target.getSession(id);
+                };
+            }
+            if (prop === "getSessionIdentity") {
+                return async id => {
+                    if (identityThrowing.has(id)) throw new Error("connection terminated unexpectedly");
+                    if (identityMissing.has(id)) return null;
+                    return target.getSessionIdentity(id);
                 };
             }
             if (prop === "getUserGitHubCopilotKey") {
@@ -70,11 +81,12 @@ function faultyCatalog(real, throwing, missing, calls) {
 }
 
 /** One worker process whose only fakes are the Copilot client and the wrapped getSession. */
-async function workerProcess(env, stateDir, cleanup, { throwing = new Set(), missing = new Set() } = {}) {
+async function workerProcess(env, stateDir, cleanup, { throwing = new Set(), missing = new Set(), identityThrowing = new Set(),
+    identityMissing = new Set() } = {}) {
     const real = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await real.initialize();
     const calls = { getSession: [], copilotKey: [], ensureClient: 0 };
-    const catalog = faultyCatalog(real, throwing, missing, calls);
+    const catalog = faultyCatalog(real, throwing, missing, calls, identityThrowing, identityMissing);
     const manager = new SessionManager(undefined, null, { frameworkBasePrompt: "base", nativeSubagents: "off" }, stateDir);
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
@@ -101,7 +113,7 @@ async function eventCount(catalog, sessionId) {
 }
 
 for (const runAsMe of [false, true]) {
-    describe(`a failed lineage lookup at turn start (Run-as-me ${runAsMe ? "on" : "off"})`, () => {
+    describe(`a failed or missing lineage read at turn start (Run-as-me ${runAsMe ? "on" : "off"})`, () => {
         const cleanup = [];
         const stateDirs = [];
         afterAll(async () => {
@@ -128,32 +140,47 @@ for (const runAsMe of [false, true]) {
             return { env, stateDir, root, systemRoot, ownChild, ownerlessChild };
         }
 
-        function expectRefusedWithoutEffect(error, worker, sessionId, before) {
-            expect(error?.code, String(error?.message ?? "the turn ran")).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
-            expect(error.retryable, "a transient read failure is retryable").toBe(true);
+        async function expectRefusedWithoutEffect(error, code, worker, sessionId, before) {
+            expect(error?.code, String(error?.message ?? "the turn ran")).toBe(code);
             expect(error.message).not.toContain("connection terminated unexpectedly");
             expect(worker.opened).toEqual([]);
             expect(worker.calls.ensureClient).toBe(0);
             expect(worker.calls.copilotKey).toEqual([]);
             expect(worker.manager.sessions.has(sessionId)).toBe(false);
-            return eventCount(worker.real, sessionId).then(count => expect(count).toBe(before));
+            expect(await eventCount(worker.real, sessionId)).toBe(before);
+        }
+
+        async function turn(t, sessionId, faults, code, readsParent) {
+            const worker = await workerProcess(t.env, t.stateDir, cleanup, faults);
+            const before = await eventCount(worker.real, sessionId);
+            const error = await caught(() => worker.manager.getOrCreate(sessionId, { model: "gpt-test" }, { turnIndex: 0 }));
+            if (readsParent) expect(worker.calls.getSession).toContain(readsParent);
+            await expectRefusedWithoutEffect(error, code, worker, sessionId, before);
+            return error;
         }
 
         it("refuses a sub-agent whose own row cannot be read: it never runs as a root on the default identity", { timeout: TIMEOUT }, async () => {
             const t = await tree();
-            const worker = await workerProcess(t.env, t.stateDir, cleanup, { throwing: new Set([t.ownChild]) });
-            const before = await eventCount(worker.real, t.ownChild);
-            const error = await caught(() => worker.manager.getOrCreate(t.ownChild, { model: "gpt-test" }, { turnIndex: 0 }));
-            await expectRefusedWithoutEffect(error, worker, t.ownChild, before);
+            const error = await turn(t, t.ownChild, { throwing: new Set([t.ownChild]) }, "IDENTITY_LOOKUP_UNAVAILABLE");
+            expect(error.retryable, "a transient read failure is retryable").toBe(true);
         });
 
         it("refuses an ownerless sub-agent whose parent row cannot be read: it is never bound ownerless", { timeout: TIMEOUT }, async () => {
             const t = await tree();
-            const worker = await workerProcess(t.env, t.stateDir, cleanup, { throwing: new Set([t.systemRoot]) });
-            const before = await eventCount(worker.real, t.ownerlessChild);
-            const error = await caught(() => worker.manager.getOrCreate(t.ownerlessChild, { model: "gpt-test" }, { turnIndex: 0 }));
-            expect(worker.calls.getSession).toContain(t.systemRoot);
-            await expectRefusedWithoutEffect(error, worker, t.ownerlessChild, before);
+            const error = await turn(t, t.ownerlessChild, { throwing: new Set([t.systemRoot]) }, "IDENTITY_PARENT_UNAVAILABLE", t.systemRoot);
+            expect(error.retryable).toBe(true);
+        });
+
+        it("refuses an owned sub-agent whose parent row cannot be read: a parent id is never skipped", { timeout: TIMEOUT }, async () => {
+            const t = await tree();
+            await turn(t, t.ownChild, { throwing: new Set([t.root]) }, "IDENTITY_PARENT_UNAVAILABLE", t.root);
+        });
+
+        it("refuses a sub-agent whose parent row is not there (was: runs as before; changed by Andrew's instruction)", { timeout: TIMEOUT }, async () => {
+            const t = await tree();
+            const ownerless = await turn(t, t.ownerlessChild, { missing: new Set([t.systemRoot]) }, "PARENT_DELETED", t.systemRoot);
+            expect(ownerless.retryable ?? false).toBe(false);
+            await turn(t, t.ownChild, { missing: new Set([t.root]) }, "PARENT_DELETED", t.root);
         });
 
         it("control: a real root with no parent still runs, and its turn reads no parent", { timeout: TIMEOUT }, async () => {
@@ -163,13 +190,59 @@ for (const runAsMe of [false, true]) {
             expect(worker.opened).toEqual([["create", t.root]]);
             expect(worker.calls.getSession.every(id => id === t.root)).toBe(true);
         });
-
-        it("control: a parent row that is truly missing keeps today's behaviour (the turn runs)", { timeout: TIMEOUT }, async () => {
-            const t = await tree();
-            const worker = await workerProcess(t.env, t.stateDir, cleanup, { missing: new Set([t.systemRoot]) });
-            await worker.manager.getOrCreate(t.ownerlessChild, { model: "gpt-test" }, { turnIndex: 0 });
-            expect(worker.calls.getSession).toContain(t.systemRoot);
-            expect(worker.opened).toEqual([["create", t.ownerlessChild]]);
-        });
     });
 }
+
+describe("a child of an As Me root never resolves to default", () => {
+    const cleanup = [];
+    const stateDirs = [];
+    afterAll(async () => {
+        while (cleanup.length) await cleanup.pop()();
+        for (const dir of stateDirs) rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function asMeTree() {
+        const env = getEnv();
+        const stateDir = mkdtempSync(join(tmpdir(), "ps-parent-lookup-asme-"));
+        stateDirs.push(stateDir);
+        sealRegistry(true);
+        const setup = await workerProcess(env, stateDir, cleanup);
+        const root = randomUUID();
+        const child = randomUUID();
+        await setup.real.createSession(root, { model: "gpt-test", owner: ALICE, identityMode: "user", identityId: "me",
+            identityAdmission: admitIdentityRoot(root, "me") });
+        await setup.real.createSession(child, { model: "gpt-test", owner: ALICE, parentSessionId: root });
+        expect(await setup.real.getSessionIdentity(child)).toMatchObject({ mode: "user" });
+        return { env, stateDir, root, child };
+    }
+
+    async function refusedNotDefault(faults, code) {
+        const t = await asMeTree();
+        const worker = await workerProcess(t.env, t.stateDir, cleanup, faults(t));
+        const before = await eventCount(worker.real, t.child);
+        const error = await caught(() => worker.manager.getOrCreate(t.child, { model: "gpt-test" }, { turnIndex: 0 }));
+        expect(error, "the turn ran").not.toBe(null);
+        if (code) expect(error.code, String(error.message)).toBe(code);
+        expect(worker.opened).toEqual([]);
+        expect(worker.calls.ensureClient).toBe(0);
+        expect(worker.calls.copilotKey).toEqual([]);
+        expect(worker.manager.sessions.has(t.child)).toBe(false);
+        expect(await eventCount(worker.real, t.child)).toBe(before);
+    }
+
+    it("when its parent read fails", { timeout: TIMEOUT }, async () => {
+        await refusedNotDefault(t => ({ throwing: new Set([t.root]) }), "IDENTITY_PARENT_UNAVAILABLE");
+    });
+
+    it("when its parent row is not there", { timeout: TIMEOUT }, async () => {
+        await refusedNotDefault(t => ({ missing: new Set([t.root]) }), "PARENT_DELETED");
+    });
+
+    it("when its own stored identity is missing", { timeout: TIMEOUT }, async () => {
+        await refusedNotDefault(t => ({ identityMissing: new Set([t.child]) }), "IDENTITY_LOOKUP_UNAVAILABLE");
+    });
+
+    it("when its own stored identity cannot be read", { timeout: TIMEOUT }, async () => {
+        await refusedNotDefault(t => ({ identityThrowing: new Set([t.child]) }), null);
+    });
+});

@@ -286,3 +286,24 @@ test("review DRR-1: a create that finds the agent session deleted is refused una
     });
     await assert.rejects(flaky.spawn(request()), /connection reset/);
 });
+
+test("an owner read that fails after the level check refuses the step: the child is never created ownerless", async () => {
+    const sessions = rows();
+    let reads = 0;
+    const created = [];
+    const host = createWorkflowAgentNodeHost({
+        getSession: async id => {
+            if (id === "P" && ++reads > 1) throw Object.assign(new Error("raw catalog text 5d0"), { code: "ECONNRESET" });
+            return sessions[id] ?? null;
+        },
+        getSessionCreationConfig: async () => null,
+        resolveAgent: async () => null,
+        createChild: async spec => { created.push(spec); },
+    });
+    let outcome;
+    try { outcome = await host.spawn(request()); } catch (error) { outcome = { thrown: error }; }
+    assert.deepEqual(created, [], "nothing is created");
+    const code = outcome?.thrown?.code ?? outcome?.refused?.code;
+    assert.ok(code, `the step is refused: ${JSON.stringify(outcome)}`);
+    assert.ok(!JSON.stringify(outcome?.refused ?? outcome?.thrown?.message ?? "").includes("raw catalog text 5d0"));
+});

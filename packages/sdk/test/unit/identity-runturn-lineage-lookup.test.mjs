@@ -25,6 +25,10 @@ const RAW = "raw catalog text 7f3a";
 const transient = () => Object.assign(new Error(`${RAW}: connection reset`), { code: "ECONNRESET" });
 const READABLE = "runturn-readable-row";
 const FLAKY = "runturn-row-fails-on-second-read";
+const CHILD_PARENT_THROWS = "runturn-child-parent-unreadable";
+const CHILD_PARENT_GONE = "runturn-child-parent-gone";
+const PARENT_THROWS = "runturn-parent-unreadable";
+const PARENT_GONE = "runturn-parent-gone";
 const STOP = "stop after getOrCreate";
 
 function harness(t, { realGetOrCreate = false } = {}) {
@@ -37,7 +41,11 @@ function harness(t, { realGetOrCreate = false } = {}) {
             if (sessionId === UNREADABLE) throw transient();
             if (sessionId === BROKEN) throw Object.assign(new Error(`${RAW}: relation does not exist`), { code: "42P01" });
             if (sessionId === FLAKY && calls.getSession.filter(id => id === FLAKY).length > 1) throw transient();
-            return { sessionId, model: "gpt-test", owner: null, parentSessionId: null, rootSessionId: sessionId };
+            if (sessionId === PARENT_THROWS) throw transient();
+            if (sessionId === PARENT_GONE) return null;
+            const parentSessionId = sessionId === CHILD_PARENT_THROWS ? PARENT_THROWS : sessionId === CHILD_PARENT_GONE ? PARENT_GONE : null;
+            return { sessionId, model: "gpt-test", owner: { provider: "test", subject: "alice" }, parentSessionId,
+                rootSessionId: parentSessionId ?? sessionId };
         },
         getUserGitHubCopilotKey: async principal => { calls.copilotKey.push(principal); return null; },
         recordEvents: async (sessionId, events) => { for (const event of events) calls.events.push({ sessionId, ...event }); },
@@ -116,6 +124,28 @@ test("a lookup failure inside getOrCreate stays a thrown, retryable refusal, not
     assert.equal(calls.ensureClient, 0);
     assert.deepEqual(calls.copilotKey, []);
     assert.deepEqual(calls.events, []);
+});
+
+test("a sub-agent whose parent read fails is refused (retryable) before any effect: a parent id is never a root", async t => {
+    const { calls, runTurn } = harness(t);
+    const { error, result } = await outcome(() => runTurn(CHILD_PARENT_THROWS));
+    assert.equal(error?.code, "IDENTITY_PARENT_UNAVAILABLE",
+        `expected a thrown IDENTITY_PARENT_UNAVAILABLE, got ${error ? `${error.code ?? ""} ${error.message}` : JSON.stringify(result)}`);
+    assert.equal(error.retryable, true);
+    assert.ok(!error.message.includes(RAW));
+    assert.ok(calls.getSession.includes(PARENT_THROWS));
+    assertNoEffect(calls);
+});
+
+test("a sub-agent whose parent row is not there is refused for good before any effect (PARENT_DELETED)", async t => {
+    const { calls, runTurn } = harness(t);
+    const { error, result } = await outcome(() => runTurn(CHILD_PARENT_GONE));
+    assert.equal(error, undefined, `expected a final refusal result, got a thrown ${error?.message}`);
+    assert.equal(result?.type, "error");
+    assert.equal(result.retryable, false);
+    assert.match(result.message, /PARENT_DELETED|does not exist/);
+    assert.ok(calls.getSession.includes(PARENT_GONE));
+    assertNoEffect(calls);
 });
 
 test("control: a readable row reaches getOrCreate", async t => {
