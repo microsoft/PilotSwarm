@@ -127,7 +127,7 @@ export function registerArtifactTools(server: McpServer, ctx: ServerContext) {
                 from_filename: z.string().min(1).describe("Source artifact filename"),
                 to_session_id: sessionIdShape().describe("Destination session"),
                 to_filename: z.string().optional().describe("Destination filename (defaults to the source name)"),
-                expected_sha256: z.string().optional().describe("Fail if the source bytes hash differently: nothing is copied (a source rewritten during the copy deletes the copy)"),
+                expected_sha256: z.string().optional().describe("Fail if the source bytes hash differently (compared exactly): nothing is copied, and an existing destination keeps its bytes"),
             },
         },
         withToolErrors(async ({ from_session_id, from_filename, to_session_id, to_filename, expected_sha256 }) => {
@@ -139,7 +139,7 @@ export function registerArtifactTools(server: McpServer, ctx: ServerContext) {
                     fromFilename: from_filename,
                     toSessionId: to_session_id,
                     toFilename: to_filename,
-                    ...(expected_sha256 ? { expectedSha256: expected_sha256 } : {}),
+                    ...(expected_sha256 !== undefined ? { expectedSha256: expected_sha256 } : {}),
                 }) as { filename?: string; sha256?: string } | null;
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
@@ -148,11 +148,11 @@ export function registerArtifactTools(server: McpServer, ctx: ServerContext) {
                 }
                 throw err;
             }
-            // A server that ignored the digest: check the copy here, as before.
-            if (expected_sha256 && meta?.sha256 !== expected_sha256) {
-                await ops.deleteArtifact({ sessionId: to_session_id, filename: meta?.filename ?? to_filename ?? from_filename });
+            // A server that ignored the digest wrote the copy. It is not deleted: it may have replaced a file.
+            if (expected_sha256 !== undefined && meta?.sha256 !== expected_sha256) {
                 return errorResult(
-                    `SHA_MISMATCH: copied bytes hash ${meta?.sha256}, expected ${expected_sha256}. The copy was deleted.`,
+                    `SHA_MISMATCH: copied bytes hash ${meta?.sha256}, expected ${expected_sha256}. `
+                        + "This server did not check the digest before it wrote; the copy was kept.",
                     { from_session_id, from_filename },
                 );
             }

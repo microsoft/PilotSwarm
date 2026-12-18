@@ -188,7 +188,7 @@ status channel.
 | uploadArtifact | `PUT /api/v1/sessions/:sessionId/artifacts/:filename` | sessionId (path), filename (path), content (body), contentType (body), contentEncoding (body) | Upload artifact content (base64 for binary; 2 MB JSON limit). |
 | deleteArtifact | `DELETE /api/v1/sessions/:sessionId/artifacts/:filename` | sessionId (path), filename (path) | Delete an artifact. |
 | readArtifactBase64 | `GET /api/v1/sessions/:sessionId/artifacts/:filename/base64` | sessionId (path), filename (path), maxBytes (query) | Size-guarded base64 read for binary artifacts (JSON-safe; default 256 KB, max 1 MB). |
-| copyArtifact | `POST /api/v1/artifacts/copy` | fromSessionId, fromFilename, toSessionId, toFilename, expectedSha256? (body) | Server-side artifact copy between sessions (read access on the source, write on the target); result metadata carries `sha256` and copy provenance. With `expectedSha256`, a source whose bytes hash otherwise answers 409 `SHA_MISMATCH` before anything is written or announced. |
+| copyArtifact | `POST /api/v1/artifacts/copy` | fromSessionId, fromFilename, toSessionId, toFilename, expectedSha256? (body) | Server-side artifact copy between sessions (read access on the source, write on the target); result metadata carries `sha256` and copy provenance. With `expectedSha256` (compared exactly, never trimmed), the source bytes read are hashed before the write. A mismatch answers 409 `SHA_MISMATCH`, writes and announces nothing, and keeps an existing destination. |
 | setArtifactPinned | `PUT /api/v1/sessions/:sessionId/artifacts/:filename/pinned` | sessionId (path), filename (path), pinned (body) | Pin/unpin an artifact; pinned artifacts survive bulk session cleanup. |
 
 ### Management: sessions

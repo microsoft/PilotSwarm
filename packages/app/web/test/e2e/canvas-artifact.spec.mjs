@@ -107,13 +107,14 @@ function png(width, rgb) {
     ]);
 }
 
-async function drawWatcher(page, { holdReads = false, html = WATCHER, artifacts = {}, query = "", events = null } = {}) {
+async function drawWatcher(page, { holdReads = false, html = WATCHER, doc = "# Doc v1", artifacts = {}, query = "", events = null } = {}) {
     // holdReads: doc.md reads wait (with the text of when they were asked) until state.releaseReads().
     // state.gate: when set, a doc.md read asked now waits for that promise (with the text of when it was asked).
     // artifacts: more files, { [filename]: { contentType, body } }, listed and served by state.files.
+    // doc: doc.md's text from the first read on, set before the page is opened.
     let releaseReads;
     const held = holdReads ? new Promise((resolve) => { releaseReads = resolve; }) : null;
-    const state = { html, doc: "# Doc v1", textReads: [], textAnswers: 0, sockets: [], liveMessages: [], holding: holdReads, releaseReads: () => releaseReads?.(), gate: null, files: { ...artifacts }, downloads: [] };
+    const state = { html, doc, textReads: [], textAnswers: 0, sockets: [], liveMessages: [], holding: holdReads, releaseReads: () => releaseReads?.(), gate: null, files: { ...artifacts }, downloads: [] };
     const entry = (filename) => ({ filename, contentType: state.files[filename].contentType, sizeBytes: state.files[filename].body.length, uploadedAt: "2026-12-01T00:00:00.000Z", source: "agent", isBinary: false });
     await page.routeWebSocket("**/api/v1/ws", (socket) => {
         state.sockets.push(socket);
@@ -270,8 +271,7 @@ test("a slow first read that answers after a newer read never replaces the newer
 });
 
 test("follow() stays on A when the file changes to B and back to A before B's slow read answers", async ({ page }) => {
-    const { state, frame, send, subscribedToArtifacts } = await drawWatcher(page, { html: FOLLOWER });
-    state.doc = "# A";
+    const { state, frame, send, subscribedToArtifacts } = await drawWatcher(page, { html: FOLLOWER, doc: "# A" });
     await expect(frame.locator("#text")).toHaveText("# A");
     await expect.poll(subscribedToArtifacts).toBe(true);
     send({ type: "live", sessionId, topic: "artifacts", seq: 1, kind: "snapshot", data: { "doc.md": sha("# A") } });

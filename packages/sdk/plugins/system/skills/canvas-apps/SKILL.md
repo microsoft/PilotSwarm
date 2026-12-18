@@ -386,7 +386,11 @@ function CanvasArtifact() {
   window.addEventListener("message", (e) => {
     const m = e.data || {};
     if (m.type === "canvas-artifact-change" && !all && !names.has(m.filename)) return;   // another helper's file
-    if (m.type === "canvas-artifact-change" || m.type === "canvas-artifact-error") { listeners.forEach((f) => f(m)); return; }
+    if (m.type === "canvas-artifact-change" || m.type === "canvas-artifact-error") {
+      // Each watch hears only the files it named; an error reaches every listener.
+      listeners.forEach((l) => { if (m.type !== "canvas-artifact-change" || !l.filter || l.filter.has(m.filename)) l.fn(m); });
+      return;
+    }
     if (m.type !== "canvas-artifact-result") return;
     const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id);
     if (!m.ok && m.code === "NOT_READY" && w.tries > 0) { setTimeout(() => ask(w.msg, w.tries - 1).then(w.res, w.rej), 250); return; }
@@ -403,7 +407,7 @@ function CanvasArtifact() {
   };
   // filenames (optional): hear only these files. → { watching: true }
   const watch = (f, filenames) => {
-    if (f) listeners.push(f);
+    if (f) listeners.push({ fn: f, filter: filenames ? new Set(filenames) : null });
     if (filenames) filenames.forEach((name) => names.add(name)); else all = true;
     return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
   };
@@ -429,7 +433,7 @@ function CanvasArtifact() {
   };
   return {
     readText, readLatest, watch, follow,
-    onChange: (f) => { listeners.push(f); },                    // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
+    onChange: (f) => { listeners.push({ fn: f, filter: null }); },   // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
   };
 }
 ```
@@ -441,7 +445,9 @@ watches it, and renders each newer version once. A slow read never replaces
 a newer one, and a file that changes and changes back (A, then B, then A
 before B's read answers) stays on A with no extra read.
 
-`watch(onChange, ["report.md"])` hears only the files it names. A
+`watch(onChange, ["report.md"])` hears only the files it names, also
+when the same helper has other watches for other files. `onChange(f)`
+hears every file the helper's watches name. A
 `watch` that names none hears `{ filename, sha256 }` for each artifact in
 the session's live map: every name written (by the agent's
 `write_artifact`, a copy, or a portal upload) and not deleted in the

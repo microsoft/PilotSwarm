@@ -736,7 +736,8 @@ export class HttpApiTransport {
             fromFilename,
             toSessionId,
             toFilename,
-            ...(options?.expectedSha256 ? { expectedSha256: options.expectedSha256 } : {}),
+            // Sent whenever given, blank included: the server compares it exactly and refuses a mismatch.
+            ...(options?.expectedSha256 !== undefined ? { expectedSha256: options.expectedSha256 } : {}),
         });
     }
 

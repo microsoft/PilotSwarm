@@ -28,6 +28,7 @@ function makeTransport({ publishLive } = {}) {
     };
     transport.mgmt = { _sharedClientStorage: () => ({ catalog }) };
     return {
+        root: dir,
         transport,
         published,
         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -200,25 +201,85 @@ test("copyArtifact with a mismatching expectedSha256 copies nothing, keeps the d
     }
 });
 
-test("copyArtifact whose source changes between the check and the copy deletes the copy and announces nothing", async () => {
+/** sess-10/copy.md exists and is pinned; the test's copy must leave it exactly so. */
+async function seedPinnedDestination(h) {
+    await h.transport.uploadArtifactContent("sess-10", "copy.md", "# Kept\n", "text/markdown");
+    await h.transport.setArtifactPinned("sess-10", "copy.md", true);
+    h.published.length = 0;
+}
+
+async function assertDestinationKept(h) {
+    assert.equal(await h.transport.downloadArtifact("sess-10", "copy.md"), "# Kept\n", "the destination keeps its bytes");
+    const meta = await h.transport.getArtifactMetadata("sess-10", "copy.md");
+    assert.equal(meta.pinned, true, "the destination stays pinned");
+    assert.equal(meta.sha256, sha(Buffer.from("# Kept\n")));
+    assert.deepEqual(h.published, [], "a refused copy is never announced");
+}
+
+test("copyArtifact of a legacy source without a stored digest checks the bytes and keeps the destination", async () => {
+    const h = makeTransport();
+    try {
+        await h.transport.uploadArtifactContent("sess-9", "source.md", "# Source v2\n", "text/markdown");
+        // A legacy artifact: its metadata carries no sha256.
+        const metaPath = path.join(h.root, "artifacts", "sess-9", ".ps-artifact-metadata", `${sha(Buffer.from("source.md"))}.json`);
+        const stored = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+        delete stored.sha256;
+        fs.writeFileSync(metaPath, JSON.stringify(stored));
+        assert.equal((await h.transport.getArtifactMetadata("sess-9", "source.md")).sha256, undefined, "the source has no stored digest");
+        await seedPinnedDestination(h);
+
+        await assert.rejects(
+            h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md", { expectedSha256: sha(Buffer.from("# Source v1\n")) }),
+            (error) => error.code === "SHA_MISMATCH" && error.status === 409 && /Nothing was copied/.test(error.message),
+        );
+        await assertDestinationKept(h);
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("copyArtifact whose source is rewritten during the call checks the bytes it read and keeps the destination", async () => {
     const h = makeTransport();
     try {
         await h.transport.uploadArtifactContent("sess-9", "source.md", "# Source v1\n", "text/markdown");
-        h.published.length = 0;
+        await seedPinnedDestination(h);
         const expected = sha(Buffer.from("# Source v1\n"));
-        // The source is rewritten after the digest check and before the copy reads it.
+        // The source is rewritten just before the copy reads it: the bytes read are v2.
         const store = h.transport.artifactStore;
-        const realCopy = store.copyArtifact.bind(store);
-        store.copyArtifact = async (...args) => {
+        const realDownload = store.downloadArtifact.bind(store);
+        store.downloadArtifact = async (...args) => {
+            store.downloadArtifact = realDownload;
             await store.uploadArtifact("sess-9", "source.md", "# Source v2\n", "text/markdown");
-            return realCopy(...args);
+            return realDownload(...args);
         };
         await assert.rejects(
             h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md", { expectedSha256: expected }),
-            (error) => error.code === "SHA_MISMATCH" && /The copy was deleted/.test(error.message),
+            (error) => error.code === "SHA_MISMATCH" && error.status === 409 && error.actualSha256 === sha(Buffer.from("# Source v2\n")),
         );
-        assert.equal(await h.transport.getArtifactMetadata("sess-10", "copy.md"), null, "the rejected copy is gone");
-        assert.deepEqual(h.published, [], "the rejected copy's digest is never announced");
+        await assertDestinationKept(h);
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("copyArtifact compares expectedSha256 exactly: a padded or blank digest is refused, never trimmed or ignored", async () => {
+    const h = makeTransport();
+    try {
+        await h.transport.uploadArtifactContent("sess-9", "source.md", "# Source\n", "text/markdown");
+        await seedPinnedDestination(h);
+        const valid = sha(Buffer.from("# Source\n"));
+        for (const expectedSha256 of [`${valid} `, ` ${valid}`, "   ", ""]) {
+            await assert.rejects(
+                h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md", { expectedSha256 }),
+                (error) => error.code === "SHA_MISMATCH" && error.status === 409 && error.expectedSha256 === expectedSha256,
+                JSON.stringify(expectedSha256),
+            );
+            await assertDestinationKept(h);
+        }
+        // Positive control: the exact digest copies and announces the copy.
+        const copied = await h.transport.copyArtifact("sess-9", "source.md", "sess-10", "copy.md", { expectedSha256: valid });
+        assert.equal(copied.sha256, valid);
+        assert.deepEqual(h.published.map((p) => p.input.patch), [{ "copy.md": valid }]);
     } finally {
         h.cleanup();
     }

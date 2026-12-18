@@ -283,6 +283,29 @@ test("a copy refused for its expected digest leaves the destination as it was an
     }
 });
 
+test("a padded or blank expectedSha256 over HTTP is refused exactly: the destination stays and nothing is announced", async () => {
+    const alice = signIn("alice");
+    await alice.transport.uploadArtifactContent(SESSION, "kept.md", "# Kept\n", "text/markdown");
+    await alice.transport.uploadArtifactContent(SESSION, "source.md", "# Source\n", "text/markdown");
+    const valid = sha("# Source\n");
+    const announced = [];
+    const publishLive = liveCatalog.publishLive;
+    liveCatalog.publishLive = async (...args) => { announced.push(args[2]?.patch); return publishLive(...args); };
+    try {
+        for (const expectedSha256 of [`${valid} `, "   ", ""]) {
+            await assert.rejects(
+                alice.transport.copyArtifact(SESSION, "source.md", SESSION, "kept.md", { expectedSha256 }),
+                (error) => error.code === "SHA_MISMATCH" && error.status === 409 && /Nothing was copied/.test(error.message),
+                JSON.stringify(expectedSha256),
+            );
+            assert.equal(await alice.transport.downloadArtifact(SESSION, "kept.md"), "# Kept\n", "the destination keeps its bytes");
+            assert.deepEqual(announced, [], "a refused copy is never announced");
+        }
+    } finally {
+        liveCatalog.publishLive = publishLive;
+    }
+});
+
 test("a person the session is not shared with reads FORBIDDEN and the watch ends UNAVAILABLE", async () => {
     const carol = signIn("carol");
     const denied = await carol.read("report.md");

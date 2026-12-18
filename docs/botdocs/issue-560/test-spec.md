@@ -27,13 +27,31 @@ Each test below failed on `6dd458f5e` and passes with the round 6 fixes.
 |---|---|---|
 | `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `toFile through a link whose target climbs out of a linked folder lands where the OS resolves it` | With `current -> releases/v2` and `report.md -> current/../summary.md`, the bytes land in `releases/summary.md`. The folder's own `summary.md` keeps `TOP`. |
 | `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact with a mismatching expectedSha256 copies nothing, keeps the destination, and announces nothing` | A wrong digest answers `SHA_MISMATCH` (409). The destination keeps its bytes, and no live patch is sent. A right digest copies and announces once. |
-| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact whose source changes between the check and the copy deletes the copy and announces nothing` | A source rewritten after the check deletes the copy, with no live patch. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact whose source changes between the check and the copy deletes the copy and announces nothing` | Replaced in round 7: a copy no longer deletes anything (see the next section). |
 | `packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | `a copy refused for its expected digest leaves the destination as it was and announces nothing` | Through `HttpApiTransport`, the routes and `NodeSdkTransport`, the refused copy sends no live patch. The watching viewer hears nothing new. |
 | `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `a second helper whose watch an earlier helper's watch already covers still hears the current digest` | For an unscoped and a scoped first watch, the second helper hears `{ watching: true }` and then the v2 digest. The session keeps one subscription. |
 | `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `follow keeps A when the file changes to B and back to A before B's slow read answers` | The change back to A reads nothing, and the slow B answer is dropped. A later change C renders. |
 | `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `follow() stays on A when the file changes to B and back to A before B's slow read answers` | The same race in the browser, through the real `CanvasFrame`. |
 | `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `a chat thumbnail shows the new picture when it is written again, and an error mark when it is deleted` | A mounted chat thumbnail changes from a 1-pixel to a 3-pixel PNG. A deletion shows the error mark. |
 | `packages/app/web/test/e2e/canvas-artifact.spec.mjs` | `an image open in Files shows the new picture when it is written again under its name` | The open SVG preview shows the new bytes. This path also passed before the fix, because the shown preview remounts. |
+
+## Review Round 7 Tests
+
+Each test below failed on `4e883c587` and passes with the round 7 fixes.
+
+| Test File | Test | What It Checks |
+|---|---|---|
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact of a legacy source without a stored digest checks the bytes and keeps the destination` | The source metadata has no `sha256`. A wrong digest answers 409 `SHA_MISMATCH`. The pinned destination keeps its bytes and its pin, and no live patch is sent. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact whose source is rewritten during the call checks the bytes it read and keeps the destination` | The source changes just before the store reads it. The check uses the bytes read, so the pinned destination stays and nothing is announced. |
+| `packages/app/host/test/node-sdk-transport-artifact-live.test.mjs` | `copyArtifact compares expectedSha256 exactly: a padded or blank digest is refused, never trimmed or ignored` | A digest with a trailing or leading space, `"   "` and `""` each answer 409. The exact digest copies and announces once. |
+| `packages/app/web/test/canvas-artifact-shared-viewer.test.mjs` | `a padded or blank expectedSha256 over HTTP is refused exactly: the destination stays and nothing is announced` | The same three values through `HttpApiTransport` and the routes. |
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `fromArtifact with a wrong expectedSha256 keeps an existing pinned destination and announces nothing` | `write_artifact` answers `SHA_MISMATCH` with the hint. The existing pinned `copy.md` keeps its bytes and its pin. |
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `fromArtifact through a store that ignores expectedSha256 answers SHA_MISMATCH, keeps the copy and announces nothing` | A store that drops the option: the tool reports the mismatch, deletes nothing and announces nothing. |
+| `packages/sdk/test/unit/artifact-live-workspace.test.mjs` | `toFile walks each component as POSIX does: a file before .. is not a folder, and a direct .. after a link applies to its target` | `report.md -> plain.txt/../summary.md` answers `Not a directory`, and `summary.md` is untouched. A given `current/../summary.md` writes `releases/summary.md`. `a\b.md` is one POSIX file name. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `two watches on one helper each hear only the files they name; an error reaches both` | One `CanvasArtifact()` with watches for `a.md` and `b.md`: each listener hears its own file and the error. |
+| `packages/app/ui/core/test/canvas-artifact-bridge.test.mjs` | `a thumbnail evicted while it downloads, then invalidated, never frees the newer download's URL` | The cache code from `web-app.js`: a slow download, 60 other files, an invalidation and a new download. The new URL stays live and a cached read gets it. |
+
+A control test, `a thumbnail evicted while it downloads, and not invalidated, still frees its own URL when it settles`, passes before and after. The browser follow test now sets the first text before the page opens.
 
 The hardening tests were run against the previous source first. The transport reconnect, write-time jail, copy, delete and cap tests failed there. The browser reconnect test failed with two `watch` calls, and with `readText` in place of `readLatest` the out-of-order test showed v1.
 

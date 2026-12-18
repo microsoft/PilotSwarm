@@ -1119,6 +1119,24 @@ test("readLatest never lets a slow earlier read replace a newer one, and a scope
     assert.deepEqual(heardAll, ["doc.md", "notes.md", undefined]);
 });
 
+test("two watches on one helper each hear only the files they name; an error reaches both", async () => {
+    const page = makeHelperPage();
+    const art = page.CanvasArtifact();
+    const heardA = [];
+    const heardB = [];
+    const heardAny = [];
+    art.watch((m) => heardA.push(m.filename ?? m.code), ["a.md"]);
+    art.watch((m) => heardB.push(m.filename ?? m.code), ["b.md"]);
+    art.onChange((m) => heardAny.push(m.filename ?? m.code));
+    page.deliver({ type: "canvas-artifact-change", filename: "a.md", sha256: "a1" });
+    page.deliver({ type: "canvas-artifact-change", filename: "b.md", sha256: "b1" });
+    page.deliver({ type: "canvas-artifact-change", filename: "c.md", sha256: "c1" });
+    page.deliver({ type: "canvas-artifact-error", code: "UNAVAILABLE", error: "later" });
+    assert.deepEqual(heardA, ["a.md", "UNAVAILABLE"]);
+    assert.deepEqual(heardB, ["b.md", "UNAVAILABLE"]);
+    assert.deepEqual(heardAny, ["a.md", "b.md", "UNAVAILABLE"], "onChange hears every file the helper's watches name");
+});
+
 /** A page running the skill's helper, wired to the real bridge and `controller` (each answer arrives as a later task, like postMessage). */
 function makeWiredHelperPage(controller, sessionId = "s1") {
     const listeners = [];
@@ -1215,4 +1233,70 @@ test("follow keeps A when the file changes to B and back to A before B's slow re
     page.deliver({ type: "canvas-artifact-error", code: "UNAVAILABLE", error: "later" });
     assert.equal(reads().length, 3);
     assert.deepEqual(errors, ["UNAVAILABLE"]);
+});
+
+// The portal's thumbnail cache, from web-app.js itself, with a URL stand-in that names each object URL by its file and
+// download number and records the URLs it frees.
+const WEB_APP_TEXT = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../react/src/web-app.js"), "utf8");
+const THUMB_CACHE_SOURCE = /\nconst ARTIFACT_THUMB_CACHE = new Map\(\);[\s\S]*?(?=\nfunction ArtifactImageStrip\()/.exec(WEB_APP_TEXT)[0];
+
+function loadThumbCache({ hold = () => false } = {}) {
+    const names = new WeakMap();
+    const downloads = new Map();
+    const revoked = new Set();
+    const releases = [];
+    const fakeUrl = { createObjectURL: (blob) => `blob:${names.get(blob)}`, revokeObjectURL: (url) => revoked.add(url) };
+    const cache = new Function("URL", "React", "Blob", "btoa", "imageMimeFromFilename", "IMAGE_CONTENT_TYPE_RE",
+        `${THUMB_CACHE_SOURCE}\nreturn { fetchArtifactObjectUrl, evictArtifactThumbCache, ARTIFACT_THUMB_CACHE };`,
+    )(fakeUrl, null, Blob, btoa, () => "image/png", /^image\//i);
+    const controller = {
+        transport: {
+            api: {
+                async downloadArtifactResponse(_sessionId, filename) {
+                    const n = (downloads.get(filename) || 0) + 1;
+                    downloads.set(filename, n);
+                    if (hold(filename, n)) await new Promise((resolve) => { releases.push(resolve); });
+                    const blob = new Blob([filename], { type: "image/png" });
+                    names.set(blob, `${filename}#${n}`);
+                    return { ok: true, status: 200, blob: async () => blob };
+                },
+            },
+        },
+    };
+    const fetchUrl = (filename) => cache.fetchArtifactObjectUrl(controller, "s1", filename);
+    const fillCache = async () => { for (let i = 0; i < 60; i += 1) await fetchUrl(`other-${i}.png`); };
+    return { ...cache, fetchUrl, fillCache, revoked, release: () => releases.shift()() };
+}
+
+test("a thumbnail evicted while it downloads, then invalidated, never frees the newer download's URL", async () => {
+    const thumbs = loadThumbCache({ hold: (filename, n) => filename === "slow.png" && n === 1 });
+    const first = thumbs.fetchUrl("slow.png");
+    await thumbs.fillCache();
+    assert.equal(thumbs.ARTIFACT_THUMB_CACHE.has("s1/slow.png"), false, "60 newer files pushed the slow download out");
+
+    thumbs.evictArtifactThumbCache("s1", "slow.png");
+    const fresh = await thumbs.fetchUrl("slow.png");
+    assert.equal(fresh, "blob:slow.png#2");
+    thumbs.release();
+    assert.equal(await first, fresh, "the stale download hands out the newer URL");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(thumbs.revoked.has("blob:slow.png#1"), true, "the stale download's own URL is freed");
+    assert.equal(thumbs.revoked.has(fresh), false, "the newer download's URL stays live");
+    assert.equal(await thumbs.fetchUrl("slow.png"), fresh, "a cached read again gets the live URL");
+});
+
+test("a thumbnail evicted while it downloads, and not invalidated, still frees its own URL when it settles", async () => {
+    const thumbs = loadThumbCache({ hold: (filename) => filename === "slow.png" });
+    const first = thumbs.fetchUrl("slow.png");
+    await thumbs.fillCache();
+    thumbs.release();
+    assert.equal(await first, "blob:slow.png#1");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([...thumbs.revoked], ["blob:slow.png#1"], "only the evicted download's URL is freed");
+
+    // A settled entry pushed out of the cache frees its URL too.
+    await thumbs.fetchUrl("one-more.png");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([...thumbs.revoked], ["blob:slow.png#1", "blob:other-0.png#1"]);
 });

@@ -104,6 +104,55 @@ test("write_artifact skips live publish for reserved canvas shells, owner-only f
     }
 });
 
+test("fromArtifact with a wrong expectedSha256 keeps an existing pinned destination and announces nothing", async () => {
+    const h = makeHarness();
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "source.md", content: "# Source v2\n" })).success, true);
+        const kept = await h.call("write_artifact", { filename: "copy.md", content: "# Kept\n", pin: true });
+        assert.equal(kept.success, true);
+        h.published.length = 0;
+
+        for (const expectedSha256 of ["0".repeat(64), `${sha(Buffer.from("# Source v2\n"))} `, "   "]) {
+            const res = await h.call("write_artifact", {
+                fromArtifact: { sessionId: "sess-1", filename: "source.md", expectedSha256 },
+                filename: "copy.md",
+            });
+            assert.equal(res.error, "SHA_MISMATCH", JSON.stringify(expectedSha256));
+            assert.match(res.message, /Nothing was copied/);
+            assert.match(res.hint, /read_artifact\(\{metaOnly: true\}\)/);
+            const meta = await h.store.statArtifact("sess-1", "copy.md");
+            assert.equal(meta.sha256, kept.sha256, "the destination keeps its bytes");
+            assert.equal(meta.pinned, true, "the destination stays pinned");
+            assert.deepEqual(h.published, [], "a refused copy is never announced");
+        }
+    } finally {
+        h.cleanup();
+    }
+});
+
+test("fromArtifact through a store that ignores expectedSha256 answers SHA_MISMATCH, keeps the copy and announces nothing", async () => {
+    const h = makeHarness();
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "source.md", content: "# Source\n" })).success, true);
+        const blobStore = Object.create(h.store);
+        blobStore.copyArtifact = (from, fromName, to, toName, { expectedSha256: _ignored, ...opts } = {}) =>
+            h.store.copyArtifact(from, fromName, to, toName, opts);
+        const published = [];
+        const tools = createArtifactTools({ blobStore, catalog: { publishLive: async (...args) => { published.push(args); return {}; } } });
+        const write = tools.find((t) => t.name === "write_artifact");
+        const res = JSON.parse(String(await write.handler({
+            fromArtifact: { sessionId: "sess-1", filename: "source.md", expectedSha256: "0".repeat(64) },
+            filename: "copy.md",
+        }, { durableSessionId: "sess-1" })));
+        assert.equal(res.error, "SHA_MISMATCH");
+        assert.match(res.message, /did not check the digest/);
+        assert.equal((await h.store.statArtifact("sess-1", "copy.md")).sha256, sha(Buffer.from("# Source\n")), "the copy is not deleted");
+        assert.deepEqual(published, []);
+    } finally {
+        h.cleanup();
+    }
+});
+
 test("write_artifact swallows publishLive rejection and synchronous errors", async () => {
     const attempts = [];
     const hReject = makeHarness({
@@ -395,6 +444,51 @@ test("toFile through a link whose target climbs out of a linked folder lands whe
         assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "TOP", "the folder's own summary.md is untouched");
         assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
         assert.equal(fs.readFileSync(path.join(ws, "report.md"), "utf8"), "# Downloaded\n", "reading the link gives the bytes written");
+    } finally {
+        if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+        else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;
+        h.cleanup();
+    }
+});
+
+test("toFile walks each component as POSIX does: a file before .. is not a folder, and a direct .. after a link applies to its target", async () => {
+    const h = makeHarness();
+    const prevRoots = process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
+    const configured = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "configured-")));
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(h.root, "session-folder-")));
+    process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = configured;
+    const ctx = { durableSessionId: "sess-1", workspaceFileRoots: [ws] };
+    try {
+        assert.equal((await h.call("write_artifact", { filename: "doc.md", content: "# Downloaded\n" })).success, true);
+        fs.mkdirSync(path.join(ws, "releases", "v2"), { recursive: true });
+        fs.writeFileSync(path.join(ws, "summary.md"), "UNTOUCHED", "utf8");
+        fs.writeFileSync(path.join(ws, "plain.txt"), "a file, not a folder", "utf8");
+
+        // report.md -> plain.txt/../summary.md: plain.txt is no folder, so the OS answers ENOTDIR and nothing is written.
+        fs.symlinkSync("plain.txt/../summary.md", path.join(ws, "report.md"));
+        const viaFile = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "report.md") }, ctx);
+        assert.equal(viaFile.error, "PATH_OUTSIDE_WORKDIR");
+        assert.match(viaFile.message, /Not a directory/);
+        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED");
+        assert.equal(fs.readFileSync(path.join(ws, "plain.txt"), "utf8"), "a file, not a folder");
+
+        // A path given as <ws>/current/../summary.md, with current -> releases/v2, is releases/summary.md.
+        fs.symlinkSync("releases/v2", path.join(ws, "current"));
+        const direct = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: `${ws}/current/../summary.md` }, ctx);
+        assert.equal(direct.success, true);
+        assert.equal(direct.path, path.join(ws, "releases", "summary.md"));
+        assert.equal(fs.readFileSync(path.join(ws, "releases", "summary.md"), "utf8"), "# Downloaded\n");
+        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "UNTOUCHED", "the folder's own summary.md is untouched");
+
+        // On POSIX a backslash is part of a file name, not a separator.
+        if (process.platform !== "win32") {
+            const named = path.join(ws, "a\\b.md");
+            const res = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: named }, ctx);
+            assert.equal(res.success, true);
+            assert.equal(res.path, named);
+            assert.equal(fs.readFileSync(named, "utf8"), "# Downloaded\n");
+            assert.equal(fs.existsSync(path.join(ws, "a")), false, "no folder named a is made");
+        }
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;

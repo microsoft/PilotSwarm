@@ -1868,37 +1868,19 @@ export class NodeSdkTransport {
     }
 
     /**
-     * Copy an artifact across sessions. With `options.expectedSha256`, the source is checked before anything is
-     * written (a mismatch copies nothing and keeps the destination), and the copy is checked again after it is
-     * written (a source rewritten in between deletes the copy). A refused copy is never announced on the live plane.
+     * Copy an artifact across sessions. With `options.expectedSha256` (compared exactly, never trimmed), the store hashes
+     * the source bytes it read and compares them before it writes: a mismatch throws `SHA_MISMATCH` (409), leaves an
+     * existing destination as it was, and is never announced on the live plane.
      */
     async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, options = undefined) {
         if (!this.artifactStore) {
             throw new Error("Artifact store is not available for this transport.");
         }
-        const expectedSha256 = typeof options?.expectedSha256 === "string" && options.expectedSha256.trim()
-            ? options.expectedSha256.trim()
-            : null;
-        if (expectedSha256) {
-            const srcMeta = await this.getArtifactMetadata(fromSessionId, fromFilename);
-            if (srcMeta?.sha256 && srcMeta.sha256 !== expectedSha256) {
-                throw Object.assign(
-                    new Error(`SHA_MISMATCH: source bytes hash ${srcMeta.sha256}, expected ${expectedSha256}. Nothing was copied.`),
-                    { code: "SHA_MISMATCH", status: 409 },
-                );
-            }
-        }
-        const metadata = await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
-        const copiedName = metadata?.filename || toFilename || fromFilename;
-        if (expectedSha256 && metadata?.sha256 !== expectedSha256) {
-            // The rejected bytes were never announced, so the store is cleaned without a live message.
-            await this.artifactStore.deleteArtifact(toSessionId, copiedName);
-            throw Object.assign(
-                new Error(`SHA_MISMATCH: copied bytes hash ${metadata?.sha256}, expected ${expectedSha256}. The copy was deleted.`),
-                { code: "SHA_MISMATCH", status: 409 },
-            );
-        }
-        await this._announceArtifactChange(toSessionId, copiedName, metadata?.sha256);
+        // Four arguments unless a digest is asked for, so a store without the option sees the call as before.
+        const metadata = options?.expectedSha256 !== undefined
+            ? await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, { expectedSha256: String(options.expectedSha256) })
+            : await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
+        await this._announceArtifactChange(toSessionId, metadata?.filename || toFilename || fromFilename, metadata?.sha256);
         return metadata;
     }
 

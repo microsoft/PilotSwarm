@@ -4721,7 +4721,13 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     while (ARTIFACT_THUMB_CACHE.size > ARTIFACT_THUMB_CACHE_MAX) {
         const [oldestKey, oldest] = ARTIFACT_THUMB_CACHE.entries().next().value;
         ARTIFACT_THUMB_CACHE.delete(oldestKey);
-        Promise.resolve(oldest).then((url) => URL.revokeObjectURL(url)).catch(() => {});
+        // Free only the URL this entry made (settledUrl). An entry invalidated while it downloaded settles to a newer
+        // entry's URL and never sets settledUrl: that URL belongs to the newer entry and stays live.
+        Promise.resolve(oldest).then(() => {
+            const url = oldest.settledUrl;
+            oldest.settledUrl = null;
+            if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+        }).catch(() => {});
     }
     return promise;
 }
