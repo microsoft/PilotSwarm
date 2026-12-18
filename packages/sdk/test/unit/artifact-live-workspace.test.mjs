@@ -533,6 +533,28 @@ test("toFile ending in a separator names a folder and is refused, even when that
         assert.equal(res.error, "PATH_OUTSIDE_WORKDIR");
         assert.match(res.message, /directory path/);
         assert.deepEqual(fs.readdirSync(ws), [], "no file or folder is made");
+
+        // A two-hop link whose first hop ends in a separator keeps that directory requirement across the second hop.
+        fs.writeFileSync(path.join(ws, "summary.md"), "KEEP", "utf8");
+        fs.mkdirSync(path.join(ws, "existing-dir"));
+        const sep = path.sep;
+        fs.symlinkSync("summary.md", path.join(ws, "hop-file"));
+        fs.symlinkSync(`hop-file${sep}`, path.join(ws, "via-hop-file"), process.platform === "win32" ? "dir" : undefined);
+        const hopFileRes = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "via-hop-file") }, ctx);
+        assert.equal(hopFileRes.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.readFileSync(path.join(ws, "summary.md"), "utf8"), "KEEP");
+
+        fs.symlinkSync("missing-leaf.md", path.join(ws, "hop-missing"));
+        fs.symlinkSync(`hop-missing${sep}`, path.join(ws, "via-hop-missing"), process.platform === "win32" ? "dir" : undefined);
+        const hopMissingRes = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "via-hop-missing") }, ctx);
+        assert.equal(hopMissingRes.error, "PATH_OUTSIDE_WORKDIR");
+        assert.equal(fs.existsSync(path.join(ws, "missing-leaf.md")), false);
+
+        fs.symlinkSync("existing-dir", path.join(ws, "hop-dir"), process.platform === "win32" ? "dir" : undefined);
+        fs.symlinkSync(`hop-dir${sep}`, path.join(ws, "via-hop-dir"), process.platform === "win32" ? "dir" : undefined);
+        const hopDirRes = await h.call("read_artifact", { sessionId: "sess-1", filename: "doc.md", toFile: path.join(ws, "via-hop-dir") }, ctx);
+        assert.equal(hopDirRes.error, "PATH_OUTSIDE_WORKDIR");
+        assert.match(hopDirRes.message, /directory path/);
     } finally {
         if (prevRoots === undefined) delete process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS;
         else process.env.PILOTSWARM_ARTIFACT_FILE_ROOTS = prevRoots;

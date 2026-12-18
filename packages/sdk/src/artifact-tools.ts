@@ -162,14 +162,15 @@ function walkPath(
     segments: readonly string[],
     followLeaf: boolean,
     trailingDir: boolean,
-): { path?: string; missing?: boolean; error?: string } {
+): { path?: string; missing?: boolean; mustBeDir?: boolean; error?: string } {
     let resolved = base;
     const queue = [...segments];
     let hops = 0;
     let missing = false;
+    let mustBeDir = trailingDir;
     while (queue.length > 0) {
         const seg = queue.shift()!;
-        const isLast = queue.length === 0 && !trailingDir;
+        const isLast = queue.length === 0 && !mustBeDir;
         if (seg === "." || seg === "..") {
             if (missing) return { error: "Path does not exist" };
             if (seg === "..") resolved = path.dirname(resolved);
@@ -199,13 +200,14 @@ function walkPath(
             }
             if (process.platform === "win32") {
                 const cleanTarget = target.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-                const linkTrailingDir = queue.length === 0 && endsWithSeparator(cleanTarget) && cleanTarget !== path.parse(cleanTarget).root;
+                if (queue.length === 0 && endsWithSeparator(cleanTarget) && cleanTarget !== path.parse(cleanTarget).root) {
+                    mustBeDir = true;
+                }
                 const rest = queue.join(path.sep);
                 const substituted = path.resolve(resolved, rest ? `${cleanTarget}${path.sep}${rest}` : cleanTarget);
                 const nextRoot = path.parse(substituted).root;
                 resolved = nextRoot;
                 const nextSegments = splitPathSegments(substituted.slice(nextRoot.length));
-                if (linkTrailingDir) nextSegments.push(".");
                 queue.length = 0;
                 queue.push(...nextSegments);
                 continue;
@@ -214,15 +216,16 @@ function walkPath(
             // An absolute target starts again at its root; a relative one at the folder holding the link (`resolved`).
             if (targetRoot) resolved = targetRoot;
             const targetSegments = splitPathSegments(target.slice(targetRoot.length));
-            // A target ending in a separator must be a folder, like a path given with one.
-            if (queue.length === 0 && endsWithSeparator(target)) targetSegments.push(".");
+            // A target ending in a separator must resolve to a folder across all remaining link hops.
+            if (queue.length === 0 && endsWithSeparator(target)) mustBeDir = true;
             queue.unshift(...targetSegments);
             continue;
         }
         if (!isLast && !stat.isDirectory()) return { error: "Not a directory" };
         resolved = next;
     }
-    return { path: resolved, missing };
+    if (mustBeDir && missing) return { error: "Path does not exist" };
+    return { path: resolved, missing, mustBeDir };
 }
 
 /**
@@ -259,6 +262,7 @@ function resolveJailedPath(
     }
     const lands = walkPath(base, segments, true, trailingDir);
     if (lands.error) return { error: `${lands.error}: ${candidate}` };
+    if (!mustExist && lands.mustBeDir) return { error: `Destination is a directory path: ${candidate}` };
     const named = mustExist ? lands : walkPath(base, segments, false, trailingDir);
     if (named.error) return { error: `${named.error}: ${candidate}` };
     const roots = allowedFileRoots(sessionRoots);
