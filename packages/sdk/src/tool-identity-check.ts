@@ -147,16 +147,27 @@ export function mcpServerIdentityBinding(server: string): EffectiveToolIdentityD
     try { return declared ?? defaultOnlyBinding("mcp", server); } catch { return null; }
 }
 
-/** The server of an MCP tool name ("<server>-<tool>"): the longest server name that prefixes it, else null. */
-function mcpServerOfTool(toolName: string, servers: Iterable<string> | null | undefined): string | null {
-    let found: string | null = null;
+/** An MCP server's offered tool names; null, absent or containing "*" means it may offer any name. */
+export type McpServerToolLists = Readonly<Record<string, readonly string[] | null | undefined>>;
+
+/**
+ * The server of an MCP tool name ("<server>-<tool>"). Without tool lists: the longest server name that prefixes it.
+ * With them, two server names can overlap by prefix ("ado" and "ado-rest"), so a server counts only when it may offer
+ * the rest of the name: exactly one such server is the answer; none or several leave the name to the exact MCP-call
+ * hook (null), so a tool is never decided on another server's row.
+ */
+function mcpServerOfTool(toolName: string, servers: Iterable<string> | null | undefined, tools?: McpServerToolLists | null): string | null {
+    const prefixed: string[] = [];
     for (const server of servers ?? []) {
         if (typeof server !== "string" || server === "") continue;
-        if (toolName.length > server.length + 1 && toolName.startsWith(`${server}-`) && (found === null || server.length > found.length)) {
-            found = server;
-        }
+        if (toolName.length > server.length + 1 && toolName.startsWith(`${server}-`)) prefixed.push(server);
     }
-    return found;
+    if (!tools) return prefixed.reduce<string | null>((found, server) => (found === null || server.length > found.length ? server : found), null);
+    const offering = prefixed.filter((server) => {
+        const list = Object.hasOwn(tools, server) ? tools[server] : undefined;
+        return !Array.isArray(list) || list.includes("*") || list.includes(toolName.slice(server.length + 1));
+    });
+    return offering.length === 1 ? offering[0] : null;
 }
 
 export interface ToolIdentityHookInput {
@@ -164,13 +175,18 @@ export interface ToolIdentityHookInput {
     readonly toolName: unknown;
     /** The session's MCP server names, to bind an MCP tool name to its server. */
     readonly mcpServerNames?: Iterable<string> | null;
+    /** Each server's offered tool names, to tell servers whose names overlap by prefix apart (see mcpServerOfTool). */
+    readonly mcpServerTools?: McpServerToolLists | null;
+    /** The tools this session holds a handler for (PilotSwarm and deployment tools): their handler guard decides them. */
+    readonly sessionToolNames?: Iterable<string> | null;
     /** The trusted caller X (the root session's stored identity); null when it cannot be established. */
     readonly callerIdentityId: string | null | undefined;
 }
 
 /**
  * The pre-tool hook's decision for one call. A Copilot CLI built-in is decided on its "builtin:<name>" row, an MCP tool on
- * its server's "mcp:<server>" row (the longest matching server name wins). Anything else is not the hook's: null
+ * its server's "mcp:<server>" row (the longest matching server name wins; with tool lists, the one server that offers the
+ * tool, else none). A tool the session holds a handler for, and anything else, is not the hook's: null
  * (PilotSwarm and deployment tools are decided by guardToolIdentityHandlers around their handlers). Never throws.
  */
 export function toolIdentityHookDecision(input: ToolIdentityHookInput): ToolIdentityCheckResult | null {
@@ -180,8 +196,10 @@ export function toolIdentityHookDecision(input: ToolIdentityHookInput): ToolIden
     if (CLI_BUILTIN_NAMES.has(toolName)) {
         return evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(toolName), callerIdentityId, tool: toolName });
     }
+    // A tool the session holds a handler for is not an MCP tool, even when its name starts with a server's name.
+    try { if (input?.sessionToolNames && new Set(input.sessionToolNames).has(toolName)) return null; } catch { /* decided below */ }
     let server: string | null = null;
-    try { server = mcpServerOfTool(toolName, input?.mcpServerNames); } catch { server = null; }
+    try { server = mcpServerOfTool(toolName, input?.mcpServerNames, input?.mcpServerTools); } catch { server = null; }
     if (server === null) return null;
     return evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId, tool: toolName });
 }

@@ -6,6 +6,14 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### Overlapping MCP server names in the tool identity check
+
+The pre-tool hook named an MCP tool's server by the longest server name that prefixed the tool's name. With servers
+whose names overlap (`ado` and `ado-rest`), a tool of `ado` named `rest-list` was checked on `ado-rest`'s
+declaration, and a deployment tool named `geneva-report` on server `geneva`'s. The hook now takes only the server
+whose `tools` list offers the rest of the name, leaves a name that several servers may offer (`"*"`) to the exact
+check of the MCP call, and never matches a tool the session holds a handler for to a server.
+
 ### An expired delegated token asks for approval again
 
 A call whose stored delegated token has expired no longer tries one silent renewal and then fails with

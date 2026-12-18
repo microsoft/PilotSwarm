@@ -1029,7 +1029,13 @@ export function withWorkflowVisitDeny(hooks: SessionConfig["hooks"], decided: ((
  */
 export function withToolIdentityDeny(
     hooks: SessionConfig["hooks"],
-    opts: { resolveCaller: () => Promise<string | null>; mcpServerNames: readonly string[] },
+    opts: {
+        resolveCaller: () => Promise<string | null>; mcpServerNames: readonly string[];
+        /** Each server's offered tool names: overlapping server names ("ado", "ado-rest") are told apart by them. */
+        mcpServerTools?: Readonly<Record<string, readonly string[] | null | undefined>>;
+        /** The session's own handler-held tools: never bound to an MCP server's row, whatever their name. */
+        sessionToolNames?: readonly string[];
+    },
 ): SessionConfig["hooks"] {
     const caller = async (): Promise<string | null> => {
         try { return (await opts.resolveCaller()) ?? null; } catch { return null; }
@@ -1039,7 +1045,8 @@ export function withToolIdentityDeny(
         ...hooks,
         onPreToolUse: async (input: any, invocation: any) => {
             const decision = toolIdentityHookDecision({
-                toolName: input?.toolName, mcpServerNames: opts.mcpServerNames, callerIdentityId: await caller(),
+                toolName: input?.toolName, mcpServerNames: opts.mcpServerNames, mcpServerTools: opts.mcpServerTools,
+                sessionToolNames: opts.sessionToolNames, callerIdentityId: await caller(),
             });
             if (decision && !decision.ok) {
                 return { permissionDecision: "deny" as const, permissionDecisionReason: `${decision.code}: ${decision.message}` };
@@ -4383,6 +4390,7 @@ export class SessionManager {
         // undeclared server: the default identity only). The hooks check every call again (withToolIdentityDeny).
         const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
         const identityDroppedMcpServers = new Set<string>();
+        const identityDroppedMcpServerTools: Record<string, readonly string[] | undefined> = {};
         const mcpIdentityAdmits = (server: string) =>
             evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId: mcpCallerIdentityId, tool: server }).ok;
         const keepContextMcpServers = () => {
@@ -4390,6 +4398,8 @@ export class SessionManager {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
                 else if (!mcpIdentityAdmits(server)) {
                     identityDroppedMcpServers.add(server);
+                    const offered = (effectiveMcpServers[server] as { tools?: unknown } | undefined)?.tools;
+                    identityDroppedMcpServerTools[server] = Array.isArray(offered) ? offered.filter((t): t is string => typeof t === "string") : undefined;
                     delete effectiveMcpServers[server];
                 }
                 // A "user" server that needs the owner's credential runs only through the relay: without it, none.
@@ -4835,6 +4845,15 @@ export class SessionManager {
         // WO-TOOL-DECL: outermost, the identity check of CLI built-ins and MCP tools (withToolIdentityDeny). Its MCP names
         // are this session's servers, those its identity was not offered included, so a call naming one is still bound.
         const toolIdentityMcpServerNames = [...new Set([...Object.keys(effectiveMcpServers), ...identityDroppedMcpServers])];
+        // Each server's offered tools (a dropped server's as it was defined), so a tool of "ado" named "ado-rest-..." is
+        // never decided on "ado-rest"'s row; and the session's own tools, which their handler guard decides.
+        const toolIdentityMcpServerTools: Record<string, readonly string[] | undefined> = { ...identityDroppedMcpServerTools };
+        for (const [server, definition] of Object.entries(effectiveMcpServers)) {
+            const offered = (definition as { tools?: unknown } | undefined)?.tools;
+            toolIdentityMcpServerTools[server] = Array.isArray(offered) ? offered.filter((t): t is string => typeof t === "string") : undefined;
+        }
+        const toolIdentitySessionToolNames = (rawSessionTools as Array<{ name?: unknown }>)
+            .map((tool) => tool?.name).filter((name): name is string => typeof name === "string" && name !== "");
         const baseComposedHooks = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
@@ -4846,6 +4865,8 @@ export class SessionManager {
         ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)), {
             resolveCaller: () => this._toolCallerIdentityId(sessionId),
             mcpServerNames: toolIdentityMcpServerNames,
+            mcpServerTools: toolIdentityMcpServerTools,
+            sessionToolNames: toolIdentitySessionToolNames,
         });
         const effectivePermissionHandler = (() => {
             const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
