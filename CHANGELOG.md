@@ -6,6 +6,14 @@
 the earlier `cms_provider_delete` signature callable; keep it in place on
 rollback.
 
+### An expired delegated token asks for approval again
+
+A call whose stored delegated token has expired no longer tries one silent renewal and then fails with
+`IDENTITY_SIGNIN_EXPIRED`. The worker drops the expired token and opens one approval request for the same tree,
+owner and resource. The call answers `IDENTITY_SIGNIN_PENDING` at once and sends nothing; repeats on any worker reuse
+that request. After the owner approves, the next explicit call sends once with the fresh token. A denied or cancelled
+request stays refused, and no other credential is ever used.
+
 ### Cross-tree session and Workflow messaging
 
 Messages between different session trees (send, request, response and Workflow input, including queued messages

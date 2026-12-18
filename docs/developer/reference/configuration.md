@@ -1289,6 +1289,16 @@ configured client in the configured tenant, and that its audience is the
 configured resource; it refuses an application token (any `roles` claim, or
 `idtyp` `app`).
 
+When a call, typically a resumed one, finds the stored token for its tree,
+owner and resource expired, the worker drops that stored token and asks the
+owner for approval again, once. The call fails at once with
+`IDENTITY_SIGNIN_PENDING` (with the approval link and request id) and sends
+nothing. A repeat call, on any worker, reuses the same open request and asks
+nothing new. After the owner clicks Allow, the next explicit call takes the
+answer and sends once with the fresh token. A denied or cancelled request
+stays refused. The expired token is never sent, and no other credential is
+used.
+
 Where the token may be sent is the hosting application's policy, not the
 SDK's. A tool that declares `identityCredential: "user"` calls
 `ctx.userFetch({ audience, describe }, url, init)`; the tool itself checks
