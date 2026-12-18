@@ -1479,7 +1479,11 @@ export class PilotSwarmWorker {
         if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
             const delegation = this._identityUserDelegation;
             this._identityMcpRelayWhenReady = afterIdentityTokenStopBaseline(() =>
-                (this._identityMcpRelay = createIdentityMcpRelayHost({ delegation })));
+                (this._identityMcpRelay = createIdentityMcpRelayHost({
+                    delegation,
+                    // Row 15: every relayed request is checked on its server's declaration for the session's trusted caller.
+                    callerIdentity: (sessionId) => this.sessionManager.toolCallerIdentityId(sessionId),
+                })));
         }
         // Tool classes and the MCP catalog are final here: publish which named agents may run as you.
         await this._publishRunAsMeEligibility();

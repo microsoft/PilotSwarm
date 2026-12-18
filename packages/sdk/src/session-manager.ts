@@ -3469,6 +3469,11 @@ export class SessionManager {
      * identity schema or no identity lookup, or a row carrying no identity at all, X is the default identity only when
      * that is the only registered identity. Anything else that cannot be resolved is null: the call is refused.
      */
+    /** The trusted caller identity of a session's tool calls (_toolCallerIdentityId), for the identity MCP relay's per-request check. */
+    toolCallerIdentityId(sessionId: string): Promise<string | null> {
+        return this._toolCallerIdentityId(sessionId);
+    }
+
     private async _toolCallerIdentityId(sessionId: string): Promise<string | null> {
         const cached = this.toolCallerIdentities.get(sessionId);
         if (cached) return cached;
