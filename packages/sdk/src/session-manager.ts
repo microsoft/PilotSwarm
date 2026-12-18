@@ -78,7 +78,7 @@ import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
-import { resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import { resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL, type UserPrincipal } from "./cms.js";
 interface SpawnToolAuthority {
     parent: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
     owner: WorkflowToolBinding["owner"] | null;
@@ -104,7 +104,7 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal } from "./identity-sessions.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
@@ -3626,6 +3626,27 @@ export class SessionManager {
         return true;
     }
 
+    /**
+     * A session's own catalog row and the owner its lineage resolves to (resolveEffectiveSpawnOwner). A read that throws
+     * refuses with IDENTITY_LOOKUP_UNAVAILABLE (retryable only when transient): never "no parent", never ownerless. A
+     * missing row stays null, as before.
+     */
+    private async _readTurnLineage(sessionId: string, knownRow?: any): Promise<{ row: any; owner: UserPrincipal | null }> {
+        let failure: unknown = null;
+        const read = async (id: string) => {
+            try {
+                return await this.sessionCatalog!.getSession(id);
+            } catch (error) {
+                failure = error;
+                throw error;
+            }
+        };
+        const row = knownRow ?? await read(sessionId).catch(error => { throw identityLineageLookupRefusal(sessionId, error); });
+        const owner = await resolveEffectiveSpawnOwner(id => id === sessionId ? Promise.resolve(row) : read(id), sessionId);
+        if (failure) throw identityLineageLookupRefusal(sessionId, failure);
+        return { row: row ?? null, owner };
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -3695,6 +3716,9 @@ export class SessionManager {
                 : await this.authorizeWorkflowTools(workflowSessionId, workflowBinding, undefined, true, false, sessionId,
                     row => { admissionRow = row; })
             : null;
+        // A lineage read that fails is not "no parent" (its own row, or a parent on the owner walk): the turn is refused
+        // here, before any warm reuse, workspace release, token, client or event. A missing row keeps today's path.
+        const lineage = this.sessionCatalog ? await this._readTurnLineage(sessionId, admissionRow) : null;
         const bindingRecord = this.workflowBindingRecords.get(sessionId);
         const snapshotRecord = this.workflowSnapshots.get(sessionId);
         if ((options?.workflowTools || spawnBinding) && workflowSnapshot) {
@@ -3925,12 +3949,7 @@ export class SessionManager {
         // A root-only agent needs the catalog to prove the session is top level: with no catalog, it is refused.
         if (!this.sessionCatalog && boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, null);
         if (this.sessionCatalog) {
-            try {
-                catalogRow = admissionRow ?? await this.sessionCatalog.getSession(sessionId);
-            } catch (error) {
-                if (spawnBinding) throw error;
-                // Root sessions retain their configured-model fallback.
-            }
+            catalogRow = lineage?.row ?? null;
             if (spawnBinding) await this.checkSpawnBindingRow(sessionId, catalogRow, spawnBinding);
             if (boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, catalogRow);
             const catalogModel = String(catalogRow?.model || "").trim();
@@ -4315,7 +4334,7 @@ export class SessionManager {
         if (identityRestricted) {
             // Display name and UPN only, for the session notice: the tree's owner when this row has none.
             const principal = catalogRow?.owner?.subject ? catalogRow.owner
-                : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId).catch(() => null) : null;
+                : lineage?.owner ?? null;
             config.identityPrincipal = { displayName: principal?.displayName ?? null, email: principal?.email ?? null };
         } else {
             delete config.identityPrincipal;
@@ -4421,11 +4440,9 @@ export class SessionManager {
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
-        const getOwner = async () => this.sessionCatalog
-            ? resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId)
-            : null;
+        const getOwner = async () => this.sessionCatalog ? (await this._readTurnLineage(sessionId)).owner : null;
         const capabilityOwner = options?.workflowTools && admissionRow?.owner
-            ? admissionRow.owner : this.sessionCatalog ? await getOwner() : null;
+            ? admissionRow.owner : lineage?.owner ?? null;
         let agentGranted: ReadonlySet<string> | undefined;
         if (spawnBinding) agentGranted = new Set(spawnBinding.tools.map(tool => tool.name));
         if (agentBinding && options?.workflowAgentTools) {

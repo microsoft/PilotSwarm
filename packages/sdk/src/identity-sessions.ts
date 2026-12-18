@@ -12,6 +12,7 @@
  * rows that already are identity sessions applies regardless (fail closed).
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
+import { isTransientCmsError } from "./cms-retry.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
     identityRegistry, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
@@ -162,6 +163,17 @@ export async function lookupSessionIdentities(catalog: SessionIdentityCatalog, i
 
 /** Error code thrown when a catalog exists but cannot report session identities. */
 export const IDENTITY_LOOKUP_UNAVAILABLE = "IDENTITY_LOOKUP_UNAVAILABLE";
+
+/**
+ * A turn's lineage read (its own row or a parent on the owner walk) that failed: not "no parent" and not a missing row.
+ * The turn is refused before any effect. Only a transient read failure is retryable. The catalog's error text is never
+ * part of the message.
+ */
+export function identityLineageLookupRefusal(sessionId: string, error: unknown): IdentitySessionError {
+    return new IdentitySessionError(
+        `Session ${sessionId}: its session lineage could not be read, so its identity cannot be established; the turn is refused. Nothing was run.`,
+        IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+}
 
 /** True when the catalog can report session identities. */
 export function catalogHasIdentityLookup(catalog: SessionIdentityCatalog | null | undefined): boolean {

@@ -21,7 +21,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
+import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -2292,11 +2292,29 @@ export function registerActivities(
         // Self-heal older persisted system sessions created before agentIdentity
         // was forwarded through worker bootstrap/orchestration input.
         if (catalog) {
+            // A read that fails is not a missing row: the session's parent, tree root and owner are unknown, so the turn is
+            // refused before any workspace, session, credential or event (retried by the orchestration only when transient).
+            let readFailure: unknown = null;
             catalogSessionRow = await cmsRetryBestEffort(
                 `runTurn.getSession authoritative-config session=${input.sessionId}`,
-                () => catalog!.getSession(input.sessionId),
+                async () => {
+                    try {
+                        const row = await catalog!.getSession(input.sessionId);
+                        readFailure = null;
+                        return row;
+                    } catch (error) {
+                        readFailure = error;
+                        throw error;
+                    }
+                },
                 (msg) => activityCtx.traceInfo(msg),
             );
+            if (readFailure) {
+                const refusal = identityLineageLookupRefusal(input.sessionId, readFailure);
+                activityCtx.traceInfo(`[runTurn] ${refusal.retryable ? "retryable" : "deterministic"} lineage lookup failure: ${refusal.message}`);
+                if (refusal.retryable) throw refusal;
+                return { type: "error", message: refusal.message, retryable: false } as TurnResult;
+            }
             if (!input.config.agentIdentity) {
                 fallbackAgentIdentity = catalogSessionRow?.agentId ?? undefined;
             }
@@ -6781,6 +6799,8 @@ export function registerActivities(
             }
             return finalTurnResult;
         } catch (err: any) {
+            // A transient lineage read failure (before any effect) is thrown, so the orchestration retries it.
+            if (err instanceof IdentitySessionError && err.retryable) throw err;
             // A Run-as-me refusal does not change on retry: the parent gets the message as a failed child update.
             // So does a step-kind refusal of a queued agent-step turn.
             const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;

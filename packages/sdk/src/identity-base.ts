@@ -16,11 +16,14 @@ export type SessionIdentityMode = typeof DEFAULT_IDENTITY_MODE | "user";
 export class IdentitySessionError extends Error {
     readonly code: string;
     readonly status: number;
-    constructor(message: string, code: string = IDENTITY_SESSION_DENIED, status = 403) {
+    /** True only for a refusal a later attempt can lift: a transient lineage read failure before any effect. */
+    readonly retryable: boolean;
+    constructor(message: string, code: string = IDENTITY_SESSION_DENIED, status = 403, retryable = false) {
         super(message);
         this.name = "IdentitySessionError";
         this.code = code;
         this.status = status;
+        this.retryable = retryable;
     }
 }
 
