@@ -63,9 +63,9 @@ async function fixture(env) {
     const ALICE = { provider: "test", subject: `alice-${randomUUID()}` };
     const id = () => randomUUID();
     const s = { rootA: id(), childA: id(), rootA2: id(), childA2: id(), managedA: id(), managedA2: id() };
-    await catalog.createSession(s.rootA, { owner: ALICE, identityMode: "user" });
+    await catalog.createSession(s.rootA, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
     await catalog.createSession(s.childA, { parentSessionId: s.rootA, owner: ALICE });
-    await catalog.createSession(s.rootA2, { owner: ALICE, identityMode: "user" });
+    await catalog.createSession(s.rootA2, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
     await catalog.createSession(s.childA2, { parentSessionId: s.rootA2, owner: ALICE });
     await catalog.createSession(s.managedA, { owner: ALICE });
     await catalog.createSession(s.managedA2, { owner: ALICE });

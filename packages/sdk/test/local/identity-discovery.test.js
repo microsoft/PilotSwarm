@@ -14,7 +14,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { trustedUserRootCreates, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsec8_${Date.now().toString(36)}`;
@@ -36,7 +36,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
 
     beforeAll(async () => {
         useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
-        catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
+        catalog = trustedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });

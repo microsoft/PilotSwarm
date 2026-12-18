@@ -37,8 +37,8 @@ async function fixture(env) {
     const root = randomUUID();
     const other = randomUUID();
     const managed = randomUUID();
-    await catalog.createSession(root, { owner: ALICE, identityMode: "user" });
-    await catalog.createSession(other, { owner: ALICE, identityMode: "user" });
+    await catalog.createSession(root, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
+    await catalog.createSession(other, { owner: ALICE, identityMode: "user", trustedBootstrap: true });
     await catalog.createSession(managed, { owner: ALICE });
     const workflow = async parentSessionId => {
         const id = randomUUID();

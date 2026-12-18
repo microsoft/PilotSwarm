@@ -23,7 +23,7 @@ import fs from "node:fs";
 import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { runMigrations } from "../../dist/pg-migrator.js";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { trustedUserRootCreates, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidtok_${Date.now().toString(36)}`;
@@ -83,7 +83,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
 
     beforeAll(async () => {
         useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
-        catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
+        catalog = trustedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
@@ -991,7 +991,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
             await admin.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${F} TO "${role}"`);
 
             // This release sets the epoch on every catalog connection: it stores a token and holds its lease.
-            newCatalog = await PgSessionCatalog.create(asApp(DATABASE_URL), schema);
+            newCatalog = trustedUserRootCreates(await PgSessionCatalog.create(asApp(DATABASE_URL), schema));
             const t = sid("ts32");
             await newCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
             const current = newCatalog.identityTokenStore();
@@ -1134,7 +1134,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
             expect(fn).toHaveLength(1);
             expect(fn[0].proconfig).toBeNull();
 
-            appCatalog = await PgSessionCatalog.create(asApp(), schema);
+            appCatalog = trustedUserRootCreates(await PgSessionCatalog.create(asApp(), schema));
             const t = sid("ts35");
             await appCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
             const appStore = appCatalog.identityTokenStore();

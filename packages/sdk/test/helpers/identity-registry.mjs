@@ -119,3 +119,17 @@ export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServe
         toolScopeOverrides: Object.fromEntries(builtins.map((name) => [name, ["default", "user"]])),
     });
 }
+
+/**
+ * For storage-level suites that create owner-bound roots straight through the catalog with the compatibility selector
+ * ({ identityMode: "user" }, stored as "@legacy-user"): such a create carries no create boundary's admission, so it is
+ * marked as the catalog's explicit trusted bootstrap. Every other check of the catalog (owner, root, system, Run-as-me
+ * registered) still applies. A create that names an identityId, an admission or a parent is passed through unchanged.
+ */
+export function trustedUserRootCreates(catalog) {
+    const create = catalog.createSession.bind(catalog);
+    catalog.createSession = (sessionId, opts) => create(sessionId,
+        opts?.identityMode === "user" && !opts.parentSessionId && opts.identityId === undefined && opts.identityAdmission === undefined
+            ? { ...opts, trustedBootstrap: true } : opts);
+    return catalog;
+}

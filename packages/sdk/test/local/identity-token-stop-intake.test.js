@@ -56,7 +56,7 @@ async function withIntake(run) {
         catalog = await PgSessionCatalog.create(url, schema);
         await catalog.initialize();
         const tree = `stop-intake-${randomUUID()}`;
-        await catalog.createSession(tree, { model: "m", owner: { ...ALICE, email: "alice@example.test", displayName: "alice" }, identityMode: "user" });
+        await catalog.createSession(tree, { model: "m", owner: { ...ALICE, email: "alice@example.test", displayName: "alice" }, identityMode: "user", trustedBootstrap: true });
 
         let nextCommit = null;
         const holdNextCommit = () => {

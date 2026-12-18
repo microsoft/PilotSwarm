@@ -4889,8 +4889,8 @@ function toTurnControls(raw: unknown): TurnControl[] {
 /**
  * A parentless create of an owner-bound root needs the create boundary's admission for exactly this session and
  * identity, or an explicit trusted bootstrap: the catalog never makes an owner-bound root that no bind check admitted.
- * The implicit deployment's only owner-bound identity is the transitional one, whose bind check is the root request
- * check above (flag, platform, signed-in owner); a parentless ambient root binds to no credential and needs none.
+ * The implicit deployment ({ default } only) has no owner-bound identity; a parentless ambient root binds to no
+ * credential and needs none.
  */
 function assertAdmittedRoot(sessionId: string,
     opts: { parentSessionId?: string; identityMode?: SessionIdentityMode; identityAdmission?: unknown; trustedBootstrap?: boolean },

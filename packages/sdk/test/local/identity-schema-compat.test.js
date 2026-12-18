@@ -160,7 +160,7 @@ describe("identity schema compatibility", () => {
         const userSessionId = randomUUID();
         try {
             await migrated.initialize();
-            await migrated.createSession(userSessionId, { owner: OWNER, identityMode: "user" });
+            await migrated.createSession(userSessionId, { owner: OWNER, identityMode: "user", trustedBootstrap: true });
         } finally {
             await migrated.close();
         }

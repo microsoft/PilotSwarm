@@ -20,7 +20,7 @@ import {
     checkSessionInteraction,
 } from "../../dist/identity-sessions.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+import { trustedUserRootCreates, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -62,7 +62,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
 
     beforeAll(async () => {
         useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
-        catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
+        catalog = trustedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
