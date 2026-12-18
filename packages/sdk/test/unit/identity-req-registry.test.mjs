@@ -134,6 +134,13 @@ test("REQ-REG-02 table 1/2/5: an explicit id round-trips create -> stored row ->
         sealOf(row.ids);
         for (const id of row.ids) {
             const { catalog, rows } = recordingCatalog();
+            if (KIND[id] === "custom") {
+                // A custom provider issues no tokens through the registry in this version: listed, never created.
+                assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, identityId: id })), "IDENTITY_UNAVAILABLE", `${row.name}: ${id}`);
+                assert.equal(rows.size, 0, `${row.name}: ${id} nothing written`);
+                assert.equal(sessions.resolveSessionIdentityId(id, "default"), id, `${row.name}: a stored ${id} row still resolves to ${id}`);
+                continue;
+            }
             const session = await client(catalog).createSession({ owner: OWNER, identityId: id });
             const written = rows.get(session.sessionId);
             assert.equal(written.identityId, id, `${row.name}: ${id} is stored by its exact id`);
@@ -142,12 +149,14 @@ test("REQ-REG-02 table 1/2/5: an explicit id round-trips create -> stored row ->
             const stored = await catalog.getSessionIdentity(session.sessionId);
             assert.equal(sessions.resolveSessionIdentityId(stored.identity, stored.mode), id, `${row.name}: ${id} resolves back`);
             // A child inherits: an equal selector is accepted, any other refuses before it is written.
-            const childOk = await client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: id });
+            // The parent session spawns (its owner, inside its own tree), so an owner-bound parent admits the spawn.
+            const access = { owner: OWNER, sessionId: session.sessionId };
+            const childOk = await client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: id, identityAccess: access });
             assert.equal(rows.get(childOk.sessionId).identityId, undefined, `${row.name}: ${id} child writes no own binding`);
             const other = row.ids.find((candidate) => candidate !== id);
             if (other) {
                 const before = rows.size;
-                assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: other })),
+                assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: other, identityAccess: access })),
                     "IDENTITY_BINDING_IMMUTABLE", `${row.name}: ${id} child cannot rebind to ${other}`);
                 assert.equal(rows.size, before, "nothing written");
             }
