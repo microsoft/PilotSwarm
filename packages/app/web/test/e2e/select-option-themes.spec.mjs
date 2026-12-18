@@ -12,7 +12,7 @@
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 import { listThemes } from "../../../ui/core/src/themes/index.js";
-import { isThemeLight } from "../../../ui/core/src/themes/helpers.js";
+import { isThemeSurfaceLight } from "../../../ui/core/src/themes/helpers.js";
 
 test.use({ browserName: process.env.PS_TEST_BROWSER || "chromium" });
 
@@ -38,7 +38,7 @@ for (const theme of listThemes()) test(`${theme.id}: native select option colour
                 const ground = over(background, [255, 255, 255]);
                 const text = over(parse(style.color), ground);
                 const [a, b] = [luminance(text), luminance(ground)];
-                return { opaque: (background[3] ?? 1) === 1, contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+                return { color: style.color, opaque: (background[3] ?? 1) === 1, contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
             };
             const build = (className) => {
                 const select = document.createElement("select");
@@ -61,9 +61,10 @@ for (const theme of listThemes()) test(`${theme.id}: native select option colour
             };
             return { canvas: build("ps-canvas-slot-select"), workflow: build("ps-workflow-input") };
         });
-        const scheme = isThemeLight(theme) ? "light" : "dark";
+        const scheme = isThemeSurfaceLight(theme) ? "light" : "dark";
         for (const [name, select] of Object.entries(result)) {
             expect(select.scheme, `${name} select color-scheme`).toBe(scheme);
+            expect(select.disabled.color, `${name} disabled option is muted, not the enabled colour`).not.toBe(select.option.color);
             for (const part of ["option", "disabled", "optgroup"]) {
                 expect(select[part].opaque, `${name} ${part} has its own background`).toBe(true);
                 expect(select[part].contrast, `${name} ${part} text against the list background (WCAG AA is 4.5)`).toBeGreaterThanOrEqual(4.5);

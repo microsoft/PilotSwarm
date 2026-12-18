@@ -5273,9 +5273,10 @@ select.ps-workflow-input option:disabled { color: var(--ps-muted); }
    pane surface, not the page background: win95's page is teal desktop. Zero
    specificity: any theme or component rule for options still wins.
    color-scheme too: macOS and iOS draw the open list themselves, in the
-   select's light or dark scheme, and ignore option colours (the Workflow
-   viewer's selects already do this; web-app's applyDocumentTheme sets it). */
-:where(select) { color-scheme: var(--wf-color-scheme, normal); }
+   select's light or dark scheme, and ignore option colours. The scheme
+   follows the pane surface the controls sit on (web-app's applyDocumentTheme
+   sets --ps-control-scheme), so win95's grey panes stay light. */
+:where(select) { color-scheme: var(--ps-control-scheme, normal); }
 :where(select) :where(option) { background: var(--ps-surface); color: var(--ps-foreground); }
 :where(select) :where(optgroup) { background: var(--ps-surface); color: var(--ps-muted); }
 :where(select) :where(option:disabled) { color: var(--ps-muted); }
