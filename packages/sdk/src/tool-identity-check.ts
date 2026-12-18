@@ -21,6 +21,7 @@ import {
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
+import { isIdentityFreeTool } from "./identity-tool-policy.js";
 
 export const TOOL_CALLER_DENIED = "TOOL_CALLER_DENIED";
 export const TOOL_RUN_AS_DENIED = "TOOL_RUN_AS_DENIED";
@@ -87,7 +88,18 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
     const name = typeof tool?.name === "string" ? tool.name : "";
     if (!name) return null;
     try {
-        if (isBuiltinToolDefinition(tool)) return toolIdentityDeclaration(`builtin:${name}`);
+        if (isBuiltinToolDefinition(tool)) {
+            const builtin = toolIdentityDeclaration(`builtin:${name}`);
+            // An identity-free built-in (no credential, tree-local) without a toolScopeOverrides entry: every registered
+            // identity may call it, and it runs as none. An override still replaces its callers.
+            if (builtin && builtin.source === "builtin" && isIdentityFreeTool(name)) {
+                return Object.freeze({
+                    ...builtin, callableFrom: Object.freeze([...identityRegistry().ids()]), runAs: Object.freeze({ kind: "none" }),
+                    allowedPairs: Object.freeze([]),
+                }) as EffectiveToolIdentityDeclaration;
+            }
+            return builtin;
+        }
         const declared = toolIdentityDeclaration(`tool:${name}`);
         if (declared) return declared;
         const defaultId = identityRegistry().defaultIdentity().id;

@@ -182,6 +182,15 @@ export function explicitToolCredentialClass(name: unknown): IdentityToolCredenti
     return null;
 }
 
+/**
+ * Identity-free: a tool of class "tree-local" uses no credential and acts only inside the caller's own tree, so its
+ * built-in definition is callable from every registered identity and runs as none (tool-identity-check.ts). Every other
+ * gate (identity routes, settings, handlers) still applies.
+ */
+export function isIdentityFreeTool(name: unknown): boolean {
+    return TREE_LOCAL_TOOLS.has(bareName(name));
+}
+
 /** How a call to this tool runs in a Run-as-me session. A tool with no explicit class is stamp (fail closed). */
 export function toolCredentialClass(name: unknown): IdentityToolCredentialClass {
     return explicitToolCredentialClass(name) ?? "stamp";

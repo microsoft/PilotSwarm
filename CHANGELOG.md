@@ -64,6 +64,9 @@ The identity MCP relay checks every request of a credentialed server on the same
 asks for a credential: a refused caller (`TOOL_CALLER_DENIED`, also for `callableFrom: []`), a credential-free server
 (`runAs: "none"`, `IDENTITY_RELAY_CREDENTIAL_FREE`) and an executor other than the caller (`TOOL_RUN_AS_DENIED`) send
 nothing; an admitted request carries the executor's own token.
+Identity-free built-ins (no credential, tree-local: capability discovery, waits, agents, workflows, canvas) are
+callable from every registered identity and run as none, so a non-default identity can follow the capability discovery
+step the base prompt requires.
 
 ### Deleting a provider moves its sessions to their default model
 

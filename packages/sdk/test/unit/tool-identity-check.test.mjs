@@ -331,15 +331,15 @@ test("per-call coverage: a session whose stored identity cannot be resolved runs
 test("restricted session wrapper: an omitted built-in override and an undeclared deployment tool admit only the default caller; others are refused with no handler call", async () => {
     const calls = [];
     const tools = () => [
-        registry.declareBuiltinToolIdentities({ name: "wait", handler: async (_args, inv) => { calls.push(["wait", inv]); return "ran"; } }),
+        registry.declareBuiltinToolIdentities({ name: "write_artifact", handler: async (_args, inv) => { calls.push(["write_artifact", inv]); return "ran"; } }),
         registry.declareBuiltinToolIdentities({ name: "bash", handler: async (_args, inv) => { calls.push(["bash", inv]); return "ran"; } }),
         { name: "example", handler: async (_args, inv) => { calls.push(["example", inv]); return "ran"; } },
     ];
     const guarded = (caller) => Object.fromEntries(check.guardToolIdentityHandlers(tools(), { resolveCaller: async () => caller, identityRestricted: true })
         .map((tool) => [tool.name, tool.handler]));
-    // Both omissions: the built-in "wait" has no override and "example" has no declaration.
+    // Both omissions: the built-in "write_artifact" (not identity-free) has no override and "example" has no declaration.
     setup({ overrides: { bash: ["reader"] } });
-    for (const name of ["wait", "example"]) {
+    for (const name of ["write_artifact", "example"]) {
         calls.length = 0;
         const out = await guarded("reader")[name]({}, {});
         assert.equal(out.code, "TOOL_CALLER_DENIED", name);
@@ -348,11 +348,11 @@ test("restricted session wrapper: an omitted built-in override and an undeclared
     }
     // Controls: the default caller on both omissions; an explicit override admits its listed caller.
     calls.length = 0;
-    assert.equal(await guarded("default").wait({}, {}), "ran");
+    assert.equal(await guarded("default").write_artifact({}, {}), "ran");
     assert.equal(await guarded("default").example({}, {}), "ran");
     assert.equal(await guarded("reader").bash({}, {}), "ran");
     assert.deepEqual(calls.map(([name, inv]) => [name, inv.callerIdentityId, inv.runAsIdentityId]),
-        [["wait", "default", "default"], ["example", "default", "default"], ["bash", "reader", "default"]]);
+        [["write_artifact", "default", "default"], ["example", "default", "default"], ["bash", "reader", "default"]]);
     // An empty override denies everyone, the default caller included.
     setup({ overrides: { bash: [] } });
     calls.length = 0;
