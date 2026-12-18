@@ -11,6 +11,15 @@ export const COPILOT_CLI_BUILTIN_TOOL_NAMES: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * Copilot CLI built-ins the runtime offers a session that toolScopeOverrides cannot name: its background-agent tools
+ * (read_agent and list_agents always, write_agent when native tasks are off; Copilot CLI 1.0.112). The pre-tool hook
+ * decides them like the other CLI built-ins, on a "builtin:<name>" row that admits the default identity only.
+ */
+export const COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES: readonly string[] = Object.freeze([
+    "read_agent", "list_agents", "write_agent",
+]);
+
+/**
  * Every tool PilotSwarm itself defines (its built-ins), including those it defines only at start() (artifact, sweeper,
  * distiller and resource-manager tools) or per session (facts, graph, inspect, provider, feature, MOTD, agent-manager and
  * Workflow tools, by role or store). The worker validates toolScopeOverrides against this static inventory at

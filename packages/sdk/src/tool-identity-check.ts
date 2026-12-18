@@ -20,7 +20,7 @@ import {
     identityRegistry, isBuiltinToolDefinition, toolIdentityDeclaration, type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
-import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES } from "./builtin-tool-names.js";
 import { isIdentityFreeTool } from "./identity-tool-policy.js";
 
 export const TOOL_CALLER_DENIED = "TOOL_CALLER_DENIED";
@@ -112,7 +112,7 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
     }
 }
 
-const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
+const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set([...COPILOT_CLI_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES]);
 
 /** A known binding with its declaration omitted: callable from and run as the default identity only. */
 function defaultOnlyBinding(origin: "builtin" | "mcp", name: string): EffectiveToolIdentityDeclaration {
