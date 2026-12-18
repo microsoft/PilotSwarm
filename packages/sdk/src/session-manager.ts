@@ -2908,6 +2908,7 @@ export class SessionManager {
         config: ManagedSessionConfig,
         effectiveModel: string,
         preloadedRow?: any,
+        lineage?: { owner: UserPrincipal | null; identityRestricted: boolean },
     ): Promise<string | undefined> {
         if (!this.sessionCatalog) return undefined;
 
@@ -2922,18 +2923,20 @@ export class SessionManager {
         // otherwise it could silently replace a personal provider's own key.
         if (resolved?.type === "github" && resolved.githubToken) return resolved.githubToken;
 
+        // A row or key read that fails never falls back to the worker's default token: the turn is refused.
         let row: any = preloadedRow ?? null;
         if (!row) {
             try {
                 row = await this.sessionCatalog.getSession(sessionId);
-            } catch {
-                return undefined;
+            } catch (error) {
+                throw identityLineageLookupRefusal(sessionId, error);
             }
         }
         // Ownerless system sessions act as the first-class SYSTEM user for
         // credential purposes: an admin-stored System key (Admin Console →
         // "Store as System key") resolves through the same per-user path.
-        const owner = row?.owner;
+        // A row without an owner takes its lineage's owner (turn start resolved it).
+        const owner = row?.owner?.provider && row?.owner?.subject ? row.owner : lineage?.owner ?? null;
         const principal = owner?.provider && owner?.subject
             ? {
                 provider: owner.provider,
@@ -2942,14 +2945,23 @@ export class SessionManager {
                 displayName: owner.displayName ?? null,
             }
             : (row?.isSystem ? SYSTEM_USER_PRINCIPAL : null);
-        if (!principal) return undefined;
-
-        try {
-            const userKey = await this.sessionCatalog.getUserGitHubCopilotKey(principal);
-            return userKey ?? undefined;
-        } catch {
+        if (!principal) {
+            // A Run-as-me session always has an owner: without one it never runs on the worker's default token.
+            if (lineage?.identityRestricted) {
+                throw new IdentitySessionError(`Session ${sessionId}: its owner could not be established, so it cannot run as you; nothing was run.`,
+                    IDENTITY_LOOKUP_UNAVAILABLE, 503);
+            }
             return undefined;
         }
+
+        let userKey: string | null;
+        try {
+            userKey = await this.sessionCatalog.getUserGitHubCopilotKey(principal);
+        } catch (error) {
+            throw new IdentitySessionError(`Session ${sessionId}: its owner's model credential could not be read; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+        }
+        return userKey ?? undefined;
     }
 
     /**
@@ -4077,7 +4089,8 @@ export class SessionManager {
         // for the SessionManager unit tests that exercise lock ordering
         // by counting microtasks before the first `resumeSession()` call.
         const userGithubToken = this.sessionCatalog
-            ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
+            ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow,
+                { owner: lineage?.owner ?? null, identityRestricted: Boolean(identityRestricted) })
             : undefined;
         if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
             throw Object.assign(
