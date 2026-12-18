@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
+import { IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
@@ -320,11 +320,18 @@ export class PilotSwarmClient {
                 if (identityMode !== "user") assertOwnerBoundRoot();
                 identityMode = "user";
             }
-        } else if (config?.identityId !== undefined) {
-            // A child inherits; a selector is only an equality assertion and never rebinds.
-            const parent = await this._catalog?.getSessionIdentity?.(config.parentSessionId!).catch(() => null) ?? null;
+        } else {
+            // A child inherits its parent's identity. A parent whose stored identity id is removed or mode-incompatible
+            // starts no child: nothing is written or queued under it.
+            const parent = await this._catalog?.getSessionIdentity?.(config!.parentSessionId!).catch(() => null) ?? null;
             const inherited = parent ? resolveSessionIdentityId(parent.identity, parent.mode) : null;
-            if (!inherited || inherited !== config.identityId) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
+            if (parent && typeof parent.identity === "string" && parent.identity !== "" && !inherited) {
+                throw new IdentitySessionError(
+                    `Create refused: the identity of session ${config!.parentSessionId} is no longer registered as it was; no child was created.`,
+                    IDENTITY_LOOKUP_UNAVAILABLE, 503);
+            }
+            // A selector is only an equality assertion and never rebinds.
+            if (config?.identityId !== undefined && (!inherited || inherited !== config.identityId)) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
         }
 
         const policy = this._sessionPolicy;

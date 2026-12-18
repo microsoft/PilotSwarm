@@ -33,8 +33,10 @@ were removed, with the transitional interaction rule they carried (`PILOTSWARM_U
 decides interaction). A deployment that enables Run-as-me registers its owner-bound identity
 (`ownerTokenBrokerProvider()`, `ownerBound: true`, `sharing: "private"`) with `registerIdentity()`, together with its
 default and its interaction rule. A literal `user` selector binds only when `user` is registered. At turn start every
-session's stored identity id is resolved against the registry: a row whose id was removed, or rebound to a provider kind
-of another mode, is refused (`IDENTITY_LOOKUP_UNAVAILABLE`) before any effect, also for default-mode sessions. A
+session's stored identity id is resolved against the registry, and PilotSwarm rejects removed or mode-incompatible
+identity ids (`IDENTITY_LOOKUP_UNAVAILABLE`) before any effect, also for default-mode sessions and Workflow agent steps:
+the stored id must still be registered, with the stored mode. A provider change that keeps the mode is not refused. A
+child is not created under a session whose identity id is removed or mode-incompatible. A
 deployment that registers nothing keeps its configuration fingerprint.
 
 ### Cross-tree session and Workflow messaging

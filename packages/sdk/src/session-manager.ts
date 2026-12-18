@@ -3524,10 +3524,10 @@ export class SessionManager {
     }
 
     /**
-     * A default-mode session's stored identity id, resolved against the sealed registry before any turn: a named id that
-     * was removed, or rebound to a provider kind of the other mode, refuses (it never runs as another identity), as does
-     * a lookup that fails. A catalog without the identity schema or lookup, no row, or a legacy row without a name keeps
-     * today's behaviour.
+     * A default-mode session's stored identity id, resolved against the sealed registry before any turn. It rejects
+     * removed or mode-incompatible identity ids: the named id must still be registered, and its registered mode must be
+     * the stored mode. A provider change that keeps the mode is not refused here. A failed lookup refuses too. A catalog
+     * without the identity schema or lookup, no row, or a legacy row without a name keeps today's behaviour.
      */
     private async _assertStoredIdentityRegistered(sessionId: string): Promise<void> {
         const catalog = this.sessionCatalog;
@@ -3570,7 +3570,7 @@ export class SessionManager {
             throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
         }
         // The logical identity, revalidated before any turn: it must resolve now to a registered owner-bound identity on
-        // the owner-token broker. A removed or re-providered identity refuses; it never runs as another.
+        // the owner-token broker. It rejects removed or mode-incompatible identity ids; it never runs as another.
         const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId).catch(() => null);
         const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode) : null;
         const registered = logical ? identityRegistry().get(logical) : null;
@@ -3609,7 +3609,12 @@ export class SessionManager {
         };
         const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
         if (stepMode === DEFAULT_IDENTITY_MODE && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
-        if (stepMode !== "user" && workflowMode !== "user") return false;
+        if (stepMode !== "user" && workflowMode !== "user") {
+            // Default-mode step and Workflow: each stored identity id must still resolve, as at any other turn start.
+            await this._assertStoredIdentityRegistered(sessionId);
+            await this._assertStoredIdentityRegistered(workflowSessionId);
+            return false;
+        }
         await this._identityRestrictedSession(stepMode === "user" ? sessionId : workflowSessionId);
         return true;
     }
