@@ -12,11 +12,15 @@
  * guardToolIdentityHandlers wraps a session's handlers with it: a refusal is the failed tool result with its code and
  * message and nothing else runs (no handler, delegation, approval or credential); an admitted call's handler gets the
  * trusted callerIdentityId and runAsIdentityId in its invocation, never from the model's arguments.
+ *
+ * The calls PilotSwarm holds no handler for, Copilot CLI built-ins and MCP tools, are decided by
+ * toolIdentityHookDecision in the session's pre-tool hooks (session-manager.ts withToolIdentityDeny), on every call.
  */
 import {
     identityRegistry, isBuiltinToolDefinition, toolIdentityDeclaration, type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 
 export const TOOL_CALLER_DENIED = "TOOL_CALLER_DENIED";
 export const TOOL_RUN_AS_DENIED = "TOOL_RUN_AS_DENIED";
@@ -94,6 +98,80 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
     } catch {
         return null;
     }
+}
+
+const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
+
+/** A known binding with its declaration omitted: callable from and run as the default identity only. */
+function defaultOnlyBinding(origin: "builtin" | "mcp", name: string): EffectiveToolIdentityDeclaration {
+    const defaultId = identityRegistry().defaultIdentity().id;
+    return Object.freeze({
+        binding: `${origin}:${name}`, origin, name, callableFrom: Object.freeze([defaultId]),
+        runAs: Object.freeze({ kind: "exact", id: defaultId }), allowedPairs: Object.freeze([]), source: "omitted",
+    }) as EffectiveToolIdentityDeclaration;
+}
+
+/**
+ * The effective declaration of a Copilot CLI built-in ("builtin:<name>"): its caller override, else callable from and
+ * run as the default identity (also before the worker validated the inventory). null for any other name, and when the
+ * registry cannot be read (the hook decision then fails closed).
+ */
+export function cliBuiltinIdentityBinding(name: string): EffectiveToolIdentityDeclaration | null {
+    if (typeof name !== "string" || !CLI_BUILTIN_NAMES.has(name)) return null;
+    let declared: EffectiveToolIdentityDeclaration | null = null;
+    try { declared = toolIdentityDeclaration(`builtin:${name}`); } catch { declared = null; }
+    try { return declared ?? defaultOnlyBinding("builtin", name); } catch { return null; }
+}
+
+/**
+ * The effective declaration of an MCP server ("mcp:<server>"): its declaration, else (no declaration, or a name no
+ * declaration can carry) callable from and run as the default identity only. null for an empty name, and when the
+ * registry cannot be read (the decision then fails closed).
+ */
+export function mcpServerIdentityBinding(server: string): EffectiveToolIdentityDeclaration | null {
+    if (typeof server !== "string" || server === "") return null;
+    let declared: EffectiveToolIdentityDeclaration | null = null;
+    try { declared = toolIdentityDeclaration(`mcp:${server}`); } catch { declared = null; }
+    try { return declared ?? defaultOnlyBinding("mcp", server); } catch { return null; }
+}
+
+/** The server of an MCP tool name ("<server>-<tool>"): the longest server name that prefixes it, else null. */
+function mcpServerOfTool(toolName: string, servers: Iterable<string> | null | undefined): string | null {
+    let found: string | null = null;
+    for (const server of servers ?? []) {
+        if (typeof server !== "string" || server === "") continue;
+        if (toolName.length > server.length + 1 && toolName.startsWith(`${server}-`) && (found === null || server.length > found.length)) {
+            found = server;
+        }
+    }
+    return found;
+}
+
+export interface ToolIdentityHookInput {
+    /** The CLI's tool name of the call: a CLI built-in, "<server>-<tool>" for an MCP tool, or a PilotSwarm/deployment tool. */
+    readonly toolName: unknown;
+    /** The session's MCP server names, to bind an MCP tool name to its server. */
+    readonly mcpServerNames?: Iterable<string> | null;
+    /** The trusted caller X (the root session's stored identity); null when it cannot be established. */
+    readonly callerIdentityId: string | null | undefined;
+}
+
+/**
+ * The pre-tool hook's decision for one call. A Copilot CLI built-in is decided on its "builtin:<name>" row, an MCP tool on
+ * its server's "mcp:<server>" row (the longest matching server name wins). Anything else is not the hook's: null
+ * (PilotSwarm and deployment tools are decided by guardToolIdentityHandlers around their handlers). Never throws.
+ */
+export function toolIdentityHookDecision(input: ToolIdentityHookInput): ToolIdentityCheckResult | null {
+    const toolName = typeof input?.toolName === "string" ? input.toolName : "";
+    if (!toolName) return null;
+    const callerIdentityId = input?.callerIdentityId;
+    if (CLI_BUILTIN_NAMES.has(toolName)) {
+        return evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(toolName), callerIdentityId, tool: toolName });
+    }
+    let server: string | null = null;
+    try { server = mcpServerOfTool(toolName, input?.mcpServerNames); } catch { server = null; }
+    if (server === null) return null;
+    return evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId, tool: toolName });
 }
 
 /** The failed tool result of a refusal: its code and message only (no arguments, no provider detail). */

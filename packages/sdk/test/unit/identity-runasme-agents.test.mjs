@@ -15,7 +15,7 @@ import path from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
 import { bindCapabilities } from "../../dist/capability-runtime.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const ROWS = { "id-root": "user", "id-child": "user", "m-root": "default" };
 const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
@@ -28,6 +28,7 @@ const agentEntry = (name) => ({ prompt: name, kind: "app-agent", toolNames: [], 
 
 function managerFixture(t, { check = true } = {}) {
     identityRegistryFor(t, true);
+    declareRunAsMeToolAccess({ mcpServers: ["userapi"] });
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idagents-"));
     const configs = [];
     const opened = [];

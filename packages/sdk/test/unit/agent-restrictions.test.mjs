@@ -111,7 +111,7 @@ function fixture(t, { rows = {} } = {}) {
         mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"] }) },
     });
     // The deployment's explicit Run-as-me access (an omission admits the default identity only), so the ceiling decides.
-    declareRunAsMeToolAccess();
+    declareRunAsMeToolAccess({ mcpServers: ["common", "userapi", "opsapi", "memo", "wiki"] });
     // The worker's user delegation is what lets a relayed server run as you; a stand-in here, as the relay below is.
     worker._identityUserDelegation = {};
     const manager = worker.sessionManager;

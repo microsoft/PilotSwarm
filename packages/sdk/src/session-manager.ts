@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { defaultOnlyCallerIdentity } from "./tool-identity-check.js";
+import { defaultOnlyCallerIdentity, mcpServerIdentityBinding, evaluateToolIdentity, toolIdentityHookDecision } from "./tool-identity-check.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -1012,6 +1012,49 @@ export function withWorkflowVisitDeny(hooks: SessionConfig["hooks"], decided: ((
             return hooks?.onPreToolUse?.(input, invocation);
         },
     };
+}
+
+/**
+ * WO-TOOL-DECL gaps 4 and 5: the identity check of the calls PilotSwarm holds no handler for, on every call. The CLI runs
+ * its built-ins (bash, view, edit, ...) and MCP tools itself, so guardToolIdentityHandlers never sees them, and an
+ * approve-for-session decision means the permission handler is not asked again. Outermost around the session's hooks, so
+ * a parent's and a native task's calls both pass here before anything else: a refused call reaches no other hook.
+ * - onPreToolUse: a CLI built-in on its "builtin:<name>" row, an MCP tool ("<server>-<tool>") on its server's
+ *   "mcp:<server>" row (toolIdentityHookDecision); a refusal is a deny with "<code>: <message>". Any other tool is
+ *   PilotSwarm's or the deployment's, checked by its handler guard, and goes on to the inner hooks.
+ * - onPreMcpToolCall: the server's "mcp:<server>" row; a refusal throws an Error whose message starts with the code.
+ * The caller is the root session's trusted identity (resolveCaller), never the call's own session id; one that cannot
+ * be established refuses both kinds with IDENTITY_LOOKUP_UNAVAILABLE. An MCP server without a declaration, and a CLI
+ * built-in without a toolScopeOverrides entry, admit the default identity only.
+ */
+export function withToolIdentityDeny(
+    hooks: SessionConfig["hooks"],
+    opts: { resolveCaller: () => Promise<string | null>; mcpServerNames: readonly string[] },
+): SessionConfig["hooks"] {
+    const caller = async (): Promise<string | null> => {
+        try { return (await opts.resolveCaller()) ?? null; } catch { return null; }
+    };
+    const inner = hooks as any;
+    return {
+        ...hooks,
+        onPreToolUse: async (input: any, invocation: any) => {
+            const decision = toolIdentityHookDecision({
+                toolName: input?.toolName, mcpServerNames: opts.mcpServerNames, callerIdentityId: await caller(),
+            });
+            if (decision && !decision.ok) {
+                return { permissionDecision: "deny" as const, permissionDecisionReason: `${decision.code}: ${decision.message}` };
+            }
+            return inner?.onPreToolUse?.(input, invocation);
+        },
+        onPreMcpToolCall: async (input: any, invocation: any) => {
+            const serverName = typeof input?.serverName === "string" ? input.serverName : "";
+            const decision = evaluateToolIdentity({
+                binding: mcpServerIdentityBinding(serverName), callerIdentityId: await caller(), tool: serverName,
+            });
+            if (!decision.ok) throw new Error(`${decision.code}: ${decision.message}`);
+            return inner?.onPreMcpToolCall?.(input, invocation);
+        },
+    } as SessionConfig["hooks"];
 }
 
 /**
@@ -4294,9 +4337,19 @@ export class SessionManager {
         // Admission runs twice: here, and again after the capability pass, which awaits the owner lookup. A server keeps
         // the credential target and definition its first check recorded; a later check may add a relay requirement but
         // never clears one, so a catalog refresh in between cannot start a relayed server plain (RELAY-01).
+        // WO-TOOL-DECL: a server is offered only when its "mcp:<server>" declaration admits the session's caller too (an
+        // undeclared server: the default identity only). The hooks check every call again (withToolIdentityDeny).
+        const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        const identityDroppedMcpServers = new Set<string>();
+        const mcpIdentityAdmits = (server: string) =>
+            evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId: mcpCallerIdentityId, tool: server }).ok;
         const keepContextMcpServers = () => {
             for (const server of Object.keys(effectiveMcpServers)) {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
+                else if (!mcpIdentityAdmits(server)) {
+                    identityDroppedMcpServers.add(server);
+                    delete effectiveMcpServers[server];
+                }
                 // A "user" server that needs the owner's credential runs only through the relay: without it, none.
                 else if (mcpContext === "user" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
@@ -4737,7 +4790,10 @@ export class SessionManager {
         });
         const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
             ?? (config.workspaceCleared ? process.cwd() : undefined);
-        const baseComposedHooks = withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+        // WO-TOOL-DECL: outermost, the identity check of CLI built-ins and MCP tools (withToolIdentityDeny). Its MCP names
+        // are this session's servers, those its identity was not offered included, so a call naming one is still bound.
+        const toolIdentityMcpServerNames = [...new Set([...Object.keys(effectiveMcpServers), ...identityDroppedMcpServers])];
+        const baseComposedHooks = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
                 sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
@@ -4745,7 +4801,10 @@ export class SessionManager {
                 state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
                 noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
             } : null,
-        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null));
+        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)), {
+            resolveCaller: () => this._toolCallerIdentityId(sessionId),
+            mcpServerNames: toolIdentityMcpServerNames,
+        });
         const effectivePermissionHandler = (() => {
             const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
             const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;

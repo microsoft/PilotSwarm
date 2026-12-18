@@ -25,6 +25,8 @@ The inert `identityScope` metadata (`IdentityScope`, `declareToolIdentityScopes`
 `toolScopeOverrides` replaces their caller lists. The worker validates both at startup and refuses to start on a bad
 row or override. Dispatch now enforces them before every tool handler, caller first (`TOOL_CALLER_DENIED`), then
 run-as (`TOOL_RUN_AS_DENIED`), and passes the trusted `callerIdentityId` and `runAsIdentityId` to the handler.
+Copilot CLI built-ins and MCP servers are checked on every call through the pre-tool hooks; an MCP server without a
+declaration admits the default identity only, and a session is not offered a server its identity cannot call.
 
 ### Deleting a provider moves its sessions to their default model
 

@@ -18,7 +18,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
 
@@ -284,6 +284,7 @@ const ROWS = { "id-root": "user", "m-root": "default" };
 const CRED = { type: "stdio", command: "node", args: ["./proxy.mjs"], tools: ["get_incident"] };
 
 function managerFixture(t, relay) {
+    declareRunAsMeToolAccess({ mcpServers: ["cred"] });
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-home-"));
     const configs = [];
     const opened = [];
