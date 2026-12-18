@@ -104,7 +104,8 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable } from "./identity-sessions.js";
+import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
@@ -3627,24 +3628,38 @@ export class SessionManager {
     }
 
     /**
-     * A session's own catalog row and the owner its lineage resolves to (resolveEffectiveSpawnOwner). A read that throws
-     * refuses with IDENTITY_LOOKUP_UNAVAILABLE (retryable only when transient): never "no parent", never ownerless. A
-     * missing row stays null, as before.
+     * A session's own catalog row and the owner its lineage resolves to (resolveEffectiveSpawnOwner). A session with a
+     * parent id is never a root: its own row that cannot be read refuses (IDENTITY_LOOKUP_UNAVAILABLE), a parent that
+     * cannot be read refuses (IDENTITY_PARENT_UNAVAILABLE), and a parent that is not there refuses (PARENT_DELETED).
+     * Only a transient read failure is retryable. A system row keeps its own principal. An own row that is not there
+     * gives null (turn start refuses it on its identity).
      */
     private async _readTurnLineage(sessionId: string, knownRow?: any): Promise<{ row: any; owner: UserPrincipal | null }> {
-        let failure: unknown = null;
-        const read = async (id: string) => {
-            try {
-                return await this.sessionCatalog!.getSession(id);
-            } catch (error) {
-                failure = error;
-                throw error;
-            }
+        const reads = new Map<string, Promise<any>>();
+        const read = (id: string): Promise<any> => {
+            let pending = reads.get(id);
+            if (!pending) reads.set(id, pending = this.sessionCatalog!.getSession(id));
+            return pending;
         };
-        const row = knownRow ?? await read(sessionId).catch(error => { throw identityLineageLookupRefusal(sessionId, error); });
+        let row: any;
+        try {
+            row = knownRow ?? await read(sessionId);
+        } catch (error) {
+            throw identityLineageLookupRefusal(sessionId, error);
+        }
+        if (!row) return { row: null, owner: null };
+        const parentSessionId = typeof row.parentSessionId === "string" && row.parentSessionId ? row.parentSessionId : null;
+        if (parentSessionId && !row.isSystem) {
+            let parent: any;
+            try {
+                parent = await read(parentSessionId);
+            } catch (error) {
+                throw identityParentUnavailable(sessionId, parentSessionId, isTransientCmsError(error));
+            }
+            if (!parent) throw identityParentMissing(sessionId, parentSessionId);
+        }
         const owner = await resolveEffectiveSpawnOwner(id => id === sessionId ? Promise.resolve(row) : read(id), sessionId);
-        if (failure) throw identityLineageLookupRefusal(sessionId, failure);
-        return { row: row ?? null, owner };
+        return { row, owner };
     }
 
     private async _getOrCreateUnlocked(

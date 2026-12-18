@@ -21,7 +21,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal } from "./identity-sessions.js";
+import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -2309,8 +2309,31 @@ export function registerActivities(
                 },
                 (msg) => activityCtx.traceInfo(msg),
             );
-            if (readFailure) {
-                const refusal = identityLineageLookupRefusal(input.sessionId, readFailure);
+            let refusal: IdentitySessionError | null = readFailure ? identityLineageLookupRefusal(input.sessionId, readFailure) : null;
+            // A session with a parent id is never a root: its parent must be readable and there (a system row keeps its
+            // own principal).
+            const parentId = typeof catalogSessionRow?.parentSessionId === "string" && catalogSessionRow.parentSessionId
+                ? catalogSessionRow.parentSessionId : null;
+            if (!refusal && parentId && !catalogSessionRow?.isSystem) {
+                let parentFailure: unknown = null;
+                const parentRow = await cmsRetryBestEffort(
+                    `runTurn.getSession parent=${parentId} session=${input.sessionId}`,
+                    async () => {
+                        try {
+                            const row = await catalog!.getSession(parentId);
+                            parentFailure = null;
+                            return row;
+                        } catch (error) {
+                            parentFailure = error;
+                            throw error;
+                        }
+                    },
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+                if (parentFailure) refusal = identityParentUnavailable(input.sessionId, parentId, isTransientCmsError(parentFailure));
+                else if (!parentRow) refusal = identityParentMissing(input.sessionId, parentId);
+            }
+            if (refusal) {
                 activityCtx.traceInfo(`[runTurn] ${refusal.retryable ? "retryable" : "deterministic"} lineage lookup failure: ${refusal.message}`);
                 if (refusal.retryable) throw refusal;
                 return { type: "error", message: refusal.message, retryable: false } as TurnResult;
@@ -4218,11 +4241,12 @@ export function registerActivities(
                     // the model named" — the same rule the viewer spine uses.
                     // An admin's manager therefore creates test sessions owned
                     // by the admin, not silently owned by the package's owner.
+                    // A lineage that cannot be read, or a parent that is not there, refuses: never an ownerless default.
                     const owner = catalog
                         ? await resolveEffectiveSpawnOwner(
                             (id) => catalog!.getSession(id),
                             input.sessionId,
-                        ).catch(() => null)
+                        )
                         : null;
 
                     const slug = `agent-session:${agentName}:${String(args.key || "default")}`;
@@ -4435,10 +4459,11 @@ export function registerActivities(
                     // survives worker restarts.
                     let inheritedOwner: import("./cms.js").UserPrincipal | null = null;
                     if (catalog) {
+                        // A lineage that cannot be read, or a parent that is not there, refuses the spawn: never ownerless.
                         inheritedOwner = await resolveEffectiveSpawnOwner(
                             (id) => catalog!.getSession(id),
                             input.sessionId,
-                        ).catch(() => null);
+                        );
                     }
 
                     if (agentModel && !agentModel.includes(":")) {

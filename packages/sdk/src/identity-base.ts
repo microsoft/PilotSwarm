@@ -121,3 +121,25 @@ export function identityPlatformRefusal(
         ?? identityPlatformRefusalForStorage(opts?.storage)
         ?? catalogIdentityPlatformRefusal(opts?.catalog);
 }
+
+/** A session names a parent whose row could not be read (the read threw or timed out): its identity is not established. */
+export const IDENTITY_PARENT_UNAVAILABLE = "IDENTITY_PARENT_UNAVAILABLE";
+/** A parent that does not exist or was deleted: the same code as PARENT_DELETED in cms.ts. */
+const PARENT_MISSING_CODE = "PARENT_DELETED";
+
+/**
+ * A session with a parent id is never a root: a parent read that failed refuses (retryable only for a transient read
+ * failure). The catalog's error text is never part of the message.
+ */
+export function identityParentUnavailable(sessionId: string | null, parentSessionId: string, retryable: boolean): IdentitySessionError {
+    return new IdentitySessionError(
+        `${sessionId ? `Session ${sessionId}: its` : "The"} parent session ${parentSessionId} could not be read, so the identity cannot be established; nothing was run.`,
+        IDENTITY_PARENT_UNAVAILABLE, 503, retryable);
+}
+
+/** A session with a parent id is never a root: a parent that is not there refuses, for good. */
+export function identityParentMissing(sessionId: string | null, parentSessionId: string): IdentitySessionError {
+    return new IdentitySessionError(
+        `${sessionId ? `Session ${sessionId}: its` : "The"} parent session ${parentSessionId} does not exist; a session with a parent is never a root, so nothing was run.`,
+        PARENT_MISSING_CODE, 409);
+}

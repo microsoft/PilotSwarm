@@ -1,4 +1,5 @@
 import { resolveEffectiveSpawnOwner, SESSION_DELETED } from "../cms.js";
+import { IdentitySessionError } from "../identity-base.js";
 import { workflowAgentModelWords } from "./agent-models.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace } from "../workspace.js";
@@ -175,7 +176,15 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                     + "(each sub-agent or Workflow is one level below whoever started it, the first Workflow in a chain is free, and an agent step sits at its Workflow's level). "
                     + "Start this Workflow from a session nearer the top." } };
             }
-            const owner = await resolveEffectiveSpawnOwner(id => deps.getSession(id), request.workflowSessionId);
+            // The step's owner is its Workflow lineage's: a parent that cannot be read or is not there refuses the step,
+            // before anything is created (never an ownerless child).
+            let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
+            try {
+                owner = await resolveEffectiveSpawnOwner(id => deps.getSession(id), request.workflowSessionId);
+            } catch (error) {
+                if (!(error instanceof IdentitySessionError)) throw error;
+                return { refused: { code: "unavailable" as const, message: error.message } };
+            }
             let controlling: WorkflowAgentHostSessionRow | null = null;
             if (request.controllingSessionId) {
                 let cursor: string | null = request.controllingSessionId;

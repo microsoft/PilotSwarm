@@ -44,7 +44,8 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
+import { identityParentMissing, identityParentUnavailable, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
+import { isTransientCmsError } from "./cms-retry.js";
 import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
@@ -323,7 +324,18 @@ export class PilotSwarmClient {
         } else {
             // A child inherits its parent's identity. A parent whose stored identity id is removed or mode-incompatible
             // starts no child: nothing is written or queued under it.
-            const parent = await this._catalog?.getSessionIdentity?.(config!.parentSessionId!).catch(() => null) ?? null;
+            // A session with a parent id is never a root: a parent identity read that fails, or a parent that is not there,
+            // refuses the create before anything is written.
+            let parent: Awaited<ReturnType<NonNullable<SessionCatalog["getSessionIdentity"]>>> | null = null;
+            if (this._catalog?.getSessionIdentity) {
+                try {
+                    parent = await this._catalog.getSessionIdentity(config!.parentSessionId!);
+                } catch (error) {
+                    if (error instanceof IdentitySessionError) throw error;
+                    throw identityParentUnavailable(config?.sessionId ?? null, config!.parentSessionId!, isTransientCmsError(error));
+                }
+                if (!parent) throw identityParentMissing(config?.sessionId ?? null, config!.parentSessionId!);
+            }
             const inherited = parent ? resolveSessionIdentityId(parent.identity, parent.mode) : null;
             if (parent && typeof parent.identity === "string" && parent.identity !== "" && !inherited) {
                 throw new IdentitySessionError(

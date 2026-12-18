@@ -1,3 +1,5 @@
+import { identityParentMissing, identityParentUnavailable } from "./identity-base.js";
+import { isTransientCmsError } from "./cms-retry.js";
 import { createPgIdentityToolCallStore, type IdentityToolCallStore } from "./identity-tool-audit.js";
 import { createPgRunAsMeEligibilityStore, type RunAsMeEligibilityStore } from "./identity-eligibility-store.js";
 import { normalizeCapabilityState, type CapabilityState } from "./capability-catalog.js";
@@ -627,9 +629,12 @@ export const SYSTEM_USER_PRINCIPAL: UserPrincipal = {
  *   the System user — so it resolves the admin-stored System GitHub Copilot
  *   key through the ordinary per-owner credential path, WITHOUT being marked
  *   `is_system` itself (which would make it undeletable/unmanageable).
- * - An unresolvable lineage (missing rows, no owner, no system ancestor,
- *   depth exhausted) yields null: the child is created ownerless, exactly as
- *   before.
+ * - A lineage that ends at a real root (a row with no parent id) with no
+ *   owner and no system ancestor, or an exhausted depth, yields null: the
+ *   child is created ownerless, as before.
+ * - A row that names a parent is never a root: a read that throws refuses
+ *   (IDENTITY_PARENT_UNAVAILABLE, retryable when transient) and a row that is
+ *   not there refuses (PARENT_DELETED). There is never a default.
  *
  * Pure lineage logic — callers supply the row lookup so worker activities and
  * unit tests share one implementation.
@@ -644,14 +649,17 @@ export async function resolveEffectiveSpawnOwner(
     maxDepth = 8,
 ): Promise<UserPrincipal | null> {
     let cursor: string | null | undefined = startSessionId;
+    let child: string | null = null;
     for (let depth = 0; depth < maxDepth && cursor; depth++) {
         let row: Awaited<ReturnType<typeof getSession>>;
         try {
             row = await getSession(cursor);
-        } catch {
-            return null;
+        } catch (error) {
+            if (error instanceof IdentitySessionError) throw error;
+            throw identityParentUnavailable(child, cursor, isTransientCmsError(error));
         }
-        if (!row) return null;
+        // Every id on the walk is a parent of the session before it: one that is not there is never a root.
+        if (!row) throw identityParentMissing(child, cursor);
         const owner = row.owner;
         if (owner?.provider && owner?.subject) {
             return {
@@ -662,6 +670,7 @@ export async function resolveEffectiveSpawnOwner(
             };
         }
         if (row.isSystem) return { ...SYSTEM_USER_PRINCIPAL };
+        child = cursor;
         cursor = row.parentSessionId ?? null;
     }
     return null;
