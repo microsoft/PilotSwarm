@@ -40,7 +40,11 @@ test("identitySharingFor follows each identity's registered policy and swaps on 
     deploy("x");
     assert.equal(identitySharingFor("default", "default"), "allowed");
     assert.equal(identitySharingFor("x", "default"), "private");
-    assert.equal(identitySharingFor("gone", "default"), null);
+    // A named identity this registry does not know is fail-closed private; a legacy row follows its pinned identity.
+    assert.equal(identitySharingFor("gone", "default"), "private");
+    assert.equal(identitySharingFor(null, "default"), "allowed");
+    assert.equal(identitySharingFor("@legacy-default", "default"), "allowed");
+    assert.equal(identitySharingFor("@legacy-user", "user"), null);
     deploy("default");
     assert.equal(identitySharingFor("default", "default"), "private");
     assert.equal(identitySharingFor("x", "default"), "allowed");
@@ -86,7 +90,7 @@ test("a private identity's old grant and shared visibility give no read or write
     assert.match(String(ownerShare.reason), /sharing/i);
 });
 
-test("after the swap the old grants follow the new settings", (t) => {
+test("the policy is read at each call: after a swap the same snapshot facts follow the new settings (the catalog revokes stored grants on tightening; local test)", (t) => {
     t.after(resetIdentityRegistryForTests);
     deploy("x");
     const facts = raw({ viewerShareAccess: "read" });
@@ -97,12 +101,22 @@ test("after the swap the old grants follow the new settings", (t) => {
     assert.deepEqual(read(applyIdentitySharing(facts, "x", "default")), { allowed: true });
 });
 
-test("an unregistered identity name and a user-mode row keep their existing rules", (t) => {
+test("an unresolved named identity gives no share access, the owner keeps access; legacy rows and user-mode rows keep their rules", (t) => {
     t.after(resetIdentityRegistryForTests);
     deploy("x");
-    const unknown = applyIdentitySharing(raw({ viewerShareAccess: "read" }), "gone", "default");
-    assert.equal(unknown.sharing, undefined);
-    assert.equal(unknown.viewerShareAccess, "read");
+    const unknown = applyIdentitySharing(raw({ viewerShareAccess: "read", visibility: "shared_read" }), "gone", "default");
+    assert.equal(unknown.sharing, "private");
+    assert.equal(unknown.viewerShareAccess, null);
+    assert.equal(unknown.visibility, "private");
+    assert.deepEqual(read(unknown), { allowed: false, notFound: true });
+    assert.deepEqual(read(applyIdentitySharing(raw({ viewerIsOwner: true }), "gone", "default")), { allowed: true });
+    assert.match(String(identityDenialFor(row("gone"), null, { isShareOrVisibility: true })), /cannot be shared/);
+    // Legacy rows (no named id, or a sentinel) follow their pinned identity: "default" is allowed here.
+    const legacy = applyIdentitySharing(raw({ viewerShareAccess: "read" }), null, "default");
+    assert.equal(legacy.sharing, "allowed");
+    assert.deepEqual(read(legacy), { allowed: true });
+    assert.equal(identityDenialFor(row("@legacy-default"), null, { isShareOrVisibility: true }), null);
+    assert.equal(identityDenialFor(row(null), null, { isShareOrVisibility: true }), null);
     const user = raw({ identityMode: "user", identityOwner: { provider: "test", subject: "alice" }, viewerIsIdentityOwner: false, viewerShareAccess: "read" });
     assert.deepEqual(read(applyIdentitySharing(user, null, "user")), { allowed: false, notFound: true, identity: true });
 });
