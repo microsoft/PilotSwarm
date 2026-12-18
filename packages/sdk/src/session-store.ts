@@ -210,6 +210,14 @@ export interface ArtifactUploadOptions {
     ifAbsent?: boolean;
 }
 
+export interface ArtifactCopyOptions extends ArtifactUploadOptions {
+    /**
+     * Copy only when the SHA-256 (hex) of the source bytes that were read equals this value, compared exactly. Otherwise
+     * the copy throws `SHA_MISMATCH` (409) before anything is written, so an existing destination keeps its bytes.
+     */
+    expectedSha256?: string;
+}
+
 export interface ArtifactDownloadResult extends ArtifactMetadata {
     body: Buffer;
 }
@@ -230,6 +238,22 @@ function createArtifactError(code: string, message: string, extra: Record<string
     error.code = code;
     Object.assign(error, extra);
     return error;
+}
+
+/**
+ * A copy's precondition, checked on the exact source bytes that were read and are about to be written: a metadata
+ * digest can be missing (a legacy artifact) or older than the bytes (a source rewritten meanwhile).
+ */
+export function assertArtifactCopyDigest(body: Buffer, expectedSha256: unknown): void {
+    if (expectedSha256 === undefined) return;
+    const actualSha256 = crypto.createHash("sha256").update(body).digest("hex");
+    // Only a string can match: a value of another type (an array holding the digest, say) is refused, never coerced.
+    if (typeof expectedSha256 === "string" && actualSha256 === expectedSha256) return;
+    throw createArtifactError(
+        "SHA_MISMATCH",
+        `SHA_MISMATCH: source bytes hash ${actualSha256}, expected ${expectedSha256}. Nothing was copied.`,
+        { status: 409, actualSha256, expectedSha256 },
+    );
 }
 
 export function artifactAlreadyExistsError(filename: string): Error & Record<string, unknown> {
@@ -1254,13 +1278,16 @@ export interface ArtifactStore {
         contentType?: string,
         opts?: ArtifactUploadOptions,
     ): Promise<ArtifactMetadata>;
-    /** Data-plane copy between sessions; bytes never leave the store process. */
+    /**
+     * Data-plane copy between sessions; bytes never leave the store process. With `opts.expectedSha256`, the source
+     * bytes read are hashed and compared before the write: a mismatch throws `SHA_MISMATCH` and writes nothing.
+     */
     copyArtifact(
         fromSessionId: string,
         fromFilename: string,
         toSessionId: string,
         toFilename?: string,
-        opts?: ArtifactUploadOptions,
+        opts?: ArtifactCopyOptions,
     ): Promise<ArtifactMetadata>;
     downloadArtifact(sessionId: string, filename: string): Promise<ArtifactDownloadResult>;
     downloadArtifactText(sessionId: string, filename: string): Promise<string>;
@@ -1594,13 +1621,15 @@ export class FilesystemArtifactStore implements ArtifactStore {
         fromFilename: string,
         toSessionId: string,
         toFilename?: string,
-        opts: ArtifactUploadOptions = {},
+        opts: ArtifactCopyOptions = {},
     ): Promise<ArtifactMetadata> {
+        const { expectedSha256, ...uploadOpts } = opts;
         const source = await this.downloadArtifact(fromSessionId, fromFilename);
+        assertArtifactCopyDigest(source.body, expectedSha256);
         return this.uploadArtifact(toSessionId, toFilename || source.filename, source.body, source.contentType, {
             source: "copy",
             sourceDetail: artifactUri(fromSessionId, source.filename),
-            ...opts,
+            ...uploadOpts,
         });
     }
 

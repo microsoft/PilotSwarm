@@ -4463,6 +4463,42 @@ function baseReducer(state, action) {
             };
         }
 
+        case "files/invalidatePreview": {
+            // One file's bytes changed: drop its cached preview so the next view reads it again.
+            const current = state.files.bySessionId[action.sessionId];
+            if (!current?.previews || !action.filename || !(action.filename in current.previews)) return state;
+            const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
+            const { [action.filename]: _dropped, ...previews } = current.previews;
+            bySessionId[action.sessionId] = { ...current, previews };
+            return {
+                ...state,
+                files: {
+                    ...state.files,
+                    bySessionId,
+                },
+            };
+        }
+
+        case "files/entryRefreshed": {
+            // Fresh metadata for one file whose bytes changed: replace its row, keep the others.
+            const fresh = normalizeArtifactEntries([action.entry])[0];
+            const current = state.files.bySessionId[action.sessionId];
+            if (!fresh || !Array.isArray(current?.entries)) return state;
+            const entries = normalizeArtifactEntries(current.entries);
+            const index = entries.findIndex((item) => item.filename === fresh.filename);
+            if (index < 0) return state;
+            entries[index] = { ...entries[index], ...fresh };
+            const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
+            bySessionId[action.sessionId] = { ...current, entries };
+            return {
+                ...state,
+                files: {
+                    ...state.files,
+                    bySessionId,
+                },
+            };
+        }
+
         case "files/sessionLoading": {
             const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
             const current = bySessionId[action.sessionId] || {
