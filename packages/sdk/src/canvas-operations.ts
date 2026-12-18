@@ -26,7 +26,7 @@ import { CANVAS_LIVE_STATE_MAX_BYTES, CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NA
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
+import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, resolveSessionIdentityId, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
@@ -446,6 +446,25 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             treeRoot: String(identity.rootSessionId || deps.writerSessionId),
         };
     };
+    /** A session's logical identity id and tree root from its trusted identity row (CMS: root ?? session id), or null. */
+    const bindingOf = (identity: any, sessionId: string): { id: string; root: string } | null => {
+        let id: string | null = null;
+        try { id = resolveSessionIdentityId(identity?.identity ?? null, identity?.mode ?? null); } catch { id = null; }
+        return id ? { id, root: String(identity?.rootSessionId || sessionId) } : null;
+    };
+    let writerBindingLookup: Promise<{ id: string; root: string } | null> | undefined;
+    /** The writer's binding, read once (it cannot change); null when it cannot be read. Never cached on failure. */
+    const writerBinding = async (): Promise<{ id: string; root: string } | null> => {
+        try {
+            writerBindingLookup ??= (async () => bindingOf(await (catalog as any).getSessionIdentity(deps.writerSessionId), deps.writerSessionId))();
+            const binding = await writerBindingLookup;
+            if (!binding) writerBindingLookup = undefined;
+            return binding;
+        } catch {
+            writerBindingLookup = undefined;
+            return null;
+        }
+    };
     const treeRefusal = (action: string, tail = "Nothing was drawn.") => ({
         error: `${action} refused: a Run-as-me session can use only its own canvas or an ancestor's in its tree. ${tail}`,
         code: IDENTITY_CANVAS_FORBIDDEN,
@@ -478,6 +497,16 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         }
         const kind = canvasIdentityClass(identity);
         if (!kind) return { ...treeRefusal(action, tail), error: `${action} refused: the target session's identity could not be verified. ${tail ?? "Nothing was drawn."}` };
+        // Every writer: the target is in the writer's own tree under the same logical identity, from trusted rows.
+        // Messaging permission never widens this.
+        const own = await writerBinding();
+        const other = bindingOf(identity, target);
+        if (!own || !other || own.id !== other.id || own.root !== other.root) {
+            return {
+                error: `${action} refused: session ${target} is not in this session's tree under the same identity, or that could not be verified. ${tail ?? "Nothing was drawn."}`,
+                code: IDENTITY_CANVAS_FORBIDDEN,
+            };
+        }
         if (!writer) return kind === "user" ? treeRefusal(action, tail) : null;
         const sameTree = kind === "user"
             && String(identity.provider ?? "") === writer.provider

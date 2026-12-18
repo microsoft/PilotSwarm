@@ -345,11 +345,13 @@ test("deny-all is observable at every kind; allow-all still refuses F2 and F3; p
     }
     // Positive control: same owner, same identity, same root.
     assert.deepEqual(reg.interaction(party("user", "u1", ANDREW), party("user", "u1", ANDREW), "send"), { allow: true });
-    // The owner from another of their trees carries no token across: F3 passes and the pair rule decides.
-    assert.deepEqual(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send"), { allow: true });
+    // The owner from another of their trees: F3 passes; a message is refused by the cross-tree step (no canMessage),
+    // other kinds go to the pair rule.
+    assert.equal(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send").code, "IDENTITY_CROSS_TREE_REFUSED");
+    assert.deepEqual(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "see"), { allow: true });
     fresh(); registerTwo({ rule: (caller, target) => caller.rootSessionId === target.rootSessionId ? "allow" : { refuse: "EXAMPLE_REFUSED" } });
     reg = sealIdentityRegistry({ env: {} });
-    assert.equal(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "send").code, "EXAMPLE_REFUSED");
+    assert.equal(reg.interaction(party("user", "u2", ANDREW), party("user", "u1", ANDREW), "see").code, "EXAMPLE_REFUSED");
 });
 
 test("equivalence: the transitional user keeps today's sessionInteractionPermits results, minus the insecure drive", () => {
@@ -370,8 +372,9 @@ test("equivalence: the transitional user keeps today's sessionInteractionPermits
         // Driving an owner-bound tree from outside it was allowed under "open" before; F3 now refuses it.
         assert.equal(reg.interaction(managed, userTree, "send").allow, false);
         assert.equal(reg.interaction(otherTree, userTree, "control").allow, false);
-        // A user tree reaching a managed session (no token authority) keeps today's result.
-        assert.equal(reg.interaction(userTree, managed, "send").allow, setting === "open");
+        // A user tree messaging a managed session in another tree: refused by the cross-tree step in both settings
+        // (only default -> default crosses trees); "see" keeps today's result.
+        assert.equal(reg.interaction(userTree, managed, "send").code, "IDENTITY_CROSS_TREE_REFUSED");
     }
 });
 

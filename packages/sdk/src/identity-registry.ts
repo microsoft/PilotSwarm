@@ -40,6 +40,8 @@ export const IDENTITY_INTERACTION_REFUSED = "IDENTITY_INTERACTION_REFUSED";
 export const IDENTITY_INTERACTION_UNAVAILABLE = "IDENTITY_INTERACTION_UNAVAILABLE";
 export const IDENTITY_PARTY_UNKNOWN = "IDENTITY_PARTY_UNKNOWN";
 export const IDENTITY_OWNER_BOUND = "IDENTITY_OWNER_BOUND";
+/** A message between two session trees that the cross-tree messaging rule does not allow. */
+export const IDENTITY_CROSS_TREE_REFUSED = "IDENTITY_CROSS_TREE_REFUSED";
 
 export const IDENTITY_ERROR_MESSAGES = Object.freeze({
     [IDENTITY_SELECTOR_INVALID]: "The identity selector is not valid.",
@@ -220,6 +222,16 @@ export type InteractionRule = (caller: InteractionRuleParty, target: Interaction
 
 export type InteractionDecision = { allow: true } | { allow: false; code: string; fixed: string };
 
+/** The two logical identities of a message between different session trees (sender first). Ids only. */
+export interface CrossTreeMessageParties {
+    readonly senderIdentityId: string;
+    readonly targetIdentityId: string;
+}
+/** The deployment's cross-tree messaging rule: true allows. Without one, only default -> default crosses trees. */
+export type CrossTreeMessagePredicate = (parties: CrossTreeMessageParties) => boolean;
+/** Kinds the cross-tree messaging step applies to: everything that carries a message or input into another session. */
+const MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "response", "input"]);
+
 export interface ListBindableIdentitiesResult {
     identities: Array<{ id: string; label: string; default: boolean; description?: string }
         | { id: string; label: string; default: boolean; description?: string; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
@@ -269,7 +281,7 @@ function sealedError(): IdentitySessionError {
     return new IdentitySessionError(`${IDENTITY_REGISTRY_SEALED}: identities and the interaction rule are sealed at startup; register them before the worker, portal or MCP server starts.`, IDENTITY_REGISTRY_SEALED, 500);
 }
 
-type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: ReadonlySet<string>; version: string } | { kind: "none" };
+type InteractionDeclaration = { kind: "rule"; rule: InteractionRule; codes: ReadonlySet<string>; version: string; canMessage?: CrossTreeMessagePredicate } | { kind: "none" };
 
 interface PendingState {
     identities: IdentityRegistration[];
@@ -377,9 +389,10 @@ function implicitOnlyLabel(): IdentitySessionError {
 
 /**
  * Register the deployment's session-interaction rule, with the closed table of refusal codes it may return. Called once,
- * or declareNoInteractionPolicy() instead; never both.
+ * or declareNoInteractionPolicy() instead; never both. `canMessage` decides messages between different session trees
+ * (send, request, response, input); without it only default -> default crosses trees.
  */
-export function registerInteractionPolicy(rule: InteractionRule, opts: { refusalCodes: readonly string[]; version: string }): void {
+export function registerInteractionPolicy(rule: InteractionRule, opts: { refusalCodes: readonly string[]; version: string; canMessage?: CrossTreeMessagePredicate }): void {
     if (sealed) throw sealedError();
     latched(() => {
         if (pending.interaction) throw invalid("the interaction rule is declared twice.");
@@ -393,7 +406,10 @@ export function registerInteractionPolicy(rule: InteractionRule, opts: { refusal
         if (typeof opts?.version !== "string" || !opts.version.trim() || opts.version.length > 200) {
             throw invalid("the interaction rule needs a version: a non-empty string naming its effective configuration.");
         }
-        pending.interaction = { kind: "rule", rule, codes: new Set(codes), version: opts.version };
+        if (opts.canMessage !== undefined && typeof opts.canMessage !== "function") {
+            throw invalid("canMessage must be a function of { senderIdentityId, targetIdentityId }.");
+        }
+        pending.interaction = { kind: "rule", rule, codes: new Set(codes), version: opts.version, ...(opts.canMessage ? { canMessage: opts.canMessage } : {}) };
     });
 }
 
@@ -475,7 +491,9 @@ function fingerprintOf(identities: readonly RegisteredIdentity[], interaction: I
         interaction: interaction === "transitional"
             ? ["transitional", interactionSetting]
             : interaction.kind === "rule"
-                ? ["rule", fnSource(interaction.rule), [...interaction.codes].sort(), interaction.version]
+                ? ["rule", fnSource(interaction.rule), [...interaction.codes].sort(), interaction.version,
+                    // Only present when configured, so a deployment without it keeps its fingerprint.
+                    ...(interaction.canMessage ? [["canMessage", fnSource(interaction.canMessage)]] : [])]
                 : ["none"],
     };
     return createHash("sha256").update(JSON.stringify(config)).digest("hex");
@@ -679,6 +697,23 @@ function buildSealed(state: PendingState, opts: SealIdentityRegistryOptions): Se
                 if (!owner || !actor || !signedIn(owner) || owner.provider !== actor.provider || owner.subject !== actor.subject) {
                     return refuse(IDENTITY_OWNER_BOUND);
                 }
+            }
+            // F4: a message between different session trees (a missing root is another tree) needs the deployment's
+            // cross-tree rule; without one only default -> default crosses. Same-tree traffic goes on to the pair rule.
+            if (MESSAGE_KINDS.has(kind) && (!callerParty.rootSessionId || callerParty.rootSessionId !== targetParty.rootSessionId)) {
+                const canMessage = interaction !== "transitional" && interaction.kind === "rule" ? interaction.canMessage : undefined;
+                let crosses: unknown;
+                if (canMessage) {
+                    try {
+                        crosses = canMessage(Object.freeze({ senderIdentityId: callerIdentity.id, targetIdentityId: targetIdentity.id }));
+                    } catch {
+                        return refuse(IDENTITY_INTERACTION_UNAVAILABLE);
+                    }
+                    if (typeof crosses !== "boolean") return refuse(IDENTITY_INTERACTION_UNAVAILABLE);
+                } else {
+                    crosses = callerIdentity.id === defaultIdentity.id && targetIdentity.id === defaultIdentity.id;
+                }
+                if (!crosses) return refuse(IDENTITY_CROSS_TREE_REFUSED);
             }
             if (interaction === "transitional") {
                 const asLegacy = (party: InteractionRuleParty): InteractionParty => party.ownerBound
