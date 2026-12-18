@@ -1309,6 +1309,9 @@ export interface SessionCatalog {
     /** List all non-deleted sessions, newest first. */
     listSessions(placement?: { provider: string; subject: string } | null): Promise<SessionRow[]>;
 
+    /** List all non-deleted direct child sessions of one parent, newest first. */
+    listChildSessions?(parentSessionId: string): Promise<SessionRow[]>;
+
     /** List one bounded page of sessions, newest first. */
     listSessionsPage(opts?: {
         limit?: number;
@@ -2404,6 +2407,59 @@ export class PgSessionCatalog implements SessionCatalog {
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
+        );
+        return rows.map(rowToSessionRow);
+    }
+
+    async listChildSessions(parentSessionId: string): Promise<SessionRow[]> {
+        const s = `"${this.sql.schema}"`;
+        const { rows } = await this.pool.query(
+            `SELECT
+                sess.session_id,
+                sess.orchestration_id,
+                sess.title,
+                sess.title_locked,
+                sess.state,
+                sess.model,
+                sess.reasoning_effort,
+                NULL::text AS group_id,
+                sess.short_summary,
+                sess.summary_state,
+                sess.summary_updated_at,
+                sess.created_at,
+                sess.updated_at,
+                sess.last_active_at,
+                sess.deleted_at,
+                sess.current_iteration,
+                sess.last_error,
+                sess.parent_session_id,
+                sess.wait_reason,
+                sess.is_system,
+                sess.agent_id,
+                sess.splash,
+                u.provider AS owner_provider,
+                u.subject AS owner_subject,
+                u.email AS owner_email,
+                u.display_name AS owner_display_name,
+                sess.splash_mobile,
+                sess.visibility,
+                sess.root_session_id,
+                sess.transcript_epoch,
+                sess.last_regenerated_at,
+                sess.active_turn_index,
+                sess.turn_high,
+                sess.session_kind,
+                sess.service_kind,
+                sess.service_of,
+                sess.workflow_ref,
+                sess.context_tier,
+                sess.model_resolution_source
+               FROM ${s}.sessions sess
+               LEFT JOIN ${s}.session_owners so ON so.session_id = sess.session_id
+               LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+              WHERE sess.parent_session_id = $1 AND sess.deleted_at IS NULL
+              ORDER BY sess.updated_at DESC, sess.session_id DESC`,
+            [parentSessionId],
         );
         return rows.map(rowToSessionRow);
     }
