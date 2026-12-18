@@ -652,12 +652,18 @@ function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[
                     if (viewer !== NO_VIEWER) {
                         let cursor: SessionRow | undefined;
                         // Bound both memory and work for a very selective
-                        // model-authored filter. ACL filtering stays in SQL.
+                        // model-authored filter. ACL filtering is in SQL; each
+                        // page then keeps only ids the viewer may see now, so an
+                        // identity's current sharing policy hides a no-sharing tree.
                         for (let page = 0; page < 20; page++) {
                             const rows = await catalog.listSessionsPage({ limit: 200,
                                 viewer: { ...viewer, systemVisible: viewer.isAdmin || systemSessionsReadable() },
                                 cursorUpdatedAt: cursor?.updatedAt, cursorSessionId: cursor?.sessionId });
-                            filtered.push(...rows.filter(matches));
+                            const visible = typeof catalog.filterVisibleSessionIds === "function" && rows.length
+                                ? new Set(await catalog.filterVisibleSessionIds(rows.map((row) => row.sessionId), viewer,
+                                    viewer.isAdmin || systemSessionsReadable()))
+                                : null;
+                            filtered.push(...rows.filter((row) => (!visible || visible.has(row.sessionId)) && matches(row)));
                             if (filtered.length > cap) { truncated = true; break; }
                             if (rows.length < 200) break;
                             cursor = rows[rows.length - 1];

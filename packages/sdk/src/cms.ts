@@ -1951,11 +1951,9 @@ export class PgSessionCatalog implements SessionCatalog {
      * no registered identity gets no row (the guards keep the owner-bound rule for it). A named identity stored on a
      * session that this registry does not know is recorded "private" (fail closed).
      *
-     * Revocation: every tree whose identity is recorded "private" loses its grants (session_shares rows deleted), its
-     * shared visibility (reset to 'private') and its public canvas links (rows deleted), in the same transaction. The
-     * guards refuse new ones while it stays private, so this is exactly the tightening (allowed or unknown -> private);
-     * it repeats harmlessly at each startup. Nothing returns if the identity is allowed again: the owner must share anew.
-     * Owner and same-tree access are unchanged.
+     * Nothing is revoked: a "private" tree's stored grants, shared visibility and public canvas links stay, give no
+     * non-owner a read while it stays private (the access snapshot, the visible-id filter, the listings and the link read
+     * check the current policy), and apply again if the identity is allowed later. Owner and same-tree access are unchanged.
      */
     async recordIdentitySharing(): Promise<void> {
         const names: string[] = [];
@@ -1991,22 +1989,6 @@ export class PgSessionCatalog implements SessionCatalog {
                  WHERE ${table}.sharing IS DISTINCT FROM EXCLUDED.sharing`,
                 [names, values],
             );
-            const privateNames = names.filter((_, i) => values[i] === "private");
-            if (privateNames.length) {
-                const tree = `COALESCE((SELECT r.identity FROM ${S}.sessions r WHERE r.session_id = x.root_session_id), x.identity) = ANY($1::text[])`;
-                await client.query(
-                    `DELETE FROM ${S}.session_shares sh USING ${S}.sessions x WHERE x.session_id = sh.session_id AND ${tree}`,
-                    [privateNames],
-                );
-                await client.query(
-                    `DELETE FROM ${S}.canvas_share_links l USING ${S}.sessions x WHERE x.session_id = l.session_id AND ${tree}`,
-                    [privateNames],
-                );
-                await client.query(
-                    `UPDATE ${S}.sessions x SET visibility = 'private' WHERE x.visibility <> 'private' AND ${tree}`,
-                    [privateNames],
-                );
-            }
             await client.query("COMMIT");
         } catch (error) {
             await client.query("ROLLBACK").catch(() => {});

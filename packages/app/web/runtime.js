@@ -1324,8 +1324,10 @@ export class PortalRuntime {
 
     _decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce }) {
         // Identity sessions are enforced whatever the ownership switch
-        // says: no dark launch and no admin break-glass for them.
-        if (snapshot?.identityMode === "user") effectiveEnforce = true;
+        // says: no dark launch and no admin break-glass for them. A tree whose
+        // identity's policy says no sharing is enforced too: its stored grants
+        // and shared visibility never serve a non-owner.
+        if (snapshot?.identityMode === "user" || snapshot?.sharing === "private") effectiveEnforce = true;
         const decision = evaluateSessionAccess(accessClass, snapshot, {
             isAdmin,
             adminScope: this.authz.adminScope,

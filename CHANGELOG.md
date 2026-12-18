@@ -30,11 +30,12 @@ Each registered identity's `policy.sharing` now decides sharing for its sessions
 `"private"` identity's sessions cannot be shared, and their existing grants and shared visibility no longer give
 anyone access; an `"allowed"` identity shares normally. CMS migration 0117 adds `identity_sharing`, which each process
 writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
-When a process starts with an identity private (tightened from allowed, or a stored named identity it does not
-register), it revokes that identity's grants, shared visibility and public canvas links; they do not return if the
-identity is allowed again, so the owner must share anew. Public canvas link reads check the tree identity's current
-policy at each read. A stored named identity that does not resolve is private; legacy rows follow their pinned
-identity, or their mode when the pin does not resolve.
+Nothing is revoked: a private identity's stored grants, shared visibility and public canvas links stay, give no
+non-owner a read (the access check, the session lists, the agent session list and every public canvas link read follow
+the current policy; the portal enforces it even with ownership enforcement off), and apply again if the identity is
+allowed later. CMS migration 0118 stores a new session of a private identity's tree as private, whatever visibility its
+create names. A stored named identity that does not resolve is private; legacy rows follow their pinned identity, or
+their mode when the pin does not resolve.
 
 ### Deployment-defined identities
 

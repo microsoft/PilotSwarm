@@ -1540,7 +1540,10 @@ export class PilotSwarmManagementClient {
     ): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listSessionsVisible(viewer, placement ?? null);
-        return rows.filter(row => !isWorkflowTestBench(row)).map(sessionViewFromCmsRow);
+        // As listSessionsPage: each identity's current sharing policy decides; a no-sharing tree is its owner's only,
+        // whatever grant or shared visibility it still stores.
+        const shownToViewer = identityRowShownTo(String(viewer?.provider ?? "").trim(), String(viewer?.subject ?? "").trim());
+        return rows.filter(row => !isWorkflowTestBench(row) && shownToViewer(row)).map(sessionViewFromCmsRow);
     }
 
     /** Member directory for share autocomplete (excludes synthetic principals). */
