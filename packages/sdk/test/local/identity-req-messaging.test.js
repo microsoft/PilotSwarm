@@ -318,3 +318,79 @@ describe("identity-req-messaging (row 10, real store)", () => {
         }
     }, TIMEOUT);
 });
+
+describe("identity-req-messaging High 2: both parties resolve before enqueue or wake (real store)", () => {
+    it("refuses send, request and reply with a missing or unreadable binding on either side; zero queue writes and wakes", async () => {
+        const env = getEnv();
+        const fx = await fixture(env);
+        policy.cross = "all"; // permissive: only identity resolution can refuse
+        const S = `"${fx.cmsSchema}".sessions`;
+        // The identity columns are immutable by trigger; an older or damaged row is simulated with triggers off.
+        const raw = async (sql, params = []) => {
+            const client = await fx.pool.connect();
+            try { await client.query("SET session_replication_role = replica"); await client.query(sql, params); }
+            finally { await client.query("SET session_replication_role = DEFAULT").catch(() => {}); client.release(); }
+        };
+        const queueRows = async () => Number((await fx.pool.query(`SELECT count(*)::int AS n FROM "${fx.cmsSchema}".session_events`).catch(() => ({ rows: [{ n: 0 }] }))).rows[0].n);
+        const attempt = async (op, from, to) => {
+            const eventsBefore = await queueRows();
+            const out = op === "reply" ? await fx.reply(from, to) : await fx.send(from, to, op === "request" ? { expectsResponse: true } : {});
+            return { ...out, catalogWrites: (await queueRows()) - eventsBefore };
+        };
+        const expectRefused = async (label, from, to) => {
+            for (const op of ["send", "request", "reply"]) {
+                const out = await attempt(op, from, to);
+                expect(out.refused, `${label}: ${op}`).toBeTruthy();
+                expect(String(out.refused?.message), `${label}: ${op}`).toMatch(/refused/);
+                expect(out.wakes, `${label}: ${op}: zero enqueues/wakes`).toBe(0);
+                expect(out.catalogWrites, `${label}: ${op}: zero catalog writes`).toBe(0);
+            }
+        };
+        const expectAdmitted = async (label, from, to) => {
+            for (const op of ["send", "request", "reply"]) {
+                const out = await attempt(op, from, to);
+                expect(out.refused?.message ?? null, `${label}: ${op}`).toBeNull();
+                expect(out.wakes, `${label}: ${op}`).toBe(1);
+            }
+        };
+        try {
+            // Positive controls on the real rows.
+            await expectAdmitted("valid default -> default across trees", "d1", "d2");
+            await expectAdmitted("valid same tree", "me1", "me1child");
+            // A genuinely sessionless (trusted host/system) caller keeps its access.
+            await expect(checkSessionInteraction(fx.catalog, null, fx.ids.d1, { kind: "send" })).resolves.toBeUndefined();
+
+            // Unreadable target binding: a name no registered identity has.
+            await raw(`UPDATE ${S} SET identity = 'removed-identity' WHERE session_id = $1`, [fx.ids.d2]);
+            await expectRefused("unreadable target identity", "d1", "d2");
+            // Unreadable sender/replier binding.
+            await expectRefused("unreadable sender identity", "d2", "d1");
+            // A valid legacy pin is a binding.
+            await raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]);
+            await expectAdmitted("valid legacy pin", "d1", "d2");
+
+            // Missing binding: an older catalog row with no identity mode (the column constraint is lifted for the test).
+            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_mode DROP NOT NULL`);
+            await raw(`UPDATE ${S} SET identity_mode = NULL WHERE session_id = $1`, [fx.ids.d2]);
+            expect(await fx.catalog.getSessionIdentity(fx.ids.d2)).toBeNull();
+            expect(await fx.catalog.getSession(fx.ids.d2)).toBeTruthy();
+            await expectRefused("missing target identity", "d1", "d2");
+            await expectRefused("missing sender/replier identity", "d2", "d1");
+
+            // Lookup support unavailable: the same real catalog without its identity lookup.
+            const noLookup = new Proxy(fx.catalog, { get: (target, prop) => (prop === "getSessionIdentity" || prop === "getSessionIdentities" ? undefined : Reflect.get(target, prop, target)) });
+            const before = fx.enqueued.length;
+            resetSessionMessageRateLimitsForTests();
+            await expect(sendInternalSessionMessage({ catalog: noLookup, duroxideClient: fx.duroxideClient },
+                { fromSessionId: fx.ids.d1, toSessionId: fx.ids.me1, subject: "s", body: "b" })).rejects.toMatchObject({ code: "IDENTITY_LOOKUP_UNAVAILABLE" });
+            resetSessionMessageRateLimitsForTests();
+            await expect(replyInternalSessionMessage({ catalog: noLookup, duroxideClient: fx.duroxideClient },
+                { requestId: "r1", fromSessionId: fx.ids.d1, toSessionId: fx.ids.me1, body: "b" })).rejects.toMatchObject({ code: "IDENTITY_LOOKUP_UNAVAILABLE" });
+            expect(fx.enqueued.length - before, "lookup unavailable: zero enqueues/wakes").toBe(0);
+        } finally {
+            await raw(`DELETE FROM ${S} WHERE identity_mode IS NULL`).catch(() => {});
+            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_mode SET NOT NULL`).catch(() => {});
+            await fx.close();
+        }
+    }, TIMEOUT);
+});
