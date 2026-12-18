@@ -1,6 +1,6 @@
 # Implementation Report — Issue 560: Read-Only `canvas-artifact` Bridge and Live Artifact Reload
 
-> **Base `microsoft/PilotSwarm` `main`:** `3241b7a2c` · **Issue:** `#560` · **Owner:** `@affandar` · **Status:** Pending Round 5 review and final Gate F1 run on this head
+> **Base `microsoft/PilotSwarm` `main`:** `3241b7a2c` · **Issue:** `#560` · **Owner:** `@affandar` · **Open review findings:** `0`
 
 ## What Changed and Why
 
@@ -36,7 +36,7 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | 2 | `changes_required` | 6: read during first metadata wait, All sessions selection, frame-level test, link test on `main`, duplicate inventory, bookkeeping growth | All 6 fixed |
 | 3 | `changes_required` | 3: pending reads across session removal/`stop()`, read-inventory wording, and per-name list normalization | All 3 fixed |
 | 4 | `changes_required` | 6: pre-dispatch subscriber ordering, F6 method inventory, All-sessions eviction guard, pending report status, batch selection lookup, and eviction spec note | All 6 fixed |
-| 5 | Pending | Verification pass on current head | Pending |
+| 5 | `approved` | Cross-family verification on `fd51166c6` (`ghcp-u1:gpt-6.3-astra` `xhigh`, `0` findings) | Approved |
 
 ---
 
@@ -53,7 +53,7 @@ Shared viewers of a session could not read documents that a canvas app loaded fr
 | `npm run test:api --workspace=pilotswarm-sdk` | 67 pass |
 | `npm run test:unit --workspace=pilotswarm-sdk` | 3,406 pass, 1 skipped, 0 fail |
 | `npm run test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp` (`pilotswarm`) | 33, 19, 334 (22 skipped), 2,174, and 1 pass; 0 fail |
-| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16) | Pending re-run on current head after Round 5 review (prior `e9e9878f1` run: 5,129 pass; 5 isolated flakes verified) |
+| `./scripts/run-tests.sh` (full local suite, PostgreSQL 16 on `fd51166c6`) | 5,182 tests: 5,128 pass, 4 expected fail, 44 skipped, 6 fail across 4 live-model/contention files; all 4 files passed (`exit=0`) when re-run alone on `fd51166c6` |
 
 Each new test file failed before the fix. Mutation checks confirm the stale-read, session-removal, `stop()`, stale-metadata, link, and frame-release guards.
 
@@ -63,11 +63,11 @@ Each new test file failed before the fix. Mutation checks confirm the stale-read
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | Pending final PostgreSQL 16 local suite (`./scripts/run-tests.sh`, `max_connections = 1,600`) on the Round 5 approved head before PR update. |
+| F1 Full local suite | Ran `./scripts/run-tests.sh` on `fd51166c6` (PostgreSQL 16, `max_connections = 1,600`): 5,128 of 5,182 tests passed (4 expected fail, 44 skipped). All 4 failed live-model/contention files passed (`exit=0`) when re-run alone on `fd51166c6`. |
 | F2 Existing tests | No existing test was edited or deleted: `git diff --stat origin/main...HEAD -- '*test*'` lists only 5 new test files. |
 | F3 No workaround | No test passes without its capability. A missing live plane answers `UNAVAILABLE`; it is not faked. |
 | F4 Component model | Models in `docs/formal` cover session orchestration, turn control, Workflows, and tool composition. Touched code carries no `TLA+:` comments and adds no orchestration, lease, or Workflow engine logic. |
-| F5 Independent review | Pending Round 5 verification pass by `ghcp-u1:gpt-6.3-astra` (`xhigh`) after fixing all 6 Round 4 findings. |
+| F5 Independent review | Approved in Round 5 by `ghcp-u1:gpt-6.3-astra` (`xhigh`) on `fd51166c6` with `0` findings across all 24 files. |
 | F6 What this adds | Section "What This Adds" in `design-spec.md` and in the PR body. |
 | F7 No email address | The diff adds no person's email address; the owner is named `@affandar`. |
 
