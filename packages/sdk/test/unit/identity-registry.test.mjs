@@ -542,30 +542,39 @@ test("a failed registration is latched: startup cannot seal even if the caller c
 // ── Security review of ed0dd63ed: direction, listing ──────────────
 
 /** Two identities of the same provider kind with opposite rules. */
-function twoAmbient(rule) {
+function twoAmbient(rule, canMessage) {
     fresh();
     registerIdentity({ id: "alpha", label: "Alpha", provider: ambientProvider(), default: true });
     registerIdentity({ id: "beta", label: "Beta", provider: ambientProvider() });
-    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version: "two-ambient-1" });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version: "two-ambient-1", ...(canMessage ? { canMessage } : {}) });
     return sealIdentityRegistry({ env: {} });
 }
 
 test("Workflow messaging is judged in its real direction and kind: an asymmetric rule allows a send and refuses the input the other way", () => {
     // alpha may send to beta; beta may give alpha nothing.
-    twoAmbient((caller, target, kind) => caller.identity === "alpha" && target.identity === "beta" && (kind === "send" || kind === "request")
-        ? "allow" : { refuse: "EXAMPLE_REFUSED" });
-    const session = (identityId, parent = null) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
-        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: "tree-root" });
-    // One tree (the Workflow's parent is beta-1): the direction and kind decide, not the cross-tree step.
-    const workflow = session("alpha", "beta-1");
-    const other = session("beta");
+    const rule = (caller, target, kind) => caller.identity === "alpha" && target.identity === "beta" && (kind === "send" || kind === "request")
+        ? "allow" : { refuse: "EXAMPLE_REFUSED" };
+    // Each identity in its own valid tree (alpha's Workflow under alpha-root, beta-1 its own root): the messages cross
+    // trees, so the deployment's cross-tree grant applies, given explicitly.
+    const session = (identityId, parent, root) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
+        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: root });
+    const workflow = session("alpha", "beta-1", "alpha-root");
+    const other = session("beta", null, "beta-1");
     const decide = (direction) => decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1", direction });
+    // A directed grant: only alpha -> beta crosses.
+    twoAmbient(rule, ({ senderIdentityId, targetIdentityId }) => senderIdentityId === "alpha" && targetIdentityId === "beta");
     assert.equal(decide("send"), "allowed");
     assert.equal(decide("request"), "allowed");
     assert.equal(decide("input"), "forbidden");
     assert.equal(decide("response"), "forbidden");
     assert.equal(decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1" }), "forbidden",
         "the default direction is input");
+    // A grant both ways: the pair rule alone still decides the direction and kind.
+    twoAmbient(rule, () => true);
+    assert.equal(decide("send"), "allowed");
+    assert.equal(decide("request"), "allowed");
+    assert.equal(decide("input"), "forbidden");
+    assert.equal(decide("response"), "forbidden");
 });
 
 test("listing decides from each row's stored identity: opposite see rules for two identities of one provider kind; unknown names are excluded", () => {
