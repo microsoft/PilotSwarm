@@ -566,13 +566,12 @@ const denied = (pattern) => (err) => {
     return true;
 };
 
-test("P25: an agent create as you follows the published eligibility of the copy it starts; a Workflow create as you is refused", async () => {
+test("P25: an agent create as you follows the published eligibility of the copy it starts", async () => {
     const { runtime, called, agentCalls } = eligibilityFixture();
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "user" }, alice),
         denied(/^Run as me is not available for alpha\. Off as you: create_work_pod \(uses the cluster identity\)/));
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "unknown", identityMode: "user" }, alice),
         denied(/^Run as me is not available for unknown\. Run as me availability is not known for this agent$/));
-    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, alice), denied(/./));
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "other" }, alice),
         (err) => err.status === 400 && err.code === "INVALID_REQUEST");
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, { principal: null, authorization: { role: "anonymous" } }),
@@ -604,6 +603,66 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     assert.equal(agentCalls[1][1].identityMode, "default", "a managed agent create forwards its selector unchanged");
     assert.equal(agentCalls[1][1].identityId, undefined, "no identityId is added to what the caller sent");
     assert.equal(called("createSessionForWorkflow").length, 1);
+});
+
+test("P25w: a Workflow create as you binds the signed-in owner on the writer's own path; a denied one reaches no transport", async () => {
+    const { runtime, called } = eligibilityFixture();
+    const workflowCalls = () => called("createSessionForWorkflow");
+    for (const selector of [{ identityId: "user" }]) {
+        await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", visibility: "shared_write", ...selector }, alice);
+        const [, ref, opts] = workflowCalls().at(-1);
+        assert.equal(ref, "pkg/wf");
+        assert.deepEqual({ provider: opts.owner?.provider, subject: opts.owner?.subject }, ALICE, "the owner is the signed-in caller");
+        assert.equal(opts.visibility, "private", "an identity session is always private");
+        assert.deepEqual(opts.identityBindContext, { surface: "portal", route: "workflow" });
+        for (const [key, value] of Object.entries(selector)) assert.equal(opts[key], value, "the selector reaches the writer unchanged");
+    }
+    assert.equal(workflowCalls().length, 1);
+
+    // A Workflow root selects its identity with identityId only: the legacy identityMode selector is refused.
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, alice),
+        (err) => err.status === 400 && err.code === "IDENTITY_SELECTOR_INVALID");
+    // Denied: anonymous, the worker fence closed, Workflows off as you. Nothing reaches the transport.
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, { principal: null, authorization: { role: "anonymous" } }),
+        (err) => err.status === 401 || err.status === 403);
+    runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker cannot check Run as me.", blockingWorkers: ["w1"] });
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/A worker cannot check Run as me/));
+    runtime.transport.runAsMeWorkerFence = FENCE_OK;
+    const settings = runtime.userSessions;
+    runtime.userSessions = parseUserSessionSettings({}, { workflows: false });
+    try {
+        await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/does not run Workflows as you/));
+    } finally {
+        runtime.userSessions = settings;
+    }
+    assert.equal(workflowCalls().length, 1, "no denied create reached the transport");
+
+    // The default identity is unchanged: no selector is added and the requested visibility stands.
+    await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", visibility: "shared_write" }, alice);
+    const [, , plain] = workflowCalls().at(-1);
+    assert.equal(plain.identityId, undefined);
+    assert.equal(plain.identityMode, undefined);
+    assert.equal(plain.visibility, "shared_write");
+});
+
+test("P25x: each creatable Workflow row says whether it can run as you; the server decides again at create", async () => {
+    const { runtime } = eligibilityFixture();
+    runtime.transport.listCreatableWorkflows = async () => [{ ref: "pkg/wf", name: "wf", package: "pkg" }];
+    assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe, { eligible: true, reason: null });
+    runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker cannot check Run as me.", blockingWorkers: ["w1"] });
+    assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe, { eligible: false, reason: "A worker cannot check Run as me." });
+    runtime.transport.runAsMeWorkerFence = FENCE_OK;
+    const settings = runtime.userSessions;
+    runtime.userSessions = parseUserSessionSettings({}, { workflows: false });
+    try {
+        assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe,
+            { eligible: false, reason: "This deployment does not run Workflows as you." });
+    } finally {
+        runtime.userSessions = settings;
+    }
+    await withIdentityRegistry(false, async () => {
+        assert.equal((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe, undefined, "no field when identity sessions are off");
+    });
 });
 
 test("P25b: with Run-as-me registered, each creatable agent row says whether its own copy can run as you, and why not", async () => {

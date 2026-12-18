@@ -216,6 +216,35 @@ test("R04 non-default identities follow the row: off with the row's reason; the 
     assert.equal(calls.createSessionForWorkflow[0].options.identityId, "id-base", "a Workflow is created with the default identity");
 });
 
+test("R04w W3: a Workflow row follows its server answer like an agent row; with no answer it stays off", async () => {
+    const { controller, store, calls } = makeController({
+        listCreatableAgents: async () => AGENT_ROWS,
+        listCreatableWorkflows: async () => [
+            { ref: "pkg/wf", name: "wf", title: "WF", packageName: "pkg", runAsMe: { eligible: true, reason: null } },
+            { ref: "pkg/off", name: "off", title: "Off", packageName: "pkg", runAsMe: { eligible: false, reason: "This deployment does not run Workflows as you" } },
+            { ref: "pkg/old", name: "old", title: "Old", packageName: "pkg" },
+        ],
+    });
+    await controller.openSessionAgentPicker({});
+    const items = () => store.getState().ui.modal.items;
+    const rowOf = (ref) => items().findIndex((i) => i.kind === "workflow" && (i.ref === ref || i.workflow?.ref === ref || i.id === ref || i.value === ref));
+    const personal = () => picker(store).identity.options.find((o) => o.id === "id-personal");
+    for (const [ref, reason] of [["pkg/off", "This deployment does not run Workflows as you"], ["pkg/old", "Workflows cannot run as you"]]) {
+        assert.ok(rowOf(ref) >= 0, `the picker lists ${ref}`);
+        select(store, rowOf(ref));
+        assert.equal(personal().enabled, false, ref);
+        assert.equal(personal().reason, reason, ref);
+    }
+    select(store, rowOf("pkg/wf"));
+    assert.equal(personal().enabled, true, "an eligible Workflow can use a non-default identity");
+    setIdentity(controller, "id-personal");
+    await controller.confirmModal();
+    assert.equal(calls.createSessionForWorkflow.length, 1);
+    assert.equal(calls.createSessionForWorkflow[0].ref, "pkg/wf");
+    assert.equal(calls.createSessionForWorkflow[0].options.identityId, "id-personal", "created with the chosen identity");
+    assert.equal(calls.createSessionForWorkflow[0].options.identityMode, undefined);
+});
+
 test("R04b an ordinary signed-in user (not an admin) is offered a non-default identity, and can create with it", async () => {
     const { controller, store, calls } = makeController({ listCreatableAgents: async () => AGENT_ROWS });
     assert.equal(store.getState().auth.authorization?.role, "user");

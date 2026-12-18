@@ -1231,4 +1231,16 @@ console.log("✅ Phase 4 MCP workflow tools unit suite passed");
     }
 }
 
+// W3: a direct-mode create names the MCP surface to the writer, so an owner-bound identity is never bound for it (the writer
+// refuses IDENTITY_NOT_BINDABLE, the implicit owner-bound default included); web mode leaves it to the portal, which stamps
+// the verified caller's own context.
+{
+    const seen = [];
+    const mgmt = { createSessionForWorkflow: async (ref, opts) => { seen.push(opts); return { sessionId: "coord-w3", workflowRef: ref, title: "t" }; } };
+    await toolsWith({ webMode: false, client: {}, mgmt }).get("create_session_for_workflow")({ ref: "demo/echo" });
+    assert.deepEqual(seen[0].identityBindContext, { surface: "mcp", route: "workflow" }, "direct mode names the MCP surface");
+    await toolsWith({ webMode: true, mgmt }).get("create_session_for_workflow")({ ref: "demo/echo" });
+    assert.equal(seen[1].identityBindContext, undefined, "web mode: the portal stamps the verified caller's context");
+}
+
 console.log("✅ Phase 3 I7 MCP re-run (rerun_from, rerun_plan, viaMcp, M1 skew) unit suite passed");

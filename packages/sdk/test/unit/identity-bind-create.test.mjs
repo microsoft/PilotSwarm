@@ -11,6 +11,7 @@ import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
     ambientProvider, ownerTokenBrokerProvider, identityRegistry,
 } from "../../dist/identity-registry.js";
+import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
@@ -122,15 +123,92 @@ test("As Me is selectable without consent: create binds it with no token read, a
     assert.equal(opts.visibility, "private", "a private identity's tree is created private");
 });
 
-test("MCP never binds an owner-bound identity; a Workflow root never runs as one", async (t) => {
+test("MCP never binds an owner-bound identity, on the generic and the Workflow route", async (t) => {
     withFlag(t);
     deployment(t);
     const catalog = recordingCatalog();
-    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
-        identityBindContext: { surface: "mcp", route: "generic" } }))).code, "IDENTITY_NOT_BINDABLE");
-    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
-        identityBindContext: { surface: "portal", route: "workflow" } }))).code, "IDENTITY_SESSION_DENIED");
+    for (const route of ["generic", "workflow"]) {
+        assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
+            identityBindContext: { surface: "mcp", route } }))).code, "IDENTITY_NOT_BINDABLE", route);
+    }
     assert.equal(catalog.writes.length, 0);
+});
+
+test("W3: a Workflow root binds its signed-in owner's owner-bound identity through the same create path as any root", async (t) => {
+    withFlag(t);
+    deployment(t);
+    for (const surface of ["portal", "sdk"]) {
+        const catalog = recordingCatalog();
+        await client(catalog).createSession({ sessionId: `wf-${surface}`, owner: ANDREW, identityId: "user", visibility: "shared_read",
+            identityBindContext: { surface, route: "workflow" } });
+        assert.equal(catalog.writes.length, 1, surface);
+        const { opts } = catalog.writes[0];
+        assert.equal(opts.identityId, "user", surface);
+        assert.equal(opts.identityMode, "user", surface);
+        assert.equal(opts.visibility, "private", `${surface}: the tree is created private`);
+        assert.deepEqual(opts.owner, ANDREW, `${surface}: the owner is the signed-in person`);
+        assert.ok(opts.identityAdmission, `${surface}: admitted at the create boundary`);
+    }
+});
+
+test("W3: a Workflow root as an owner-bound identity is refused with no signed-in owner, for a restricted client, when the bind rule says no, and when Workflows are off as you; nothing is written", async (t) => {
+    withFlag(t);
+    let userAllowed = true;
+    deployment(t, { userCanBind: () => userAllowed });
+    const route = { surface: "portal", route: "workflow" };
+    const catalog = recordingCatalog();
+    assert.equal((await refusal(() => client(catalog).createSession({ identityId: "user", identityBindContext: route }))).code,
+        "IDENTITY_SESSION_DENIED", "no signed-in owner");
+    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user",
+        identityBindContext: { ...route, restrictedClient: true } }))).code, "IDENTITY_NOT_BINDABLE", "restricted client");
+    userAllowed = false;
+    assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user", identityBindContext: route }))).code,
+        "IDENTITY_NOT_BINDABLE", "bind rule");
+    userAllowed = true;
+    configureUserSessionSettings(parseUserSessionSettings({}, { workflows: false }));
+    t.after(resetUserSessionSettingsForTests);
+    const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user", identityBindContext: route }));
+    assert.equal(off?.code, "IDENTITY_SESSION_DENIED", "Workflows off as you");
+    assert.match(off.message, /does not run Workflows as you/);
+    // The same owner still creates a Generic root as an owner-bound identity: the setting governs Workflows only.
+    await client(catalog).createSession({ sessionId: "generic-ok", owner: ANDREW, identityId: "user",
+        identityBindContext: { surface: "portal", route: "generic" } });
+    assert.deepEqual(catalog.writes.map((w) => w.id), ["generic-ok"], "no refused Workflow create wrote a row");
+});
+
+test("W3: a Workflow root selects its identity with identityId only; the legacy identityMode selector is refused on the Workflow route and nothing is written", async (t) => {
+    withFlag(t);
+    deployment(t);
+    const catalog = recordingCatalog();
+    for (const surface of ["portal", "sdk"]) {
+        const refused = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityMode: "user",
+            identityBindContext: { surface, route: "workflow" } }));
+        assert.equal(refused?.code, "IDENTITY_SELECTOR_INVALID", surface);
+    }
+    assert.equal(catalog.writes.length, 0);
+});
+
+test("W3: an implicit owner-bound default binds a Workflow root for its signed-in owner and is never downgraded without one", async (t) => {
+    withFlag(t);
+    resetIdentityRegistryForTests();
+    t.after(resetIdentityRegistryForTests);
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), default: true,
+        policy: { ownerBound: true, sharing: "private" } });
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: process.env });
+    const route = { surface: "sdk", route: "workflow" };
+    const catalog = recordingCatalog();
+    await client(catalog).createSession({ sessionId: "wf-implicit", owner: ANDREW, identityBindContext: route });
+    assert.equal(catalog.writes[0].opts.identityId, "user");
+    assert.equal(catalog.writes[0].opts.identityMode, "user");
+    assert.equal(catalog.writes[0].opts.visibility, "private");
+    const none = await refusal(() => client(catalog).createSession({ sessionId: "wf-nobody", identityBindContext: route }));
+    assert.equal(none?.code, "IDENTITY_SESSION_DENIED", "no owner: refused, not bound to the cluster identity");
+    const mcp = await refusal(() => client(catalog).createSession({ sessionId: "wf-mcp", owner: ANDREW,
+        identityBindContext: { surface: "mcp", route: "workflow" } }));
+    assert.equal(mcp?.code, "IDENTITY_NOT_BINDABLE", "an authenticated MCP request: refused, not bound to the cluster identity");
+    assert.deepEqual(catalog.writes.map((w) => w.id), ["wf-implicit"]);
 });
 
 test("a child inherits: an identityId there is only an equality assertion; a mismatch is IDENTITY_BINDING_IMMUTABLE, nothing written", async (t) => {

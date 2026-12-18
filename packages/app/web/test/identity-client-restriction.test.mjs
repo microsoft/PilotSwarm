@@ -149,6 +149,24 @@ test("RC-8 a principal with no recorded client (another provider, a direct call)
     const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, plain));
     assert.deepEqual(await refusal(runtime.call("createSession", {}, plain)), unknown);
     assert.deepEqual(await refusal(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, plain)), unknown,
-        "the Workflow route withholds before its own refusal");
+        "the Workflow route withholds an owner-bound identity from a restricted client");
     assert.deepEqual(writes, []);
+});
+
+test("RC-9 W3: an interactive portal caller's Workflow create binds the implicit owner-bound default for that caller; an authenticated MCP caller gets the unknown-identity 403 and nothing is written", async () => {
+    const { runtime, writes } = fixture();
+    runtime.transport.createSessionForWorkflow = async (ref, opts) => { writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3" }; };
+    const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, mcp()));
+    for (const params of [{ ref: "pkg/wf" }, { ref: "pkg/wf", identityId: "user" }, { ref: "pkg/wf", identityMode: "user" }]) {
+        assert.deepEqual(await refusal(runtime.call("createSessionForWorkflow", params, mcp())), unknown, JSON.stringify(params));
+    }
+    assert.deepEqual(writes, [], "no restricted create reached the writer");
+    await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", visibility: "shared_write" }, portal());
+    assert.equal(writes.length, 1);
+    const [, ref, opts] = writes[0];
+    assert.equal(ref, "pkg/wf");
+    assert.equal(opts.owner?.subject, "alice-oid", "bound for the signed-in caller");
+    assert.equal(opts.visibility, "private", "an owner-bound tree is private");
+    assert.deepEqual(opts.identityBindContext, { surface: "portal", route: "workflow" });
+    assert.equal(opts.identityId, undefined, "the omitted selector stays omitted; the writer resolves the same default");
 });
