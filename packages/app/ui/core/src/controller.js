@@ -1373,6 +1373,8 @@ export function workflowPickerItems(workflows = []) {
             // Stage 2 review S2SF-F4: what the definition itself shows of its effects (its script and agent steps), whatever its card says.
             checked: workflow.checked && typeof workflow.checked === "object" ? text(workflow.checked.words) : null,
             suggestedModel: text(workflow.model),
+            // W3: the server's answer for running this Workflow as you; the create decides again.
+            ...(workflow.runAsMe && typeof workflow.runAsMe === "object" ? { runAsMe: workflow.runAsMe } : {}),
             // OF-S2-7: its agent steps (checked from the definition) and its card's model hints, in words, by agent node.
             agentNodes: Array.isArray(workflow.checked?.agents) ? workflow.checked.agents.filter((id) => typeof id === "string") : [],
             modelHints: words(workflow.modelHints),

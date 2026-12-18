@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient } from "./auth/client-restriction.js";
 import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
@@ -44,11 +44,6 @@ function packageSelectorParams(params, opts = {}) {
 // Run-as-me canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
 const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
 const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set([...IDENTITY_CANVAS_KV_METHODS, "canvasWorkspace"]);
-
-function assertDefaultOnlyCreate(identityMode) {
-    if (identityMode == null || identityMode === DEFAULT_IDENTITY_MODE) return;
-    throw Object.assign(new Error("Run as me sessions cannot use this create option."), { code: "IDENTITY_SESSION_DENIED", status: 400 });
-}
 
 /**
  * The identity-mode input of a create, checked first (before any compatibility default, admission, provider lookup or
@@ -1515,6 +1510,16 @@ export class PortalRuntime {
         });
     }
 
+    /** With identity sessions on, each creatable Workflow row says whether it can run as you (the create decides again). */
+    async _withWorkflowRunAsMeRows(rows) {
+        if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
+        const fence = await this._runAsMeWorkerFence();
+        const runAsMe = !fence.ok ? { eligible: false, reason: fence.reason }
+            : this.userSessions?.workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU }
+                : { eligible: true, reason: null };
+        return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe } : row));
+    }
+
     async _assertPlacementGroupOwned(groupId, authContext, { isAdmin }) {
         const normalized = groupId == null ? null : String(groupId).trim() || null;
         if (!normalized) return;
@@ -1572,7 +1577,7 @@ export class PortalRuntime {
             requireOwner();
             // No Run-as-me session while a worker without the check serves. A generic create asks only a transport that
             // reports workers; a named-agent create always asks (a transport with no fence refuses it).
-            if (ctx.route === "agent" || typeof this.transport.runAsMeWorkerFence === "function") {
+            if (ctx.route === "agent" || ctx.route === "workflow" || typeof this.transport.runAsMeWorkerFence === "function") {
                 const fence = await this._runAsMeWorkerFence();
                 if (!fence.ok) {
                     const what = ctx.agentName ? `for ${ctx.agentName}` : "right now";
@@ -2234,16 +2239,21 @@ export class PortalRuntime {
             // Stage 2.3 (P1, P2): the package Workflow Definitions the caller can make a session for, and making one. The caller's
             // own packages and the shared ones; the session is theirs.
             case "listCreatableWorkflows":
-                return this.transport.listCreatableWorkflows(owner);
+                return this._withWorkflowRunAsMeRows(await this.transport.listCreatableWorkflows(owner));
             case "createSessionForWorkflow": {
-                // A Workflow does not run as you: a Workflow create takes no identity mode, and no owner-bound identity,
-                // the default included. A restricted calling client is withheld first, so it gets the unknown-identity 403
-                // for any selector that names or defaults to an owner-bound identity, before any route-specific refusal.
-                assertIdentityModeInput(safeParams.identityMode);
-                const withheld = restrictedClient ? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction }) : null;
-                assertDefaultOnlyCreate(safeParams.identityMode);
-                const prepared = withheld ?? this._resolveIdentitySelection(safeParams, owner, { route: "workflow", ...restriction });
-                assertDefaultOnlyCreate(prepared.mode);
+                // A Workflow's coordinating session binds its identity as any create does (_prepareIdentityCreate): a
+                // restricted calling client reaches no owner-bound identity (the unknown-identity 403), and an owner-bound
+                // one needs a signed-in owner, the worker fence and Workflows on as you. The writer checks again.
+                const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "workflow", ...restriction });
+                // A Workflow root selects its identity with identityId only (after the restricted-client withholding above,
+                // so a restricted caller still gets the unknown-identity 403): the legacy identityMode selector is refused.
+                if (safeParams.identityMode === "user") {
+                    throw Object.assign(new Error("A Workflow session selects its identity with identityId; identityMode is not accepted."),
+                        { code: "IDENTITY_SELECTOR_INVALID", status: 400 });
+                }
+                if (prepared.mode === "user" && this.userSessions?.workflows !== true) {
+                    throw Object.assign(new Error(WORKFLOWS_NOT_AS_YOU), { code: "IDENTITY_SESSION_DENIED", status: 400 });
+                }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });
@@ -2258,7 +2268,7 @@ export class PortalRuntime {
                     contextTier: safeParams.contextTier,
                     groupId: safeParams.groupId,
                     owner,
-                    visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "workflow", ...restriction },

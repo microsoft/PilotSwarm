@@ -312,7 +312,10 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                     ...(context_tier !== undefined ? { contextTier: context_tier } : {}),
                     ...(group_id !== undefined ? { groupId: group_id } : {}),
                     ...(originatingSessionId !== undefined ? { originatingSessionId } : {}),
-                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(ctx, s) } : {}),
+                    // Direct mode names the MCP surface to the writer: MCP never binds an owner-bound identity. Web mode
+                    // goes through the portal, which stamps the verified caller's own context.
+                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(ctx, s),
+                        identityBindContext: { surface: "mcp" as const, route: "workflow" as const } } : {}),
                 });
                 return jsonResult({
                     session_id: created.sessionId,

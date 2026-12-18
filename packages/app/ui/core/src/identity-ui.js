@@ -22,15 +22,15 @@ export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot run as you";
 export const RUN_AS_ME_AGENT_UNKNOWN = "Not available as you on this deployment";
 
 /**
- * Why the highlighted picker row cannot run as you, or null when it can. Generic always can; a Workflow never does; a
- * named agent can when its row says so (the workers compute it from what the agent declares; the server decides again).
+ * Why the highlighted picker row cannot run as you, or null when it can. Generic always can; a Workflow or a named agent
+ * can when its row says so (the server computes it; it decides again at create). A row without an answer stays off.
  */
 export function runAsMeOffReason(item) {
     if (!item || item.kind === "generic") return null;
-    if (item.kind === "workflow") return RUN_AS_ME_WORKFLOW_OFF;
     const state = item.runAsMe;
     if (state?.eligible === true) return null;
-    return typeof state?.reason === "string" && state.reason ? state.reason : RUN_AS_ME_AGENT_UNKNOWN;
+    if (typeof state?.reason === "string" && state.reason) return state.reason;
+    return item.kind === "workflow" ? RUN_AS_ME_WORKFLOW_OFF : RUN_AS_ME_AGENT_UNKNOWN;
 }
 
 // Sentinels the session catalog carries for rows bound before identities had ids.

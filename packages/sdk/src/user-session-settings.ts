@@ -27,6 +27,8 @@
  */
 
 export const USER_SESSION_SETTINGS_INVALID = "USER_SESSION_SETTINGS_INVALID";
+/** The refusal of a create that would run a Workflow as you while PILOTSWARM_USER_SESSION_WORKFLOWS is false. */
+export const WORKFLOWS_NOT_AS_YOU = "This deployment does not run Workflows as you.";
 export const USER_SESSION_SETTING_PREFIX = "PILOTSWARM_USER_SESSION_";
 
 export type UserSessionInteraction = "isolated" | "open";

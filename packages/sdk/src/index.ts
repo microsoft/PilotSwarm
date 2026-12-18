@@ -246,7 +246,7 @@ export { runCmsMigrations } from "./cms-migrator.js";
 // What Run-as-me (user-mode) sessions may use: the PILOTSWARM_USER_SESSION_* settings.
 export {
     DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTING_VARIABLES, USER_SESSION_SETTINGS_INVALID,
-    USER_SESSION_STEP_KINDS, USER_SESSION_FACTS_VALUES, configureUserSessionSettings, parseUserSessionSettings, sessionInteractionPermits, userSessionSettings,
+    USER_SESSION_STEP_KINDS, USER_SESSION_FACTS_VALUES, configureUserSessionSettings, parseUserSessionSettings, sessionInteractionPermits, userSessionSettings, WORKFLOWS_NOT_AS_YOU,
     type InteractionParty, type UserSessionFacts, type UserSessionInteraction, type UserSessionSettings, type UserSessionSettingsOptions, type UserSessionStepKind,
 } from "./user-session-settings.js";
 export {

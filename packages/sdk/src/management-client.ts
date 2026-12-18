@@ -101,6 +101,8 @@ import {
     catalogHasIdentityLookup,
     dropIdentitySessionFacts,
     IDENTITY_LOOKUP_UNAVAILABLE,
+    IDENTITY_SESSION_DENIED,
+    IdentitySessionError,
     lookupSessionIdentities,
 } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
@@ -266,7 +268,7 @@ export interface CreateSessionForWorkflowOptions {
     visibility?: SessionVisibility | string | null;
     /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
     originatingSessionId?: string | null;
-    /** The registered identity of the new root (never an owner-bound one: a Workflow does not run as you). */
+    /** The registered identity of the new root; an owner-bound one binds the owner, as for any root. */
     identityId?: string;
     /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
     identityBindContext?: IdentityBindContext;
@@ -3214,6 +3216,13 @@ export class PilotSwarmManagementClient {
                 : (options.owner?.provider && options.owner?.subject
                     ? { provider: options.owner.provider, subject: options.owner.subject, displayName: options.owner.displayName ?? options.owner.email ?? null }
                     : null);
+            // The session is created for its owner only on that owner's own request: a signed-in caller other than the
+            // owner creates nothing, so an owner-bound identity is never bound for one person on another's request.
+            if (principal?.provider && principal?.subject && options.owner
+                && (principal.provider !== options.owner.provider || principal.subject !== options.owner.subject)) {
+                throw new IdentitySessionError("Create refused: the signed-in caller is not the session's owner; no session was created.",
+                    IDENTITY_SESSION_DENIED, 403);
+            }
             const prepared = await this.prepareSessionForWorkflow(ref, principal);
             let tempClient: PilotSwarmClient | null = null;
             let sessionClient: Pick<PilotSwarmClient, "createSession">;

@@ -46,7 +46,8 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
+import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
@@ -305,6 +306,8 @@ export class PilotSwarmClient {
             const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
             const ctx: IdentityBindContext = config?.identityBindContext
                 ?? { surface: "sdk", route: config?.agentId ? "agent" : "generic", ...(config?.agentId ? { agentName: config.agentId } : {}) };
+            // A Workflow's coordinating root selects its identity with identityId only: the legacy selector is not one there.
+            if (ctx.route === "workflow" && config?.identityMode === "user") throw identityBindError(IDENTITY_SELECTOR_INVALID);
             const legacyMode = config?.identityMode === "user" || config?.identityMode === "default" ? config.identityMode : undefined;
             const bound = registry.resolveCreate({
                 ...(config?.identityId !== undefined ? { identityId: config.identityId } : {}),
@@ -314,9 +317,10 @@ export class PilotSwarmClient {
             if (registry.projectedMode(bound.id) === "user") {
                 // MCP asserts no signed-in person: an owner-bound identity is not bindable there.
                 if (ctx.surface === "mcp") throw identityBindError(IDENTITY_NOT_BINDABLE);
-                // A Workflow root never runs as an owner-bound identity (unchanged route restriction).
-                if (ctx.route === "workflow") {
-                    throw new IdentitySessionError("A Workflow session cannot run as you.", IDENTITY_SESSION_DENIED, 400);
+                // A Workflow's coordinating root binds like any root (owner, privacy, admission below), unless the
+                // deployment does not run Workflows as you.
+                if (ctx.route === "workflow" && !userSessionSettings().workflows) {
+                    throw new IdentitySessionError(WORKFLOWS_NOT_AS_YOU, IDENTITY_SESSION_DENIED, 400);
                 }
                 if (identityMode !== "user") assertOwnerBoundRoot();
                 identityMode = "user";
