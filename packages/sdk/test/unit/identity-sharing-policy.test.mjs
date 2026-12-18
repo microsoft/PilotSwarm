@@ -90,7 +90,7 @@ test("a private identity's old grant and shared visibility give no read or write
     assert.match(String(ownerShare.reason), /sharing/i);
 });
 
-test("the policy is read at each call: after a swap the same snapshot facts follow the new settings (the catalog revokes stored grants on tightening; local test)", (t) => {
+test("after the swap the old grants follow the new settings", (t) => {
     t.after(resetIdentityRegistryForTests);
     deploy("x");
     const facts = raw({ viewerShareAccess: "read" });

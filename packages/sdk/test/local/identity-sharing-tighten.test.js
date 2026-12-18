@@ -1,15 +1,19 @@
 /**
- * Row 9 High 3 on a disposable PostgreSQL: tightening an identity's sharing revokes, it does not hide.
+ * Row 9 on a disposable PostgreSQL: an identity whose policy says no sharing hides its trees from everyone but the
+ * owner. It does not revoke: grants, shared visibility and public canvas links stay stored, give no read while the policy
+ * says no, and apply again when it allows sharing (the share lifecycle is unchanged).
  *
  * One persisted schema, three "deployments" (reseal + a new catalog's initialize(), as a restart does):
  *   1. default, x and y all allowed: grants, shared visibility and public canvas links are made on each tree.
- *   2. x private, y removed from the registry (an unresolved named identity): their grants, shared visibility and
- *      public links are gone (rows deleted, visibility reset), link reads are refused, the owner keeps full access.
- *      Before that restart, a process whose registry already says x is private refuses x's link at read time.
- *   3. x and y allowed again: nothing comes back; only a fresh owner share works.
+ *   2. x private, y removed from the registry (an unresolved named identity): the rows are still there, but every read
+ *      a non-owner has is refused (access snapshot, visible-id filter, the plain and paged session lists, the agent
+ *      session list, the canvas link at the catalog and the portal, and the portal with ownership enforcement off);
+ *      no new share, link or shared visibility is taken, also at create; the owner keeps full access.
+ *   3. x and y allowed again: the old grants, visibility and links apply again.
  * Controls: the "default" tree and a legacy row ('@legacy-default', pinned to "default") keep everything throughout.
  *
- * Synthetic values only. Nothing is faked: real migrations, catalog, triggers and access predicate.
+ * Synthetic values only. Nothing is faked but the portal's transport edge: real migrations, catalog, triggers, access
+ * predicate, management client listing, agent tool and portal decision.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import pg from "pg";
@@ -21,6 +25,8 @@ import {
 } from "../../src/identity-registry.ts";
 import { evaluateSessionAccess } from "../../api/src/session-authz.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
+import { PilotSwarmManagementClient } from "../../src/management-client.ts";
+import { createInspectTools } from "../../src/inspect-tools.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const hashOf = (raw) => createHash("sha256").update(raw, "utf8").digest("hex");
@@ -36,7 +42,7 @@ function deploy(ids) {
     sealIdentityRegistry({ env: {} });
 }
 
-describe("row 9 High 3: tightening sharing revokes grants, shared visibility and public canvas links", () => {
+describe("row 9: a no-sharing identity hides its grants, shared visibility and public canvas links from every non-owner read", () => {
     let pool;
     const schemas = [];
     const catalogs = [];
@@ -55,7 +61,7 @@ describe("row 9 High 3: tightening sharing revokes grants, shared visibility and
         return catalog;
     }
 
-    it("allowed -> private/unresolved -> allowed across restarts: revoked, not hidden; owner and controls unaffected", { timeout: 180_000 }, async () => {
+    it("allowed -> private/unresolved -> allowed across restarts: hidden, not revoked; owner and controls unaffected", { timeout: 180_000 }, async () => {
         const schema = `idtgt_${tag()}`;
         schemas.push(schema);
         const S = `"${schema}"`;
@@ -126,54 +132,88 @@ describe("row 9 High 3: tightening sharing revokes grants, shared visibility and
         expect(asked).toBe(hashOf("raw-x1"));
         expect(await portal.resolveCanvasShareToken("raw-d1")).toEqual({ sessionId: "d1", slot: 1 });
 
-        const revoked = async (cat, id) => {
-            expect(await shares(id)).toEqual([]);
-            expect(await visibility(id)).toBe("private");
-            expect(await links(id)).toBe(0);
+        // Every read a non-owner has: the plain list (management client, as the portal and MCP list), the agent's session
+        // list, and the portal's decision with ownership enforcement off (no dark launch for a no-sharing tree).
+        const mgmtFor = (cat) => Object.assign(Object.create(PilotSwarmManagementClient.prototype), { _started: true, _catalog: cat });
+        const listedBy = async (cat, who) => (await mgmtFor(cat).listSessionsVisible({ ...who, systemVisible: true })).map((v) => v.sessionId);
+        const agentListedBy = async (cat, who) => {
+            const tools = createInspectTools({ catalog: cat, agentIdentity: "agent-tuner",
+                resolveViewer: () => ({ ...who, isAdmin: false, isSystemPrincipal: false }) });
+            const result = await tools.find((t) => t.name === "list_all_sessions").handler({ limit: 500 });
+            return result.sessions.map((row) => row.sessionId);
+        };
+        const portalRead = async (cat, id, who) => {
+            const portal = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+            portal.transport = {};
+            try {
+                portal._decideSessionAccess("getSession", "session:read", await cat.getSessionAccess(id, who), id,
+                    { principal: who }, { isAdmin: false, effectiveEnforce: false });
+                return "served";
+            } catch (error) {
+                return error?.status === 404 || /not found/i.test(String(error?.message)) ? "notFound" : String(error?.message);
+            }
+        };
+        // Grants and visibility are kept on the tree's root (a child's share or visibility change writes its root).
+        const rootOf = (id) => (id === "x1c" ? "x1" : id);
+        const hidden = async (cat, id) => {
+            // The rows stay: nothing is revoked.
+            expect(await shares(rootOf(id))).toEqual([{ subject: bob.subject, access: "write" }]);
+            expect(await visibility(rootOf(id))).toBe("shared_read");
+            expect(await links(id)).toBe(1);
+            // Every non-owner read is refused.
             expect(await cat.resolveCanvasShareToken(tokens[id])).toBeNull();
-            expect(await read(cat, id, bob)).toEqual({ allowed: false, notFound: true });
-            expect(await read(cat, id, carol)).toEqual({ allowed: false, notFound: true });
-            expect(await cat.filterVisibleSessionIds([id], bob, true)).toEqual([]);
-            // The owner keeps full access throughout.
+            for (const who of [bob, carol]) {
+                expect(await read(cat, id, who)).toEqual({ allowed: false, notFound: true });
+                expect(await cat.filterVisibleSessionIds([id], who, true)).toEqual([]);
+                expect(await listedBy(cat, who)).not.toContain(id);
+                expect(await agentListedBy(cat, who)).not.toContain(id);
+                expect(await portalRead(cat, id, who)).toBe("notFound");
+            }
+            // The owner keeps full access throughout. The portal's lists never show an identity the registry no longer
+            // lists (y), owner included (identityRowShownTo, unchanged); the owner still reads it and the agent list shows it.
             expect(await read(cat, id, alice)).toEqual({ allowed: true });
             expect(await write(cat, id, alice)).toEqual({ allowed: true });
+            if (id !== "y1") expect(await listedBy(cat, alice)).toContain(id);
+            expect(await agentListedBy(cat, alice)).toContain(id);
+            expect(await portalRead(cat, id, alice)).toBe("served");
         };
         const intact = async (cat, id) => {
-            expect(await shares(id)).toEqual([{ subject: bob.subject, access: "write" }]);
-            expect(await visibility(id)).toBe("shared_read");
+            expect(await shares(rootOf(id))).toEqual([{ subject: bob.subject, access: "write" }]);
+            expect(await visibility(rootOf(id))).toBe("shared_read");
             expect(await links(id)).toBe(1);
             expect(await cat.resolveCanvasShareToken(tokens[id])).toEqual({ sessionId: id, slot: 1 });
             expect(await read(cat, id, bob)).toEqual({ allowed: true });
             expect(await write(cat, id, bob)).toEqual({ allowed: true });
             expect(await read(cat, id, carol)).toEqual({ allowed: true });
+            expect(await listedBy(cat, bob)).toContain(id);
+            expect(await agentListedBy(cat, bob)).toContain(id);
         };
 
         // ── 2. restart: x private, y no longer registered (unresolved named identity) ──
         deploy({ default: "allowed", x: "private" });
         catalog = await startup(schema);
-        for (const id of ["x1", "x1c", "y1"]) await revoked(catalog, id);
+        for (const id of ["x1", "x1c", "y1"]) await hidden(catalog, id);
         // No new share on the unresolved identity, through the catalog or a raw write.
         await expect(catalog.grantSessionShare("y1", carol, "read", alice)).rejects.toThrow(/cannot be shared/);
         await expect(catalog.setCanvasShareLink("y1", 2, token("y1b"), "alice")).rejects.toThrow(/cannot be shared/);
         const carolId = (await pool.query(`SELECT user_id FROM ${S}.users WHERE subject = $1`, [carol.subject])).rows[0].user_id;
         await expect(pool.query(`INSERT INTO ${S}.session_shares (session_id, user_id, access) VALUES ('y1', $1, 'read')`, [carolId]))
             .rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        // No shared visibility at create either: a new root of x, and a new child of x1, are stored private.
+        await catalog.createSession("x2", { owner: alice, identityId: "x", visibility: "shared_read" });
+        await catalog.createSession("x1d", { owner: alice, parentSessionId: "x1", visibility: "shared_write" });
+        expect(await visibility("x2")).toBe("private");
+        expect(await visibility("x1d")).toBe("private");
+        for (const id of ["x2", "x1d"]) expect(await read(catalog, id, carol)).toEqual({ allowed: false, notFound: true });
         // Controls: the allowed identity's tree and the legacy pinned row keep everything.
         await intact(catalog, "d1");
         await intact(catalog, "L1");
 
-        // ── 3. restart: x and y allowed again; nothing returns, only a fresh owner share works ──
+        // ── 3. restart: x and y allowed again; the old grants, visibility and links apply again ──
         deploy({ default: "allowed", x: "allowed", y: "allowed" });
         catalog = await startup(schema);
-        for (const id of ["x1", "x1c", "y1"]) await revoked(catalog, id);
+        for (const id of ["x1", "x1c", "y1"]) await intact(catalog, id);
         await intact(catalog, "d1");
         await intact(catalog, "L1");
-        await catalog.grantSessionShare("x1", bob, "read", alice);
-        expect(await read(catalog, "x1", bob)).toEqual({ allowed: true });
-        expect(await read(catalog, "x1", carol)).toEqual({ allowed: false, notFound: true });
-        const fresh = token("x1-fresh");
-        await catalog.setCanvasShareLink("x1", 1, fresh, "alice");
-        expect(await catalog.resolveCanvasShareToken(fresh)).toEqual({ sessionId: "x1", slot: 1 });
-        expect(await catalog.resolveCanvasShareToken(tokens.x1)).toBeNull();
     });
 });

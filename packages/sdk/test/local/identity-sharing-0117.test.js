@@ -110,8 +110,8 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         catalog = await startup(schema);
         expect(await sharing()).toEqual([{ identity: "default", sharing: "private" }, { identity: "x", sharing: "allowed" }]);
 
-        // Disabled: bob's old grant on d1 is revoked at the restart (row 9 High 3) and gives no visibility or read.
-        expect(await shareRows("d1")).toEqual([]);
+        // Disabled: bob's old grant on d1 gives no visibility or read, on the root or its child.
+        expect(await shareRows("d1")).toEqual([{ subject: bob.subject, access: "read" }]);
         const old = await catalog.getSessionAccess("d1", bob);
         expect(old.viewerShareAccess).toBe(null);
         expect(old.sharing).toBe("private");
@@ -121,7 +121,7 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         // No new grant: neither through the catalog nor a raw write.
         await expect(catalog.grantSessionShare("d1", carol, "read", alice)).rejects.toThrow(/cannot be shared/);
         await expect(rawShare("d1", carol)).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
-        expect(await shareRows("d1")).toEqual([]);
+        expect(await shareRows("d1")).toEqual([{ subject: bob.subject, access: "read" }]);
         // The owner and the owner's tree are unaffected.
         expect(await read(catalog, "d1", alice)).toEqual({ allowed: true });
         expect(await read(catalog, "d1c", alice)).toEqual({ allowed: true });
