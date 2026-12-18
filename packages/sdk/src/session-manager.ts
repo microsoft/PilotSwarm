@@ -104,7 +104,7 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin, PARENT_READ_TIMEOUT_MS } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
@@ -3643,9 +3643,13 @@ export class SessionManager {
      * A session's own catalog row and the owner its lineage resolves to (resolveEffectiveSpawnOwner). A session with a
      * parent id is never a root: its own row that cannot be read refuses (IDENTITY_LOOKUP_UNAVAILABLE), a parent that
      * cannot be read refuses (IDENTITY_PARENT_UNAVAILABLE), and a parent that is not there refuses (PARENT_DELETED).
-     * Only a transient read failure is retryable. A system row keeps its own principal. An own row that is not there
+     * A parent read that does not answer in time is a transient failure. Only a transient read failure is retryable.
+     * A system session is held to the same rule; only a row with no parent id is a root. An own row that is not there
      * gives null (turn start refuses it on its identity).
      */
+    /** How long turn start waits for a session's parent read before it refuses (IDENTITY_PARENT_UNAVAILABLE). */
+    parentReadTimeoutMs = PARENT_READ_TIMEOUT_MS;
+
     private async _readTurnLineage(sessionId: string, knownRow?: any): Promise<{ row: any; owner: UserPrincipal | null }> {
         const reads = new Map<string, Promise<any>>();
         const read = (id: string): Promise<any> => {
@@ -3661,10 +3665,10 @@ export class SessionManager {
         }
         if (!row) return { row: null, owner: null };
         const parentSessionId = typeof row.parentSessionId === "string" && row.parentSessionId ? row.parentSessionId : null;
-        if (parentSessionId && !row.isSystem) {
+        if (parentSessionId) {
             let parent: any;
             try {
-                parent = await read(parentSessionId);
+                parent = await parentReadWithin(read(parentSessionId), this.parentReadTimeoutMs);
             } catch (error) {
                 throw identityParentUnavailable(sessionId, parentSessionId, isTransientCmsError(error));
             }

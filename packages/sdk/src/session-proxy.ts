@@ -21,7 +21,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable } from "./identity-sessions.js";
+import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -2310,17 +2310,17 @@ export function registerActivities(
                 (msg) => activityCtx.traceInfo(msg),
             );
             let refusal: IdentitySessionError | null = readFailure ? identityLineageLookupRefusal(input.sessionId, readFailure) : null;
-            // A session with a parent id is never a root: its parent must be readable and there (a system row keeps its
-            // own principal).
+            // A session with a parent id is never a root, a system session included: its parent must be readable, in time,
+            // and there.
             const parentId = typeof catalogSessionRow?.parentSessionId === "string" && catalogSessionRow.parentSessionId
                 ? catalogSessionRow.parentSessionId : null;
-            if (!refusal && parentId && !catalogSessionRow?.isSystem) {
+            if (!refusal && parentId) {
                 let parentFailure: unknown = null;
                 const parentRow = await cmsRetryBestEffort(
                     `runTurn.getSession parent=${parentId} session=${input.sessionId}`,
                     async () => {
                         try {
-                            const row = await catalog!.getSession(parentId);
+                            const row = await parentReadWithin(catalog!.getSession(parentId));
                             parentFailure = null;
                             return row;
                         } catch (error) {
@@ -7610,6 +7610,21 @@ export function registerActivities(
             ? systemChildAgentUUID(input.parentSessionId, input.agentId!)
             : crypto.randomUUID();
         trace(`child=${childSessionId} parent=${input.parentSessionId} nesting=${input.nestingLevel ?? 0} isSystem=${input.isSystem ?? false} agent=${input.agentId ?? "custom"}`);
+        // A child is never spawned under a parent that cannot be read, in time, or is not there, a system child
+        // included: refused before any client, row or reuse.
+        if (catalog) {
+            let parentRow: Awaited<ReturnType<SessionCatalog["getSession"]>>;
+            try {
+                parentRow = await cmsRetryCritical(
+                    `spawnChildSession.getSession parent-check parent=${input.parentSessionId}`,
+                    () => parentReadWithin(catalog!.getSession(input.parentSessionId)),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+            } catch (error) {
+                throw identityParentUnavailable(null, input.parentSessionId, isTransientCmsError(error));
+            }
+            if (!parentRow) throw identityParentMissing(null, input.parentSessionId);
+        }
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
         const sdkClient = new PilotSwarmClient({

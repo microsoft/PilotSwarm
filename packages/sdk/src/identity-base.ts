@@ -143,3 +143,15 @@ export function identityParentMissing(sessionId: string | null, parentSessionId:
         `${sessionId ? `Session ${sessionId}: its` : "The"} parent session ${parentSessionId} does not exist; a session with a parent is never a root, so nothing was run.`,
         PARENT_MISSING_CODE, 409);
 }
+
+/** How long a turn, spawn or create waits for a parent read before it refuses (IDENTITY_PARENT_UNAVAILABLE, retryable). */
+export const PARENT_READ_TIMEOUT_MS = 30_000;
+
+/** A parent read that does not answer within `ms` fails as a transient read failure (ETIMEDOUT): never a default. */
+export function parentReadWithin<T>(read: Promise<T>, ms: number = PARENT_READ_TIMEOUT_MS): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error("The parent read did not answer in time."), { code: "ETIMEDOUT" })), ms);
+    });
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
