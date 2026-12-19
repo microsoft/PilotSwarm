@@ -20,7 +20,7 @@ const TOOL_SHAPING = /\btools\b|toolNames|ToolNames|ToolLimit|toolLimit|toolCeil
 const ALLOWED = [
     ["session-manager.ts", "identityOwnerTokenToolNames()", "credential swap: offer the delegated tools this worker registered"],
     ["session-manager.ts", "const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections)",
-        "capability attachment: only the session's own selections, narrowed to deployment MCP servers of the me context (identityMcpSelections); no tool"],
+        "capability attachment: only the session's own selections, narrowed to deployment MCP servers of the me context and to the tools the manifest lets the caller run (identityMcpSelections)"],
     ["session-manager.ts", "const sessionToolAllowlist = identityRestricted", "applies identityToolPolicy"],
 ];
 

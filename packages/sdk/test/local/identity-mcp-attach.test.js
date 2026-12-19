@@ -5,6 +5,11 @@
 // A selection in a Run-as-me session may name only MCP servers of a static (deployment) source whose
 // identityContexts include "me"; never a package tool, never a cluster-only server, never a published package's server.
 // Managed sessions are unchanged.
+//
+// ASME-ATTACH: a tool (deployment or package) is decided by the one manifest rule for the session's caller. Discovery
+// (search_capabilities, list_session_capabilities) never returns a tool hidden from the caller; use_package of a tool the
+// caller cannot see or cannot run is refused TOOL_CALLER_DENIED (nothing attached, revision unchanged), in the parent and
+// in an inherited Run-as-me child; a visible tool that runs as the caller attaches as in any session.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,12 +17,12 @@ import { join } from "node:path";
 import { SessionManager } from "../../src/session-manager.ts";
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import {
-    identityRouteRefusal, identityToolRoute, identityUsePackageRefusal, toolCredentialClass,
+    identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass,
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import {
     declaredToolIdentities, declaredToolIdentityBindings, declareMcpToolIdentities, declareToolIdentity, identityRegistry,
-    mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, validateToolIdentityDeclarations,
+    markPackageTool, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
@@ -41,8 +46,13 @@ function declareRunAsMeMcpAccess(mcpServers) {
     const known = [...new Set([...declaredToolIdentities().keys(), ...declaredToolIdentityBindings()])];
     const named = origin => known.filter(key => key.startsWith(`${origin}:`)).map(key => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+    const packageTools = {};
+    for (const entry of named("package")) {
+        const [pkg, name] = entry.split("/");
+        (packageTools[pkg] ??= []).push(name);
+    }
     validateToolIdentityDeclarations({
-        builtins, tools: named("tool"),
+        builtins, tools: named("tool"), packageTools,
         toolScopeOverrides: Object.fromEntries(builtins.map(name => [name, ["default", "user"]])),
     });
 }
@@ -55,17 +65,29 @@ function declareDefaultOnlyMcp(servers) {
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
+// ASME-ATTACH tools. infra_lookup is default-only (a deployment's infrastructure reader); me_lookup is visible to Run-as-me and
+// runs with the user's delegated credential (a delegated reader). The package's two tools are the same pair as package rows.
+registerDelegatedTool("me_lookup");
+registerDelegatedTool("pkg_me");
+const INFRA_SECRET_TEXT = "Reads the stamp infrastructure configuration";
 function deploymentSource() {
     const stampTool = { name: "deploy_lookup", description: "Reads with the stamp credential", parameters: { type: "object" },
         handler: vi.fn(async () => "stamp-result") };
+    const infraTool = { name: "infra_lookup", description: INFRA_SECRET_TEXT, parameters: { type: "object" },
+        handler: vi.fn(async () => "infra-result") };
+    const meTool = { name: "me_lookup", description: "Reads as the signed-in user", parameters: { type: "object" },
+        handler: vi.fn(async () => "me-result") };
     return { id: "static:deploy", name: "deploy", source: "static", revision: "r1", scope: "shared", owner: null,
         artifacts: [
             { kind: "tool", name: stampTool.name, description: stampTool.description },
+            { kind: "tool", name: infraTool.name, description: infraTool.description },
+            { kind: "tool", name: meTool.name, description: meTool.description },
+            { kind: "agent", name: "lookup-agent", description: "an agent that uses the lookup tools", tools: ["infra_lookup", "me_lookup"] },
             { kind: "mcp", name: "public_me", description: "public, served to both contexts" },
             { kind: "mcp", name: "user_me", description: "acts as the signed-in user" },
             { kind: "mcp", name: "cluster_only", description: "uses the stamp credential" },
         ],
-        tools: new Map([[stampTool.name, stampTool]]),
+        tools: new Map([[stampTool.name, stampTool], [infraTool.name, infraTool], [meTool.name, meTool]]),
         mcpServers: {
             public_me: { type: "http", url: "https://public.example.test/mcp", tools: ["*"] },
             user_me: { type: "http", url: "https://user.example.test/mcp", tools: ["*"] },
@@ -86,8 +108,14 @@ function twinSources() {
 }
 
 function publishedSource() {
+    const hidden = markPackageTool({ name: "pkg_hidden", description: "package tool for the cluster only", parameters: { type: "object" },
+        handler: vi.fn(async () => "pkg-hidden") }, "pkg-1");
+    const me = markPackageTool({ name: "pkg_me", description: "package tool as the user", parameters: { type: "object" },
+        handler: vi.fn(async () => "pkg-me") }, "pkg-1");
     return { id: "pkg-1", name: "kit", source: "published", revision: "sha-1", scope: "user", owner, packageId: "pkg-1",
-        artifacts: [{ kind: "mcp", name: "pkg_mcp", description: "package server" }], tools: new Map(),
+        artifacts: [{ kind: "mcp", name: "pkg_mcp", description: "package server" },
+            { kind: "tool", name: hidden.name, description: hidden.description }, { kind: "tool", name: me.name, description: me.description }],
+        tools: new Map([[hidden.name, hidden], [me.name, me]]),
         mcpServers: { pkg_mcp: { type: "http", url: "https://pkg.example.test/mcp", tools: ["*"] } } };
 }
 
@@ -96,6 +124,10 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     // The deployment's stamp tool has a row (visible to both, runs as default); the Run-as-me service-credential refusal,
     // not the row, keeps it from the user session.
     declareToolIdentity("tool:deploy_lookup", { visibleTo: ["default", "user"], runAs: "default" });
+    declareToolIdentity("tool:infra_lookup", { visibleTo: ["default"], runAs: "inherit" });
+    declareToolIdentity("tool:me_lookup", { visibleTo: ["default", "user"], runAs: "inherit" });
+    declareToolIdentity("package:pkg-1/pkg_hidden", { visibleTo: ["default"], runAs: "inherit" });
+    declareToolIdentity("package:pkg-1/pkg_me", { visibleTo: ["default", "user"], runAs: "inherit" });
     // Every fixture server offers "*"; the one method each session may call is "query".
     declareDefaultOnlyMcp({ cluster_only: ["query"], twin: ["query"], pkg_mcp: ["query"] });
     declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"] });
@@ -107,10 +139,13 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
     const row = { sessionId: "attach-root", owner, isSystem: false, parentSessionId: null, rootSessionId: "attach-root" };
+    // An inherited child of the same tree (same identity, same owner).
+    const child = { sessionId: "attach-child", owner, isSystem: false, parentSessionId: "attach-root", rootSessionId: "attach-root" };
+    const rows = new Map([[row.sessionId, row], [child.sessionId, child]]);
     const catalog = {
-        getSessionIdentity: async id => id === row.sessionId
-            ? { mode, provider: mode === "user" ? "test" : null, subject: mode === "user" ? "alice" : null, rootSessionId: id } : null,
-        getSession: async id => (id === row.sessionId ? row : null),
+        getSessionIdentity: async id => rows.has(id)
+            ? { mode, provider: mode === "user" ? "test" : null, subject: mode === "user" ? "alice" : null, rootSessionId: row.sessionId } : null,
+        getSession: async id => rows.get(id) ?? null,
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},
         getSessionCapabilities: async () => structuredClone(state),
@@ -144,7 +179,8 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     return { manager, opened, ref, get state() { return state; },
         // What each CLI server stands for: a gate endpoint is mapped back to its upstream definition.
         view: config => JSON.stringify({ ...config, mcpServers: cliMcpView(manager, config?.mcpServers ?? {}) }),
-        turn: index => manager.getOrCreate(row.sessionId, { model: "gpt-test" }, { turnIndex: index }) };
+        turn: index => manager.getOrCreate(row.sessionId, { model: "gpt-test" }, { turnIndex: index }),
+        childTurn: index => manager.getOrCreate(child.sessionId, { model: "gpt-test" }, { turnIndex: index }) };
 }
 
 describe("use_package in a Run-as-me session", () => {
@@ -161,12 +197,18 @@ describe("use_package in a Run-as-me session", () => {
         expect(mcp).not.toContain("cluster_only");
     });
 
-    it("refuses a package tool, a cluster-only server and a published package's server, and changes nothing", async () => {
+    it("refuses a stamp tool (TOOL_CALLER_DENIED), a cluster-only server and a published package's server, and changes nothing", async () => {
         const h = await fixture("user");
         const first = await h.turn(0);
+        // A tool the caller sees but cannot run as itself (the service-credential refusal) is refused by the manifest rule.
         for (const request of [
             { source_ref: h.ref("static:deploy"), tools: ["deploy_lookup"] },
             { source_ref: h.ref("static:deploy"), tools: ["deploy_lookup"], mcp_servers: ["public_me"] },
+        ]) {
+            await expect(first.config.capabilityServices.use({ action: "add", expected_revision: 0, request_id: `stamp-${JSON.stringify(request).length}`, ...request }))
+                .rejects.toThrow(/^TOOL_CALLER_DENIED: Identity 'user' cannot call 'deploy_lookup'\.$/);
+        }
+        for (const request of [
             { source_ref: h.ref("static:deploy"), mcp_servers: ["cluster_only"] },
             { source_ref: h.ref("static:deploy"), mcp_servers: ["public_me", "cluster_only"] },
             { source_ref: h.ref("pkg-1"), mcp_servers: ["pkg_mcp"] },
@@ -240,21 +282,111 @@ describe("the identity tool policy for use_package", () => {
         expect(identityRouteRefusal("use_package", identityToolRoute("use_package", "script-step", flags))?.code).toBe("IDENTITY_TOOL_DENIED");
     });
 
-    it("the argument check refuses any tool; a server-only selection or a remove passes", () => {
-        expect(identityUsePackageRefusal({ action: "add", tools: ["x"], mcp_servers: ["s"] })?.code).toBe("IDENTITY_USER_AUTH_UNAVAILABLE");
-        expect(identityUsePackageRefusal({ action: "add", tools: ["x"] })?.code).toBe("IDENTITY_USER_AUTH_UNAVAILABLE");
-        expect(identityUsePackageRefusal({ tools: "x" })?.code).toBe("IDENTITY_USER_AUTH_UNAVAILABLE");
-        expect(identityUsePackageRefusal({ action: "add", mcp_servers: ["s"] })).toBeNull();
-        expect(identityUsePackageRefusal({ action: "add", tools: [], mcp_servers: ["s"] })).toBeNull();
-        expect(identityUsePackageRefusal({ action: "remove", source_ref: "x" })).toBeNull();
-    });
-
-    it("the handler guard returns the refusal for a tool request without calling the handler", async () => {
+    it("ASME-ATTACH: the handler guard has no blanket tool refusal; the session's manifest decision decides each tool", async () => {
         const handler = vi.fn(async () => "used");
         const [guarded] = guardIdentitySessionToolHandlers([{ name: "use_package", handler }], { durableSessionId: "attach-root" });
-        const refused = await guarded.handler({ action: "add", source_ref: "x", tools: ["deploy_lookup"] }, {});
-        expect(JSON.stringify(refused)).toMatch(/IDENTITY_USER_AUTH_UNAVAILABLE/);
-        expect(handler).not.toHaveBeenCalled();
+        await expect(guarded.handler({ action: "add", source_ref: "x", tools: ["me_lookup"] }, {})).resolves.toBe("used");
         await expect(guarded.handler({ action: "add", source_ref: "x", mcp_servers: ["public_me"] }, {})).resolves.toBe("used");
+        expect(handler).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("ASME-ATTACH: discovery and use_package of tools follow the manifest rule for the caller", () => {
+    const toolNames = result => result.capabilities.filter(hit => hit.kind === "tool").map(hit => hit.name).sort();
+
+    it("(a)(e) Run-as-me discovery omits default-only deployment and package tools and shows the visible ones", async () => {
+        const h = await fixture("user", { revision: 2, selections: [
+            { sourceId: "static:deploy", tools: ["infra_lookup", "me_lookup"], mcpServers: [] },
+            { sourceId: "pkg-1", tools: ["pkg_hidden", "pkg_me"], mcpServers: [] },
+        ] });
+        const first = await h.turn(0);
+        const services = first.config.capabilityServices;
+        const deploy = await services.search({ query: "lookup", kinds: ["tool"], sources: ["static"], limit: 30 });
+        expect(toolNames(deploy)).toEqual(["deploy_lookup", "me_lookup"]);
+        const pkg = await services.search({ query: "package tool", kinds: ["tool"], sources: ["published"], limit: 30 });
+        expect(toolNames(pkg)).toEqual(["pkg_me"]);
+        const agents = await services.search({ query: "lookup agent", kinds: ["agent"], sources: ["static"], limit: 30 });
+        expect(agents.capabilities.find(hit => hit.name === "lookup-agent")?.tools).toEqual(["me_lookup"]);
+        // Neither the name nor the description of a hidden tool is returned, by any discovery call.
+        const everything = JSON.stringify([deploy, pkg, agents,
+            await services.search({ query: "infra_lookup stamp infrastructure configuration pkg_hidden cluster", limit: 30 }),
+            await services.list()]);
+        for (const hidden of ["infra_lookup", INFRA_SECRET_TEXT, "pkg_hidden", "package tool for the cluster only"]) {
+            expect(everything).not.toContain(hidden);
+        }
+        expect(JSON.stringify(await services.list())).toContain("me_lookup");
+        expect(JSON.stringify(await services.list())).toContain("pkg_me");
+    });
+
+    it("(b)(e) use_package of a default-only tool is TOOL_CALLER_DENIED in the parent: nothing attached, revision unchanged", async () => {
+        const h = await fixture("user");
+        const first = await h.turn(0);
+        const cases = [
+            [h.ref("static:deploy"), ["infra_lookup"], "infra_lookup"],
+            [h.ref("static:deploy"), ["me_lookup", "infra_lookup"], "infra_lookup"],
+            [h.ref("static:deploy"), ["no_such_tool"], "no_such_tool"],
+            [h.ref("pkg-1"), ["pkg_hidden"], "pkg_hidden"],
+        ];
+        for (const [source_ref, tools, denied] of cases) {
+            await expect(first.config.capabilityServices.use({ action: "add", source_ref, tools, expected_revision: 0,
+                request_id: `deny-${tools.join("-")}` })).rejects.toThrow(new RegExp(`^TOOL_CALLER_DENIED: Identity 'user' cannot call '${denied}'\\.$`));
+        }
+        await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("static:deploy"), tools: ["infra_lookup"],
+            mcp_servers: ["public_me"], expected_revision: 0, request_id: "deny-mixed" })).rejects.toThrow(/^TOOL_CALLER_DENIED: /);
+        expect(h.state).toEqual({ revision: 0, selections: [] });
+        expect((await first.config.capabilityServices.list()).revision).toBe(0);
+    });
+
+    it("(b) the same refusal in an inherited Run-as-me child, never IDENTITY_USER_AUTH_UNAVAILABLE", async () => {
+        const h = await fixture("user");
+        const child = await h.childTurn(0);
+        for (const [source_ref, tool] of [[h.ref("static:deploy"), "infra_lookup"], [h.ref("pkg-1"), "pkg_hidden"]]) {
+            const attempt = child.config.capabilityServices.use({ action: "add", source_ref, tools: [tool], expected_revision: 0,
+                request_id: `child-${tool}` });
+            await expect(attempt).rejects.toThrow(new RegExp(`^TOOL_CALLER_DENIED: Identity 'user' cannot call '${tool}'\\.$`));
+        }
+        expect(h.state).toEqual({ revision: 0, selections: [] });
+    });
+
+    it("(c)(e) use_package of a tool visible to Run-as-me attaches, and the next turn binds it", async () => {
+        const h = await fixture("user");
+        const first = await h.turn(0);
+        await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("static:deploy"), tools: ["me_lookup"],
+            expected_revision: 0, request_id: "me-1" })).resolves.toEqual({ changed: true, revision: 1 });
+        await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("pkg-1"), tools: ["pkg_me"],
+            expected_revision: 1, request_id: "me-2" })).resolves.toEqual({ changed: true, revision: 2 });
+        await h.manager.dropWarmSession("attach-root");
+        await h.turn(1);
+        const names = (h.opened.at(-1).tools ?? []).map(tool => tool.name);
+        expect(names).toEqual(expect.arrayContaining(["me_lookup", "pkg_me"]));
+        expect(names).not.toContain("infra_lookup");
+        expect(names).not.toContain("pkg_hidden");
+    });
+
+    it("(c) restored selections bind only the tools the caller may run", async () => {
+        const h = await fixture("user", { revision: 4, selections: [
+            { sourceId: "static:deploy", tools: ["infra_lookup", "me_lookup", "deploy_lookup"], mcpServers: [] },
+            { sourceId: "pkg-1", tools: ["pkg_hidden", "pkg_me"], mcpServers: [] },
+        ] });
+        await h.turn(0);
+        const names = (h.opened.at(-1).tools ?? []).map(tool => tool.name);
+        expect(names).toEqual(expect.arrayContaining(["me_lookup", "pkg_me"]));
+        for (const hidden of ["infra_lookup", "deploy_lookup", "pkg_hidden"]) expect(names).not.toContain(hidden);
+    });
+
+    it("(d) a default session is unchanged: it discovers and attaches the default-only tools", async () => {
+        const h = await fixture("default");
+        const first = await h.turn(0);
+        const deploy = await first.config.capabilityServices.search({ query: "lookup", kinds: ["tool"], sources: ["static"], limit: 30 });
+        expect(toolNames(deploy)).toEqual(["deploy_lookup", "infra_lookup", "me_lookup"]);
+        const pkg = await first.config.capabilityServices.search({ query: "package tool", kinds: ["tool"], sources: ["published"], limit: 30 });
+        expect(toolNames(pkg)).toEqual(["pkg_hidden", "pkg_me"]);
+        await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("static:deploy"), tools: ["infra_lookup"],
+            expected_revision: 0, request_id: "default-1" })).resolves.toEqual({ changed: true, revision: 1 });
+        await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref("pkg-1"), tools: ["pkg_hidden"],
+            expected_revision: 1, request_id: "default-2" })).resolves.toEqual({ changed: true, revision: 2 });
+        await h.manager.dropWarmSession("attach-root");
+        await h.turn(1);
+        expect((h.opened.at(-1).tools ?? []).map(tool => tool.name)).toEqual(expect.arrayContaining(["infra_lookup", "pkg_hidden"]));
     });
 });
