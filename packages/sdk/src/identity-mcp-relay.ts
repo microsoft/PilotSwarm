@@ -30,7 +30,6 @@ export const IDENTITY_RELAY_TICKET_REFUSED = "IDENTITY_RELAY_TICKET_REFUSED";
 export const IDENTITY_RELAY_HOST_REFUSED = "IDENTITY_RELAY_HOST_REFUSED";
 export const IDENTITY_RELAY_FRAME_INVALID = "IDENTITY_RELAY_FRAME_INVALID";
 export const IDENTITY_RELAY_TARGET_INVALID = "IDENTITY_RELAY_TARGET_INVALID";
-export const IDENTITY_RELAY_CREDENTIAL_FREE = "IDENTITY_RELAY_CREDENTIAL_FREE";
 
 const TICKET_TTL_MS = 10 * 60_000;
 const MAX_PENDING_TICKETS = 8;
@@ -97,9 +96,8 @@ export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): Ide
  * The relay host. `send` defaults to the delegation's user fetch; `env` supplies the credential targets and their
  * `hosts`. A target with no `hosts` refuses to open: the relay never sends to a host the deployment did not name.
  * With `callerIdentity` (the session's trusted caller, as the session manager resolves it) every request is checked on
- * its server's one "mcp:<server>" declaration before any credential is asked for: a refused caller, a credential-free
- * server (runAs none) and an executor other than the caller (the relay holds only the caller's own credential) send
- * nothing. The frame cannot name an identity.
+ * its server's one "mcp:<server>" declaration before any credential is asked for: a refused caller and an executor
+ * other than the caller (the relay holds only the caller's own credential) send nothing. The frame cannot name an identity.
  */
 export function createIdentityMcpRelayHost(options: {
     delegation?: IdentityUserDelegation | null;
@@ -145,16 +143,13 @@ export function createIdentityMcpRelayHost(options: {
     };
 
     const callerIdentity = options.callerIdentity;
-    /** Row 15: the server's declaration decides each request, before the credential: the executor's own, or none. */
+    /** Row 15: the server's declaration decides each request, before the credential: only the caller's own. */
     const checkCall = async (relay: Relay): Promise<void> => {
         if (!callerIdentity) return;
         let caller: string | null = null;
         try { caller = (await callerIdentity(relay.sessionId)) ?? null; } catch { caller = null; }
         const decision = evaluateToolIdentity({ binding: mcpServerIdentityBinding(relay.server), callerIdentityId: caller, tool: relay.server });
         if (!decision.ok) throw new RelayError(decision.code, `${decision.message} Nothing was sent.`);
-        if (decision.runAsIdentityId === null) {
-            throw new RelayError(IDENTITY_RELAY_CREDENTIAL_FREE, `MCP server "${relay.server}" runs without a credential (runAs none); the relay attaches none and sent nothing.`);
-        }
         if (decision.runAsIdentityId !== decision.callerIdentityId) {
             throw new RelayError(TOOL_RUN_AS_DENIED, `MCP server "${relay.server}" runs as '${decision.runAsIdentityId}'; the relay sends only as the caller '${decision.callerIdentityId}'. Nothing was sent.`);
         }

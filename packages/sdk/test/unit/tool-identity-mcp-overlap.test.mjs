@@ -55,12 +55,12 @@ function setup() {
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:ado", { callableFrom: ["default", "reader"], runAs: "inherit" });
-    declareToolIdentity("mcp:geneva-metrics", { callableFrom: ["default", "reader"], runAs: "inherit" });
+    declareToolIdentity("mcp:ado", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    declareToolIdentity("mcp:geneva-metrics", { visibleTo: ["default", "reader"], runAs: "inherit" });
     // Deployment tools whose names start with an MCP server's name (row 11 known gap): each has its own declaration,
     // the opposite of the server it collides with.
-    declareToolIdentity("tool:geneva-report", { callableFrom: ["default", "reader"], runAs: "inherit" });
-    declareToolIdentity("tool:ado-admin", { callableFrom: ["default"], runAs: "inherit" });
+    declareToolIdentity("tool:geneva-report", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    declareToolIdentity("tool:ado-admin", { visibleTo: ["default"], runAs: "inherit" });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],

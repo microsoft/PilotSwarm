@@ -490,28 +490,28 @@ test("cross-tree messaging, Workflow paths: typed input, send, request and respo
 
 test("tool identity declarations: declared by code only, one row per binding, ids checked against the sealed registry, built-ins run as default", () => {
     fresh();
-    declareToolIdentity("tool:scope_test_a", { callableFrom: ["cluster"], runAs: "none" });
-    declareToolIdentity("mcp:scope-test-b", { callableFrom: ["cluster", "user"], runAs: "inherit" });
-    declareToolIdentity("tool:scope_test_a", { callableFrom: ["cluster"], runAs: "none" });
-    assert.equal(code(() => declareToolIdentity("tool:scope_test_a", { callableFrom: ["cluster"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
+    declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "inherit" });
+    declareToolIdentity("mcp:scope-test-b", { visibleTo: ["cluster", "user"], runAs: "inherit" });
+    declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "inherit" });
+    assert.equal(code(() => declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "user" })).code, "IDENTITY_REGISTRY_INVALID");
     // A built-in is never declared as a deployment row; the retired identityScope shape is refused, not read as omission.
-    assert.equal(code(() => declareToolIdentity("builtin:decide", { callableFrom: ["cluster"], runAs: "none" })).code, "IDENTITY_REGISTRY_INVALID");
+    assert.equal(code(() => declareToolIdentity("builtin:decide", { visibleTo: ["cluster"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
     assert.equal(code(() => declareToolIdentity("tool:scope_test_c", "everything")).code, "IDENTITY_REGISTRY_INVALID");
     assert.equal(code(() => declareToolIdentity("tool:scope_test_c", "none")).code, "IDENTITY_REGISTRY_INVALID");
     // An id that is not registered is a startup error once the sealed registry validates the declarations.
-    declareToolIdentity("tool:scope_test_d", { callableFrom: ["partner-only"], runAs: "inherit" });
+    declareToolIdentity("tool:scope_test_d", { visibleTo: ["partner-only"], runAs: "inherit" });
     registerTwo();
     sealIdentityRegistry({ env: {} });
     const inventory = { builtins: ["decide"], tools: ["scope_test_a", "scope_test_d", "scope_test_never"], mcpServers: ["scope-test-b"] };
     assert.equal(code(() => validateToolIdentityDeclarations(inventory)).code, "IDENTITY_REGISTRY_INVALID");
     fresh(); registerTwo(); sealIdentityRegistry({ env: {} });
-    assert.equal(code(() => declareToolIdentity("tool:scope_test_e", { callableFrom: ["nope"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
-    declareToolIdentity("tool:scope_test_f", { callableFrom: ["cluster"], runAs: "user" });
+    assert.equal(code(() => declareToolIdentity("tool:scope_test_e", { visibleTo: ["nope"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
+    declareToolIdentity("tool:scope_test_f", { visibleTo: ["cluster"], runAs: "user" });
     builtinToolIdentity("decide");
     validateToolIdentityDeclarations({ builtins: ["decide"], tools: ["scope_test_f", "scope_test_never"], mcpServers: [] });
     assert.deepEqual(JSON.parse(JSON.stringify(toolIdentityDeclaration("tool:scope_test_f").runAs)), { kind: "exact", id: "user" });
-    // Undeclared but known: the compatibility default, which is the registry's default identity (here cluster).
-    assert.deepEqual(JSON.parse(JSON.stringify(toolIdentityDeclaration("tool:scope_test_never"))).callableFrom, ["cluster"]);
+    // Undeclared, though in the inventory: no row (a missing declaration is not an omitted visibleTo list).
+    assert.equal(toolIdentityDeclaration("tool:scope_test_never"), null);
     assert.deepEqual(JSON.parse(JSON.stringify(toolIdentityDeclaration("builtin:decide").runAs)), { kind: "exact", id: "cluster" }, "a built-in runs as the default");
     assert.equal(toolIdentityDeclaration("tool:scope_test_unknown"), null, "an unknown binding is not omission");
 });

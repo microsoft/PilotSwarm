@@ -31,7 +31,7 @@ function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on
 // default identity only, so a Run-as-me session is offered only the servers declared here.
 function declareRunAsMeMcpAccess(mcpServers) {
     if (!identityRegistry().get("user")) throw new Error("declareRunAsMeMcpAccess needs the { default, user } registry");
-    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { callableFrom: ["default", "user"], runAs: "inherit" });
+    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { visibleTo: ["default", "user"], runAs: "inherit" });
     const known = [...declaredToolIdentities().keys()];
     const named = origin => known.filter(key => key.startsWith(`${origin}:`)).map(key => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];

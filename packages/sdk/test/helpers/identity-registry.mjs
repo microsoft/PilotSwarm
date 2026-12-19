@@ -98,20 +98,19 @@ export function defaultIdentityFakes(base) {
 }
 
 /**
- * Explicit Run-as-me tool access, as a deployment declares it (WO-TOOL-DECL: an omission admits the default identity
- * only). On the current registry, which must list `user`: every built-in callable from default and user (built-ins run
- * as default; the Copilot CLI built-ins included); each of `tools` callable from both and run as the caller; each of
- * `stampTools` callable from both and run as default through the explicit (user, default) pair; each MCP server of
- * `mcpServers` callable from both and run as the caller. Validated as the worker validates at startup.
+ * Explicit Run-as-me tool access, as a deployment declares it. On the current registry, which must list `user`: every
+ * built-in visible to default and user (built-ins run as default; the Copilot CLI built-ins included); each of `tools`
+ * visible to both and run as the caller; each of `stampTools` visible to both and run as default; each MCP server of
+ * `mcpServers` visible to both and run as the caller. Validated as the worker validates at startup.
  */
 export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServers = [] } = {}) {
     const registry = identityRegistry();
     if (!registry.get("user")) throw new Error("declareRunAsMeToolAccess needs the { default, user } registry");
-    for (const name of tools) declareToolIdentity(`tool:${name}`, { callableFrom: ["default", "user"], runAs: "inherit" });
+    for (const name of tools) declareToolIdentity(`tool:${name}`, { visibleTo: ["default", "user"], runAs: "inherit" });
     for (const name of stampTools) {
-        declareToolIdentity(`tool:${name}`, { callableFrom: ["default", "user"], runAs: "default", allowedPairs: [["user", "default"]] });
+        declareToolIdentity(`tool:${name}`, { visibleTo: ["default", "user"], runAs: "default" });
     }
-    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { callableFrom: ["default", "user"], runAs: "inherit" });
+    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { visibleTo: ["default", "user"], runAs: "inherit" });
     const known = [...declaredToolIdentities().keys()];
     const named = (origin) => known.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];

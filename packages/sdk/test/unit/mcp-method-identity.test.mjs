@@ -3,8 +3,8 @@
  *
  * Each "mcp:<server>" declaration decides every call of every method of that server: the session's pre-tool hooks check
  * each MCP tool call, and the identity relay checks each HTTP request of a credentialed server before it asks for a
- * credential. An admitted request carries the executor's credential (runAs inherit: the caller's own), a credential-free
- * server (runAs none) is never given one, and a refused call asks for no credential and sends nothing. The service end
+ * credential. An admitted request carries the executor's credential (runAs inherit: the caller's own), a server that runs
+ * as another identity is never given the caller's, and a refused call asks for no credential and sends nothing. The service end
  * is a loopback HTTP MCP server that checks the Authorization header of every protected method itself.
  * Only the external edges are fakes: the token store (the credential provider), the network hop to the loopback server.
  *
@@ -36,14 +36,14 @@ const MCP_URL = `https://${FIXTURE_RESOURCE_HOST}/mcp`;
 const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
 const realFetch = globalThis.fetch;
 
-// { default, user }: docs runs as its caller, notes is credential-free, writer admits only the default identity, and
+// { default, user }: docs runs as its caller, notes runs as the default identity for both, writer admits only the default identity, and
 // closed admits nobody. All four are credentialed in the worker's catalog (the same target), so only the declaration
 // differs.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:docs", { callableFrom: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:notes", { callableFrom: ["default", "user"], runAs: "none" });
-declareToolIdentity("mcp:writer", { callableFrom: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:closed", { callableFrom: [], runAs: "inherit" });
+declareToolIdentity("mcp:docs", { visibleTo: ["default", "user"], runAs: "inherit" });
+declareToolIdentity("mcp:notes", { visibleTo: ["default", "user"], runAs: "default" });
+declareToolIdentity("mcp:writer", { visibleTo: ["default"], runAs: "inherit" });
+declareToolIdentity("mcp:closed", { visibleTo: [], runAs: "inherit" });
 identityRegistry(); // sealed at its first read, as in production
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
@@ -218,12 +218,12 @@ test("a credential the server does not accept is rejected by the server, and the
     assert.equal(wired.loopback.received.at(-1).verdict, "missing");
 });
 
-test("runAs none: the relay attaches no credential to a credential-free server; nothing is asked for or sent", { skip: SOCKET_SKIP }, async (t) => {
+test("runAs another identity: the relay sends only as the caller; nothing is asked for or sent", { skip: SOCKET_SKIP }, async (t) => {
     const wired = await wire(t);
     const client = await session(t, wired, "notes");
     for (const [id, name] of [[1, "search"], [2, "fetch"]]) {
         const answer = await client.send(call(id, name));
-        assert.equal(answer.error?.code, "IDENTITY_RELAY_CREDENTIAL_FREE", JSON.stringify(answer));
+        assert.equal(answer.error?.code, "TOOL_RUN_AS_DENIED", JSON.stringify(answer));
     }
     assert.deepEqual(wired.tokens.lookups, [], "no credential lookup");
     assert.deepEqual(wired.loopback.received, [], "no request");

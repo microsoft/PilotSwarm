@@ -44,7 +44,7 @@ const realFetch = globalThis.fetch;
 
 useRunAsMeRegistry();
 registerIdentity({ id: "reviewer", label: "Reviewer", provider: ambientProvider(), policy: { sharing: "allowed" } });
-declareToolIdentity("mcp:notes", { callableFrom: ["default", "user"], runAs: "inherit" });
+declareToolIdentity("mcp:notes", { visibleTo: ["default", "user"], runAs: "inherit" });
 identityRegistry();
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],

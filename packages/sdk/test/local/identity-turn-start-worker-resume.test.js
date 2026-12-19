@@ -51,7 +51,7 @@ function sealRegistry(...entries) {
     for (const entry of [DEFAULT, ...entries]) registerIdentity(entry);
     declareNoInteractionPolicy();
     const sealed = sealIdentityRegistry();
-    if (sealed.get("x") && !sealed.get("x").ownerBound) declareToolIdentity(`tool:${PROBE}`, { callableFrom: ["default", "x"], runAs: "inherit" });
+    if (sealed.get("x") && !sealed.get("x").ownerBound) declareToolIdentity(`tool:${PROBE}`, { visibleTo: ["default", "x"], runAs: "inherit" });
     return sealed;
 }
 afterAll(() => resetIdentityRegistryForTests());

@@ -36,7 +36,7 @@ function registerIdentities() {
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:docs", { callableFrom: ["default", "reader"], runAs: "inherit" });
+    declareToolIdentity("mcp:docs", { visibleTo: ["default", "reader"], runAs: "inherit" });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],

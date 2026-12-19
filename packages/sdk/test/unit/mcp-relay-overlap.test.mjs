@@ -40,10 +40,10 @@ const realFetch = globalThis.fetch;
 // admits the user and "geneva" does not (the long name is the wide one). All four use the same credential target, so
 // only the declaration differs.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:ado", { callableFrom: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:ado-rest", { callableFrom: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:geneva", { callableFrom: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:geneva-metrics", { callableFrom: ["default", "user"], runAs: "inherit" });
+declareToolIdentity("mcp:ado", { visibleTo: ["default", "user"], runAs: "inherit" });
+declareToolIdentity("mcp:ado-rest", { visibleTo: ["default"], runAs: "inherit" });
+declareToolIdentity("mcp:geneva", { visibleTo: ["default"], runAs: "inherit" });
+declareToolIdentity("mcp:geneva-metrics", { visibleTo: ["default", "user"], runAs: "inherit" });
 identityRegistry(); // sealed at its first read, as in production
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],

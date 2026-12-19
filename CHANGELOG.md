@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### One tool identity declaration: `{ runAs, visibleTo? }`
+
+**Breaking:** `declareToolIdentity(binding, { runAs, visibleTo? })` replaces `{ callableFrom, runAs, allowedPairs? }`.
+`visibleTo` is the renamed `callableFrom` (the same ids; `[]` still admits nobody). An absent `visibleTo` means every
+configured identity, expanded when the declarations are validated. `runAs` is `"inherit"` or a registered id: `"none"`,
+`"exact:none"` and `"exact:inherit"` are gone, and the ids `inherit` and `none` are reserved. A listed caller runs as the
+declared identity without a pair: `allowedPairs` and the implicit pairs are gone. The retired shape (`callableFrom`,
+both fields mixed, `none`, `exact:`, `allowedPairs`) is refused with `IDENTITY_REGISTRY_INVALID` before anything is
+installed. A binding without a declaration no longer gets a default-only row from the registry. An admitted call always
+names its executor (`runAsIdentityId` is never null). The identity MCP relay no longer has
+`IDENTITY_RELAY_CREDENTIAL_FREE`. Identity-free built-ins now run as the default identity.
+
 ### A logical identity does not change model or provider choice
 
 Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which

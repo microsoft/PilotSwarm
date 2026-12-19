@@ -1,7 +1,8 @@
 /**
- * WO-TOOL-DECL step 2: dispatch enforces each tool's identity declaration, caller first, then run-as.
- * - evaluateToolIdentity: the one pure decision (eligibility before execution, binding-local directed pairs,
- *   built-in replacement).
+ * IDENT-MANIFEST step 1 (was WO-TOOL-DECL step 2): dispatch enforces each tool's identity declaration: the caller must
+ * be in visibleTo, then it runs as itself (inherit) or as the declared identity.
+ * - evaluateToolIdentity: the one pure decision (eligibility before execution, caller membership only, built-in
+ *   replacement).
  * - The built-in inventory is static: a deployment can override a built-in that PilotSwarm defines only at start().
  * - Per-call coverage through the real SessionManager assembly: a refused caller's handler never runs, an admitted
  *   call's handler sees the trusted caller and executor ids, and every call is checked.
@@ -46,8 +47,6 @@ function setup({ declare = () => {}, overrides } = {}) {
 const row = (binding) => toolIdentityDeclaration(binding);
 const callerDenied = (caller, tool) => ({ ok: false, code: "TOOL_CALLER_DENIED", tool, callerIdentityId: caller,
     message: `Identity '${caller}' cannot call '${tool}'.` });
-const pairDenied = (caller, tool, executor) => ({ ok: false, code: "TOOL_RUN_AS_DENIED", tool, callerIdentityId: caller,
-    runAsIdentityId: executor, message: `Identity '${caller}' cannot run '${tool}' as '${executor}'.` });
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const strip = (result) => {
     const out = plain(result);
@@ -55,11 +54,11 @@ const strip = (result) => {
         : Object.fromEntries(Object.entries(out).filter(([key]) => ["ok", "code", "message", "tool", "callerIdentityId", "runAsIdentityId"].includes(key)));
 };
 
-test("eligibility before execution: a listed caller with inherit or exact self runs without a grant; none has a null executor", () => {
+test("eligibility before execution: a listed caller with inherit or exact self runs as itself; restricted inherit runs each listed caller as itself", () => {
     setup({ declare: () => {
-        declareToolIdentity("tool:example", { callableFrom: ["reader"], runAs: "inherit" });
-        declareToolIdentity("tool:self_exact", { callableFrom: ["reader"], runAs: "reader" });
-        declareToolIdentity("tool:public_read", { callableFrom: ["default", "reader"], runAs: "none" });
+        declareToolIdentity("tool:example", { visibleTo: ["reader"], runAs: "inherit" });
+        declareToolIdentity("tool:self_exact", { visibleTo: ["reader"], runAs: "reader" });
+        declareToolIdentity("tool:public_read", { visibleTo: ["default", "reader"], runAs: "inherit" });
     } });
     assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "reader" })),
         { ok: true, callerIdentityId: "reader", runAsIdentityId: "reader" });
@@ -67,19 +66,19 @@ test("eligibility before execution: a listed caller with inherit or exact self r
         { ok: true, callerIdentityId: "reader", runAsIdentityId: "reader" });
     for (const caller of ["default", "reader"]) {
         assert.deepEqual(strip(evaluate({ binding: row("tool:public_read"), callerIdentityId: caller })),
-            { ok: true, callerIdentityId: caller, runAsIdentityId: null }, `${caller}: none runs credential-free`);
+            { ok: true, callerIdentityId: caller, runAsIdentityId: caller }, `${caller}: runs as itself`);
     }
+    assert.deepEqual(strip(evaluate({ binding: row("tool:public_read"), callerIdentityId: "writer" })), callerDenied("writer", "public_read"));
 });
 
-test("eligibility before execution: an unlisted caller fails even with self, an explicit grant or none; [] denies everyone", () => {
+test("eligibility before execution: an unlisted caller fails, the declared executor included; [] denies everyone", () => {
     setup({ declare: () => {
-        declareToolIdentity("tool:example", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
-        declareToolIdentity("tool:self_exact", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
-        declareToolIdentity("tool:public_read", { callableFrom: ["reader"], runAs: "none" });
-        declareToolIdentity("tool:other", { callableFrom: ["reader"], runAs: "inherit" });
-        declareToolIdentity("tool:closed", { callableFrom: [], runAs: "default" });
+        declareToolIdentity("tool:example", { visibleTo: ["reader"], runAs: "writer" });
+        declareToolIdentity("tool:public_read", { visibleTo: ["reader"], runAs: "inherit" });
+        declareToolIdentity("tool:other", { visibleTo: ["reader"], runAs: "inherit" });
+        declareToolIdentity("tool:closed", { visibleTo: [], runAs: "default" });
     } });
-    // writer is the executor of example (a pair exists for reader) but is not a caller: refused as a caller, no executor.
+    // writer is the executor of example but is not listed: refused as a caller, no executor.
     assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "writer" })), callerDenied("writer", "example"));
     assert.deepEqual(strip(evaluate({ binding: row("tool:public_read"), callerIdentityId: "default" })), callerDenied("default", "public_read"));
     assert.deepEqual(strip(evaluate({ binding: row("tool:other"), callerIdentityId: "writer" })), callerDenied("writer", "other"));
@@ -91,24 +90,26 @@ test("eligibility before execution: an unlisted caller fails even with self, an 
     assert.equal(Object.hasOwn(denied, "runAsIdentityId"), false, "a caller refusal names no executor");
 });
 
-test("binding-local directed pairs: reader to writer runs on its own tool only; reversed, absent and other-tool grants fail", () => {
+test("caller membership only: a listed caller runs as the declared identity without a pair; no tool's row grants another", () => {
     setup({ declare: () => {
-        declareToolIdentity("tool:example", { callableFrom: ["reader", "writer"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
-        declareToolIdentity("tool:other", { callableFrom: ["reader", "writer"], runAs: "reader" });
-        declareToolIdentity("tool:no_pair", { callableFrom: ["reader"], runAs: "writer" });
+        declareToolIdentity("tool:example", { visibleTo: ["reader", "writer"], runAs: "writer" });
+        declareToolIdentity("tool:other", { visibleTo: ["reader", "writer"], runAs: "reader" });
+        declareToolIdentity("tool:no_pair", { visibleTo: ["reader"], runAs: "writer" });
     } });
     assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "reader" })),
         { ok: true, callerIdentityId: "reader", runAsIdentityId: "writer" });
     assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "writer" })),
-        { ok: true, callerIdentityId: "writer", runAsIdentityId: "writer" }, "a caller always runs as itself");
-    // Reversed: writer to reader is not granted by reader to writer.
-    assert.deepEqual(strip(evaluate({ binding: row("tool:other"), callerIdentityId: "writer" })), pairDenied("writer", "other", "reader"));
-    // Absent: no pair at all; the grant on example does not carry over to no_pair.
-    assert.deepEqual(strip(evaluate({ binding: row("tool:no_pair"), callerIdentityId: "reader" })), pairDenied("reader", "no_pair", "writer"));
+        { ok: true, callerIdentityId: "writer", runAsIdentityId: "writer" });
+    assert.deepEqual(strip(evaluate({ binding: row("tool:other"), callerIdentityId: "writer" })),
+        { ok: true, callerIdentityId: "writer", runAsIdentityId: "reader" }, "no reversed pair is needed");
+    assert.deepEqual(strip(evaluate({ binding: row("tool:no_pair"), callerIdentityId: "reader" })),
+        { ok: true, callerIdentityId: "reader", runAsIdentityId: "writer" }, "no explicit pair is needed");
+    // example lists writer; that does not make writer a caller of no_pair.
+    assert.deepEqual(strip(evaluate({ binding: row("tool:no_pair"), callerIdentityId: "writer" })), callerDenied("writer", "no_pair"));
 });
 
 test("unknown or absent caller and an unresolved binding fail closed with the lookup error", () => {
-    setup({ declare: () => declareToolIdentity("tool:example", { callableFrom: ["reader"], runAs: "inherit" }) });
+    setup({ declare: () => declareToolIdentity("tool:example", { visibleTo: ["reader"], runAs: "inherit" }) });
     for (const caller of [null, undefined, "", "ghost"]) {
         const result = evaluate({ binding: row("tool:example"), callerIdentityId: caller });
         assert.equal(result.ok, false, `${caller}: refused`);
@@ -125,7 +126,7 @@ test("built-in replacement: omitted admits only default, [reader] admits only re
         { ok: true, callerIdentityId: "default", runAsIdentityId: "default" });
     assert.deepEqual(strip(evaluate({ binding: row("builtin:wait"), callerIdentityId: "reader" })), callerDenied("reader", "wait"));
     assert.deepEqual(strip(evaluate({ binding: row("builtin:bash"), callerIdentityId: "reader" })),
-        { ok: true, callerIdentityId: "reader", runAsIdentityId: "default" }, "the derived (reader, default) pair");
+        { ok: true, callerIdentityId: "reader", runAsIdentityId: "default" }, "a listed caller runs as default");
     assert.deepEqual(strip(evaluate({ binding: row("builtin:bash"), callerIdentityId: "default" })), callerDenied("default", "bash"),
         "the replacement removed default");
     for (const caller of ["default", "reader"]) {
@@ -135,14 +136,14 @@ test("built-in replacement: omitted admits only default, [reader] admits only re
     assert.deepEqual(strip(evaluate({ binding: row("builtin:write_artifact"), callerIdentityId: "writer" })), callerDenied("writer", "write_artifact"));
     setup({ overrides: { bash: [] } });
     assert.deepEqual(strip(evaluate({ binding: row("builtin:bash"), callerIdentityId: "default" })), callerDenied("default", "bash"),
-        "[] derives no pairs and admits nobody");
+        "[] admits nobody");
 });
 
-test("a deployment tool with no declaration gets no implicit reader-to-default grant", () => {
+test("a deployment tool with no declaration has no registry row; the dispatch binding grants no non-default caller", () => {
     setup();
-    assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "default" })),
-        { ok: true, callerIdentityId: "default", runAsIdentityId: "default" });
-    assert.deepEqual(strip(evaluate({ binding: row("tool:example"), callerIdentityId: "reader" })), callerDenied("reader", "example"));
+    assert.equal(row("tool:example"), null, "a missing declaration is not an omitted visibleTo list");
+    const binding = check.toolIdentityBinding({ name: "example" });
+    assert.deepEqual(strip(evaluate({ binding, callerIdentityId: "reader" })), callerDenied("reader", "example"));
 });
 
 // Built-ins PilotSwarm defines only at start() (artifact tools) or per session (facts, graph, inspect) and the CLI
@@ -161,7 +162,7 @@ test("the worker knows every built-in at construction: overrides of start()-time
     const overrides = Object.fromEntries(OVERRIDDEN.map((name) => [name, ["default", "reader"]]));
     new sdk.PilotSwarmWorker({ store: "sqlite::memory:", disableManagementAgents: true, sessionStateDir: join(root, "sessions"),
         toolScopeOverrides: overrides });
-    for (const name of OVERRIDDEN) assert.deepEqual(plain(row(`builtin:${name}`).callableFrom), ["default", "reader"], name);
+    for (const name of OVERRIDDEN) assert.deepEqual(plain(row(`builtin:${name}`).visibleTo), ["default", "reader"], name);
     // A bad override of a start()-time built-in still stops the worker before it serves.
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
@@ -230,7 +231,7 @@ function fakeCopilotSession(sessionId, plan, results) {
 function sessionFixture(t, storedIdentity, plan) {
     const home = mkdtempSync(join(tmpdir(), "ps-tool-identity-session-"));
     const results = [];
-    const seen = { denied_tool: [], allowed_tool: [], pair_tool: [], no_pair_tool: [] };
+    const seen = { denied_tool: [], allowed_tool: [], exact_tool: [], closed_tool: [] };
     const manager = new SessionManager(undefined, null, {}, home);
     manager.setFactStore({
         readFacts: async () => ({ count: 0, facts: [] }),
@@ -276,18 +277,18 @@ function sessionSetup() {
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     registerIdentity({ id: "writer", label: "Writer", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("tool:denied_tool", { callableFrom: ["writer"], runAs: "inherit" });
-    declareToolIdentity("tool:allowed_tool", { callableFrom: ["reader"], runAs: "inherit" });
-    declareToolIdentity("tool:pair_tool", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
-    declareToolIdentity("tool:no_pair_tool", { callableFrom: ["reader"], runAs: "writer" });
+    declareToolIdentity("tool:denied_tool", { visibleTo: ["writer"], runAs: "inherit" });
+    declareToolIdentity("tool:allowed_tool", { visibleTo: ["reader"], runAs: "inherit" });
+    declareToolIdentity("tool:exact_tool", { visibleTo: ["reader"], runAs: "writer" });
+    declareToolIdentity("tool:closed_tool", { visibleTo: [], runAs: "writer" });
     sealIdentityRegistry({ env: {} });
 }
 
 test("per-call coverage: a refused caller's handler never runs; an admitted handler sees the trusted ids; every call is checked", async (t) => {
     sessionSetup();
-    const plan = ["denied_tool", "allowed_tool", "pair_tool", "no_pair_tool", "denied_tool", "allowed_tool", "pair_tool"].map((name) => ({ name }));
+    const plan = ["denied_tool", "allowed_tool", "exact_tool", "closed_tool", "denied_tool", "allowed_tool", "exact_tool"].map((name) => ({ name }));
     const fx = sessionFixture(t, "reader", plan);
-    const session = await fx.manager.getOrCreate(SESSION, { toolNames: ["denied_tool", "allowed_tool", "pair_tool", "no_pair_tool"] }, { turnIndex: 0 });
+    const session = await fx.manager.getOrCreate(SESSION, { toolNames: ["denied_tool", "allowed_tool", "exact_tool", "closed_tool"] }, { turnIndex: 0 });
     await session.runTurn("Call the tools.");
     assert.equal(fx.results.length, plan.length, "every planned call answered");
     for (const r of fx.results) assert.ok(r.offered, `${r.tool} has a handler`);
@@ -299,20 +300,20 @@ test("per-call coverage: a refused caller's handler never runs; an admitted hand
         assert.equal(r.result?.code, "TOOL_CALLER_DENIED");
         assert.match(String(r.result?.textResultForLlm), /Identity 'reader' cannot call 'denied_tool'\./);
     }
-    assert.equal(fx.seen.no_pair_tool.length, 0, "the refused pair's handler never ran");
-    const noPair = fx.results.find((r) => r.tool === "no_pair_tool");
-    assert.equal(noPair.result?.code, "TOOL_RUN_AS_DENIED");
-    assert.match(String(noPair.result?.textResultForLlm), /Identity 'reader' cannot run 'no_pair_tool' as 'writer'\./);
+    assert.equal(fx.seen.closed_tool.length, 0, "the [] row's handler never ran");
+    const closed = fx.results.find((r) => r.tool === "closed_tool");
+    assert.equal(closed.result?.code, "TOOL_CALLER_DENIED");
+    assert.match(String(closed.result?.textResultForLlm), /Identity 'reader' cannot call 'closed_tool'\./);
 
     assert.equal(fx.seen.allowed_tool.length, 2, "each admitted call ran once");
     for (const call of fx.seen.allowed_tool) {
         assert.equal(call.callerIdentityId, "reader", "the trusted caller, not the invocation's claim");
         assert.equal(call.runAsIdentityId, "reader");
     }
-    assert.equal(fx.seen.pair_tool.length, 2);
-    for (const call of fx.seen.pair_tool) {
+    assert.equal(fx.seen.exact_tool.length, 2);
+    for (const call of fx.seen.exact_tool) {
         assert.equal(call.callerIdentityId, "reader");
-        assert.equal(call.runAsIdentityId, "writer", "the explicit pair's executor");
+        assert.equal(call.runAsIdentityId, "writer", "the declared executor, though writer is not a listed caller");
     }
 });
 

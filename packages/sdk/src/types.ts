@@ -1736,9 +1736,9 @@ export interface PilotSwarmWorkerOptions {
      */
     userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
     /**
-     * Who may call each built-in tool (PilotSwarm's own tools and the Copilot CLI built-ins in
+     * The visibleTo list of each built-in tool (PilotSwarm's own tools and the Copilot CLI built-ins in
      * COPILOT_CLI_BUILTIN_TOOL_NAMES), by built-in name. A built-in always runs as the default identity; a present key
-     * replaces its whole caller list with registered identity ids ([] admits nobody, the default identity included), an
+     * replaces its whole visibleTo list with registered identity ids ([] admits nobody, the default identity included), an
      * absent key keeps ["default"]. Example: `{ bash: ["default", "reader"], web_fetch: [] }`.
      *
      * Validated at construction, right after the identity registry is sealed: a key that is not a built-in (deployment

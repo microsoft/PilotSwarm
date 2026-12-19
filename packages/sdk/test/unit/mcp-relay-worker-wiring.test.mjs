@@ -36,9 +36,9 @@ const STORAGE_PROVIDER = "relay-wiring-fake";
 
 // { default, user }; docs admits the caller (runAs inherit), writer admits only default, closed admits nobody.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:docs", { callableFrom: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:writer", { callableFrom: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:closed", { callableFrom: [], runAs: "inherit" });
+declareToolIdentity("mcp:docs", { visibleTo: ["default", "user"], runAs: "inherit" });
+declareToolIdentity("mcp:writer", { visibleTo: ["default"], runAs: "inherit" });
+declareToolIdentity("mcp:closed", { visibleTo: [], runAs: "inherit" });
 
 const b64u = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${b64u({ typ: "JWT", alg: "none" })}.${b64u({ aud: FIXTURE_RESOURCE, oid: OWNER.subject, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture-sig`;

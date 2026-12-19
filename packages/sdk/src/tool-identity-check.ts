@@ -4,10 +4,10 @@
  * evaluateToolIdentity is pure over the trusted caller X (the session's stored identity) and the call's canonical
  * binding (its effective ToolIdentityDeclaration, chosen by the tool's actual origin). In order:
  *   1. an absent or unregistered caller, or an unresolved binding, fails closed with the lookup error;
- *   2. X must be in callableFrom ([] admits nobody, with no exception);
- *   3. runAs is resolved once: none (no executor, credential-free), inherit (Y = X) or the declared identity;
- *   4. X = Y, or the binding's own explicit pair (X, Y) (a built-in's derived (X, default) included).
- * No reverse, transitive, global or name-only grant, and no fallback to another identity.
+ *   2. X must be in visibleTo ([] admits nobody, with no exception);
+ *   3. runAs is resolved once: inherit (Y = X) or the declared identity, which must be registered. A listed caller runs
+ *      as Y even when Y itself is not listed: admission is caller membership only.
+ * No pair, reverse, transitive, global or name-only grant, and no fallback to another identity.
  *
  * guardToolIdentityHandlers wraps a session's handlers with it: a refusal is the failed tool result with its code and
  * message and nothing else runs (no handler, delegation, approval or credential); an admitted call's handler gets the
@@ -29,7 +29,7 @@ export const TOOL_RUN_AS_DENIED = "TOOL_RUN_AS_DENIED";
 export type ToolIdentityCheckCode = typeof TOOL_CALLER_DENIED | typeof TOOL_RUN_AS_DENIED | typeof IDENTITY_LOOKUP_UNAVAILABLE;
 
 export type ToolIdentityCheckResult =
-    | { readonly ok: true; readonly tool: string; readonly binding: string; readonly callerIdentityId: string; readonly runAsIdentityId: string | null }
+    | { readonly ok: true; readonly tool: string; readonly binding: string; readonly callerIdentityId: string; readonly runAsIdentityId: string }
     | {
         readonly ok: false; readonly code: ToolIdentityCheckCode; readonly message: string; readonly tool: string;
         readonly callerIdentityId: string | null; readonly runAsIdentityId?: string;
@@ -50,7 +50,7 @@ function lookupFailure(tool: string, callerIdentityId: string | null, message: s
     return Object.freeze({ ok: false, code: IDENTITY_LOOKUP_UNAVAILABLE, message, tool, callerIdentityId });
 }
 
-/** The pure caller-then-run-as decision for one call. Never throws. */
+/** The pure visibleTo-then-run-as decision for one call. Never throws. */
 export function evaluateToolIdentity(input: ToolIdentityCheckInput): ToolIdentityCheckResult {
     const binding = input?.binding ?? null;
     const tool = binding?.name ?? String(input?.tool ?? "");
@@ -60,21 +60,15 @@ export function evaluateToolIdentity(input: ToolIdentityCheckInput): ToolIdentit
     try { registered = caller !== null && Boolean(identityRegistry().get(caller)); } catch { registered = false; }
     if (!caller || !registered) return lookupFailure(tool, caller, SESSION_IDENTITY_UNKNOWN);
     if (!binding) return lookupFailure(tool, caller, `Tool '${tool}' has no resolvable identity declaration.`);
-    if (!binding.callableFrom.includes(caller)) {
+    if (!binding.visibleTo.includes(caller)) {
         return Object.freeze({ ok: false, code: TOOL_CALLER_DENIED, tool, callerIdentityId: caller,
             message: `Identity '${caller}' cannot call '${tool}'.` });
     }
     const runAs = binding.runAs;
-    if (runAs.kind === "none") return Object.freeze({ ok: true, tool, binding: binding.binding, callerIdentityId: caller, runAsIdentityId: null });
     const executor = runAs.kind === "inherit" ? caller : runAs.id;
     let executorRegistered = false;
     try { executorRegistered = Boolean(identityRegistry().get(executor)); } catch { executorRegistered = false; }
     if (!executorRegistered) return lookupFailure(tool, caller, `Tool '${tool}' runs as an identity that is not registered.`);
-    const granted = executor === caller || binding.allowedPairs.some(([from, to]) => from === caller && to === executor);
-    if (!granted) {
-        return Object.freeze({ ok: false, code: TOOL_RUN_AS_DENIED, tool, callerIdentityId: caller, runAsIdentityId: executor,
-            message: `Identity '${caller}' cannot run '${tool}' as '${executor}'.` });
-    }
     return Object.freeze({ ok: true, tool, binding: binding.binding, callerIdentityId: caller, runAsIdentityId: executor });
 }
 
@@ -91,12 +85,9 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
         if (isBuiltinToolDefinition(tool)) {
             const builtin = toolIdentityDeclaration(`builtin:${name}`);
             // An identity-free built-in (no credential, tree-local) without a toolScopeOverrides entry: every registered
-            // identity may call it, and it runs as none. An override still replaces its callers.
+            // identity sees it; it runs as the default identity like every built-in. An override still replaces its list.
             if (builtin && builtin.source === "builtin" && isIdentityFreeTool(name)) {
-                return Object.freeze({
-                    ...builtin, callableFrom: Object.freeze([...identityRegistry().ids()]), runAs: Object.freeze({ kind: "none" }),
-                    allowedPairs: Object.freeze([]),
-                }) as EffectiveToolIdentityDeclaration;
+                return Object.freeze({ ...builtin, visibleTo: Object.freeze([...identityRegistry().ids()]) }) as EffectiveToolIdentityDeclaration;
             }
             return builtin;
         }
@@ -104,8 +95,8 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
         if (declared) return declared;
         const defaultId = identityRegistry().defaultIdentity().id;
         return Object.freeze({
-            binding: `tool:${name}`, origin: "tool", name, callableFrom: Object.freeze([defaultId]),
-            runAs: Object.freeze({ kind: "exact", id: defaultId }), allowedPairs: Object.freeze([]), source: "omitted",
+            binding: `tool:${name}`, origin: "tool", name, visibleTo: Object.freeze([defaultId]),
+            runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
         }) as EffectiveToolIdentityDeclaration;
     } catch {
         return null;
@@ -118,8 +109,8 @@ const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set([...COPILOT_CLI_BUILTIN_T
 function defaultOnlyBinding(origin: "builtin" | "mcp", name: string): EffectiveToolIdentityDeclaration {
     const defaultId = identityRegistry().defaultIdentity().id;
     return Object.freeze({
-        binding: `${origin}:${name}`, origin, name, callableFrom: Object.freeze([defaultId]),
-        runAs: Object.freeze({ kind: "exact", id: defaultId }), allowedPairs: Object.freeze([]), source: "omitted",
+        binding: `${origin}:${name}`, origin, name, visibleTo: Object.freeze([defaultId]),
+        runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
     }) as EffectiveToolIdentityDeclaration;
 }
 

@@ -1,6 +1,7 @@
 /**
- * WO-TOOL-DECL step 1: typed, binding-keyed tool identity declarations and the built-in caller overrides
- * (toolScopeOverrides). Startup validation only: nothing here dispatches a tool or acquires a token.
+ * IDENT-MANIFEST step 1 (was WO-TOOL-DECL step 1): typed, binding-keyed tool identity declarations
+ * { runAs, visibleTo? } and the built-in visibleTo overrides (toolScopeOverrides). Startup validation only: nothing here
+ * dispatches a tool or acquires a token.
  *
  * Run: node --test test/unit/tool-identity-declarations.test.mjs
  */
@@ -74,7 +75,7 @@ function assertInvalid(fn, ...parts) {
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const view = (binding) => {
     const d = registry.toolIdentityDeclaration(binding);
-    return d && plain({ callableFrom: d.callableFrom, runAs: d.runAs, allowedPairs: d.allowedPairs });
+    return d && plain({ visibleTo: d.visibleTo, runAs: d.runAs });
 };
 const DEFAULT_EXACT = { kind: "exact", id: "default" };
 
@@ -101,82 +102,74 @@ test("the old identityScope API is gone and the typed declaration API is exporte
         "read_bash", "rg", "skill", "sql", "stop_bash", "task", "view", "web_fetch", "write_bash"]);
 });
 
-test("default-only startup passes: built-ins run as default for default; a known binding without a declaration is the compatibility default", () => {
+test("default-only startup passes: built-ins run as default for default; a binding without a declaration has no row", () => {
     resetIdentityRegistryForTests();
     sealIdentityRegistry({ env: {} });
     declareBuiltins();
     registry.validateToolIdentityDeclarations(inventory());
-    assert.deepEqual(view("builtin:wait"), { callableFrom: ["default"], runAs: DEFAULT_EXACT, allowedPairs: [["default", "default"]] });
-    assert.deepEqual(view("tool:example_tool"), { callableFrom: ["default"], runAs: DEFAULT_EXACT, allowedPairs: [] });
-    assert.deepEqual(view("mcp:example-server"), { callableFrom: ["default"], runAs: DEFAULT_EXACT, allowedPairs: [] });
-    assert.equal(registry.toolIdentityDeclaration("tool:not_in_inventory"), null, "a missing catalog entry is not omission");
-    assert.equal(registry.toolIdentityDeclaration("mcp:not-in-inventory"), null);
+    assert.deepEqual(view("builtin:wait"), { visibleTo: ["default"], runAs: DEFAULT_EXACT });
+    // A missing declaration is not an omitted visibleTo list: it grants nothing here.
+    assert.equal(registry.toolIdentityDeclaration("tool:example_tool"), null);
+    assert.equal(registry.toolIdentityDeclaration("mcp:example-server"), null);
+    assert.equal(registry.toolIdentityDeclaration("tool:not_in_inventory"), null);
     assert.equal(registry.toolIdentityDeclaration("builtin:not_a_builtin"), null);
     const listed = registry.declaredToolIdentities();
-    for (const binding of ["builtin:wait", "builtin:bash", "tool:example_tool", "mcp:example-server"]) assert.ok(listed.has(binding), binding);
+    for (const binding of ["builtin:wait", "builtin:bash"]) assert.ok(listed.has(binding), binding);
+    for (const binding of ["tool:example_tool", "mcp:example-server"]) assert.equal(listed.has(binding), false, binding);
 });
 
-test("none, inherit and exact normalize to a tagged executor; caller and pair ids stay raw", () => {
+test("inherit and exact normalize to a tagged executor; ids stay raw; an omitted visibleTo is every configured identity", () => {
     sealBase();
     declareBuiltins();
-    registry.declareToolIdentity("tool:example_tool", { callableFrom: ["default", "reader"], runAs: "none" });
-    registry.declareToolIdentity("tool:other_tool", { callableFrom: ["reader", "owner"], runAs: "inherit" });
-    registry.declareToolIdentity("mcp:example-server", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
+    registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    registry.declareToolIdentity("tool:other_tool", { visibleTo: ["reader", "owner"], runAs: "inherit" });
+    registry.declareToolIdentity("mcp:example-server", { visibleTo: ["reader"], runAs: "writer" });
+    registry.declareToolIdentity("mcp:other-server", { runAs: "inherit" });
     registry.validateToolIdentityDeclarations(inventory());
-    assert.deepEqual(view("tool:example_tool"), { callableFrom: ["default", "reader"], runAs: { kind: "none" }, allowedPairs: [] });
-    assert.deepEqual(view("tool:other_tool"), { callableFrom: ["reader", "owner"], runAs: { kind: "inherit" }, allowedPairs: [] });
-    assert.deepEqual(view("mcp:example-server"), { callableFrom: ["reader"], runAs: { kind: "exact", id: "writer" }, allowedPairs: [["reader", "writer"]] });
+    assert.deepEqual(view("tool:example_tool"), { visibleTo: ["default", "reader"], runAs: { kind: "inherit" } });
+    assert.deepEqual(view("tool:other_tool"), { visibleTo: ["reader", "owner"], runAs: { kind: "inherit" } });
+    assert.deepEqual(view("mcp:example-server"), { visibleTo: ["reader"], runAs: { kind: "exact", id: "writer" } });
+    assert.deepEqual(view("mcp:other-server").visibleTo.sort(), ["default", "owner", "reader", "writer"], "omitted: every configured identity");
     const stored = registry.toolIdentityDeclaration("mcp:example-server");
-    assert.ok(Object.isFrozen(stored) && Object.isFrozen(stored.callableFrom) && Object.isFrozen(stored.allowedPairs), "lookups are frozen");
+    assert.ok(Object.isFrozen(stored) && Object.isFrozen(stored.visibleTo), "lookups are frozen");
     // Declaring the same row again is idempotent; a different row for the same binding is a conflict.
-    registry.declareToolIdentity("tool:example_tool", { callableFrom: ["default", "reader"], runAs: "none" });
-    assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { callableFrom: ["default"], runAs: "none" }), "tool:example_tool");
+    registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default"], runAs: "inherit" }), "tool:example_tool");
     // The same name in another origin is another binding.
-    registry.declareToolIdentity("mcp:example_tool", { callableFrom: ["writer"], runAs: "inherit" });
-    assert.deepEqual(view("tool:example_tool").callableFrom, ["default", "reader"]);
+    registry.declareToolIdentity("mcp:example_tool", { visibleTo: ["writer"], runAs: "inherit" });
+    assert.deepEqual(view("tool:example_tool").visibleTo, ["default", "reader"]);
 });
 
-test("identities literally named none and inherit are exact targets only through exact:none and exact:inherit", () => {
-    sealBase({ extra: ["none", "inherit"] });
-    registry.declareToolIdentity("tool:example_tool", { callableFrom: ["none", "inherit"], runAs: "exact:none" });
-    registry.declareToolIdentity("tool:other_tool", { callableFrom: ["none"], runAs: "exact:inherit", allowedPairs: [["none", "inherit"]] });
-    registry.declareToolIdentity("mcp:example-server", { callableFrom: ["none"], runAs: "none" });
-    registry.declareToolIdentity("mcp:other-server", { callableFrom: ["inherit"], runAs: "inherit" });
-    registry.validateToolIdentityDeclarations(inventory({ builtins: [] }));
-    assert.deepEqual(view("tool:example_tool").runAs, { kind: "exact", id: "none" });
-    assert.deepEqual(view("tool:other_tool").runAs, { kind: "exact", id: "inherit" });
-    assert.deepEqual(view("mcp:example-server").runAs, { kind: "none" }, "raw none is the operator, not the identity");
-    assert.deepEqual(view("mcp:other-server").runAs, { kind: "inherit" }, "raw inherit is the operator, not the identity");
-    for (const runAs of ["exact:writer", "exact:", "exact:None", "Exact:none", "", "  "]) {
-        assertInvalid(() => registry.declareToolIdentity("tool:bad_escape", { callableFrom: ["default"], runAs }), "tool:bad_escape");
+test("runAs is inherit or a registered id: the retired none and exact: forms are refused, and none and inherit are reserved ids", () => {
+    sealBase();
+    for (const runAs of ["none", "exact:none", "exact:inherit", "exact:writer", "exact:", "None", "Exact:none", "", "  "]) {
+        assertInvalid(() => registry.declareToolIdentity("tool:bad_escape", { visibleTo: ["default"], runAs }), "tool:bad_escape");
     }
-    // Without a registered identity named none, exact:none names an unknown identity.
-    declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", { callableFrom: ["default"], runAs: "exact:none" }));
-    assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "tool:example_tool", "none");
+    for (const id of ["none", "inherit"]) {
+        resetIdentityRegistryForTests();
+        assertInvalid(() => registerIdentity({ id, label: id, provider: ambientProvider() }), "reserved");
+    }
 });
 
 test("[] is a legal deny-all row: it stays [] (never omission) and its identities are still checked", () => {
     sealBase();
-    registry.declareToolIdentity("tool:example_tool", { callableFrom: [], runAs: "writer", allowedPairs: [["reader", "writer"]] });
-    registry.declareToolIdentity("mcp:example-server", { callableFrom: [], runAs: "none" });
+    registry.declareToolIdentity("tool:example_tool", { visibleTo: [], runAs: "writer" });
+    registry.declareToolIdentity("mcp:example-server", { visibleTo: [], runAs: "inherit" });
     registry.validateToolIdentityDeclarations(inventory({ builtins: [] }));
-    assert.deepEqual(view("tool:example_tool").callableFrom, []);
-    assert.deepEqual(view("mcp:example-server"), { callableFrom: [], runAs: { kind: "none" }, allowedPairs: [] });
-    assert.deepEqual(plain(registry.declaredToolIdentities().get("tool:example_tool").callableFrom), []);
-    assert.notEqual(registry.toolIdentityDeclaration("tool:example_tool").source, "omitted");
+    assert.deepEqual(view("tool:example_tool").visibleTo, []);
+    assert.deepEqual(view("mcp:example-server"), { visibleTo: [], runAs: { kind: "inherit" } });
+    assert.deepEqual(plain(registry.declaredToolIdentities().get("tool:example_tool").visibleTo), []);
+    assert.equal(registry.toolIdentityDeclaration("tool:example_tool").source, "declared");
     // A disabled row naming an unknown identity still fails startup.
-    declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", { callableFrom: [], runAs: "ghost" }));
-    assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "tool:example_tool", "ghost");
-    declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", { callableFrom: [], runAs: "writer", allowedPairs: [["ghost", "writer"]] }));
+    declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: [], runAs: "ghost" }));
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "tool:example_tool", "ghost");
 });
 
-test("unknown caller, exact target or pair endpoint fails startup naming the binding and the id", () => {
+test("an unknown visibleTo id or exact target fails startup naming the binding and the id", () => {
     const cases = [
-        ["unknown caller", { callableFrom: ["default", "ghost"], runAs: "inherit" }],
-        ["unknown exact target", { callableFrom: ["reader"], runAs: "ghost" }],
-        ["unknown pair caller", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["ghost", "writer"]] }],
-        ["unknown pair executor", { callableFrom: ["reader"], runAs: "ghost", allowedPairs: [["reader", "ghost"]] }],
+        ["unknown visible id", { visibleTo: ["default", "ghost"], runAs: "inherit" }],
+        ["unknown exact target", { visibleTo: ["reader"], runAs: "ghost" }],
+        ["unknown exact target, omitted list", { runAs: "ghost" }],
     ];
     for (const [label, declaration] of cases) {
         declareThenSeal(() => registry.declareToolIdentity("mcp:example-server", declaration));
@@ -185,28 +178,28 @@ test("unknown caller, exact target or pair endpoint fails startup naming the bin
     }
     // Declared after the seal, an unknown identity fails at once as well.
     sealBase();
-    assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { callableFrom: ["ghost"], runAs: "inherit" }), "tool:example_tool", "ghost");
+    assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: ["ghost"], runAs: "inherit" }), "tool:example_tool", "ghost");
 });
 
 test("malformed, partial, duplicate and old-shape rows fail with the binding and the reason", () => {
     sealBase();
     const bad = [
-        [{ callableFrom: ["default", "default"], runAs: "inherit" }, "duplicate"],
-        [{ callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"], ["reader", "writer"]] }, "duplicate"],
-        [{ callableFrom: ["default"] }, "runAs"],
-        [{ runAs: "inherit" }, "callableFrom"],
-        [{ callableFrom: "default", runAs: "inherit" }, "callableFrom"],
-        [{ callableFrom: ["Default"], runAs: "inherit" }, "callableFrom"],
-        [{ callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader"]] }, "allowedPairs"],
-        [{ callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "owner"]] }, "allowedPairs"],
-        [{ callableFrom: ["reader"], runAs: "none", allowedPairs: [["reader", "writer"]] }, "allowedPairs"],
-        [{ callableFrom: ["reader"], runAs: "inherit", extra: true }, "extra"],
-        [{ callableFrom: ["reader"], runAs: "inherit", identityScope: "inherit" }, "identityScope"],
-        ["none", "callableFrom"],
-        ["inherit", "callableFrom"],
-        [["reader"], "callableFrom"],
-        [null, "callableFrom"],
-        [undefined, "callableFrom"],
+        [{ visibleTo: ["default", "default"], runAs: "inherit" }, "duplicate"],
+        [{ visibleTo: ["default"] }, "runAs"],
+        [{ visibleTo: "default", runAs: "inherit" }, "visibleTo"],
+        [{ visibleTo: null, runAs: "inherit" }, "visibleTo"],
+        [{ visibleTo: ["Default"], runAs: "inherit" }, "visibleTo"],
+        [{ visibleTo: ["*"], runAs: "inherit" }, "visibleTo"],
+        [{ callableFrom: ["reader"], runAs: "inherit" }, "callableFrom was renamed visibleTo"],
+        [{ callableFrom: ["reader"], visibleTo: ["reader"], runAs: "inherit" }, "callableFrom was renamed visibleTo"],
+        [{ visibleTo: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] }, "allowedPairs"],
+        [{ visibleTo: ["reader"], runAs: "inherit", extra: true }, "extra"],
+        [{ visibleTo: ["reader"], runAs: "inherit", identityScope: "inherit" }, "identityScope"],
+        ["none", "visibleTo"],
+        ["inherit", "visibleTo"],
+        [["reader"], "visibleTo"],
+        [null, "visibleTo"],
+        [undefined, "visibleTo"],
     ];
     for (const [declaration, reason] of bad) {
         assertInvalid(() => registry.declareToolIdentity("tool:example_tool", declaration), "tool:example_tool", reason);
@@ -214,21 +207,21 @@ test("malformed, partial, duplicate and old-shape rows fail with the binding and
     assert.equal(registry.toolIdentityDeclaration("tool:example_tool"), null, "no failed declaration was stored");
     // Bindings: origin-qualified canonical keys only; MCP is per server, never per method.
     for (const binding of ["example_tool", "plugin:example_tool", "tool:", "tool:a b", "mcp:example-server/list_items", "mcp:example-server/"]) {
-        assertInvalid(() => registry.declareToolIdentity(binding, { callableFrom: ["default"], runAs: "inherit" }), binding);
+        assertInvalid(() => registry.declareToolIdentity(binding, { visibleTo: ["default"], runAs: "inherit" }), binding);
     }
     assertInvalid(() => registry.toolIdentityDeclaration("mcp:example-server/list_items"), "mcp:example-server/list_items");
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ mcpServers: ["example-server/list_items"] })), "example-server/list_items");
     // Duplicate inventory entries and built-in rows declared as deployment rows.
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ tools: ["example_tool", "example_tool"] })), "example_tool", "duplicate");
-    assertInvalid(() => registry.declareToolIdentity("builtin:wait", { callableFrom: ["default"], runAs: "default" }), "builtin:wait");
+    assertInvalid(() => registry.declareToolIdentity("builtin:wait", { visibleTo: ["default"], runAs: "default" }), "builtin:wait");
 });
 
 test("a declared binding missing from the inventory fails startup (unknown binding)", () => {
     sealBase();
-    registry.declareToolIdentity("tool:gone_tool", { callableFrom: ["default"], runAs: "inherit" });
+    registry.declareToolIdentity("tool:gone_tool", { visibleTo: ["default"], runAs: "inherit" });
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "tool:gone_tool", "unknown");
     sealBase();
-    registry.declareToolIdentity("mcp:gone-server", { callableFrom: [], runAs: "none" });
+    registry.declareToolIdentity("mcp:gone-server", { visibleTo: [], runAs: "inherit" });
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "mcp:gone-server", "unknown");
 });
 
@@ -236,7 +229,7 @@ test("validation needs the sealed registry and acquires no token", () => {
     registerBase();
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "seal");
     sealIdentityRegistry({ env: {} });
-    registry.declareToolIdentity("tool:example_tool", { callableFrom: ["reader"], runAs: "writer", allowedPairs: [["reader", "writer"]] });
+    registry.declareToolIdentity("tool:example_tool", { visibleTo: ["reader"], runAs: "writer" });
     registry.validateToolIdentityDeclarations(inventory({ builtins: [] }));
     assert.equal(tokenRequests, 0, "validation never asks a provider for a token");
 });
@@ -247,15 +240,14 @@ test("built-in overrides: omitted keeps default, [reader] replaces, both admits 
     sealBase();
     declareBuiltins();
     registry.validateToolIdentityDeclarations(inventory({ toolScopeOverrides: { wait: ["reader"], ask_user: ["default", "reader"], bash: [] } }));
-    assert.deepEqual(view("builtin:view"), { callableFrom: ["default"], runAs: DEFAULT_EXACT, allowedPairs: [["default", "default"]] }, "omitted: default only");
-    assert.deepEqual(view("builtin:wait"), { callableFrom: ["reader"], runAs: DEFAULT_EXACT, allowedPairs: [["reader", "default"]] }, "[reader] replaces default");
-    assert.deepEqual(view("builtin:ask_user"), { callableFrom: ["default", "reader"], runAs: DEFAULT_EXACT,
-        allowedPairs: [["default", "default"], ["reader", "default"]] }, "both run as default");
-    assert.deepEqual(view("builtin:bash"), { callableFrom: [], runAs: DEFAULT_EXACT, allowedPairs: [] }, "[] admits nobody, default included");
+    assert.deepEqual(view("builtin:view"), { visibleTo: ["default"], runAs: DEFAULT_EXACT }, "omitted: default only");
+    assert.deepEqual(view("builtin:wait"), { visibleTo: ["reader"], runAs: DEFAULT_EXACT }, "[reader] replaces default");
+    assert.deepEqual(view("builtin:ask_user"), { visibleTo: ["default", "reader"], runAs: DEFAULT_EXACT }, "both run as default");
+    assert.deepEqual(view("builtin:bash"), { visibleTo: [], runAs: DEFAULT_EXACT }, "[] admits nobody, default included");
     assert.equal(registry.toolIdentityDeclaration("builtin:bash").source, "override");
-    // No implicit reader-to-default pair for deployment tools or MCP servers.
-    assert.deepEqual(view("tool:example_tool").allowedPairs, []);
-    assert.deepEqual(view("mcp:example-server").allowedPairs, []);
+    // Overrides are built-in only: an undeclared deployment tool or MCP server gets no row from them.
+    assert.equal(view("tool:example_tool"), null);
+    assert.equal(view("mcp:example-server"), null);
 });
 
 test("built-in overrides: non-built-in keys, non-arrays, unknown or duplicate ids and executor changes fail startup", () => {
@@ -268,8 +260,8 @@ test("built-in overrides: non-built-in keys, non-arrays, unknown or duplicate id
         [{ not_a_builtin: [] }, "not_a_builtin"],
         [{ wait: undefined }, "wait"],
         [{ wait: null }, "wait"],
-        [{ wait: { callableFrom: ["default"], runAs: "writer" } }, "wait"],
-        [{ wait: { callableFrom: ["reader"], allowedPairs: [["reader", "writer"]] } }, "wait"],
+        [{ wait: { visibleTo: ["default"], runAs: "writer" } }, "wait"],
+        [{ wait: { visibleTo: ["reader"] } }, "wait"],
         [{ wait: "default" }, "wait"],
         [{ wait: ["ghost"] }, "ghost"],
         [{ wait: ["reader", "reader"] }, "duplicate"],
@@ -283,7 +275,7 @@ test("built-in overrides: non-built-in keys, non-arrays, unknown or duplicate id
     }
     // A failed validation installed nothing: wait is still default-only.
     registry.validateToolIdentityDeclarations(inventory());
-    assert.deepEqual(view("builtin:wait").callableFrom, ["default"]);
+    assert.deepEqual(view("builtin:wait").visibleTo, ["default"]);
 });
 
 test("PilotSwarm's own tool modules declare fixed-default built-ins, including the tools that used to be ambient-direct", async () => {
@@ -295,7 +287,7 @@ test("PilotSwarm's own tool modules declare fixed-default built-ins, including t
     createDecideTool({ sessionId: "s", agentId: null, host: {}, readCatalog: async () => ({}), warn() {} });
     ManagedSession.systemToolDefs();
     for (const name of ["get_infrastructure_stats", "scale_workers", "decide", "wait"]) {
-        assert.deepEqual(view(`builtin:${name}`), { callableFrom: ["default"], runAs: DEFAULT_EXACT, allowedPairs: [["default", "default"]] }, name);
+        assert.deepEqual(view(`builtin:${name}`), { visibleTo: ["default"], runAs: DEFAULT_EXACT }, name);
     }
 });
 
@@ -314,8 +306,7 @@ test("the worker validates toolScopeOverrides right after sealing: a bad value s
         assert.match(error.message, /toolScopeOverrides/);
     }
     make({ bash: ["default", "reader"], wait: [] });
-    assert.deepEqual(view("builtin:bash"), { callableFrom: ["default", "reader"], runAs: DEFAULT_EXACT,
-        allowedPairs: [["default", "default"], ["reader", "default"]] });
-    assert.deepEqual(view("builtin:wait").callableFrom, [], "PilotSwarm's session built-ins are known at construction");
-    assert.deepEqual(view("builtin:grep").callableFrom, ["default"], "an omitted CLI built-in stays default-only");
+    assert.deepEqual(view("builtin:bash"), { visibleTo: ["default", "reader"], runAs: DEFAULT_EXACT });
+    assert.deepEqual(view("builtin:wait").visibleTo, [], "PilotSwarm's session built-ins are known at construction");
+    assert.deepEqual(view("builtin:grep").visibleTo, ["default"], "an omitted CLI built-in stays default-only");
 });

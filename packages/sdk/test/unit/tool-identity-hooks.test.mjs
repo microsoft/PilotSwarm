@@ -36,7 +36,7 @@ function setup() {
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:docs", { callableFrom: ["default", "reader"], runAs: "inherit" });
+    declareToolIdentity("mcp:docs", { visibleTo: ["default", "reader"], runAs: "inherit" });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
@@ -104,20 +104,19 @@ test("bindings: a CLI built-in or server row is the effective declaration, else 
     const cli = exported("cliBuiltinIdentityBinding");
     const mcp = exported("mcpServerIdentityBinding");
     assert.equal(cli("write_artifact"), null, "not a CLI built-in");
-    assert.deepEqual([...cli("bash").callableFrom], ["default", "reader"]);
+    assert.deepEqual([...cli("bash").visibleTo], ["default", "reader"]);
     const view = cli("view");
     assert.equal(view.binding, "builtin:view");
     assert.equal(view.origin, "builtin");
-    assert.deepEqual([...view.callableFrom], ["default"]);
+    assert.deepEqual([...view.visibleTo], ["default"]);
     assert.deepEqual({ ...view.runAs }, { kind: "exact", id: "default" });
     assert.equal(mcp("docs").source, "declared");
     const omitted = mcp("unvalidated");
     assert.equal(omitted.binding, "mcp:unvalidated");
     assert.equal(omitted.origin, "mcp");
     assert.equal(omitted.source, "omitted");
-    assert.deepEqual([...omitted.callableFrom], ["default"]);
+    assert.deepEqual([...omitted.visibleTo], ["default"]);
     assert.deepEqual({ ...omitted.runAs }, { kind: "exact", id: "default" });
-    assert.deepEqual([...omitted.allowedPairs], []);
 
     // Before any validation (a standalone manager): CLI built-ins still resolve to a default-only row.
     resetIdentityRegistryForTests();
@@ -129,7 +128,7 @@ test("bindings: a CLI built-in or server row is the effective declaration, else 
     assert.equal(unvalidated.binding, "builtin:view");
     assert.equal(unvalidated.origin, "builtin");
     assert.equal(unvalidated.source, "omitted");
-    assert.deepEqual([...unvalidated.callableFrom], ["default"]);
+    assert.deepEqual([...unvalidated.visibleTo], ["default"]);
     assert.deepEqual({ ...unvalidated.runAs }, { kind: "exact", id: "default" });
     assert.deepEqual(brief(decide("view", "reader")), { ok: false, code: "TOOL_CALLER_DENIED" });
 });

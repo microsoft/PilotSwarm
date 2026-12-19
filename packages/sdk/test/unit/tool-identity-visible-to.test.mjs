@@ -81,10 +81,14 @@ test("T1.4: the retired shape and malformed rows are refused before anything is 
     refusedInvalid(() => declareToolIdentity("tool:alpha", { visibleTo: ["reader", "reader"], runAs: "inherit" }), /twice/);
     refusedInvalid(() => declareToolIdentity("tool:alpha", { visibleTo: ["reader"] }), /runAs is missing/);
     assert.equal(toolIdentityDeclaration("tool:alpha"), null, "nothing was installed");
-    // The selector stays unambiguous: no identity may be registered as "inherit" or "none".
+});
+
+test("T1.4c: the ids inherit and none are reserved, so the runAs selector stays unambiguous", () => {
     for (const id of ["inherit", "none"]) {
+        resetIdentityRegistryForTests();
         assert.throws(() => registerIdentity({ id, label: id, provider: ambientProvider() }), /reserved/, `${id} is reserved`);
     }
+    resetIdentityRegistryForTests();
 });
 
 test("T1.4b: an unregistered id fails validation, naming the binding and the id; nothing is installed", () => {

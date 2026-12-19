@@ -1,7 +1,7 @@
 /**
  * Identity-free built-ins: a PilotSwarm built-in that uses no credential and acts only inside the caller's own tree
  * (class "tree-local": capability discovery, waits and schedules, agents, workflows, canvas, regeneration) is callable
- * from every registered identity and runs as none. As Me retest: search_capabilities was refused for "as-me", so the
+ * from every registered identity and runs as the default identity, like every built-in. As Me retest: search_capabilities was refused for "as-me", so the
  * base prompt's mandatory discovery step blocked DeepWiki and Work IQ.
  *
  * Run: node --test test/unit/identity-free-tools.test.mjs
@@ -42,7 +42,7 @@ async function callAs(name, caller) {
 
 const identityFree = () => PILOTSWARM_BUILTIN_TOOL_NAMES.filter((name) => toolCredentialClass(name) === "tree-local");
 
-test("every non-default logical identity can call each identity-free built-in; it runs as none", async (t) => {
+test("every non-default logical identity can call each identity-free built-in; it runs as the default identity", async (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
     const names = identityFree();
@@ -56,7 +56,7 @@ test("every non-default logical identity can call each identity-free built-in; i
             assert.equal(out, "ran", `${caller} -> ${name}: ${JSON.stringify(out)}`);
             assert.equal(seen.length, 1, `${caller} -> ${name}: handler ran once`);
             assert.equal(seen[0].callerIdentityId, caller, `${caller} -> ${name}: trusted caller`);
-            assert.equal(seen[0].runAsIdentityId, null, `${caller} -> ${name}: no executor identity, no credential`);
+            assert.equal(seen[0].runAsIdentityId, "default", `${caller} -> ${name}: a built-in runs as default (there is no "none" executor)`);
         }
     }
 });
