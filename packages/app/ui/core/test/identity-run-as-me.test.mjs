@@ -361,16 +361,18 @@ test("R07 identity sessions wear a 'Run as me' badge in the list and the header,
     assert.equal(selectChatPaneChrome(state).title.find((r) => r?.role === "identityBadge"), undefined);
 });
 
-test("R08 sharing commands refuse an identity session locally with plain text", async () => {
+test("R08 sharing commands refuse an identity session locally with the server's reason", async () => {
+    const reason = "Sharing is off for chats that run as you.";
     const { controller, store, calls } = makeController({
-        sessions: [{ sessionId: "ida", title: "Mine", status: "idle", owner: ALICE, identityMode: "user" }],
+        sessions: [{ sessionId: "ida", title: "Mine", status: "idle", owner: ALICE, identityMode: "user",
+            sharing: { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason } }],
     });
     await controller.refreshSessions();
     store.dispatch({ type: "sessions/selected", sessionId: "ida" });
     for (const command of [UI_COMMANDS.CYCLE_SESSION_VISIBILITY, UI_COMMANDS.OPEN_SHARE_SESSION]) {
         store.dispatch({ type: "ui/status", text: "" });
         await controller.handleCommand(command);
-        assert.equal(store.getState().ui.statusText, "This session cannot be shared.", command);
+        assert.equal(store.getState().ui.statusText, reason, command);
     }
     assert.equal(calls.setSessionVisibility.length + calls.listSessionShares.length, 0);
     assert.notEqual(store.getState().ui.modal?.type, "shareSession");

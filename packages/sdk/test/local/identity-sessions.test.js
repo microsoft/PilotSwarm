@@ -40,6 +40,8 @@ async function caught(promise) {
     return null;
 }
 
+const SHARING_DISABLED = "SHARING_DISABLED_BY_IDENTITY_POLICY";
+
 /** Catalog-level refusal: an IdentitySessionError with the given code. */
 async function expectCode(promise, code) {
     const err = await caught(promise);
@@ -187,10 +189,11 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
     });
 
     it("T05 visibility and targeted shares are refused (catalog and raw INSERT)", async () => {
-        await expectCode(catalog.setSessionVisibility(root, "shared_read"), IDENTITY_SESSION_DENIED);
-        await expectCode(catalog.setSessionVisibility(child, "shared_write"), IDENTITY_SESSION_DENIED);
-        await expectCode(catalog.grantSessionShare(root, BOB, "read", ALICE), IDENTITY_SESSION_DENIED);
-        await expectCode(catalog.grantSessionShare(child, BOB, "write", ALICE), IDENTITY_SESSION_DENIED);
+        // Row 9b: the typed refusal of the user identity's private policy.
+        await expectCode(catalog.setSessionVisibility(root, "shared_read"), SHARING_DISABLED);
+        await expectCode(catalog.setSessionVisibility(child, "shared_write"), SHARING_DISABLED);
+        await expectCode(catalog.grantSessionShare(root, BOB, "read", ALICE), SHARING_DISABLED);
+        await expectCode(catalog.grantSessionShare(child, BOB, "write", ALICE), SHARING_DISABLED);
         for (const target of [root, child]) {
             await expectIdentityRefusal(q(
                 `INSERT INTO ${S}.session_shares (session_id, user_id, access)
@@ -219,7 +222,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0112)", () => {
     });
 
     it("T07 public canvas links: refused on create, trigger backstop, never resolve", async () => {
-        await expectCode(catalog.setCanvasShareLink(root, 1, `hash-a-${Date.now()}`, "alice"), IDENTITY_SESSION_DENIED);
+        await expectCode(catalog.setCanvasShareLink(root, 1, `hash-a-${Date.now()}`, "alice"), SHARING_DISABLED);
         await expectIdentityRefusal(q(
             `INSERT INTO ${S}.canvas_share_links (session_id, slot, token_hash, created_by) VALUES ($1, 1, $2, 'alice')`,
             [child, `hash-b-${Date.now()}`]));

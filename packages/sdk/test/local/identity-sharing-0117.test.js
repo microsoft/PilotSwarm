@@ -94,8 +94,9 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         expect(await read(catalog, "d1", carol)).toEqual({ allowed: false, notFound: true });
 
         // Private: refused before a row is written, and the database guard refuses a raw write too.
-        await expect(catalog.grantSessionShare("x1", bob, "read", alice)).rejects.toThrow(/cannot be shared/);
-        await expect(catalog.setSessionVisibility("x1", "shared_read")).rejects.toThrow(/cannot be shared/);
+        // Row 9b: the typed refusal of the identity's policy (its legacy reason: none is configured here).
+        await expect(catalog.grantSessionShare("x1", bob, "read", alice)).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY", status: 403, message: "This session\u2019s identity policy does not allow sharing." });
+        await expect(catalog.setSessionVisibility("x1", "shared_read")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY", status: 403, message: "This session\u2019s identity policy does not allow sharing." });
         await expect(rawShare("x1", bob)).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
         await expect(pool.query(`UPDATE ${S}.sessions SET visibility = 'shared_read' WHERE session_id = 'x1'`))
             .rejects.toThrow(/IDENTITY_SESSION_DENIED/);
@@ -119,7 +120,7 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         expect(await read(catalog, "d1c", bob)).toEqual({ allowed: false, notFound: true });
         expect(await catalog.filterVisibleSessionIds(["d1", "d1c"], bob, true)).toEqual([]);
         // No new grant: neither through the catalog nor a raw write.
-        await expect(catalog.grantSessionShare("d1", carol, "read", alice)).rejects.toThrow(/cannot be shared/);
+        await expect(catalog.grantSessionShare("d1", carol, "read", alice)).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY", identityId: "default" });
         await expect(rawShare("d1", carol)).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
         expect(await shareRows("d1")).toEqual([{ subject: bob.subject, access: "read" }]);
         // The owner and the owner's tree are unaffected.

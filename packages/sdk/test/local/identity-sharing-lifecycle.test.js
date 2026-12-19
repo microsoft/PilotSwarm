@@ -145,8 +145,9 @@ describe("row 9: the share lifecycle across a no-sharing period, and every non-o
         await catalog.revokeSessionShare("x1", carol);
         expect(await grantees("x1")).toEqual([bob.subject]);
         // No new grant or link while private.
-        expect(String((await caught(() => catalog.grantSessionShare("x1", dave, "read", alice)))?.message)).toMatch(/cannot be shared/);
-        expect(String((await caught(() => catalog.setCanvasShareLink("x1", 1, token("p1"), "alice")))?.message)).toMatch(/cannot be shared/);
+        // Row 9b: the typed refusal of the identity's policy.
+        expect((await caught(() => catalog.grantSessionShare("x1", dave, "read", alice)))?.code).toBe("SHARING_DISABLED_BY_IDENTITY_POLICY");
+        expect((await caught(() => catalog.setCanvasShareLink("x1", 1, token("p1"), "alice")))?.code).toBe("SHARING_DISABLED_BY_IDENTITY_POLICY");
         // Control: the default tree is unaffected.
         expect(await read(catalog, "d1", bob)).toEqual({ allowed: true });
         expect(await catalog.resolveCanvasShareToken(D1)).toEqual({ sessionId: "d1", slot: 1 });

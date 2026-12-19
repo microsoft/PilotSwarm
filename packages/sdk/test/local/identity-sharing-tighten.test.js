@@ -194,8 +194,9 @@ describe("row 9: a no-sharing identity hides its grants, shared visibility and p
         catalog = await startup(schema);
         for (const id of ["x1", "x1c", "y1"]) await hidden(catalog, id);
         // No new share on the unresolved identity, through the catalog or a raw write.
-        await expect(catalog.grantSessionShare("y1", carol, "read", alice)).rejects.toThrow(/cannot be shared/);
-        await expect(catalog.setCanvasShareLink("y1", 2, token("y1b"), "alice")).rejects.toThrow(/cannot be shared/);
+        // Row 9b: an unresolved identity is IDENTITY_UNAVAILABLE (409), never a policy reason.
+        await expect(catalog.grantSessionShare("y1", carol, "read", alice)).rejects.toMatchObject({ code: "IDENTITY_UNAVAILABLE", status: 409 });
+        await expect(catalog.setCanvasShareLink("y1", 2, token("y1b"), "alice")).rejects.toMatchObject({ code: "IDENTITY_UNAVAILABLE", status: 409 });
         const carolId = (await pool.query(`SELECT user_id FROM ${S}.users WHERE subject = $1`, [carol.subject])).rows[0].user_id;
         await expect(pool.query(`INSERT INTO ${S}.session_shares (session_id, user_id, access) VALUES ('y1', $1, 'read')`, [carolId]))
             .rejects.toThrow(/IDENTITY_SESSION_DENIED/);

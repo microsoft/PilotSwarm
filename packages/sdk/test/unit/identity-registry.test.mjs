@@ -644,3 +644,54 @@ test("description is display text, not configuration: registries that differ onl
     assert.equal(seal("Tools use the deployment's own credentials."), none, "adding a description");
     assert.equal(seal("Different words."), none, "changing a description");
 });
+
+// ── Row 9b: the sharing-disabled reason of a private policy ─────────
+
+test("row 9b: sharingDisabledReason is plain text of 1-240 characters on a private policy only; anything else is a startup error", () => {
+    const priv = (reason) => () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "private", sharingDisabledReason: reason } });
+    const refused = [
+        priv(""), priv("   "), priv("a".repeat(241)), priv("Sharing is off\u0007"), priv("off\nfor you"), priv("Off\u0085here"),
+        priv("Off for ${user}"), priv("Off for {{user}}"), priv("Off for %s"), priv("Off for $USER"), priv(42), priv(null),
+        () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharing: "allowed", sharingDisabledReason: "Off." } }),
+        () => registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy: { sharingDisabledReason: "Off." } }),
+    ];
+    for (const fn of refused) {
+        fresh();
+        assert.equal(code(fn)?.code, "IDENTITY_REGISTRY_INVALID", String(fn));
+        // The failure latches: the registry refuses to seal with the identities that did register.
+        registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true });
+        declareNoInteractionPolicy();
+        assert.equal(code(() => sealIdentityRegistry({ env: {} }))?.code, "IDENTITY_REGISTRY_INVALID", String(fn));
+    }
+    fresh();
+    assert.equal(code(priv("a".repeat(240))), null);
+    assert.equal(code(() => registerIdentity({ id: "y", label: "Y", provider: ambientProvider(), policy: { sharing: "private", sharingDisabledReason: "  50% of nothing: it’s off, for $5.  " } })), null);
+});
+
+test("row 9b: the sealed identity carries its reason (configured, trimmed, or the legacy text) only when it is private", () => {
+    fresh();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private", sharingDisabledReason: "  Sharing is off for chats that run as you. " } });
+    registerIdentity({ id: "quiet", label: "Quiet", provider: ambientProvider(), policy: { sharing: "private" } });
+    declareNoInteractionPolicy();
+    const reg = sealIdentityRegistry({ env: {} });
+    assert.equal(reg.get("cluster").sharingReason, null);
+    assert.equal(reg.get("user").sharingReason, "Sharing is off for chats that run as you.");
+    assert.equal(reg.get("quiet").sharingReason, "This session\u2019s identity policy does not allow sharing.");
+    fresh();
+    assert.equal(sealIdentityRegistry({ env: {} }).defaultIdentity().sharingReason, null, "the implicit default is shareable");
+});
+
+test("row 9b: the reason is display text, outside the fingerprint (Developer default pending Architect, Q1); sharing itself is inside", () => {
+    const seal = (policy) => {
+        fresh();
+        registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+        registerIdentity({ id: "x", label: "X", provider: ambientProvider(), policy });
+        declareNoInteractionPolicy();
+        return sealIdentityRegistry({ env: {} }).fingerprint;
+    };
+    const legacy = seal({ sharing: "private" });
+    assert.equal(seal({ sharing: "private", sharingDisabledReason: "Off." }), legacy);
+    assert.equal(seal({ sharing: "private", sharingDisabledReason: "Off for good." }), legacy);
+    assert.notEqual(seal({ sharing: "allowed" }), legacy);
+});

@@ -29,6 +29,8 @@ function harness({ isSystemRow = true, accessSequence = null } = {}) {
         status: "idle",
         isSystem: isSystemRow,
         visibility: "private",
+        // Row 9b: the server's sharing decision on the session view (the identity's policy allows sharing here).
+        sharing: { allowed: true },
         createdAt: 1,
         updatedAt: 2,
     };

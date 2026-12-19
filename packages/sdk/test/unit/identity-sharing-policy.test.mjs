@@ -120,3 +120,78 @@ test("an unresolved named identity gives no share access, the owner keeps access
     const user = raw({ identityMode: "user", identityOwner: { provider: "test", subject: "alice" }, viewerIsIdentityOwner: false, viewerShareAccess: "read" });
     assert.deepEqual(read(applyIdentitySharing(user, null, "user")), { allowed: false, notFound: true, identity: true });
 });
+
+// ── Row 9b: one typed decision from the policy alone ─────────────────
+
+const REASON = "Sharing is off in this example.";
+
+/** A private DEFAULT and a shareable non-default whose label reads like a personal identity: only the policy decides. */
+async function deployInverted() {
+    const { ownerTokenBrokerProvider } = await import("../../dist/identity-registry.js");
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Shared Workspace", provider: ambientProvider(), default: true,
+        policy: { sharing: "private", sharingDisabledReason: REASON } });
+    registerIdentity({ id: "as-me", label: "As Me", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    registerIdentity({ id: "owner", label: "Mine", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
+    declareNoInteractionPolicy();
+    return sealIdentityRegistry({ env: {} });
+}
+
+test("row 9b: sessionSharingFor decides from the exact identity's policy, never its id, label or provider", async (t) => {
+    t.after(resetIdentityRegistryForTests);
+    const { sessionSharingFor, SHARING_DISABLED_BY_IDENTITY_POLICY } = await import("../../dist/identity-sessions.js");
+    await deployInverted();
+    assert.equal(SHARING_DISABLED_BY_IDENTITY_POLICY, "SHARING_DISABLED_BY_IDENTITY_POLICY");
+    assert.deepEqual(sessionSharingFor("default", "default"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON });
+    assert.deepEqual(sessionSharingFor("as-me", "default"), { allowed: true });
+    assert.deepEqual(sessionSharingFor("owner", "user"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: "This session\u2019s identity policy does not allow sharing." });
+    // A legacy default row follows the identity its sentinel resolves to (the private default here).
+    assert.deepEqual(sessionSharingFor(null, "default"), sessionSharingFor("default", "default"));
+    // Unresolved: no decision at all, never another identity's.
+    assert.equal(sessionSharingFor("gone", "default"), null);
+    assert.equal(sessionSharingFor("owner", "default"), null, "a name whose mode disagrees does not resolve");
+    assert.ok(Object.isFrozen(sessionSharingFor("default", "default")));
+    // The boolean answers agree with the typed one.
+    assert.equal(identitySharingFor("default", "default"), "private");
+    assert.equal(identitySharingFor("as-me", "default"), "allowed");
+});
+
+test("row 9b: sharingRefusalFor: a known private policy is the typed 403; an unresolved identity is IDENTITY_UNAVAILABLE, never a reason", async (t) => {
+    t.after(resetIdentityRegistryForTests);
+    const { sharingRefusalFor, SharingDisabledError, isSharingDisabledError } = await import("../../dist/identity-sessions.js");
+    await deployInverted();
+    const refusal = sharingRefusalFor(row("default"));
+    assert.ok(refusal instanceof SharingDisabledError);
+    assert.ok(isSharingDisabledError(refusal));
+    assert.equal(refusal.status, 403);
+    assert.equal(refusal.code, "SHARING_DISABLED_BY_IDENTITY_POLICY");
+    assert.equal(refusal.message, REASON);
+    assert.equal(refusal.retryable, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(refusal)), {
+        ok: false, code: "SHARING_DISABLED_BY_IDENTITY_POLICY", error: REASON, identityId: "default", identityLabel: "Shared Workspace",
+        sharing: { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON },
+    });
+    assert.equal(sharingRefusalFor(row("as-me")), null, "a label is not a policy");
+    assert.equal(sharingRefusalFor(null), null, "no identity row: nothing to refuse here");
+    for (const unresolved of [row("gone"), { ...row("nobody"), mode: "user" }]) {
+        const error = sharingRefusalFor(unresolved);
+        assert.equal(error?.code, "IDENTITY_UNAVAILABLE", JSON.stringify(unresolved));
+        assert.equal(error.status, 409);
+        assert.equal(isSharingDisabledError(error), false);
+        assert.equal(error.sharing, undefined);
+    }
+});
+
+test("row 9b: the access snapshot carries the typed decision and the identity of a resolved row only", async (t) => {
+    t.after(resetIdentityRegistryForTests);
+    await deployInverted();
+    const priv = applyIdentitySharing(raw({ viewerIsOwner: true }), "default", "default");
+    assert.deepEqual(priv.sharingDecision, { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON });
+    assert.equal(priv.identityId, "default");
+    assert.equal(priv.identityLabel, "Shared Workspace");
+    const open = applyIdentitySharing(raw({ viewerIsOwner: true }), "as-me", "default");
+    assert.deepEqual(open.sharingDecision, { allowed: true });
+    const gone = applyIdentitySharing(raw({ viewerIsOwner: true }), "gone", "default");
+    assert.equal(gone.sharingDecision, undefined);
+    assert.equal(gone.identityId, undefined);
+});
