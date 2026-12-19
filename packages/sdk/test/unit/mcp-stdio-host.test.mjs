@@ -23,6 +23,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -31,6 +32,8 @@ import * as registry from "../../dist/identity-registry.js";
 import * as hostModule from "../../dist/stdio-host.js";
 
 const createStdioHostRegistry = hostModule.createStdioHostRegistry ?? (() => assert.fail("stdio-host does not export createStdioHostRegistry"));
+// Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
+const BOUNDED = Object.freeze({ timeout: 60_000 });
 const SERVER = fileURLToPath(new URL("../helpers/stdio-host-mcp.mjs", import.meta.url));
 const METHODS = ["read_note", "write_note", "slow", "crash", "env"];
 const WORKLOAD = { AZURE_CLIENT_ID: "fixture-client-id", AZURE_TENANT_ID: "fixture-tenant", AZURE_FEDERATED_TOKEN_FILE: "/var/run/fixture/token",
@@ -103,17 +106,30 @@ function shim(t, launch) {
     });
     proc.stderr.on("data", (chunk) => { err += chunk; });
     const exit = new Promise((resolve) => proc.once("exit", (code) => resolve(code)));
-    t.after(() => { try { proc.kill(); } catch {} });
+    // A shim that exits (a host it cannot reach) answers every waiting and every later request, and its stdio pipes are
+    // closed: a broken host fails the test at once and leaves no handle open.
+    let exited = null;
+    const shimExited = (id) => ({ jsonrpc: "2.0", id, error: { code: -32000, message: `SHIM_EXITED: the launcher shim exited (${exited})` } });
+    const closePipes = () => { for (const pipe of [proc.stdin, proc.stdout, proc.stderr]) { try { pipe.destroy(); } catch {} } };
+    proc.once("exit", (code) => {
+        exited = code;
+        for (const [id, resolve] of waiting) resolve(shimExited(id));
+        waiting.clear();
+        closePipes();
+    });
+    proc.stdin.on("error", () => {});
+    t.after(() => { try { proc.kill(); } catch {} closePipes(); });
     let nextId = 1;
     return {
         proc, exit, stderr: () => err,
         request(method, params = {}) {
             const id = nextId++;
+            if (exited !== null) return Promise.resolve(shimExited(id));
             const reply = new Promise((resolve) => waiting.set(id, resolve));
             proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
             return reply;
         },
-        notify(method, params = {}) { proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); },
+        notify(method, params = {}) { if (exited === null) proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); },
     };
 }
 
@@ -133,7 +149,7 @@ const until = async (predicate, label, ms = 5_000) => {
     while (!predicate()) { if (Date.now() > deadline) assert.fail(`timed out: ${label}`); await new Promise((r) => setTimeout(r, 10)); }
 };
 
-test("T5.1/T5.2: the common runAs counts enabled rows; a [] row passes while disabled and is rejected once a reload enables it", (t) => {
+test("T5.1/T5.2: the common runAs counts enabled rows; a [] row passes while disabled and is rejected once a reload enables it", BOUNDED, (t) => {
     const f = fixture(t);
     const conflict = (fn) => { try { fn(); } catch (error) { return error.code; } return null; };
     // Valid now: the [] row "locked" declares runAs default while every enabled row is inherit.
@@ -150,7 +166,7 @@ test("T5.1/T5.2: the common runAs counts enabled rows; a [] row passes while dis
     assert.equal(registry.mcpToolIdentityDeclaration("notes", "locked").visibleTo.length, 0, "the old rows stay");
 });
 
-test("T5.3/T5.4: lazy start, one host per (server, session): concurrent first calls give one PID; sessions never share", async (t) => {
+test("T5.3/T5.4: lazy start, one host per (server, session): concurrent first calls give one PID; sessions never share", BOUNDED, async (t) => {
     const f = fixture(t);
     const a = await open(t, f, "s1");
     const b = await open(t, f, "s1");
@@ -170,7 +186,7 @@ test("T5.3/T5.4: lazy start, one host per (server, session): concurrent first ca
     assert.equal(f.serverLog().filter((e) => e.method === "initialize").length, 2, "each process initialized once, by the registry");
 });
 
-test("T5.5: every tools/call is one worker decision, warm host included; a hidden method sends 0 frames; tools/list is narrowed live", async (t) => {
+test("T5.5: every tools/call is one worker decision, warm host included; a hidden method sends 0 frames; tools/list is narrowed live", BOUNDED, async (t) => {
     const f = fixture(t);
     const { client } = await open(t, f, "s1");
     await call(client, "read_note");
@@ -188,7 +204,7 @@ test("T5.5: every tools/call is one worker decision, warm host included; a hidde
     assert.ok((await call(reader.client, "write_note")).result, "reader may call write_note");
 });
 
-test("T5.7: a default host keeps exactly the four workload variables; no other credential reaches a host", async (t) => {
+test("T5.7: a default host keeps exactly the four workload variables; no other credential reaches a host", BOUNDED, async (t) => {
     const f = fixture(t);
     const { client } = await open(t, f, "s1");
     const reply = await call(client, "env");
@@ -202,7 +218,7 @@ test("T5.7: a default host keeps exactly the four workload variables; no other c
     }
 });
 
-test("T5.8: teardown reaps once and leaves other sessions alone; a stale ticket starts nothing", async (t) => {
+test("T5.8: teardown reaps once and leaves other sessions alone; a stale ticket starts nothing", BOUNDED, async (t) => {
     const f = fixture(t);
     const one = await open(t, f, "s1");
     const two = await open(t, f, "s2");
@@ -221,7 +237,7 @@ test("T5.8: teardown reaps once and leaves other sessions alone; a stale ticket 
     assert.equal(f.spawned.filter((h) => h.sessionId === "s1").length, 1, "nothing started for s1 after its teardown");
 });
 
-test("T5.13: a reload to owner-bound execution reaps the old host before reuse; old in-flight work is refused; fresh PID without workload variables", async (t) => {
+test("T5.13: a reload to owner-bound execution reaps the old host before reuse; old in-flight work is refused; fresh PID without workload variables", BOUNDED, async (t) => {
     const f = fixture(t);
     const { client } = await open(t, f, "s1");
     const oldPid = pidOf(await call(client, "read_note"));
@@ -238,7 +254,7 @@ test("T5.13: a reload to owner-bound execution reaps the old host before reuse; 
     assert.equal(f.spawned.length, 2);
 });
 
-test("T5.14: disabling the last enabled method leaves no host; the next call is refused with 0 spawns", async (t) => {
+test("T5.14: disabling the last enabled method leaves no host; the next call is refused with 0 spawns", BOUNDED, async (t) => {
     const f = fixture(t);
     const { client } = await open(t, f, "s1");
     const pid = pidOf(await call(client, "read_note"));
@@ -253,3 +269,41 @@ test("T5.14: disabling the last enabled method leaves no host; the next call is 
 function refusedEquals(reply, expected) {
     assert.equal(code(reply), expected, JSON.stringify(reply));
 }
+
+// Windows CI hang (IDENT-MANIFEST CI fix): the host listens where the platform can (a Unix socket on POSIX, a named pipe on
+// Windows, which has no Unix sockets on file paths), and closeAll leaves no listening server behind.
+test("the host's listening address: an owner-only Unix socket in its folder on POSIX, a unique named pipe on Windows", BOUNDED, () => {
+    assert.equal(typeof hostModule.stdioHostSocketPath, "function", "stdio-host exports stdioHostSocketPath");
+    const dir = path.join(os.tmpdir(), "ps-idm-host-path");
+    const posix = hostModule.stdioHostSocketPath(dir, "linux");
+    assert.equal(path.dirname(posix), dir);
+    assert.match(path.basename(posix), /^[0-9a-f]{24}\.sock$/);
+    const pipe = hostModule.stdioHostSocketPath(dir, "win32");
+    assert.match(pipe, /^\\\\\.\\pipe\\pilotswarm-stdiohost-[0-9a-f]{24}$/);
+    assert.notEqual(hostModule.stdioHostSocketPath(dir, "win32"), pipe, "each registry gets its own pipe");
+    assert.equal(hostModule.stdioHostSocketPath(dir, process.platform).startsWith("\\\\.\\pipe\\"), process.platform === "win32");
+});
+
+/**
+ * The servers that listen from now on, unref'd ones included (the gate and the host registry unref theirs, so the active
+ * handle lists do not show them): count those still listening.
+ */
+function trackListeners(t) {
+    const servers = new Set();
+    const listen = net.Server.prototype.listen;
+    net.Server.prototype.listen = function (...args) { servers.add(this); return listen.apply(this, args); };
+    t.after(() => { net.Server.prototype.listen = listen; });
+    return () => [...servers].filter((server) => server.listening).length;
+}
+
+test("closeAll closes the host's listening server and reaps its processes: 0 pipe servers left", BOUNDED, async (t) => {
+    const f = fixture(t);
+    const listeningPipes = trackListeners(t);
+    const before = listeningPipes();
+    const { client } = await open(t, f, "s1");
+    const pid = pidOf(await call(client, "read_note"));
+    assert.equal(listeningPipes(), before + 1, "the registry listens once a ticket is issued");
+    await f.reg.closeAll();
+    assert.equal(listeningPipes(), before, "no listening host server is left");
+    assert.equal(alive(pid), false, "the host process is reaped");
+});

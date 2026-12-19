@@ -23,6 +23,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import * as registry from "../../dist/identity-registry.js";
 import * as gateModule from "../../dist/mcp-http-gate.js";
 import { mcpToolIdentityDecision } from "../../dist/tool-identity-check.js";
@@ -344,4 +345,40 @@ test("open refuses a server with no published HTTP binding (fail closed)", async
     const f = await fixture(t);
     await assert.rejects(() => f.open("s1", "nowhere"), /no published HTTP binding/);
     assert.equal(f.up.seen.length, 0);
+});
+
+// Windows CI hang (IDENT-MANIFEST CI fix): teardown must leave no listening server and must not wait on a client's open
+// keep-alive connection.
+/**
+ * The servers that listen from now on, unref'd ones included (the gate and the host registry unref theirs, so the active
+ * handle lists do not show them): count those still listening.
+ */
+function trackListeners(t) {
+    const servers = new Set();
+    const listen = net.Server.prototype.listen;
+    net.Server.prototype.listen = function (...args) { servers.add(this); return listen.apply(this, args); };
+    t.after(() => { net.Server.prototype.listen = listen; });
+    return () => [...servers].filter((server) => server.listening).length;
+}
+
+test("closeAll closes the gate's listening server at once, a kept-alive client connection included: 0 listeners left", async (t) => {
+    const f = await fixture(t);
+    const listeningTcp = trackListeners(t);
+    const before = listeningTcp();
+    const s1 = await f.open("s1");
+    assert.equal(listeningTcp(), before + 1, "the gate listens once a session has an endpoint");
+    const agent = new http.Agent({ keepAlive: true });
+    t.after(() => agent.destroy());
+    const reply = await new Promise((resolve, reject) => {
+        const req = http.request(s1.url, { method: "POST", agent, headers: { "content-type": "application/json", accept: "application/json" } }, (res) => {
+            let body = ""; res.on("data", (c) => { body += c; }); res.on("end", () => resolve(JSON.parse(body)));
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify(callTool("save")));
+    });
+    assert.match(reply.result?.content?.[0]?.text ?? "", /UPSTREAM/);
+    const started = Date.now();
+    await f.gate.closeAll();
+    assert.ok(Date.now() - started < 2_000, `closeAll returned in ${Date.now() - started} ms with a kept-alive connection open`);
+    assert.equal(listeningTcp(), before, "no listening gate server is left");
 });

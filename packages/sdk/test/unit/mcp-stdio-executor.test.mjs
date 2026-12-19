@@ -28,6 +28,12 @@ import "../support/identity-token-fixture.mjs";
 
 const grantsOf = (sessionId, server) => (grants.mcpCallGrantsForTests ?? (() => assert.fail("mcp-call-grants does not export mcpCallGrantsForTests")))()
     .filter((g) => g.sessionId === sessionId && g.server === server);
+// Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
+const BOUNDED = Object.freeze({ timeout: 60_000 });
+// The credentialed cases need the identity relay, which serves owner-only Unix sockets: Windows does not provide them, so
+// the relay does not open there (a Run-as-me credential server is dropped, fail closed; mcp-identity-relay.test.mjs). The
+// public host case runs on every platform.
+const RELAY_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
 const SERVER = fileURLToPath(new URL("../helpers/stdio-relay-mcp.mjs", import.meta.url));
 const TOOLS = ["fetch", "slow", "stash", "replay", "cross", "nogrant", "forged"];
 const TOKEN_RESOURCES = JSON.stringify({ credapi: { provider: "entra", displayName: "Cred", resource: "api://cred", hosts: ["cred.example.test"] } });
@@ -115,16 +121,29 @@ function shim(t, launch) {
             waiting.get(message.id)?.(message); waiting.delete(message.id);
         }
     });
-    t.after(() => { try { proc.kill(); } catch {} });
+    // A shim that exits (a host it cannot reach) answers every waiting and every later request, and its stdio pipes are
+    // closed: a broken host fails the test at once and leaves no handle open.
+    let exited = null;
+    const shimExited = (id) => ({ jsonrpc: "2.0", id, error: { code: -32000, message: `SHIM_EXITED: the launcher shim exited (${exited})` } });
+    const closePipes = () => { for (const pipe of [proc.stdin, proc.stdout, proc.stderr]) { try { pipe.destroy(); } catch {} } };
+    proc.once("exit", (code) => {
+        exited = code;
+        for (const [id, resolve] of waiting) resolve(shimExited(id));
+        waiting.clear();
+        closePipes();
+    });
+    proc.stdin.on("error", () => {});
+    t.after(() => { try { proc.kill(); } catch {} closePipes(); });
     let nextId = 1;
     return {
         request(method, params = {}) {
             const id = nextId++;
+            if (exited !== null) return Object.assign(Promise.resolve(shimExited(id)), { id });
             const reply = new Promise((resolve) => waiting.set(id, resolve));
             proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
             return Object.assign(reply, { id });
         },
-        notify(method, params = {}) { proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); },
+        notify(method, params = {}) { if (exited === null) proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); },
     };
 }
 
@@ -135,7 +154,7 @@ const until = async (predicate, label, ms = 5_000) => {
     while (!predicate()) { if (Date.now() > deadline) assert.fail(`timed out: ${label}`); await new Promise((r) => setTimeout(r, 10)); }
 };
 
-test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send each; another call's grant, no grant and a forged grant are refused", async (t) => {
+test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send each; another call's grant, no grant and a forged grant are refused", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     const [slow, fetchReply] = await Promise.all([call(client, "slow"), call(client, "fetch")]);
@@ -158,7 +177,7 @@ test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send eac
     for (const s of f.ownerSends) assert.equal(s.headers.authorization, undefined, "the process's own Authorization is dropped");
 });
 
-test("T5.10 (ruling): a completed or cancelled call's grant is refused while another call is live; revocation mid-call ends a grant", async (t) => {
+test("T5.10 (ruling): a completed or cancelled call's grant is refused while another call is live; revocation mid-call ends a grant", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     // Completed: stash answers at once (its grant ends); replay names it while slow's grant is live.
@@ -191,7 +210,7 @@ test("T5.10 (ruling): a completed or cancelled call's grant is refused while ano
     assert.equal(f.ownerSends.length, 2, "no send after revocation");
 });
 
-test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, two results by JSON-RPC id, one send each", async (t) => {
+test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, two results by JSON-RPC id, one send each", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     assert.equal(f.spawned.length, 0);
@@ -207,7 +226,7 @@ test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, t
     assert.equal(f.ownerSends.length, 2);
 });
 
-test("T5.6: the relay uses only Y's route: a custom Y's own provider; no route, a failing provider or an unapproved host send nothing", async (t) => {
+test("T5.6: the relay uses only Y's route: a custom Y's own provider; no route, a failing provider or an unapproved host send nothing", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
     const f = setup(t);
     const robo = await f.open("s-default", "robo");
     assert.equal(answer(await call(robo, "fetch")), "200");
@@ -223,7 +242,7 @@ test("T5.6: the relay uses only Y's route: a custom Y's own provider; no route, 
     assert.deepEqual(f.asked.map(([id]) => id), ["robot", "broken"], "no other identity's provider was asked");
 });
 
-test("T5.10(2) (ruling): a public server's host: overlapping calls, 0 grants, no relay, every credential request refused, 0 credential use", async (t) => {
+test("T5.10(2) (ruling): a public server's host: overlapping calls, 0 grants, no relay, every credential request refused, 0 credential use", BOUNDED, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "public");
     const [slow, fetchReply] = await Promise.all([call(client, "slow"), call(client, "fetch")]);

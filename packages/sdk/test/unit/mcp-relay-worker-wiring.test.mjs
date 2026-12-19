@@ -30,6 +30,8 @@ import { withGrant } from "../helpers/mcp-grants.mjs";
 const audit = await import("../../dist/identity-tool-audit.js");
 
 const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
+// Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
+const BOUNDED = Object.freeze({ timeout: 60_000 });
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-owner" });
 const ROOT = "root-wiring";
 const MCP_URL = `https://${FIXTURE_RESOURCE_HOST}/mcp`;
@@ -208,7 +210,7 @@ const call = (id, name, server) => ({
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } }),
 });
 
-test("the worker's relay refuses a caller its server does not admit, and sends an admitted caller's request with that caller's token", { skip: SOCKET_SKIP }, async (t) => {
+test("the worker's relay refuses a caller its server does not admit, and sends an admitted caller's request with that caller's token", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
     const { relay, loopback, lookups } = await startedWorker(t);
 
     // A "user" caller on a server that admits only default, and on one that admits nobody: no lookup, no request.
@@ -231,7 +233,7 @@ test("the worker's relay refuses a caller its server does not admit, and sends a
     assert.deepEqual(loopback.received, [{ method: "fetch", authorization: `Bearer ${TOKEN}` }], "one request with the caller's token");
 });
 
-test("B5: the worker fronts each HTTP server with the gate; the owner's route is the real user fetch; a reload during its dispatch check refuses", async (t) => {
+test("B5: the worker fronts each HTTP server with the gate; the owner's route is the real user fetch; a reload during its dispatch check refuses", BOUNDED, async (t) => {
     const { loopback, lookups, hold, worker } = await startedWorker(t);
     const manager = worker.sessionManager;
     const definitions = Object.fromEntries(["docs", "writer"].map((name) => [name, { type: "http", url: `${MCP_URL}?s=${name}`, tools: ["search", "fetch"], timeout: 30_000 }]));
