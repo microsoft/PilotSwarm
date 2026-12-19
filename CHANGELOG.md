@@ -29,6 +29,22 @@ Sessions are offered only the methods their caller's rows admit; a `<server>-<to
 refused as ambiguous. A STDIO server whose methods declare more than one runAs stops the worker
 (`MCP_STDIO_RUN_AS_CONFLICT`). The bundled app declares its three DeepWiki methods.
 
+**Breaking:** MCP calls go through the worker. The CLI gets a local dispatch-gate endpoint for each HTTP server and a
+launcher shim for each STDIO server, never their URLs, headers or launch definitions. The rows and the loaded catalog's
+transport bindings are validated and published together as one MCP policy; rows naming a deployment server that is not
+loaded are refused. Every `tools/call` is decided on its current row and checked again right before a credential is
+used or anything is forwarded (`MCP_DISPATCH_STALE`); a transport that cannot honor the executor refuses with
+`TOOL_RUN_AS_DENIED`; batches, unknown methods and legacy SSE servers are refused or not offered
+(`MCP_ROUTE_UNSUPPORTED`). STDIO servers run in one worker-owned host per (server, session) with a scrubbed environment
+(only a default-identity host keeps the four `AZURE_*` workload variables), started lazily and reaped with the session.
+**Breaking for relay-aware STDIO servers:** each credentialed call carries a grant in `params._meta["pilotswarm/grant"]`,
+and every identity relay frame must name it and the method (`grant`, `tool`); the relay sends nothing without the
+call's live grant (`IDENTITY_RELAY_GRANT_INVALID`) and adds only the executor's credential.
+
+**Breaking:** a tool row binds to the (origin, exact name) of the tools the worker registered at its last inventory
+validation (start, each package refresh). A tool registered later is undeclared until the next validation, and a package
+tool needs its own `package:<packageId>/<name>` row: it never takes a deployment row by its name.
+
 ### A logical identity does not change model or provider choice
 
 Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which
