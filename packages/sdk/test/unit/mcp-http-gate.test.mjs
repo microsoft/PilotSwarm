@@ -389,6 +389,25 @@ test("T4.8 a fresh request after the change is a new decision on the current row
     assert.deepEqual(f.up.seen.map((s) => s.headers.authorization), ["Bearer token-of-robot2"], "only the fresh request under the new Y was sent");
 });
 
+// A native task's endpoint (T3): the worker opens it with the task's exact methods. Only those are decided and forwarded;
+// a method its rows admit for the caller but outside the task's methods (a parent-only method) is refused with 0 sends,
+// and protocol traffic and tools/list cover only the task's methods.
+test("an endpoint opened with methods forwards only those; a parent-only method is refused with 0 sends; tools/list is narrowed", async (t) => {
+    const f = await fixture(t);
+    const parent = await f.open("s1");
+    const { url } = await f.gate.open({ sessionId: "s1", server: "docs", canonicalId: "docs", methods: ["save"] });
+    assert.notEqual(url, parent.url, "its own endpoint");
+    assert.match(text(await rpc(parent.url, callTool("mine", 1))), /UPSTREAM/, "the parent's endpoint keeps the parent-only method");
+    const sendsBefore = f.up.seen.length;
+    refusedWith(await rpc(url, callTool("mine", 2)), "TOOL_CALLER_DENIED");
+    assert.equal(f.up.seen.length, sendsBefore, "0 sends for the parent-only method");
+    assert.match(text(await rpc(url, callTool("save", 3))), /UPSTREAM/, "the task's own method is forwarded");
+    assert.equal(f.up.seen.at(-1).headers.authorization, "Bearer DEPLOYMENT-SECRET", "with the configured header, added by the gate");
+    const listed = await rpc(url, { jsonrpc: "2.0", id: 4, method: "tools/list", params: {} });
+    assert.deepEqual(listed.body.result.tools.map((tool) => tool.name), ["save"], "the listing is narrowed to the task's methods");
+    assert.deepEqual(f.gate.describe(url).methods, ["save"]);
+});
+
 test("T4.9: an invalid reload publishes nothing: old rows decide, the old endpoint keeps serving, generation unchanged", async (t) => {
     const f = await fixture(t);
     const s1 = await f.open("s1", "wiki");

@@ -1,16 +1,21 @@
-// Product finding P1 (IDENT-MANIFEST S4): a native task's MCP calls must cross the worker's dispatch like the parent's.
-// The real SessionManager opens a real CLI session whose model is a local scripted endpoint; the parent starts native
-// tasks (swarm-explore) whose MCP tools come from the agent's nativeTaskTools. Checked, through the real runtime:
-// (a) a native task's STDIO call runs in the session's worker-owned host (the host registry's one host, its PID, the
-//     worker as its parent process), with the scrubbed environment and a worker grant per call; two native tasks and a
-//     repeated call inside one task all succeed through that host;
-// (b) an HTTP server reaches a native task only as the worker's gate endpoint: no configured header, deployment secret
-//     or upstream URL in its entry; its call crosses the gate (the configured header is added there) once;
-// (c) a server that does not dispatch (a legacy SSE server, which the gate cannot front) is absent from the native task's offer, and a call that
-//     names it anyway is refused and never runs;
-// (d) the native task's servers are a subset of the parent's dispatched servers, and the identity hooks run for its calls.
+// Product finding P1 (IDENT-MANIFEST S4) with Security's containment (T3): a native task's MCP access crosses the
+// worker's dispatch, and a native task gets no STDIO MCP at all. The real SessionManager opens a real CLI session whose
+// model is a local scripted endpoint; the parent starts native tasks (swarm-explore) whose MCP tools come from the agent's
+// nativeTaskTools (docs/read_note, a STDIO server; web/search, an HTTP server the parent may also call web/fetch on; an
+// SSE server that never dispatches). Checked through the real runtime:
+// (a) native STDIO is absent from the task's configuration and offer; named anyway it never runs, and a direct claim with
+//     the parent's spent ticket is refused: 0 host claims, process starts, grants and sends, while the parent's host is
+//     live;
+// (b) the parent's STDIO server works in the same session (its host, a worker grant, the scrubbed environment);
+// (c) native HTTP works only through a worker-issued gate endpoint of its own (not the parent's), bound to the published
+//     binding, for repeated calls in two tasks;
+// (d) a parent-only method of the shared HTTP server (web/fetch) is denied to the native task: not offered, and refused at
+//     its gate endpoint with 0 upstream sends;
+// (e) no deployment secret, configured header or upstream URL in any native entry; the undispatched SSE server is absent;
+//     the native servers are a subset of the parent's dispatched servers; the identity hooks run for native calls.
 import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +46,7 @@ function registerIdentities() {
     declareMcpToolIdentities({
         docs: { tools: { read_note: { runAs: "inherit" }, write_note: { runAs: "inherit" } } },
         orphan: { tools: { read_note: { runAs: "inherit" } } },
-        web: { tools: { search: { runAs: "default" } } },
+        web: { tools: { search: { runAs: "default" }, fetch: { runAs: "default" } } },
     });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
@@ -65,8 +70,8 @@ async function httpUpstream() {
             if (message.id === undefined) { res.writeHead(202).end(); return; }
             const result = message.method === "initialize"
                 ? { protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "web", version: "1" } }
-                : message.method === "tools/list" ? { tools: [{ name: "search", description: "search", inputSchema: { type: "object", properties: {} } }] }
-                : message.method === "tools/call" ? { content: [{ type: "text", text: "HTTP_SEARCH_RESULT" }] } : {};
+                : message.method === "tools/list" ? { tools: ["search", "fetch"].map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })) }
+                : message.method === "tools/call" ? { content: [{ type: "text", text: `HTTP_${String(message.params?.name).toUpperCase()}_RESULT` }] } : {};
             res.writeHead(200, { "content-type": "application/json" });
             res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
         });
@@ -117,8 +122,8 @@ function conversations(requests) {
     return out;
 }
 
-describe("a native task's MCP calls cross the worker's dispatch (P1)", () => {
-    it("STDIO in the session's host with a grant and a scrubbed env, HTTP through the gate, undispatched servers absent; two tasks and a repeated call succeed", { timeout: 240_000 }, async () => {
+describe("a native task's MCP access crosses the worker's dispatch; native tasks have no STDIO MCP (P1, T3 containment)", () => {
+    it("native STDIO absent and refused while the parent's host is live; parent STDIO works; native HTTP only through its own gate endpoint; a parent-only method denied", { timeout: 240_000 }, async () => {
         registerIdentities();
         const home = mkdtempSync(join(tmpdir(), "ps-native-dispatch-"));
         cleanup.push(async () => rmSync(home, { recursive: true, force: true }));
@@ -132,11 +137,11 @@ describe("a native task's MCP calls cross the worker's dispatch (P1)", () => {
             docs: { type: "stdio", command: process.execPath, args: [NOTES_MCP, docsCalls, docsProcs], tools: ["read_note", "write_note"] },
             orphan: { type: "sse", url: `${up.url}?orphan=1`, headers: { authorization: SECRET }, tools: ["read_note"] },
             // The CLI-side definition names ?via=raw; the worker's published binding names ?via=gate. A request the gate
-            // forwards reaches ?via=gate; one the CLI sends from a raw copy reaches ?via=raw.
-            web: { type: "http", url: `${up.url}?via=raw`, headers: { authorization: SECRET }, tools: ["search"] },
+            // forwards reaches ?via=gate; one sent from a raw copy reaches ?via=raw.
+            web: { type: "http", url: `${up.url}?via=raw`, headers: { authorization: SECRET }, tools: ["search", "fetch"] },
         };
-        // The worker's published catalog: docs (with a credential target, so each call carries a grant), web and orphan. orphan
-        // is a legacy SSE server: the gate cannot front it, so it never dispatches.
+        // The worker's published catalog: docs (with a credential target, so each call carries a grant), web and orphan
+        // (legacy SSE: the gate cannot front it, so it never dispatches).
         const published = { ...servers, web: { ...servers.web, url: `${up.url}?via=gate` } };
         publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(published).map(([id, d]) => [id, mcpTransportBindingOf(d, id === "docs" ? "example-api" : undefined)])) });
         const plans = new Map();
@@ -167,65 +172,91 @@ describe("a native task's MCP calls cross the worker's dispatch (P1)", () => {
         };
         cleanup.push(async () => { await manager.shutdown(); });
 
-        const docsRead = { tool: (n) => n.startsWith("docs") && n.endsWith("read_note"), label: "docs-read_note" };
-        const webSearch = { tool: (n) => n.startsWith("web") && n.endsWith("search"), label: "web-search" };
-        const task = (plan) => ({ tool: "task", args: { name: plan, agent_type: "swarm-explore", description: "Read the notes", prompt: `RUN ${plan}`, mode: "sync" } });
-        plans.set("parent", [docsRead, task("child1"), task("child2")]);
-        plans.set("child1", [docsRead, docsRead, webSearch, { tool: "orphan-read_note" }]);
-        plans.set("child2", [docsRead]);
+        const named = (server, method) => ({ tool: (n) => n === `${server}-${method}`, label: `${server}-${method}` });
+        const task = (plan) => ({ tool: "task", args: { name: plan, agent_type: "swarm-explore", description: "Search", prompt: `RUN ${plan}`, mode: "sync" } });
+        plans.set("parent", [named("docs", "read_note"), named("web", "fetch"), task("child1"), task("child2")]);
+        plans.set("child1", [named("web", "search"), named("web", "search"), { tool: "web-fetch" }, { tool: "docs-read_note" }, { tool: "orphan-read_note" }]);
+        plans.set("child2", [named("web", "search")]);
         const session = await manager.getOrCreate("n-root", { model: "scripted:fixture-model", workingDirectory: home, boundAgentName: "fixture" }, { turnIndex: 0 });
         expect((await session.runTurn("RUN parent")).type).toBe("completed");
         const talk = conversations(provider.requests);
-        // Every check below is reported (soft), so a run lists each of (a) to (d) that fails.
+        // Every check below is reported (soft), so a run lists each that fails.
         const config = configs.at(-1);
-
-        // (d) The native task's servers are a subset of the parent's dispatched servers.
         const parentServers = Object.keys(config.mcpServers ?? {});
-        expect.soft(parentServers.sort()).toEqual(["docs", "web"]);
         const nativeAgents = (config.customAgents ?? []).filter(a => a.name === "swarm-explore");
         expect(nativeAgents.length).toBe(1);
         const nativeServers = nativeAgents[0].mcpServers ?? {};
-        for (const name of Object.keys(nativeServers)) expect.soft(parentServers, `${name}: dispatched for the parent`).toContain(name);
+        const child1 = talk.get("child1");
+        const child2 = talk.get("child2");
+        expect(child1, "the first native task ran").toBeTruthy();
+        expect(child2, "the second native task ran").toBeTruthy();
+        const callsNamed = (conv, prefix) => conv.calls.filter(c => c.name.startsWith(prefix));
+        const docsHosts = () => manager.mcpStdioHosts().filter(h => h.canonicalId === "docs");
 
-        // (b) An HTTP server reaches the native task only as a gate endpoint of this worker.
+        // (b) The parent's STDIO server works: its call ran in the session's worker-owned host, with a grant and the
+        // scrubbed environment.
+        expect.soft(parentServers.sort()).toEqual(["docs", "web"]);
+        const parentConv = talk.get("parent");
+        expect.soft(callsNamed(parentConv, "docs").map(c => c.result), "the parent's docs call ran").toEqual(["NOTE_READ_RESULT"]);
+        expect.soft(docsHosts().map(h => [h.sessionId, h.clients]), "one host, one client: the parent's").toEqual([["n-root", 1]]);
+        const procs = lines(docsProcs).map(line => line.split(" "));
+        expect.soft(procs.map(([pid, ppid, method, grant, canary]) => [Number(pid), Number(ppid), method, grant, canary]),
+            "one docs call in all, the parent's, in the session host started by the worker").toEqual([[docsHosts()[0]?.pid, process.pid, "read_note", "grant=1", "canary=0"]]);
+
+        // (a) Native STDIO: absent from the task's configuration and offer; named anyway it never runs.
+        expect.soft(Object.keys(nativeServers).sort(), "only the native HTTP server").toEqual(["web"]);
+        expect.soft(Object.values(nativeServers).filter(cfg => typeof cfg?.command === "string"), "no native entry is a STDIO launch").toEqual([]);
+        for (const conv of [child1, child2]) expect.soft(conv.offered.filter(n => n.startsWith("docs")), "docs is not offered to a native task").toEqual([]);
+        const nativeDocs = callsNamed(child1, "docs");
+        expect.soft(nativeDocs.length).toBe(1);
+        expect.soft(nativeDocs[0]?.result ?? "", "the native docs call is refused").not.toMatch(/NOTE_READ_RESULT/);
+        expect.soft(lines(docsCalls), "the docs server ran the parent's call only").toEqual(["read_note"]);
+        expect.soft(mcpCallGrantsForTests().filter(g => g.server === "docs").length, "one grant: the parent's call").toBe(1);
+        // A direct claim on the live host with the parent's (spent) launch: refused; no host claim, start, grant or send.
+        const parentLaunch = config.mcpServers.docs;
+        const direct = spawn(parentLaunch.command, parentLaunch.args, { env: { ...process.env, ...parentLaunch.env }, stdio: ["pipe", "pipe", "pipe"] });
+        let directErr = "";
+        direct.stderr.on("data", (c) => { directErr += c; });
+        const directExit = await new Promise((resolve) => direct.once("exit", resolve));
+        expect.soft(directExit, "the parent's ticket admits no second connection").not.toBe(0);
+        expect.soft(directErr).toMatch(/STDIO_HOST_TICKET_REFUSED/);
+        expect.soft(docsHosts().map(h => [h.sessionId, h.clients, h.pid]), "the live host is unchanged").toEqual([["n-root", 1, Number(procs[0]?.[0])]]);
+        expect.soft(lines(docsProcs).length, "no other docs call or process").toBe(1);
+        expect.soft(mcpCallGrantsForTests().filter(g => g.server === "docs").length, "no new grant").toBe(1);
+
+        // (c) Native HTTP: its own worker-issued gate endpoint, bound to the published binding, for repeated calls in two tasks.
+        const nativeWeb = nativeServers.web;
+        const described = manager.describeMcpLaunch(nativeWeb);
+        expect.soft([described?.canonicalId, described?.url], "a gate endpoint of this worker for the published binding").toEqual(["web", `${up.url}?via=gate`]);
+        expect.soft(nativeWeb?.url, "its own endpoint, not the parent's").not.toBe(config.mcpServers.web.url);
+        expect.soft(new URL(nativeWeb?.url ?? "http://x/").origin, "the gate's listener").toBe(new URL(config.mcpServers.web.url).origin);
+        expect.soft(nativeWeb?.tools, "the task's exact methods").toEqual(["search"]);
+        for (const [conv, n] of [[child1, 2], [child2, 1]]) {
+            expect.soft(callsNamed(conv, "web-search").map(c => c.result), "native search succeeds").toEqual(Array(n).fill("HTTP_SEARCH_RESULT"));
+        }
+        const upstreamCalls = up.seen.filter(s => s.method === "tools/call" && !s.url.includes("orphan"));
+        expect.soft(upstreamCalls.map(s => [s.url, s.tool, s.authorization]), "every call forwarded by the gate with the configured header").toEqual([
+            ["/mcp?via=gate", "fetch", SECRET], ["/mcp?via=gate", "search", SECRET], ["/mcp?via=gate", "search", SECRET], ["/mcp?via=gate", "search", SECRET]]);
+        expect.soft(up.seen.filter(s => s.url.includes("via=raw")), "nothing from a raw copy").toEqual([]);
+
+        // (d) The parent-only method: not offered to the native task, refused when named, and refused at its endpoint.
+        expect.soft(child1.offered.filter(n => n.startsWith("web")), "the native task is offered search only").toEqual(["web-search"]);
+        expect.soft(callsNamed(child1, "web-fetch")[0]?.result ?? "", "the native fetch is refused").not.toMatch(/HTTP_FETCH_RESULT/);
+        const sendsBefore = up.seen.length;
+        const res = await fetch(nativeWeb.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "fetch", arguments: {} } }) });
+        const body = await res.json();
+        expect.soft(body.error?.data?.code ?? body, "the native endpoint refuses the parent-only method").toBe("TOOL_CALLER_DENIED");
+        expect.soft(up.seen.length - sendsBefore, "0 upstream sends for it").toBe(0);
+
+        // (e) No upstream settings in any native entry; the undispatched server is absent; a subset of the parent's; hooks ran.
         const agentsJson = JSON.stringify(config.customAgents ?? []);
         expect.soft(agentsJson, "no deployment secret in any native agent").not.toContain("DEPLOYMENT-SECRET");
         expect.soft(agentsJson, "no upstream URL in any native agent").not.toContain(up.url);
-        expect.soft(nativeServers.web?.headers ?? {}, "no configured header").toEqual({});
-        expect.soft(manager.describeMcpLaunch(nativeServers.web)?.canonicalId, "the native web entry is a gate endpoint").toBe("web");
-
-        // (c) The undispatched server is not offered to the native task; named anyway it is refused and never runs.
-        const child1 = talk.get("child1");
-        expect(child1, "the first native task ran").toBeTruthy();
+        expect.soft(nativeWeb?.headers ?? {}, "no configured header").toEqual({});
         expect.soft(child1.offered.filter(n => n.startsWith("orphan")), "orphan is not offered").toEqual([]);
-        const orphan = child1.calls.find(c => c.name === "orphan-read_note");
-        expect.soft(orphan?.result ?? "", "the orphan call is refused").not.toMatch(/NOTE_READ_RESULT/);
         expect.soft(up.seen.filter(s => s.url.includes("orphan")), "the orphan server was never contacted").toEqual([]);
-
-        // (a) Every docs call, the parent's, two native tasks' and a repeated one, ran in the session's one worker host.
-        expect.soft(lines(docsCalls)).toEqual(["read_note", "read_note", "read_note", "read_note"]);
-        const hosts = manager.mcpStdioHosts().filter(h => h.canonicalId === "docs");
-        expect.soft(hosts.map(h => h.sessionId), "one worker-owned host, the session's").toEqual(["n-root"]);
-        const procs = lines(docsProcs).map(line => line.split(" "));
-        expect.soft(procs.length).toBe(4);
-        for (const [pid, ppid, method, grant, canary] of procs) {
-            expect.soft([Number(pid), Number(ppid), method], "the session host's process, started by the worker").toEqual([hosts[0].pid, process.pid, "read_note"]);
-            expect.soft(grant, "a worker grant for the call").toBe("grant=1");
-            expect.soft(canary, "the scrubbed environment").toBe("canary=0");
-        }
-        for (const plan of ["child1", "child2"]) {
-            for (const call of talk.get(plan).calls.filter(c => c.name.startsWith("docs"))) expect.soft(call.result, `${plan}: succeeded`).toBe("NOTE_READ_RESULT");
-        }
-        expect.soft(mcpCallGrantsForTests().filter(g => g.server === "docs").length, "one grant per docs call").toBe(4);
-
-        // (b) The native web call crossed the gate once: the gate added the configured header.
-        const webCalls = up.seen.filter(s => s.method === "tools/call" && !s.url.includes("orphan"));
-        expect.soft(webCalls.map(s => [s.url, s.tool, s.authorization]), "one call, forwarded by the gate with the configured header").toEqual([["/mcp?via=gate", "search", SECRET]]);
-        expect.soft(up.seen.filter(s => s.url.includes("via=raw")), "nothing reached the server from a raw copy").toEqual([]);
-        expect.soft(child1.calls.find(c => c.name.startsWith("web"))?.result).toBe("HTTP_SEARCH_RESULT");
-
-        // (d) The identity hooks ran for the native calls.
-        expect.soft(mcpHook.filter(m => m.server === "docs" && !m.error).length).toBe(4);
-        expect.soft(mcpHook.filter(m => m.server === "web" && !m.error).length).toBe(1);
+        for (const name of Object.keys(nativeServers)) expect.soft(parentServers, `${name}: dispatched for the parent`).toContain(name);
+        expect.soft(mcpHook.filter(m => m.server === "web" && m.tool === "search" && !m.error).length, "the hooks ran for each native search").toBe(3);
     });
 });
