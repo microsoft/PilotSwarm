@@ -38,7 +38,7 @@ test("REGEN-ID-1 a Run-as-me session goes on to the distiller spawn like a regul
     const run = spawnActivity(catalog());
     for (const sessionId of ["ida-root", "ida-child", "m-alice"]) {
         // No artifact store in this harness: reaching that check proves nothing before it fell back on the identity.
-        await assert.rejects(run(ctx, { sessionId, epoch: 0, attemptId: "a1" }), /artifact store/, sessionId);
+        await assert.rejects(run(ctx, { sessionId, epoch: 0, requestedMode: "llm", attemptId: "a1" }), /artifact store/, sessionId);
     }
 });
 
@@ -49,7 +49,7 @@ test("REGEN-ID-1a the global deterministic switch still forces the deterministic
     const run = spawnActivity(catalog());
     const shapes = [];
     for (const sessionId of ["ida-root", "m-alice"]) {
-        try { shapes.push(JSON.stringify(await run(ctx, { sessionId, epoch: 0, attemptId: "a1" }))); }
+        try { shapes.push(JSON.stringify(await run(ctx, { sessionId, epoch: 0, requestedMode: "llm", attemptId: "a1" }))); }
         catch (error) { shapes.push(String(error.message)); }
     }
     assert.equal(shapes[0], shapes[1], `the same answer for both identities: ${shapes.join(" | ")}`);
@@ -58,30 +58,30 @@ test("REGEN-ID-1a the global deterministic switch still forces the deterministic
 test("REGEN-ID-2 a regular session still goes on to the distiller spawn", async () => {
     const run = spawnActivity(catalog());
     // No artifact store in this harness: reaching that check proves the identity gate let it through.
-    await assert.rejects(run(ctx, { sessionId: "m-alice", epoch: 0, attemptId: "a1" }), /artifact store/);
+    await assert.rejects(run(ctx, { sessionId: "m-alice", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /artifact store/);
 });
 
 test("REGEN-ID-3 an unreadable identity refuses the spawn (fail closed)", async () => {
     const run = spawnActivity(catalog({ getSessionIdentity: async () => { throw new Error("cms down"); } }));
-    await assert.rejects(run(ctx, { sessionId: "ida-root", epoch: 0, attemptId: "a1" }), /cms down/);
+    await assert.rejects(run(ctx, { sessionId: "ida-root", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /cms down/);
 });
 
 test("REGEN-ID-3a a legacy catalog without identity support is managed; supported unknown rows and modes refuse", async () => {
     const legacy = catalog({ getSessionIdentity: undefined });
     const runLegacy = spawnActivity(legacy);
-    await assert.rejects(runLegacy(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /artifact store/);
+    await assert.rejects(runLegacy(ctx, { sessionId: "missing", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /artifact store/);
     const schemaOff = catalog({
         identitySchemaAvailable: () => false,
         getSessionIdentity: async () => { throw new Error("must not be called without identity schema"); },
     });
     const runSchemaOff = spawnActivity(schemaOff);
-    await assert.rejects(runSchemaOff(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /artifact store/);
+    await assert.rejects(runSchemaOff(ctx, { sessionId: "missing", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /artifact store/);
     for (const cat of [
         catalog({ getSessionIdentity: async () => null }),
         catalog({ getSessionIdentity: async () => ({ mode: "unknown", rootSessionId: "missing" }) }),
     ]) {
         const run = spawnActivity(cat);
-        await assert.rejects(run(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /identity lookup unavailable|unknown session|unknown identity mode/i);
+        await assert.rejects(run(ctx, { sessionId: "missing", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /identity lookup unavailable|unknown session|unknown identity mode/i);
     }
 });
 
@@ -105,7 +105,7 @@ test("REGEN-ID-4 with the LLM distiller on, a Run-as-me session resolves the sam
     const deps = { catalog: catalog(), artifactStore: memoryStore(), resolveModelOptions: (ref) => { lookups[current].push(ref ?? null); return null; }, trace() {} };
     for (const sessionId of ["ida-child", "m-alice"]) {
         current = sessionId;
-        const out = await runRegenDistill(deps, { sessionId, epoch: 0, attemptId: `a-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
+        const out = await runRegenDistill(deps, { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
         assert.equal(out.distillerModel, "(fallback:no-model)", `${sessionId}: no model resolved, so the deterministic fallback (no other model)`);
     }
     assert.ok(lookups["ida-child"].length > 0, "a Run-as-me session tries the configured distiller models");
@@ -121,7 +121,7 @@ test("REGEN-ID-4a the in-activity distiller refuses an unknown session before mo
         catalog: catalog({ getSessionIdentity: async () => null }), artifactStore: memoryStore(),
         resolveModelOptions: () => { modelLookups++; return null; }, trace() {},
     };
-    await assert.rejects(runRegenDistill(deps, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /unknown session/i);
+    await assert.rejects(runRegenDistill(deps, { sessionId: "missing", epoch: 0, requestedMode: "llm", attemptId: "a1" }), /unknown session/i);
     assert.equal(modelLookups, 0);
 });
 
@@ -135,7 +135,7 @@ test("REGEN-ID-4b a custom catalog without identity support retains the managed 
         catalog: legacy, artifactStore: memoryStore(),
         resolveModelOptions: () => { modelLookups++; return null; }, trace() {},
     };
-    await runRegenDistill(deps, { sessionId: "legacy-managed", epoch: 0, attemptId: "a1" });
+    await runRegenDistill(deps, { sessionId: "legacy-managed", epoch: 0, requestedMode: "llm", attemptId: "a1" });
     assert.ok(modelLookups > 0);
 });
 
@@ -193,7 +193,7 @@ test("REGEN-ID-5 in-process distill: every identity sends to the same admitted m
         const traces = [];
         const e = edge();
         const out = await runRegenDistill(distillDeps(eligibleCatalog(), e, traces),
-            { sessionId, epoch: 0, attemptId: `a5-${sessionId}`, distillerModel: "stampy:distill-1", sessionModel: "azure-openai:chat-model" });
+            { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a5-${sessionId}`, distillerModel: "stampy:distill-1", sessionModel: "azure-openai:chat-model" });
         sent[ITEM17[sessionId]] = { model: out.distillerModel, edge: e.opened.map((o) => `${o.provider?.baseUrl ?? "-"} ${o.model}`) };
         assert.ok(traces.some((m) => m.includes("distiller model admitted: azure-openai:chat-model (provider azure-openai)")), `${sessionId}: ${traces.join(" | ")}`);
     }
@@ -214,7 +214,7 @@ test("REGEN-ID-6 in-process distill: no eligible provider, no owner, or a failed
         for (const sessionId of Object.keys(ITEM17)) {
             const traces = [];
             const e = edge();
-            const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, attemptId: `a6-${sessionId}`, ...models });
+            const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a6-${sessionId}`, ...models });
             assert.equal(out.distillerModel, "(fallback:not-admitted)", `${label} ${sessionId}: ${traces.join(" | ")}`);
             assert.equal(e.opened.length, 0, `${label} ${sessionId}: nothing sent`);
             assert.doesNotMatch(JSON.stringify(out), /cms down|provider store down/, `${label}: no internal error in the package`);
@@ -242,9 +242,9 @@ test("REGEN-ID-7 spawned distiller: no admitted model spawns nothing, for every 
         const run = handlers.get("runRegenSpawnDistiller");
         const traces = [];
         const tctx = { traceInfo: (m) => traces.push(m), traceWarn() {} };
-        const refused = await run(tctx, { sessionId, epoch: 0, attemptId: "a7", distillerModel: "stampy:distill-1" });
+        const refused = await run(tctx, { sessionId, epoch: 0, requestedMode: "llm", attemptId: "a7", distillerModel: "stampy:distill-1" });
         assert.deepEqual(refused, { fallback: "not-admitted" }, `${sessionId}: ${traces.join(" | ")}`);
-        const reached = await run(tctx, { sessionId, epoch: 0, attemptId: "a7b", distillerModel: "azure-openai:distill-1" });
+        const reached = await run(tctx, { sessionId, epoch: 0, requestedMode: "llm", attemptId: "a7b", distillerModel: "azure-openai:distill-1" });
         assert.equal(reached?.reused, true, `${sessionId}: ${JSON.stringify(reached)} ${traces.join(" | ")}`);
         assert.ok(traces.some((m) => m.includes("distiller model admitted: azure-openai:distill-1 (provider azure-openai)")), `${sessionId}: ${traces.join(" | ")}`);
         assert.deepEqual(spawned, [], `${sessionId}: no session was created`);
@@ -285,7 +285,7 @@ test("REGEN-ID-8 deterministic-only: neither path sends any transcript, for ever
         const { cat, reads } = countingCatalog();
         const e = edge();
         const traces = [];
-        const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, attemptId: `a8-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+        const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a8-${sessionId}`, distillerModel: "azure-openai:distill-1" });
         assert.equal(e.opened.length, 0, `${sessionId}: in-process sent nothing (${traces.join(" | ")})`);
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
         assert.equal(reads.listProviders, 0, `${sessionId}: no eligibility read`);
@@ -296,7 +296,7 @@ test("REGEN-ID-8 deterministic-only: neither path sends any transcript, for ever
             null, undefined, spawn.cat, undefined, "postgres://unused"];
         args[15] = memoryStore();
         registerActivities(...args);
-        const result = await handlers.get("runRegenSpawnDistiller")({ traceInfo() {}, traceWarn() {} }, { sessionId, epoch: 0, attemptId: "a8", distillerModel: "azure-openai:distill-1" });
+        const result = await handlers.get("runRegenSpawnDistiller")({ traceInfo() {}, traceWarn() {} }, { sessionId, epoch: 0, requestedMode: "llm", attemptId: "a8", distillerModel: "azure-openai:distill-1" });
         assert.deepEqual(result, { fallback: "deterministic-only" }, sessionId);
         assert.deepEqual(spawn.reads, { listProviders: 0, lookupUserId: 0, createSession: 0 }, `${sessionId}: nothing read or created`);
     }
@@ -307,15 +307,15 @@ test("REGEN-ID-9 the in-process LLM distiller is opt-in: off, it sends nothing f
     for (const sessionId of Object.keys(ITEM17)) {
         const { cat, reads } = countingCatalog();
         const e = edge();
-        const out = await runRegenDistill(distillDeps(cat, e, []), { sessionId, epoch: 0, attemptId: `a9-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+        const out = await runRegenDistill(distillDeps(cat, e, []), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a9-${sessionId}`, distillerModel: "azure-openai:distill-1" });
         assert.equal(e.opened.length, 0, sessionId);
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
         assert.equal(reads.listProviders, 0, sessionId);
     }
 });
 
-// ── Item 17 (plan rev 5 §3b): the request's own deterministic choice, in process, for every identity ─────────────────
-// A regeneration requested with distill_mode "deterministic" reaches the in-process activity as requestedDeterministic.
+// ── Item 17 (plan rev 5 §3b, rev 6 §3c): the request's own mode, in process, for every identity ───────────────────
+// A regeneration requested with distill_mode "deterministic" reaches the in-process activity as requestedMode "deterministic".
 // With the deployment-wide restriction off and the in-process LLM distiller on, it must still send nothing; the same
 // request without it (an llm request, or its fallback after a failed spawn) sends once to the eligible provider.
 test("REGEN-ID-10 a request for the deterministic package sends nothing in process, for every identity; the llm control sends once", async (t) => {
@@ -324,15 +324,51 @@ test("REGEN-ID-10 a request for the deterministic package sends nothing in proce
         const det = countingCatalog();
         const e = edge();
         const out = await runRegenDistill(distillDeps(det.cat, e, []),
-            { sessionId, epoch: 0, attemptId: `a10-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedDeterministic: true });
+            { sessionId, epoch: 0, attemptId: `a10-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedMode: "deterministic" });
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
         assert.equal(e.opened.length, 0, `${sessionId}: zero provider sends`);
         assert.equal(det.reads.listProviders, 0, `${sessionId}: no model admission was even read`);
         const ctl = countingCatalog();
         const control = edge();
         const sent = await runRegenDistill(distillDeps(ctl.cat, control, []),
-            { sessionId, epoch: 0, attemptId: `a10c-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+            { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a10c-${sessionId}`, distillerModel: "azure-openai:distill-1" });
         assert.equal(sent.distillerModel, "azure-openai:distill-1", sessionId);
         assert.deepEqual(control.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one send`);
+    }
+});
+
+// ── Item 17 (plan rev 6 §3c): an unmarked request is deterministic, for every identity ───────────────────────────────
+// A frozen session handler (1.0.82–1.0.88), or a 1.0.89 execution recorded before the mode field, schedules the
+// distill activities with no mode. Such input never reaches a model and never spawns a distiller, even with the
+// in-process LLM distiller on, the deployment restriction off and an eligible provider. Only the current handler's
+// explicit requestedMode "llm" may use a model.
+test("REGEN-ID-11 an old (unmarked) request sends nothing and spawns nothing, for every identity; the current llm mark sends once", async (t) => {
+    withRegenEnv(t, { PILOTSWARM_REGEN_LLM_DISTILLER: "1" });
+    for (const sessionId of Object.keys(ITEM17)) {
+        // In process, as a 1.0.82–1.0.88 handler schedules it (no mode field).
+        const old = countingCatalog();
+        const e = edge();
+        const out = await runRegenDistill(distillDeps(old.cat, e, []),
+            { sessionId, epoch: 0, attemptId: `a11-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
+        assert.equal(out.distillerModel, "(deterministic)", sessionId);
+        assert.equal(e.opened.length, 0, `${sessionId}: zero provider sends`);
+        assert.equal(old.reads.listProviders, 0, `${sessionId}: no eligibility read`);
+        // The spawn, as such a handler schedules it (no mode field): no distiller, nothing read or created.
+        const spawn = countingCatalog();
+        const handlers = new Map();
+        const args = [{ registerActivity: (name, fn) => handlers.set(name, fn) }, { resolveModelSessionOptions: (ref) => options(ref ?? "azure-openai:distill-1") },
+            null, undefined, spawn.cat, undefined, "postgres://unused"];
+        args[15] = memoryStore();
+        registerActivities(...args);
+        const result = await handlers.get("runRegenSpawnDistiller")({ traceInfo() {}, traceWarn() {} }, { sessionId, epoch: 0, attemptId: "a11", distillerModel: "azure-openai:distill-1" });
+        assert.deepEqual(result, { fallback: "unmarked" }, sessionId);
+        assert.deepEqual(spawn.reads, { listProviders: 0, lookupUserId: 0, createSession: 0 }, `${sessionId}: nothing read or created`);
+        // The current handler's authorized fallback carries the explicit llm mark: exactly one send on the eligible provider.
+        const cur = countingCatalog();
+        const c = edge();
+        const sent = await runRegenDistill(distillDeps(cur.cat, c, []),
+            { sessionId, epoch: 0, attemptId: `a11c-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedMode: "llm" });
+        assert.equal(sent.distillerModel, "azure-openai:distill-1", sessionId);
+        assert.deepEqual(c.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one send`);
     }
 });

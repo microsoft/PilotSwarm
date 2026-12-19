@@ -23,7 +23,7 @@ vi.mock("../../src/session-proxy.js", () => ({
 
 const STOP = Symbol("stop");
 
-function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0, onDistill = null, spawnResult = null } = {}) {
+function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0, onDistill = null, spawnResult = null, frozenHandler = null } = {}) {
     const values = new Map();
     const scheduledMessages = [...messages]
         .map((entry) => ({ atMs: entry.atMs ?? 0, payload: entry.payload }))
@@ -186,6 +186,13 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
     }
 
     async function makeGenerator() {
+        if (frozenHandler) {
+            // A frozen handler (as an older execution replays it): loaded from its own hash-pinned tree.
+            const frozen = await import(`../../src/orchestration_${frozenHandler.replace(/\./g, "_")}/index.ts`);
+            return frozen[`durableSessionOrchestration_${frozenHandler.replace(/\./g, "_")}`](ctx, {
+                sessionId: "regen-session", config: { model: "prov:model-x" }, iteration: 8, isSystem: false, blobEnabled: false, ...inputOverrides,
+            });
+        }
         const orchestrationModule = await import("../../src/orchestration.ts");
         const handlerName = `durableSessionOrchestration_${String(orchestrationModule.CURRENT_ORCHESTRATION_VERSION || "").replace(/\./g, "_")}`;
         const handler = orchestrationModule[handlerName];
@@ -565,7 +572,7 @@ describe("session regeneration orchestration", () => {
         expect(h.state.continueAsNew?.input?.epochStartPending ?? undefined).not.toBe(true);
     });
 
-    // Item 17 (plan rev 5 §3b): the request's deterministic choice reaches the in-process distiller, for every identity.
+    // Item 17 (plan rev 5 §3b, rev 6 §3c): only the current handler's explicit "llm" mark reaches a model, for every identity.
     // The orchestration generator is the real one; its runRegenDistill effect runs the real activity function
     // (regen-worker runRegenDistill) with the LLM distiller on, the deployment-wide restriction off and an eligible
     // provider. Only the Copilot client the in-process distiller opens is a stand-in (it records each send).
@@ -605,13 +612,18 @@ describe("session regeneration orchestration", () => {
             };
         };
         const cases = [
-            // [label, request args, harness extras, expected spawns, expected in-process sends]
-            ["deterministic request", { distill_mode: "deterministic" }, {}, 0, 0],
-            ["llm request, spawn found no model (fallback)", {}, { spawnResult: { fallback: "no-model" } }, 1, 1],
-            ["llm request, spawned distiller failed (fallback)", {}, { distillerPlan: ["failed"] }, 1, 1],
+            // [label, request args, harness extras, expected spawns, expected in-process sends, expected distill mark]
+            ["deterministic request", { distill_mode: "deterministic" }, {}, 0, 0, "deterministic"],
+            ["llm request, spawn found no model (fallback)", {}, { spawnResult: { fallback: "no-model" } }, 1, 1, "llm"],
+            ["llm request, spawned distiller failed (fallback)", {}, { distillerPlan: ["failed"] }, 1, 1, "llm"],
+            // A 1.0.88 execution (frozen, unchanged) sends no mark. Its deterministic request, and its llm request's fallback
+            // after the spawn activity refused the unmarked input (what runRegenSpawnDistiller answers, REGEN-ID-11), are
+            // deterministic: no send.
+            ["frozen 1.0.88 handler, deterministic request", { distill_mode: "deterministic" }, { frozenHandler: "1.0.88" }, 0, 0, undefined],
+            ["frozen 1.0.88 handler, llm request, unmarked spawn refused (fallback)", {}, { frozenHandler: "1.0.88", spawnResult: { fallback: "unmarked" } }, 1, 0, undefined],
         ];
         for (const sessionId of Object.keys(IDS)) {
-            for (const [label, args, extras, spawns, sends] of cases) {
+            for (const [label, args, extras, spawns, sends, mark] of cases) {
                 it(`${sessionId}: ${label}`, async () => {
                     const restore = withLlm();
                     try {
@@ -622,7 +634,8 @@ describe("session regeneration orchestration", () => {
                         await h.run();
                         expect(h.state.spawnCalls, "spawned distillers").toHaveLength(spawns);
                         expect(h.state.distillCalls, "in-process distill runs").toHaveLength(1);
-                        expect(Boolean(h.state.distillCalls[0].opts?.requestedDeterministic), "the request's mode reaches the activity").toBe(spawns === 0);
+                        expect(h.state.distillCalls[0].opts?.requestedMode, "the mark the handler schedules").toBe(mark);
+                        if (spawns) expect(h.state.spawnCalls[0].opts?.requestedMode, "the spawn's mark").toBe(mark);
                         expect(sent, "provider sends").toHaveLength(sends);
                         expect(outputs.map((o) => o.distillerModel), "the in-process outcome").toEqual([sends ? "azure-openai:distill-1" : "(deterministic)"]);
                         expect(h.state.continueAsNew, "the regeneration still flips").toBeTruthy();

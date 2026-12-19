@@ -253,7 +253,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
                         trace() {},
                     };
                     const out = await runRegenDistill(deps, { sessionId: sessions[identity], epoch: 0, attemptId: `p-${identity}`,
-                        distillerModel: "not-a-provider:distill-1", sessionModel: `${provider}:chat-model` });
+                        distillerModel: "not-a-provider:distill-1", sessionModel: `${provider}:chat-model`, requestedMode: "llm" });
                     sent[identity] = { model: out.distillerModel, opened };
                 }
                 expect(sent.default).toEqual({ model: `${provider}:chat-model`, opened: ["chat-model"] });
@@ -284,7 +284,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
                         createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
                             createSession: async (opts) => { opened.push(opts.model); throw new Error("no send expected"); } }),
                         trace() {},
-                    }, { sessionId: sessions[identity], epoch: 0, attemptId: `do-${identity}`, sessionModel: `${provider}:chat-model` });
+                    }, { sessionId: sessions[identity], epoch: 0, attemptId: `do-${identity}`, sessionModel: `${provider}:chat-model`, requestedMode: "llm" });
                     expect(opened, identity).toEqual([]);
                     expect(out.distillerModel, identity).toBe("(deterministic)");
                 }
@@ -296,14 +296,14 @@ describe("item 17: model and provider parity across logical identities on Postgr
         });
     });
 
-    it("regeneration: a request for the deterministic package sends nothing in process for every identity; the llm control sends once", { timeout: TIMEOUT }, async () => {
+    it("regeneration: a deterministic request and an old unmarked request send nothing in process for every identity; the current llm mark sends once", { timeout: TIMEOUT }, async () => {
         await withParity(async ({ catalog, provider, sessions }) => {
             const saved = { d: process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY, l: process.env.PILOTSWARM_REGEN_LLM_DISTILLER };
             delete process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY;
             process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
             try {
                 for (const identity of IDENTITIES) {
-                    for (const requestedDeterministic of [true, false]) {
+                    for (const requestedMode of ["deterministic", undefined, "llm"]) {
                         const opened = [];
                         const files = new Map();
                         const out = await runRegenDistill({
@@ -318,10 +318,11 @@ describe("item 17: model and provider parity across logical identities on Postgr
                                     return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => {
                                         h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
                             trace() {},
-                        }, { sessionId: sessions[identity], epoch: 0, attemptId: `rq-${identity}-${requestedDeterministic}`, sessionModel: `${provider}:chat-model`,
-                            ...(requestedDeterministic ? { requestedDeterministic: true } : {}) });
-                        expect(opened, `${identity} ${requestedDeterministic}`).toEqual(requestedDeterministic ? [] : ["chat-model"]);
-                        expect(out.distillerModel, identity).toBe(requestedDeterministic ? "(deterministic)" : `${provider}:chat-model`);
+                        }, { sessionId: sessions[identity], epoch: 0, attemptId: `rq-${identity}-${requestedMode ?? "unmarked"}`, sessionModel: `${provider}:chat-model`,
+                            ...(requestedMode ? { requestedMode } : {}) });
+                        const llm = requestedMode === "llm";
+                        expect(opened, `${identity} ${requestedMode ?? "unmarked"}`).toEqual(llm ? ["chat-model"] : []);
+                        expect(out.distillerModel, identity).toBe(llm ? `${provider}:chat-model` : "(deterministic)");
                     }
                 }
             } finally {

@@ -640,7 +640,7 @@ describe("one-shot Copilot tool boundaries", () => {
             await runRegenDistill({
                 artifactStore, catalog, trace: vi.fn(),
                 resolveModelOptions: vi.fn(() => ({ model: "fixture-model" })),
-            }, { sessionId: "source-session", epoch: 1, attemptId: "attempt-1", distillerModel: "fixture:model" });
+            }, { sessionId: "source-session", epoch: 1, attemptId: "attempt-1", distillerModel: "fixture:model", requestedMode: "llm" });
             const expectedTextOnly = copilotClient.textOnlyCopilotSessionOptions(
                 (await import("../../src/copilot-sdk-version.ts")).resolveCopilotSdkVersion(),
             );

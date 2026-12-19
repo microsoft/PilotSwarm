@@ -429,7 +429,7 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 }),
                 resolveSdkVersion: () => "v2",
                 trace: () => {},
-            }, { sessionId: "regen-v2-session", epoch: 1, attemptId: "att-1", handoff: "Keep p99 under 10ms" });
+            }, { sessionId: "regen-v2-session", epoch: 1, attemptId: "att-1", handoff: "Keep p99 under 10ms", requestedMode: "llm" });
 
             expect(result.distillerModel).toBe("(default)");
             const pkg = JSON.parse(uploaded.get(result.packageArtifactId));
