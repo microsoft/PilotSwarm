@@ -9,6 +9,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     else if(message.method==='tools/list')result={tools:names.map(name=>({name,description:name,inputSchema:{type:'object',properties:{}}}))};
     else if(message.method==='tools/call'){
         appendFileSync(process.argv[2],message.params.name+'\n');
+        // Optional argv[3]: which process served the call ("<pid> <method>").
+        if(process.argv[3])appendFileSync(process.argv[3],`${process.pid} ${message.params.name}\n`);
         result={content:[{type:'text',text:'NOTE_READ_RESULT'}]};
     } else result={};
     process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:message.id,result})+'\n');

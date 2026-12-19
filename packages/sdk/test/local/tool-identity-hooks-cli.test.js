@@ -88,15 +88,16 @@ function toolCallsAndResults(requests) {
 }
 
 /** The real SessionManager with the scripted provider; the catalog reports each root session's stored identity. */
-function managerFixture(home, baseUrl, rows, nativeSubagents = "sync") {
+function managerFixture(home, baseUrl, rows, nativeSubagents = "sync", { workerDefaults = {}, parents = {} } = {}) {
     const registry = new ModelProviderRegistry({ providers: [{
         id: "scripted", type: "openai", wireApi: "completions", baseUrl, apiKey: "local-fixture",
         models: MODELS.map(name => ({ name })),
     }] });
     const notesCalls = join(home, "notes-calls.log");
     const docsCalls = join(home, "docs-calls.log");
+    const docsPids = join(home, "docs-pids.log");
     const servers = {
-        docs: { type: "stdio", command: process.execPath, args: [NOTES_MCP, docsCalls], tools: ["read_note", "write_note"] },
+        docs: { type: "stdio", command: process.execPath, args: [NOTES_MCP, docsCalls, docsPids], tools: ["read_note", "write_note"] },
         notes: { type: "stdio", command: process.execPath, args: [NOTES_MCP, notesCalls], tools: ["read_note", "write_note"] },
     };
     // The worker's published catalog: the worker-owned STDIO hosts run these definitions.
@@ -106,13 +107,14 @@ function managerFixture(home, baseUrl, rows, nativeSubagents = "sync") {
         nativeSubagents,
         modelProviders: registry,
         baseMcpServers: servers,
+        ...workerDefaults,
     }, join(home, "session-state"));
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
     manager.setSessionCatalog({
-        getSessionIdentity: async (id) => rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: rows[id] } : null,
+        getSessionIdentity: async (id) => rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: parents[id] ?? id, identity: rows[id] } : null,
         getSession: async (id) => rows[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running",
-            status: "running", isSystem: false } : null,
+            status: "running", isSystem: false, ...(parents[id] ? { parentSessionId: parents[id] } : {}) } : null,
     });
     // The spy wraps the hooks and permission handler the manager composed (withToolIdentityDeny outermost) and passes
     // every call through to them unchanged.
@@ -147,7 +149,7 @@ function managerFixture(home, baseUrl, rows, nativeSubagents = "sync") {
     manager._createCopilotSession = (client, config) => create(client, wrap(config));
     manager._resumeCopilotSession = (client, id, config, ...rest) => resume(client, id, wrap(config), ...rest);
     cleanup.push(async () => { await manager.shutdown(); });
-    return { manager, spy, notesCalls, docsCalls };
+    return { manager, spy, notesCalls, docsCalls, docsPids };
 }
 
 const lines = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
@@ -186,6 +188,10 @@ function workdir(home) {
 }
 
 const denied = (record) => record?.output?.permissionDecision === "deny";
+// A typed refusal: the hook's code, or the runtime's own refusal of a tool it did not offer.
+const REFUSED = /TOOL_CALLER_DENIED|\b(?:tool|function)\b[^\n]*\b(?:not (?:found|available|offered|exist)|unknown|does not exist)\b/i;
+// What a call that ran would return or leave: file contents and names, the shell marker, created or patched text.
+const RAN = /ORIGINAL|EDITED|CREATED|PATCHED|BASH_RAN|target\.txt|f3_probe|CHILD_PROBE|NOTE_READ_RESULT/;
 
 describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 4 and 5)", () => {
     // Native tasks on (the default) and off: the runtime offers a different set of its own tools in each.
@@ -211,7 +217,8 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
         const cli = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
         expect(cliBuiltins.filter(name => cli.has(name)), "no CLI built-in hidden from the reader is offered").toEqual([]);
 
-        const named = ["bash", "view", "glob", "create", "edit"];
+        // The registered hidden set: every CLI built-in (each overridden to [default]), the three agent tools included.
+        const named = [...COPILOT_CLI_BUILTIN_TOOL_NAMES];
         const plan = [
             ...named.map(name => ({ tool: name, args: builtinArgs(name, work) })),
             { tool: "view", args: builtinArgs("view", work) },
@@ -238,6 +245,17 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
             } else {
                 expect(call.result ?? "", `${call.name}: the runtime refused a tool it did not offer`).not.toBe("");
             }
+            // Either way the model gets an explicit refusal, never the tool's own output (runtime 1.0.112 passes every
+            // named call, offered or not, to the hook, which refuses it with TOOL_CALLER_DENIED).
+            expect(call.result ?? "", `${call.name}: an explicit refusal`).toMatch(REFUSED);
+            expect(call.result ?? "", `${call.name}: no content of a call that ran`).not.toMatch(RAN);
+        }
+        expect(calls.filter(c => c.name !== "docs-read_note").map(c => spy.pre.filter(p => p.toolCallId === c.id).length),
+            "every named built-in call reached the hook once (runtime 1.0.112)").toEqual(calls.filter(c => c.name !== "docs-read_note").map(() => 1));
+        // The three CLI agent tools: hidden on offers (above) and each refused when named.
+        for (const name of ["read_agent", "list_agents", "write_agent"]) {
+            const call = calls.find(c => c.name === name);
+            expect(call?.result, `${name}: refused when named`).toMatch(/TOOL_CALLER_DENIED/);
         }
         // Nothing a refused call names happened: no file change, no shell, no permission request, no native task.
         expect(readFileSync(join(work, "target.txt"), "utf8")).toBe("ORIGINAL\n");
