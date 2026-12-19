@@ -22,7 +22,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as registry from "../../dist/identity-registry.js";
 import { createStdioHostRegistry } from "../../dist/stdio-host.js";
-import { createIdentityMcpRelayHost } from "../../dist/identity-mcp-relay.js";
+import { createIdentityMcpRelayHost, identityMcpRelayServers } from "../../dist/identity-mcp-relay.js";
+import { mcpPreCallDecision } from "../../dist/tool-identity-check.js";
 import * as grants from "../../dist/mcp-call-grants.js";
 import "../support/identity-token-fixture.mjs";
 
@@ -30,10 +31,10 @@ const grantsOf = (sessionId, server) => (grants.mcpCallGrantsForTests ?? (() => 
     .filter((g) => g.sessionId === sessionId && g.server === server);
 // Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
 const BOUNDED = Object.freeze({ timeout: 60_000 });
-// The credentialed cases need the identity relay, which serves owner-only Unix sockets: Windows does not provide them, so
-// the relay does not open there (a Run-as-me credential server is dropped, fail closed; mcp-identity-relay.test.mjs). The
-// public host case runs on every platform.
-const RELAY_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
+// The credentialed cases need the identity relay. It serves an owner-only (0600) Unix socket, which Windows cannot give, so
+// the relay never opens there and a credentialed server is dropped (fail closed; the Windows-only test below and
+// mcp-identity-relay.test.mjs). The same platform boundary as every relay test; the public host case runs on every platform.
+const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
 const SERVER = fileURLToPath(new URL("../helpers/stdio-relay-mcp.mjs", import.meta.url));
 const TOOLS = ["fetch", "slow", "stash", "replay", "cross", "nogrant", "forged"];
 const TOKEN_RESOURCES = JSON.stringify({ credapi: { provider: "entra", displayName: "Cred", resource: "api://cred", hosts: ["cred.example.test"] } });
@@ -154,7 +155,7 @@ const until = async (predicate, label, ms = 5_000) => {
     while (!predicate()) { if (Date.now() > deadline) assert.fail(`timed out: ${label}`); await new Promise((r) => setTimeout(r, 10)); }
 };
 
-test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send each; another call's grant, no grant and a forged grant are refused", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
+test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send each; another call's grant, no grant and a forged grant are refused", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     const [slow, fetchReply] = await Promise.all([call(client, "slow"), call(client, "fetch")]);
@@ -177,7 +178,7 @@ test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send eac
     for (const s of f.ownerSends) assert.equal(s.headers.authorization, undefined, "the process's own Authorization is dropped");
 });
 
-test("T5.10 (ruling): a completed or cancelled call's grant is refused while another call is live; revocation mid-call ends a grant", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
+test("T5.10 (ruling): a completed or cancelled call's grant is refused while another call is live; revocation mid-call ends a grant", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     // Completed: stash answers at once (its grant ends); replay names it while slow's grant is live.
@@ -210,7 +211,7 @@ test("T5.10 (ruling): a completed or cancelled call's grant is refused while ano
     assert.equal(f.ownerSends.length, 2, "no send after revocation");
 });
 
-test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, two results by JSON-RPC id, one send each", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
+test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, two results by JSON-RPC id, one send each", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
     const f = setup(t);
     const client = await f.open("s-user", "cred");
     assert.equal(f.spawned.length, 0);
@@ -226,7 +227,7 @@ test("T5.12: two concurrent first calls on a cold host: one spawn, two grants, t
     assert.equal(f.ownerSends.length, 2);
 });
 
-test("T5.6: the relay uses only Y's route: a custom Y's own provider; no route, a failing provider or an unapproved host send nothing", { ...BOUNDED, skip: RELAY_SKIP }, async (t) => {
+test("T5.6: the relay uses only Y's route: a custom Y's own provider; no route, a failing provider or an unapproved host send nothing", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
     const f = setup(t);
     const robo = await f.open("s-default", "robo");
     assert.equal(answer(await call(robo, "fetch")), "200");
@@ -250,4 +251,23 @@ test("T5.10(2) (ruling): a public server's host: overlapping calls, 0 grants, no
     assert.equal(grantsOf("s-user", "public").length, 0, "no grant for a public call");
     assert.equal(f.serverLog(`${f.logFile}.public`).find((e) => e.event === "start").relay, false, "the public host holds no relay socket");
     assert.equal(f.ownerSends.length + f.providerSends.length + f.asked.length, 0, "0 credential use");
+});
+
+// Windows: the relay does not open, so a credentialed STDIO server (credentialTarget set) is dropped before the CLI gets it:
+// a call to it is refused, nothing is sent with any credential and no credentialed host starts (fail closed).
+test("on Windows a credentialed STDIO executor call is refused: the relay does not open, 0 sends, no credentialed host", { ...BOUNDED, skip: process.platform !== "win32" && "Windows only" }, async (t) => {
+    const f = setup(t);
+    await assert.rejects(f.relay.open({ sessionId: "s-user", server: "cred", credentialTarget: "credapi" }), "the relay does not open");
+    const definitions = { cred: { type: "stdio", command: process.execPath, args: [SERVER], tools: ["fetch"] } };
+    const offered = await identityMcpRelayServers(definitions, "s-user", new Map([["cred", "credapi"]]), f.relay, () => {});
+    assert.deepEqual(Object.keys(offered), [], "the credentialed server is not offered without its relay");
+    const decision = mcpPreCallDecision({ serverName: "cred", toolName: "fetch", callerIdentityId: "user",
+        mcpServers: new Map(Object.keys(offered).map((name) => [name, name])) });
+    assert.equal(decision.ok, false, "a call to it is refused");
+    assert.equal(decision.code, "MCP_TOOL_UNDECLARED");
+    assert.equal(f.hosts.hosts().length, 0, "no host was claimed");
+    assert.equal(f.spawned.length, 0, "no credentialed host started");
+    assert.deepEqual(f.ownerSends, [], "nothing sent as the owner");
+    assert.deepEqual(f.providerSends, [], "nothing sent with a provider token");
+    assert.deepEqual(grantsOf("s-user", "cred"), [], "no grant was issued");
 });
