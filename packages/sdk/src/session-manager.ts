@@ -116,6 +116,7 @@ import path from "node:path";
 import os from "node:os";
 import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
 import { createMcpHttpGate, type McpHttpGateHost, type McpHttpGateUserSend } from "./mcp-http-gate.js";
+import { createStdioHostRegistry, STDIO_HOST_TICKET_ENV, type StdioHostInfo, type StdioHostRegistry } from "./stdio-host.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEHYDRATE_STORE_MAX_RETRIES = 1;
@@ -1686,6 +1687,10 @@ export class SessionManager {
     private toolCallerIdentities = new Map<string, string>();
     /** The session-bound HTTP MCP gate, created on first use. */
     private mcpHttpGate: McpHttpGateHost | null = null;
+    /** The worker-owned STDIO MCP hosts, created on first use. */
+    private stdioHosts: StdioHostRegistry | null = null;
+    /** A session's STDIO host teardown in progress: a later dispatch or destroy waits for it. */
+    private mcpHostTeardowns = new Map<string, Promise<void>>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
@@ -3503,34 +3508,95 @@ export class SessionManager {
         return this.mcpHttpGate;
     }
 
-    /**
-     * Audit and tests: what an HTTP server of a session's CLI configuration stands for (its gate endpoint's published
-     * upstream URL, configured headers and credential target), or null for anything else.
-     */
-    describeMcpLaunch(cfg: { url?: unknown } | null | undefined): Record<string, unknown> | null {
-        if (typeof cfg?.url !== "string") return null;
-        const described = this.mcpHttpGate?.describe(cfg.url);
-        return described ? { ...described.binding, type: "http", canonicalId: described.canonicalId } : null;
+    /** The STDIO host registry, created on first use. */
+    private _stdioHosts(): StdioHostRegistry {
+        if (!this.stdioHosts) {
+            this.stdioHosts = createStdioHostRegistry({
+                callerIdentity: (sessionId) => this._toolCallerIdentityId(sessionId),
+                sessionOwner: async (sessionId) => {
+                    if (!this.sessionCatalog) return null;
+                    const owner = (await this._readTurnLineage(sessionId)).owner;
+                    return owner ? `${owner.provider}\u0001${owner.subject}` : null;
+                },
+            });
+        }
+        return this.stdioHosts;
     }
 
-    /** End a session's MCP dispatch: its gate endpoints stop answering at once. Other sessions are untouched. */
-    private _closeMcpDispatch(sessionId: string): void {
+    /**
+     * Audit and tests: what a server of a session's CLI configuration stands for: an HTTP gate endpoint's published
+     * upstream URL, configured headers and credential target, or an unclaimed STDIO host ticket's launch definition.
+     * null for anything else.
+     */
+    describeMcpLaunch(cfg: { url?: unknown; env?: Record<string, unknown> } | null | undefined): Record<string, unknown> | null {
+        if (typeof cfg?.url === "string") {
+            const described = this.mcpHttpGate?.describe(cfg.url);
+            return described ? { ...described.binding, type: "http", canonicalId: described.canonicalId } : null;
+        }
+        const ticket = cfg?.env?.[STDIO_HOST_TICKET_ENV];
+        const described = typeof ticket === "string" ? this.stdioHosts?.describe(ticket) : null;
+        return described?.binding ? { ...described.binding, canonicalId: described.canonicalId } : null;
+    }
+
+    /** The STDIO hosts this manager owns (audit and tests). */
+    mcpStdioHosts(): StdioHostInfo[] {
+        return this.stdioHosts?.hosts() ?? [];
+    }
+
+    /**
+     * End a session's MCP dispatch: its gate endpoints stop answering at once, its STDIO hosts are fenced (stale tickets,
+     * no new claim) and then terminated and reaped exactly once. Other sessions are untouched.
+     */
+    private _closeMcpDispatch(sessionId: string): Promise<void> {
         this.mcpHttpGate?.closeSession(sessionId);
+        if (!this.stdioHosts) return Promise.resolve();
+        const hosts = this.stdioHosts;
+        const previous = this.mcpHostTeardowns.get(sessionId) ?? Promise.resolve();
+        const teardown = previous.then(() => hosts.closeSession(sessionId)).catch((error) => {
+            console.warn(`[SessionManager] STDIO host teardown for ${sessionId} failed: ${normalizeError(error).message}`);
+        }).finally(() => { if (this.mcpHostTeardowns.get(sessionId) === teardown) this.mcpHostTeardowns.delete(sessionId); });
+        this.mcpHostTeardowns.set(sessionId, teardown);
+        return teardown;
     }
 
     /**
      * The CLI's copy of a session's MCP servers, right before a create or resume: every HTTP server becomes a local
-     * endpoint of the dispatch gate bound to its published binding (the CLI holds no upstream URL and no header). A
-     * server without a trusted canonical id or a published HTTP binding, and a transport the gate cannot front (legacy
-     * SSE), is dropped (fail closed). STDIO servers pass unchanged.
+     * endpoint of the dispatch gate bound to its published binding (the CLI holds no upstream URL and no header); every
+     * STDIO server becomes the launcher shim with a single-use ticket for the session's worker-owned host. A server
+     * without a trusted canonical id, a published binding, or a transport a gate can front (legacy SSE), is dropped
+     * (fail closed).
      */
     private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
         canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
+        const pending = this.mcpHostTeardowns.get(sessionId);
+        if (pending) await pending;
         const out: Record<string, any> = {};
         for (const [name, cfg] of Object.entries(servers)) {
             if (!cfg || typeof cfg !== "object") continue;
             const remote = cfg.type === "http" || cfg.type === "sse" || (typeof cfg.url === "string" && typeof cfg.command !== "string");
-            if (!remote) { out[name] = cfg; continue; }
+            const tools = Array.isArray(cfg.tools) ? { tools: [...cfg.tools] } : {};
+            const timeout = typeof cfg.timeout === "number" ? { timeout: cfg.timeout } : {};
+            if (!remote) {
+                const canonicalId = canonicalOf(name);
+                if (!canonicalId || typeof cfg.command !== "string") {
+                    console.warn(`[SessionManager] MCP server "${name}" has no trusted binding; not offered.`);
+                    continue;
+                }
+                const relayEnv: Record<string, string> = {};
+                const definitionEnv: Record<string, unknown> = { ...(cfg.env && typeof cfg.env === "object" ? cfg.env : {}) };
+                for (const key of ["PILOTSWARM_IDENTITY_RELAY_SOCKET", "PILOTSWARM_IDENTITY_RELAY_TICKET"]) {
+                    if (typeof definitionEnv[key] === "string") relayEnv[key] = definitionEnv[key] as string;
+                    delete definitionEnv[key];
+                }
+                try {
+                    const shim = this._stdioHosts().issue({ sessionId, server: name, canonicalId, relayEnv,
+                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }) } : {}) });
+                    out[name] = { ...(cfg.type ? { type: cfg.type } : {}), command: shim.command, args: shim.args, env: shim.env, ...tools, ...timeout };
+                } catch (error) {
+                    console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
+                }
+                continue;
+            }
             const canonicalId = canonicalOf(name);
             if (!canonicalId || cfg.type !== "http") {
                 console.warn(`[SessionManager] MCP server "${name}" ${canonicalId ? "uses a transport the dispatch gate cannot front" : "has no trusted binding"}; not offered.`);
@@ -3539,8 +3605,7 @@ export class SessionManager {
             try {
                 const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
                     ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
-                out[name] = { type: "http", url, ...(Array.isArray(cfg.tools) ? { tools: [...cfg.tools] } : {}),
-                    ...(typeof cfg.timeout === "number" ? { timeout: cfg.timeout } : {}) };
+                out[name] = { type: "http", url, ...tools, ...timeout };
             } catch (error) {
                 console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
             }
@@ -5561,6 +5626,8 @@ export class SessionManager {
             await this._cancelAndDisconnect(sessionId, existing, "a hydrate");
         }
         this._forgetWarmSession(sessionId);
+        // Resolves once the session's STDIO server processes are reaped.
+        await this.mcpHostTeardowns.get(sessionId);
     }
 
     /**
@@ -6316,6 +6383,8 @@ export class SessionManager {
             this.sessionApplicationTools.delete(sessionId);
             this.clientSessionConfigs.delete(sessionId);
             this._forgetTurnState(sessionId);
+            // A destroyed session's STDIO server processes are reaped before the destroy completes.
+            await this.mcpHostTeardowns.get(sessionId);
             // Review SF-1 (#382): the session has ended (a terminal complete, cancel or delete); a cut mark set by its
             // last attempt has nothing left to protect. Cleared after the cleanup above.
             this.clearTurnCut(sessionId);
@@ -6518,9 +6587,10 @@ export class SessionManager {
         }
         this.workflowToolGeneration += 1;
         this.workflowToolShares.clear();
-        // The HTTP MCP gate stops answering.
+        // The HTTP MCP gate stops answering; every STDIO host this manager owns is terminated and reaped.
         const gate = this.mcpHttpGate; this.mcpHttpGate = null;
-        await gate?.closeAll().catch(() => undefined);
+        const hostRegistry = this.stdioHosts; this.stdioHosts = null;
+        await Promise.allSettled([gate?.closeAll(), hostRegistry?.closeAll()]);
         // An earlier generation's teardowns never hold back a later generation's shares.
         this.workflowToolTeardowns.clear();
         this.unsubscribeFeatureFlags?.();

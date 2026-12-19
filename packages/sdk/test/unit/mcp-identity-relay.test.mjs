@@ -18,7 +18,8 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
-import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
 useRunAsMeRegistry();
 
@@ -294,6 +295,7 @@ function managerFixture(t, relay) {
         closeSession: (id) => opened.push({ closed: id }),
         closeAll: () => {},
     };
+    publishTestMcpCatalog({ cred: CRED }, { cred: "example-api" });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { cred: CRED },
         mcpIdentityContexts: new Map([["cred", new Set(["default", "user"])]]),
@@ -302,7 +304,8 @@ function managerFixture(t, relay) {
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {
-        configs.push(config);
+        // What each CLI server stands for (a STDIO server reaches the CLI as the host shim with a ticket).
+        configs.push({ ...config, ...(config.mcpServers ? { mcpServers: cliMcpView(manager, config.mcpServers) } : {}) });
         fs.mkdirSync(path.join(home, config.sessionId), { recursive: true });
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };
@@ -533,6 +536,8 @@ test("a user-only server limited to a named agent reaches a Run-as-me tree only 
     const { manager, configs, opened } = managerFixture(t);
     declareRunAsMeToolAccess({ mcpServers: { cred: ["get_incident"], userapi: ["fetch"] } });
     const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
+    // The worker's catalog serves the agent's server too.
+    publishTestMcpCatalog({ cred: CRED, userapi: USER_API }, { cred: "example-api", userapi: "userapi" });
     const d = manager.workerDefaults;
     d.mcpIdentityContexts.set("userapi", new Set(["user"]));
     d.mcpCredentialTargets.set("userapi", "userapi");

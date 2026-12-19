@@ -1,9 +1,11 @@
 /**
  * Row 15, live: one STDIO MCP server offered to several sessions of one worker, through the real SessionManager, the
- * real Copilot CLI (it starts STDIO servers and talks to them) and the real identity MCP relay.
+ * real Copilot CLI (it starts the launcher shim and talks to it), the worker-owned STDIO host registry and the real
+ * identity MCP relay.
  *
  * Only the edges are fakes: the model (a scripted local endpoint), the token store, and the upstream HTTP service that
- * the server calls through the relay. The STDIO server is a real child of the CLI. It logs its start (pid, parent pid,
+ * the server calls through the relay. The STDIO server is a real child of the worker (here: this process, which hosts
+ * the SessionManager), one per (server, session), started on its first authorized call. It logs its start (pid, parent pid,
  * whether it holds a relay socket) and every method call with the caller the model named. It sends each call upstream
  * through its relay when it has one, and writes a marker file for write_note. The upstream service records the
  * credential every request carried.
@@ -26,7 +28,8 @@ import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
 import {
-    ambientProvider, declareMcpToolIdentities, identityRegistry, registerIdentity, validateMcpToolIdentities, validateToolIdentityDeclarations,
+    ambientProvider, declareMcpToolIdentities, identityRegistry, mcpTransportBindingOf, publishMcpToolPolicy, registerIdentity,
+    validateMcpToolIdentities, validateToolIdentityDeclarations,
 } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
@@ -257,6 +260,8 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         delete loaded.notes.identityContexts;
         delete loaded.notes.credentialTarget;
         assert.equal(target, FIXTURE_RESOURCE_KEY);
+        // The worker publishes its catalog with the rows; the STDIO host runs the published definition.
+        publishMcpToolPolicy({ catalog: { notes: mcpTransportBindingOf(loaded.notes, target) } });
 
         const rows = sessionRows();
         const byId = new Map(rows.map((r) => [r.id, r]));
@@ -330,14 +335,13 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const calls = log.filter((e) => e.event === "call");
         const pidsOf = (caller) => [...new Set(calls.filter((c) => c.caller === caller).map((c) => c.pid))];
 
-        // (a) How many server processes really start, and who shares one. Each is a child of the Copilot CLI, not of this
-        // test. Documented design (identity-mcp-relay.ts): a Run-as-me session's relayed server gets its own socket and a
-        // single-use ticket per (session, server), so it runs in its own process. Observed: the CLI starts one process per
-        // session it offers the server to, even for two default sessions with the same config; no process is shared.
-        assert.equal(live.length, starts.length, "every server process that started is still alive under the CLI");
+        // (a) How many server processes really start, and who shares one. Each is a child of the worker's STDIO host
+        // registry (this process hosts the SessionManager), never of the Copilot CLI, which runs only the launcher shim:
+        // one host per (server, session), started on the session's first authorized call; no process is shared.
+        assert.equal(live.length, starts.length, "every server process that started is still alive under the worker");
         for (const p of live) {
-            assert.notEqual(p.ppid, process.pid, "the CLI, not the test, started the server");
-            assert.match(p.parent, /copilot|--stdio|--headless/, `the server's parent is the Copilot CLI: ${p.parent}`);
+            assert.equal(p.ppid, process.pid, "the worker, not the CLI, started the server");
+            assert.doesNotMatch(p.parent, /copilot|--stdio|--headless/, `the server's parent is not the Copilot CLI: ${p.parent}`);
         }
         for (const caller of ["default", "ops", "alice", "bob"]) assert.equal(pidsOf(caller).length, 1, `${caller}: one live process for both calls`);
         const [defaultPid, opsPid, alicePid, bobPid] = ["default", "ops", "alice", "bob"].map((c) => pidsOf(c)[0]);

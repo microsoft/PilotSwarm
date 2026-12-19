@@ -1397,11 +1397,17 @@ function runAsLabel(runAs: ToolRunAs): string {
     return runAs.kind === "exact" ? runAs.id : runAs.kind;
 }
 
+/** A row that exposes its method to someone: not a present [] list. */
+function enabledRow(row: StoredToolIdentityRow): boolean {
+    return row.visibleTo === null || row.visibleTo.length > 0;
+}
+
 function stdioConflict(server: string, rows: ReadonlyMap<string, StoredToolIdentityRow>): string | null {
-    const entries = [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    // One host per (server, session): every enabled method shares one runAs. A [] row stays validated but is not exposed,
+    // so its runAs counts only once a reload enables it. Inherit for several callers is valid (the host runs as the
+    // session's identity); so is one exact id for callers other than it.
+    const entries = [...rows].filter(([, row]) => enabledRow(row)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     if (!entries.length) return null;
-    // One host per (server, session): every method, [] rows included, shares one runAs. Inherit for several callers is
-    // valid (the host runs as the session's identity); so is one exact id for callers other than it.
     const labels = new Set(entries.map(([, row]) => (row.runAs.kind === "exact" ? `exact:${row.runAs.id}` : row.runAs.kind)));
     if (labels.size <= 1) return null;
     return `server ${server}, ${entries.map(([tool, row]) => `${tool}=${runAsLabel(row.runAs)}`).join(", ")}; all methods of a STDIO server must share one runAs`;
@@ -1409,6 +1415,19 @@ function stdioConflict(server: string, rows: ReadonlyMap<string, StoredToolIdent
 
 function stdioConflictError(message: string): IdentitySessionError {
     return new IdentitySessionError(`${MCP_STDIO_RUN_AS_CONFLICT}: ${message}`, MCP_STDIO_RUN_AS_CONFLICT, 500);
+}
+
+/**
+ * The identity a STDIO server's one host per (server, session) runs as for the session's caller X: the common runAs of
+ * the server's enabled rows (X for inherit, else the declared id). null when the server has no enabled method (no host
+ * runs), when its enabled rows conflict, or when X is not set.
+ */
+export function mcpStdioHostExecutor(server: string, callerIdentityId: string | null | undefined): string | null {
+    const rows = mcpToolRows.get(server);
+    if (!rows || typeof callerIdentityId !== "string" || !callerIdentityId || stdioConflict(server, rows)) return null;
+    const first = [...rows.values()].find(enabledRow);
+    if (!first) return null;
+    return first.runAs.kind === "inherit" ? callerIdentityId : first.runAs.id;
 }
 
 /** The STDIO conflict of a declared server's current rows ("MCP_STDIO_RUN_AS_CONFLICT: ..."), or null. */
@@ -1419,8 +1438,8 @@ export function mcpStdioRunAsConflict(server: string): string | null {
 }
 
 /**
- * The STDIO rule for one server's rows, as a pure check for an attach or a reload before anything starts: every row (a
- * [] row included) declares the server's one runAs. Throws MCP_STDIO_RUN_AS_CONFLICT naming each method's runAs; a
+ * The STDIO rule for one server's rows, as a pure check for an attach or a reload before anything starts: every enabled
+ * row (a [] row is not counted until enabled) declares the server's one runAs. Throws MCP_STDIO_RUN_AS_CONFLICT naming each method's runAs; a
  * malformed row throws IDENTITY_REGISTRY_INVALID.
  */
 export function checkMcpStdioRunAs(server: string, tools: Readonly<Record<string, ToolIdentityDeclaration>>): void {

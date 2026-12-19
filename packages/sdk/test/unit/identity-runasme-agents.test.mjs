@@ -15,7 +15,8 @@ import path from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
 import { bindCapabilities } from "../../dist/capability-runtime.js";
-import { declareRunAsMeToolAccess, identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
 const ROWS = { "id-root": "user", "id-child": "user", "m-root": "default" };
 const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
@@ -39,6 +40,7 @@ function managerFixture(t, { check = true } = {}) {
         closeAll: () => {},
     };
     const checked = [];
+    publishTestMcpCatalog({ userapi: USER_API }, { userapi: "userapi" });
     const manager = new SessionManager(undefined, null, {
         mcpIdentityContexts: new Map([["userapi", new Set(["user"])]]),
         mcpCredentialTargets: new Map([["userapi", "userapi"]]),
@@ -49,7 +51,8 @@ function managerFixture(t, { check = true } = {}) {
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {
-        configs.push(config);
+        // What each CLI server stands for (a STDIO server reaches the CLI as the host shim with a ticket).
+        configs.push({ ...config, ...(config.mcpServers ? { mcpServers: cliMcpView(manager, config.mcpServers) } : {}) });
         fs.mkdirSync(path.join(home, config.sessionId), { recursive: true });
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };

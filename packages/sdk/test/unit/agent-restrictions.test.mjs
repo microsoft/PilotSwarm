@@ -21,6 +21,7 @@ import { PilotSwarmWorker } from "../../dist/worker.js";
 import { AgentPlacementError, agentCeilingToolAllowlist } from "../../dist/session-manager.js";
 import { registerActivities, resolveAgentDefinitionForCaller } from "../../dist/session-proxy.js";
 import { declareRunAsMeToolAccess, identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 // The fixture's own model catalog. Without it the worker reads whatever catalog the working directory holds
@@ -130,7 +131,8 @@ function fixture(t, { rows = {} } = {}) {
     const plans = new Map();
     const results = [];
     const open = (c) => {
-        configs.push(c);
+        // What each CLI server stands for (a STDIO server reaches the CLI as the host shim with a ticket).
+        configs.push({ ...c, ...(c.mcpServers ? { mcpServers: cliMcpView(manager, c.mcpServers) } : {}) });
         fs.mkdirSync(path.join(stateDir, c.sessionId), { recursive: true });
         return fakeCopilotSession(c, plans, results);
     };

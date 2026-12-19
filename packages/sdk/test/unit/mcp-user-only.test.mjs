@@ -17,6 +17,7 @@ import { PilotSwarmWorker } from "../../dist/worker.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
 import { IDENTITY_MCP_RELAY_SOCKET_ENV, IDENTITY_MCP_RELAY_TICKET_ENV } from "../../dist/identity-mcp-relay.js";
 import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -61,7 +62,7 @@ function managerFixture(t, { relay } = {}) {
     declareTestMcpMethods({ cluster: { read: { visibleTo: ["default"], runAs: "inherit" } } });
     const home = tmp("ps-useronly-home-");
     const configs = [];
-    publishTestMcpCatalog({ wiq: USER_ONLY, cluster: CLUSTER });
+    publishTestMcpCatalog({ wiq: USER_ONLY, cluster: CLUSTER }, { wiq: "workiq" });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { wiq: USER_ONLY, cluster: CLUSTER },
         mcpIdentityContexts: new Map([["wiq", new Set(["user"])]]),
@@ -71,7 +72,8 @@ function managerFixture(t, { relay } = {}) {
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {
-        configs.push(config);
+        // What each CLI server stands for (a STDIO server reaches the CLI as the host shim with a ticket).
+        configs.push({ ...config, ...(config.mcpServers ? { mcpServers: cliMcpView(manager, config.mcpServers) } : {}) });
         fs.mkdirSync(path.join(home, config.sessionId), { recursive: true });
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };

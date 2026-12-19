@@ -19,7 +19,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import {
     ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests,
-    sealIdentityRegistry, validateMcpToolIdentities, validateToolIdentityDeclarations,
+    mcpTransportBindingOf, publishMcpToolPolicy, sealIdentityRegistry, validateMcpToolIdentities, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
@@ -95,14 +95,17 @@ function managerFixture(home, baseUrl, rows, nativeSubagents = "sync") {
     }] });
     const notesCalls = join(home, "notes-calls.log");
     const docsCalls = join(home, "docs-calls.log");
+    const servers = {
+        docs: { type: "stdio", command: process.execPath, args: [NOTES_MCP, docsCalls], tools: ["read_note", "write_note"] },
+        notes: { type: "stdio", command: process.execPath, args: [NOTES_MCP, notesCalls], tools: ["read_note", "write_note"] },
+    };
+    // The worker's published catalog: the worker-owned STDIO hosts run these definitions.
+    publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(servers).map(([id, definition]) => [id, mcpTransportBindingOf(definition)])) });
     const manager = new SessionManager(undefined, null, {
         frameworkBasePrompt: "Tool identity hook test.",
         nativeSubagents,
         modelProviders: registry,
-        baseMcpServers: {
-            docs: { type: "stdio", command: process.execPath, args: [NOTES_MCP, docsCalls], tools: ["read_note", "write_note"] },
-            notes: { type: "stdio", command: process.execPath, args: [NOTES_MCP, notesCalls], tools: ["read_note", "write_note"] },
-        },
+        baseMcpServers: servers,
     }, join(home, "session-state"));
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
