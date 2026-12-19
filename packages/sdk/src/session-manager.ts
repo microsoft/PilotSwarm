@@ -7,11 +7,11 @@ import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
-import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
+import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskName, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
 import { attachedFoldersOf, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
-import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit } from "./native-subagents.js";
+import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
 import { createFeatureTools, FEATURE_OPERATION_SPECS } from "./feature-tools.js";
 import { createMotdTools, MOTD_OPERATION_SPECS, type MotdArtifactImage } from "./motd-tools.js";
@@ -5121,7 +5121,29 @@ export class SessionManager {
                 }
                 servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
+            const beforeDispatch = servers;
             servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
+            // A native task's servers: its own dispatch of its selection, within what dispatched for the parent (fresh STDIO
+            // host tickets for the session's hosts, gate endpoints for HTTP). A server that did not dispatch is dropped.
+            if (nativeTaskAccess && Array.isArray(sessionConfig.customAgents)) {
+                for (const agent of sessionConfig.customAgents as Array<{ name: string; mcpServers?: Record<string, any> }>) {
+                    if (!(NATIVE_TASK_NAMES as readonly string[]).includes(agent.name)) continue;
+                    const selection = nativeTaskAccess.mcpServers[agent.name as NativeTaskName];
+                    const narrowed = nativeLimit ? nativeLimit.filterMcp(selection) : selection;
+                    assertNativeMcpSelection(Object.fromEntries(Object.entries(narrowed).map(([name, pick]) => [name, { tools: pick.tools }])));
+                    const subset: Record<string, any> = {};
+                    for (const [name, pick] of Object.entries(narrowed)) {
+                        if (!Object.hasOwn(servers, name) || !Object.hasOwn(beforeDispatch, name)) continue;
+                        subset[name] = { ...beforeDispatch[name], tools: [...pick.tools] };
+                    }
+                    const dispatched = Object.keys(subset).length ? await this._dispatchMcpServers(sessionId, subset, canonicalMcpServerId) : {};
+                    for (const [name, cfg] of Object.entries(dispatched)) {
+                        if (!this.describeMcpLaunch(cfg)) throw new Error(`NATIVE_MCP_RAW_DEFINITION: native task MCP server "${name}" is not a dispatch of this worker.`);
+                    }
+                    if (Object.keys(dispatched).length) agent.mcpServers = dispatched;
+                    else delete agent.mcpServers;
+                }
+            }
             if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
             else delete sessionConfig.mcpServers;
         };

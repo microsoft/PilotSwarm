@@ -49,6 +49,8 @@ used or anything is forwarded (`MCP_DISPATCH_STALE`); a transport that cannot ho
 `TOOL_RUN_AS_DENIED`; batches, unknown methods and legacy SSE servers are refused or not offered
 (`MCP_ROUTE_UNSUPPORTED`). STDIO servers run in one worker-owned host per (server, session) with a scrubbed environment
 (only a default-identity host keeps the four `AZURE_*` workload variables), started lazily and reaped with the session.
+A native task's MCP servers are the session's own dispatch of its `nativeTaskTools` selection, within the servers that
+dispatched for its session (gate endpoints and host shims for the session's hosts): never a server definition.
 **Breaking for relay-aware STDIO servers:** each credentialed call carries a grant in `params._meta["pilotswarm/grant"]`,
 and every identity relay frame must name it and the method (`grant`, `tool`); the relay sends nothing without the
 call's live grant (`IDENTITY_RELAY_GRANT_INVALID`) and adds only the executor's credential.
