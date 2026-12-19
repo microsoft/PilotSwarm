@@ -217,7 +217,7 @@ test("a child inherits: an identityId there is only an equality assertion; a mis
     const catalog = recordingCatalog({ root: { owner: null, identity: "cluster", mode: "default" } });
     const c = client(catalog);
     const mismatch = await refusal(() => c.createSession({ parentSessionId: "root", identityId: "user" }));
-    assert.deepEqual(mismatch, { code: "IDENTITY_BINDING_IMMUTABLE", status: 409, message: "A session's identity cannot change." });
+    assert.deepEqual(mismatch, { code: "IDENTITY_BINDING_IMMUTABLE", status: 409, message: "The session identity cannot be changed." });
     assert.equal(catalog.writes.length, 0);
     await c.createSession({ sessionId: "kid", parentSessionId: "root", identityId: "cluster" });
     assert.equal(catalog.writes.length, 1);

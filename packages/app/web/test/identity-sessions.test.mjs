@@ -762,3 +762,217 @@ test("P-C1: canvas KV, canvas files and page actions on an identity session refu
     assert.equal(calls.filter(([n]) => n === "sendMessage").length, 2);
     assert.equal(calls.filter(([n]) => n === "readCanvasKv").length, 1);
 });
+
+// ── ROW 8: once created, a session's owning logical identity cannot change ──
+//
+// Every session update path is refused, typed, when its request carries an identity selector or an owner key, by raw
+// presence (a value equal to the current identity, null, "" or undefined included): the whole request, nothing
+// applied, no transport call. Identity selectors: 409 IDENTITY_BINDING_IMMUTABLE. Owner keys: 400
+// IDENTITY_SELECTOR_INVALID; with both present the 400 answers first (request validation before the state conflict).
+// Another principal still gets NOT_FOUND first. The create operations keep their identity inputs. /portal-ws carries
+// no session update (subscribe, unsubscribe and theme messages only), so it has no case here.
+const IMMUTABLE_BODY = { ok: false, code: "IDENTITY_BINDING_IMMUTABLE", error: "The session identity cannot be changed.",
+    fix: "Create a new independent session." };
+const OWNER_BODY = { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "The caller cannot set the session owner or credentials.",
+    fix: "Send only the logical identity and ordinary create options." };
+const SELECTOR_KEYS = ["identity", "identityId", "identityMode", "identityLabel", "logicalIdentity", "runAs"];
+const OWNER_KEYS = ["owner", "ownerKind", "provider", "subject"];
+// "user" is ida's current identity (a matching value); "default" another; null and "" are still present.
+const SELECTOR_VALUES = ["user", "default", null, ""];
+const UPDATE_WRITES = ["renameSession", "setSessionModel", "sendMessage"];
+
+function row8Fixture() {
+    const f = fixture();
+    const titles = new Map(Object.keys(SESSIONS).map((id) => [id, `title-${id}`]));
+    f.runtime.transport.renameSession = async (...a) => { f.calls.push(["renameSession", ...a]); titles.set(a[0], a[1]); };
+    f.runtime.transport.setSessionModel = async (...a) => { f.calls.push(["setSessionModel", ...a]); };
+    const writes = () => f.calls.filter(([n]) => UPDATE_WRITES.includes(n));
+    return { ...f, titles, writes };
+}
+
+async function row8Http(t, runtime) {
+    const users = { alice, bob, admin };
+    const app = express();
+    app.use(express.json());
+    app.use("/api/v1", createApiRouter({
+        runtime,
+        requireAuth: (req, res, next) => {
+            const auth = users[req.get("x-test-user")];
+            if (!auth) return res.status(401).json({ error: { code: "UNAUTHENTICATED" } });
+            req.auth = auth;
+            next();
+        },
+    }));
+    const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+    return async (user, method, path, body) => {
+        const res = await fetch(`${base}${path}`, {
+            method, headers: { "content-type": "application/json", "x-test-user": user }, body: JSON.stringify(body),
+        });
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch { json = text; }
+        return { status: res.status, body: json };
+    };
+}
+
+/** The binding as the owner reads it: identity mode and identity owner of the session row. */
+async function bindingOf(runtime, sessionId) {
+    const row = await runtime.call("getSession", { sessionId }, alice);
+    return { identityMode: row?.identityMode, identity: row?.identity ?? null };
+}
+
+test("R8-1 PATCH rename with an identity selector (matching, other, null, empty) is refused 409 IDENTITY_BINDING_IMMUTABLE; nothing applied", async (t) => {
+    const { runtime, titles, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    const before = await bindingOf(runtime, "ida");
+    for (const key of SELECTOR_KEYS) {
+        for (const value of SELECTOR_VALUES) {
+            const res = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", [key]: value });
+            assert.deepEqual(res, { status: 409, body: IMMUTABLE_BODY }, `${key}=${JSON.stringify(value)}`);
+        }
+    }
+    assert.deepEqual(writes(), [], "no rename reached the transport");
+    assert.equal(titles.get("ida"), "title-ida", "the title of a mixed {title, identity} request is unchanged");
+    assert.deepEqual(await bindingOf(runtime, "ida"), before, "binding unchanged");
+    // A managed (default identity) session is held to the same rule.
+    const res = await call("bob", "PATCH", "/management/sessions/m1", { title: "renamed", identity: "default" });
+    assert.deepEqual(res, { status: 409, body: IMMUTABLE_BODY }, "managed session, matching identity");
+    assert.equal(titles.get("m1"), "title-m1");
+});
+
+test("R8-2 a selector nested in options (model switch, send) is refused 409; nothing applied", async (t) => {
+    const { runtime, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    for (const key of SELECTOR_KEYS) {
+        const model = await call("alice", "POST", "/management/sessions/ida/model", { options: { model: "m2", [key]: "user" } });
+        assert.deepEqual(model, { status: 409, body: IMMUTABLE_BODY }, `model options.${key}`);
+        const send = await call("alice", "POST", "/sessions/ida/messages", { prompt: "hi", options: { [key]: "default" } });
+        assert.deepEqual(send, { status: 409, body: IMMUTABLE_BODY }, `send options.${key}`);
+    }
+    assert.deepEqual(writes(), []);
+});
+
+test("R8-3 owner keys on an update are refused 400 IDENTITY_SELECTOR_INVALID (top level and nested); with a selector too, the 400 answers", async (t) => {
+    const { runtime, titles, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    for (const key of OWNER_KEYS) {
+        const value = key === "owner" ? { provider: "dev", subject: "mallory" } : "mallory";
+        const top = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", [key]: value });
+        assert.deepEqual(top, { status: 400, body: OWNER_BODY }, `top-level ${key}`);
+        const nested = await call("alice", "POST", "/management/sessions/ida/model", { options: { model: "m2", [key]: value } });
+        assert.deepEqual(nested, { status: 400, body: OWNER_BODY }, `options.${key}`);
+    }
+    const both = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", identity: "default", owner: { provider: "dev", subject: "mallory" } });
+    assert.deepEqual(both, { status: 400, body: OWNER_BODY }, "owner key and selector: 400 first");
+    assert.deepEqual(writes(), []);
+    assert.equal(titles.get("ida"), "title-ida");
+});
+
+test("R8-4 control: a plain rename and a plain model switch still apply; the binding is unchanged", async (t) => {
+    const { runtime, titles, calls } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    const before = await bindingOf(runtime, "ida");
+    const renamed = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed" });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal(titles.get("ida"), "renamed");
+    const model = await call("alice", "POST", "/management/sessions/ida/model", { options: { model: "m2" } });
+    assert.equal(model.status, 200, JSON.stringify(model.body));
+    assert.deepEqual(calls.filter(([n]) => n === "renameSession").map(([, id, title]) => [id, title]), [["ida", "renamed"]]);
+    assert.equal(calls.filter(([n]) => n === "setSessionModel").length, 1);
+    assert.deepEqual(await bindingOf(runtime, "ida"), before);
+});
+
+test("R8-5 another principal (admin included) gets NOT_FOUND for an identity session, not the 409; nothing applied", async (t) => {
+    const { runtime, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    for (const user of ["bob", "admin"]) {
+        const res = await call(user, "PATCH", "/management/sessions/ida", { title: "renamed", identity: "default" });
+        assert.equal(res.status, 404, `${user}: ${JSON.stringify(res.body)}`);
+        assert.equal(res.body?.error?.code, "NOT_FOUND");
+    }
+    assert.deepEqual(writes(), []);
+});
+
+test("R8-6 the legacy /api/rpc dispatch (runtime.call, raw params) refuses by raw presence, undefined included; its wire body is the typed one", async () => {
+    const { createJsonRpcError } = await import("../server.js");
+    const { runtime, titles, writes } = row8Fixture();
+    const immutable = (err) => {
+        assert.equal(err?.name, "IdentitySessionError", String(err?.stack ?? err));
+        assert.equal(err.code, "IDENTITY_BINDING_IMMUTABLE");
+        assert.equal(err.status, 409);
+        assert.deepEqual(createJsonRpcError(err), { status: 409, body: IMMUTABLE_BODY });
+        return true;
+    };
+    for (const key of SELECTOR_KEYS) {
+        for (const value of [undefined, "", "user"]) {
+            await assert.rejects(runtime.call("renameSession", { sessionId: "ida", title: "x", [key]: value }, alice), immutable, `${key}=${String(value)}`);
+            await assert.rejects(runtime.call("setSessionModel", { sessionId: "ida", options: { model: "m2", [key]: value } }, alice), immutable,
+                `options.${key}=${String(value)}`);
+        }
+    }
+    const owner = (err) => {
+        assert.equal(err?.code, "IDENTITY_SELECTOR_INVALID", String(err?.stack ?? err));
+        assert.deepEqual(createJsonRpcError(err), { status: 400, body: OWNER_BODY });
+        return true;
+    };
+    for (const key of OWNER_KEYS) {
+        await assert.rejects(runtime.call("renameSession", { sessionId: "ida", title: "x", [key]: undefined }, alice), owner, key);
+    }
+    assert.deepEqual(writes(), []);
+    assert.equal(titles.get("ida"), "title-ida");
+    // Control on the same path.
+    await runtime.call("renameSession", { sessionId: "ida", title: "rpc-renamed" }, alice);
+    assert.equal(titles.get("ida"), "rpc-renamed");
+});
+
+test("R8-7 the create operations still take identityMode and identityId", async (t) => {
+    const { runtime, called } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    const created = await call("alice", "POST", "/sessions", { model: "m", identityMode: "user", identityId: "user" });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const [[, opts]] = called("createSession");
+    assert.equal(opts.identityMode, "user");
+    assert.equal(opts.identityId, "user");
+});
+
+test("R8-8 control: sendMessage and steerSessionTurn with their ordinary options still apply, over HTTP and /api/rpc", async (t) => {
+    const { runtime, calls } = row8Fixture();
+    runtime.transport.steerSessionTurn = async (...a) => { calls.push(["steerSessionTurn", ...a]); return { ok: true }; };
+    const call = await row8Http(t, runtime);
+    const sent = await call("alice", "POST", "/sessions/ida/messages",
+        { prompt: "hello", options: { enqueueOnly: true, clientMessageIds: ["c-1"] } });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const steered = await call("alice", "POST", "/management/sessions/ida/steer", { options: { text: "go left", requestId: "r-1" } });
+    assert.equal(steered.status, 200, JSON.stringify(steered.body));
+    await runtime.call("sendMessage", { sessionId: "ida", prompt: "again", options: { enqueueOnly: true, clientMessageIds: ["c-2"] } }, alice);
+    await runtime.call("steerSessionTurn", { sessionId: "ida", options: { text: "go right", requestId: "r-2", replacesClientMessageId: "c-2" } }, alice);
+    assert.equal(calls.filter(([n]) => n === "sendMessage").length, 2);
+    assert.deepEqual(calls.filter(([n]) => n === "steerSessionTurn").map(([, id, opts]) => [id, opts.text, opts.requestId]),
+        [["ida", "go left", "r-1"], ["ida", "go right", "r-2"]]);
+});
+
+test("R8-9 free-form user data is not a selector: Workflow inputs and an input payload with fields named subject and owner are not refused", async (t) => {
+    const { runtime, calls } = row8Fixture();
+    runtime.transport.startSessionWorkflowDefinition = async (...a) => { calls.push(["startSessionWorkflowDefinition", ...a]); return { runId: "run-1" }; };
+    runtime.transport.sendWorkflowInput = async (...a) => { calls.push(["sendWorkflowInput", ...a]); return { ok: true }; };
+    const call = await row8Http(t, runtime);
+    const userData = { subject: "Quarterly report", owner: "finance team", provider: "contoso" };
+    const started = await call("bob", "POST", "/sessions/m1/workflow-definitions/start",
+        { definitionId: "def-1", inputs: { ...userData }, vars: { ...userData }, operationId: "op-1" });
+    assert.equal(started.status, 200, JSON.stringify(started.body));
+    const input = await call("bob", "POST", "/sessions/m1/workflow/inputs",
+        { contract: "review", payload: { ...userData }, operationId: "op-2" });
+    assert.equal(input.status, 200, JSON.stringify(input.body));
+    await runtime.call("sendWorkflowInput", { sessionId: "m1", contract: "review", payload: { ...userData }, operationId: "op-3" }, bob);
+    const [[, startedId, startOpts]] = calls.filter(([n]) => n === "startSessionWorkflowDefinition");
+    assert.equal(startedId, "m1");
+    assert.deepEqual(startOpts.inputs, userData, "the user's inputs reach the Workflow unchanged");
+    const inputs = calls.filter(([n]) => n === "sendWorkflowInput");
+    assert.equal(inputs.length, 2);
+    for (const [, id, sentInput] of inputs) {
+        assert.equal(id, "m1");
+        assert.deepEqual(sentInput.payload, userData, "the payload reaches the Workflow unchanged");
+    }
+});
