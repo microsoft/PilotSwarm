@@ -13,14 +13,14 @@ The portal shell fills the visible phone screen above the on-screen keyboard by 
 | Name | Meaning |
 |---|---|
 | `--ps-app-top`, `--ps-app-height` | CSS custom properties that position and size the fixed `.portal-app-shell` and portalled phone overlays. |
-| `reconcileVisualViewport` | Pure function that computes the shell `height` and `top` from layout viewport, visual viewport, scroll, and focus inputs. |
+| `reconcileVisualViewport` | Stateless pure function that computes `{ height, top, unscaled }` from layout viewport, visual viewport, scroll, and focus inputs. |
 | `body.ps-kb-takeover` | Body class toggled while the on-screen keyboard shrinks the viewport and `.ps-prompt-input` has focus. |
 | `.portal-mobile-status` | Dismissible phone status row rendered below `.portal-header`. |
-| `resyncComposerCaret` | Helper that forces WebKit to recompute the native caret position on `.ps-prompt-input` without losing value, selection, or focus. |
+| `resyncComposerCaret` | Helper that forces a layout read and, for non-empty text, a 1-char selection nudge on `.ps-prompt-input` while restoring selection and focus. |
 
 ## Repro
 
-A phone user opens a chat session on a `393 x 852` iOS Safari screen and taps the empty composer box.
+A phone user opens a chat session on a `393 x 852` iOS Safari screen and taps the composer box.
 
 | Step | What happens | Shell and caret state |
 |---|---|---|
@@ -43,32 +43,34 @@ Four browser viewport and painting behaviors combine on iOS Safari and WKWebView
 
 ## The fix
 
-Compute `--ps-app-height` and `--ps-app-top` with `reconcileVisualViewport`, hide `.portal-mobile-status` under `body.ps-kb-takeover`, apply `ps-kb-takeover` synchronously in `useLayoutEffect`, and call `resyncComposerCaret` when takeover or viewport geometry settles.
+Compute `--ps-app-height` and `--ps-app-top` with `reconcileVisualViewport`, hide `.portal-mobile-status` under `body.ps-kb-takeover`, apply `ps-kb-takeover` synchronously in `useLayoutEffect`, and resync focused composer caret geometry on unscaled mobile viewports.
 
 ### Same repro with the fix
 
 | Step | What happens | Shell and caret state |
 |---|---|---|
-| 1 | The page rests with no keyboard open. | `baseline = { width: 393, innerHeight: 852 }`, `--ps-app-top = 0px`, `--ps-app-height = 852px`. |
-| 2 | User taps `.ps-prompt-input` and the keyboard opens (`vvHeight = 484`, `vvOffsetTop = 192`, `vvPageTop = 368`, `bodyTop = -368`, `scrollY = 0`, `scale = 1`). | Viewport and takeover listeners run synchronously on the same frame. |
-| 3 | **Now differs:** `reconcileVisualViewport` compares `offsetTop`, `pageTop - scrollY`, and `-bodyTop - scrollY` at `scale === 1`. | `--ps-app-top = 368px`, `--ps-app-height = 484px`. Shell aligns to `[0, 484]` inside the visual viewport. |
+| 1 | The page rests with no keyboard open. | `innerHeight = 852`, `vvHeight = 852`, `--ps-app-top = 0px`, `--ps-app-height = 852px`. |
+| 2 | User taps `.ps-prompt-input` and the keyboard opens (`vvHeight = 484`, `vvOffsetTop = 192`, `vvPageTop = 368`, `bodyTop = -368`, `scrollY = 0`, `scale = 1`). | Viewport and takeover listeners run synchronously on the same frame on unscaled mobile screens. |
+| 3 | **Now differs:** `reconcileVisualViewport` takes `max(offsetTop, pageTop - scrollY, -bodyTop - scrollY)` clamped to `[0, innerHeight - vvHeight]`. | `--ps-app-top = 368px`, `--ps-app-height = 484px`. Shell aligns to `[0, 484]` inside the visual viewport. |
 | 4 | **Now differs:** `useLayoutEffect` adds `body.ps-kb-takeover` before paint and folds `.portal-header`, `.portal-mobile-status`, and `.ps-toolbar.is-mobile`. | Chat header stays visible at the top. Bottom sits flush above the keyboard with zero black gap. |
-| 5 | **Now differs:** `resyncComposerCaret` triggers a layout reflow and safe selection nudge on `.ps-prompt-input` after geometry settles. | Caret aligns inside `.ps-prompt-input`. Draft text, selection range, and focus remain unchanged (right). |
+| 5 | **Now differs:** Empty composers avoid post-paint drift via steps 3–4 plus a layout read; non-empty composers also get a 1-char `setSelectionRange` nudge. | Caret aligns inside `.ps-prompt-input`. Draft text, selection range, and focus remain unchanged (right). |
 
 ### Second trace — layout-viewport shrink and post-keyboard drift
 
 | Step | What happens | Reconciled result |
 |---|---|---|
-| 1 | Page rests at `393 x 852`. | `baseline.innerHeight = 852`, `height = 852`, `top = 0`. |
-| 2 | Keyboard opens with `resizes-content`: `innerHeight = 376`, `vvHeight = 376`, `vvOffsetTop = 98`, `scale = 1`. | `reconcileVisualViewport` sees layout height matches visual height at `scale === 1` and returns `height = 376`, `top = 0`. |
-| 3 | User closes keyboard (`focusout`, no editable element focused): `innerHeight = 852`, `vvHeight = 796`, `scrollY = 18`, `scale = 1`. | `focusout` settle resets `window.scrollTo(0, 0)`. `0 < 852 - 796 < 120` restores `height = 852`, `top = 0`. |
+| 1 | Page rests at `393 x 852`. | `height = 852`, `top = 0`. |
+| 2 | Keyboard opens with `resizes-content`: `innerHeight = 376`, `vvHeight = 376`, `vvOffsetTop = 98`, `scale = 1`. | Upper bound `innerHeight - vvHeight` is `0`, so `reconcileVisualViewport` returns `height = 376`, `top = 0`. |
+| 3 | User closes keyboard (`focusout`, no editable element or iframe focused): `innerHeight = 852`, `vvHeight = 796`, `scrollY = 18`, `scale = 1`. | `focusout` settle resets `window.scrollTo(0, 0)`. `0 < 852 - 796 < 120` restores `height = 852`, `top = 0`. |
 
 ## What the fix does not cover
 
 | Case | Behavior | Example |
 |---|---|---|
-| Pinch-zoomed viewports (`scale !== 1`) | Uses raw `visualViewport.height` and `visualViewport.offsetTop` without unscaled drift or pan overrides. | User zooms to `scale = 1.5`; `--ps-app-top` follows raw `offsetTop`. |
-| Active IME composition | Skips the `setSelectionRange` nudge while `isComposing` is true to preserve candidate text. | User types Japanese kana; caret resync waits until `compositionend`. |
+| Pinch-zoomed viewports (`scale !== 1`) | Uses raw `visualViewport.height` and `visualViewport.offsetTop`, coalesces via `rAF`, and skips caret resync. | User zooms to `scale = 1.5`; `--ps-app-top` follows raw `offsetTop`. |
+| Desktop viewports | Coalesces viewport events via `rAF` and skips `App`-level caret resync. | Desktop user resizes a `1440 x 900` window; zero `setSelectionRange` calls run. |
+| Empty composer (`value === ""`) | Cannot move caret by 1 character without mutating `value` or blurring; relies on reconciled viewport geometry and synchronous `useLayoutEffect` takeover. | User taps an empty box; shell and chrome commit before first paint. |
+| Focused iframe (`IFRAME`) | Treated by `mayHoldKeyboardFocus` as potentially owning keyboard focus, so unfocused-only drift restore and `scrollTo(0, 0)` stay off. | Focus moves into a canvas iframe with an iPad shortcut bar (`60px`); shell stays at `vvHeight`. |
 | Residual drift `>= 120px` while unfocused | Keeps `visualViewport.height` so a still-open keyboard does not hide content behind it. | `innerHeight = 852`, `vvHeight = 480`, no input focused: shell stays `480px`. |
 | Separate modal viewport trackers | `Modal`, `SessionSearchOverlay`, and `IconTooltip` keep their existing `visualViewport` listeners untouched. | Session search dialog keeps its own top/height math. |
 
@@ -84,6 +86,7 @@ Compute `--ps-app-height` and `--ps-app-top` with `reconcileVisualViewport`, hid
 ## Compatibility and risks
 
 - **Existing surfaces:** `--ps-app-height` and `--ps-app-top` remain mirrored onto `document.documentElement.style` inside `App()` and `.portal-app-shell`. `evaluateKeyboardTakeover` keeps its signature and behavior.
+- **IME composition safety:** One shared ref-counted tracker (`attachComposerCompositionTracker` and `requestComposerCaretResync`) skips `setSelectionRange` during composition. It replays a skipped resync at `compositionend` and resets on `focusout`.
 - **Risk — selection collapse during caret resync:** For non-collapsed selections (`start !== end`), `resyncComposerCaret` nudges `end` while keeping `selectionStart` constant, then restores `(start, end, direction)`. This prevents `Composer`'s `selectionStart !== promptState.cursor` check from collapsing range selections.
 - **Risk — eager bundle budget:** `packages/app/web/src/lib/visual-viewport.js` adds under `3 KB` of pure JavaScript, keeping `bundle-lazy-split.test.mjs` well below its cap.
 
@@ -92,8 +95,8 @@ Compute `--ps-app-height` and `--ps-app-top` with `reconcileVisualViewport`, hid
 | Kind | Name | Location |
 |---|---|---|
 | Module | `visual-viewport.js` | `packages/app/web/src/lib/visual-viewport.js` |
-| Exports | `reconcileVisualViewport`, `isEditableElement`, `readBrowserViewportSample`, and six threshold constants | `packages/app/web/src/lib/visual-viewport.js` |
-| Export | `resyncComposerCaret` | `packages/app/ui/react/src/web-app.js` (re-exported via `pilotswarm/ui-react`) |
+| Exports | `reconcileVisualViewport`, `isEditableElement`, `mayHoldKeyboardFocus`, `readBrowserViewportSample`, `VISUAL_VIEWPORT_SCALE_EPSILON`, `VISUAL_VIEWPORT_POST_KB_DRIFT_MAX_PX` | `packages/app/web/src/lib/visual-viewport.js` |
+| Exports | `resyncComposerCaret`, `attachComposerCompositionTracker`, `requestComposerCaretResync` | `packages/app/ui/react/src/web-app.js` (re-exported via `pilotswarm/ui-react`) |
 | CSS selector | `body.ps-kb-takeover .portal-mobile-status` | `packages/app/web/src/index.css` |
 | Tests | Unit and Playwright E2E regression suites | `packages/app/web/test/mobile-visual-viewport.test.mjs`, `packages/app/ui/core/test/composer-caret-resync.test.mjs`, `packages/app/web/test/e2e/mobile-composer-viewport-caret.spec.mjs` |
 

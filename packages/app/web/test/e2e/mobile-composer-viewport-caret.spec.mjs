@@ -1,7 +1,7 @@
 // Issue #567: Playwright phone E2E regression tests covering all four mobile
 // visual-viewport states, .portal-mobile-status folding under body.ps-kb-takeover,
-// focusout scroll reset, and focused composer caret resync preserving draft
-// text, selection range/direction, and focus.
+// pre-paint takeover timing, focusout scroll reset, focused composer caret resync,
+// IME compositionend replay, and desktop resize isolation.
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 
@@ -24,12 +24,12 @@ test.afterAll(async () => {
     if (stub?.server) await new Promise((resolve) => stub.server.close(resolve));
 });
 
-async function openPhone(page) {
-    await page.addInitScript(() => {
+async function openPhone(page, { width = 393, height = 852 } = {}) {
+    await page.addInitScript(({ initWidth, initHeight }) => {
         const vv = new EventTarget();
         Object.assign(vv, {
-            width: 393,
-            height: 852,
+            width: initWidth,
+            height: initHeight,
             offsetTop: 0,
             offsetLeft: 0,
             pageTop: 0,
@@ -91,9 +91,9 @@ async function openPhone(page) {
                 vv.dispatchEvent(new Event("scroll"));
             },
         };
-    });
+    }, { initWidth: width, initHeight: height });
     await page.goto(base);
-    await expect(page.locator(".ps-mobile-chat-pane .ps-prompt-input")).toBeVisible();
+    await expect(page.locator(".ps-prompt-input").first()).toBeVisible();
 }
 
 async function readRootVars(page) {
@@ -110,7 +110,7 @@ async function readRootVars(page) {
     });
 }
 
-test("state 1: standard iOS Safari shrink + pan folds .portal-mobile-status and restores on dismiss", async ({ page }) => {
+test("state 1: standard iOS Safari shrink + pan applies ps-kb-takeover before first paint, folds .portal-mobile-status, and restores on dismiss", async ({ page }) => {
     await openPhone(page);
 
     // Trigger a visible .portal-mobile-status row via Copy link -> status notice.
@@ -126,9 +126,25 @@ test("state 1: standard iOS Safari shrink + pan folds .portal-mobile-status and 
 
     const input = page.locator(".ps-mobile-chat-pane .ps-prompt-input");
     await input.focus();
-    await page.evaluate(() => window.__vvTest.setViewport({ height: 460, offsetTop: 150, pageTop: 150, scale: 1 }));
 
-    await expect(page.locator("body")).toHaveClass(/ps-kb-takeover/);
+    // Behavioral check for synchronous useLayoutEffect: body.ps-kb-takeover and
+    // --ps-app-top/--ps-app-height must already be applied before the first paint.
+    const beforePaint = await page.evaluate(() => new Promise((resolve) => {
+        window.__vvTest.setViewport({ height: 460, offsetTop: 150, pageTop: 150, scale: 1 });
+        requestAnimationFrame(() => resolve({
+            hasTakeover: document.body.classList.contains("ps-kb-takeover"),
+            rootHeight: document.documentElement.style.getPropertyValue("--ps-app-height").trim(),
+            rootTop: document.documentElement.style.getPropertyValue("--ps-app-top").trim(),
+            statusDisplay: getComputedStyle(document.querySelector(".portal-mobile-status")).display,
+        }));
+    }));
+    expect(beforePaint).toEqual({
+        hasTakeover: true,
+        rootHeight: "460px",
+        rootTop: "150px",
+        statusDisplay: "none",
+    });
+
     await expect(page.locator(".portal-header")).toBeHidden();
     await expect(page.locator(".ps-toolbar.is-mobile")).toBeHidden();
     await expect(page.locator(".portal-mobile-status")).toBeHidden();
@@ -258,7 +274,7 @@ test("state 4: Dynamic Island post-keyboard residual drift (WebKit Bug 300523) r
     )), { timeout: 2000 }).toBe(true);
 });
 
-test("focused composer caret resync fires on takeover/viewport shift and preserves draft text, selection, and focus", async ({ page }) => {
+test("focused composer caret resync preserves selection, replays after compositionend, and stays off on desktop resize", async ({ page, browser }) => {
     await openPhone(page);
     const input = page.locator(".ps-mobile-chat-pane .ps-prompt-input");
     await input.focus();
@@ -293,7 +309,7 @@ test("focused composer caret resync fires on takeover/viewport shift and preserv
         dir: "backward",
     });
 
-    // Active IME composition skips setSelectionRange resync calls.
+    // Active IME composition skips setSelectionRange and replays once compositionend fires.
     await input.evaluate((el) => {
         window.__vvTest.clearSelectionCalls();
         el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "ni" }));
@@ -304,9 +320,27 @@ test("focused composer caret resync fires on takeover/viewport shift and preserv
         pageTop: 402,
         scale: 1,
     }));
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(180);
     expect(await page.evaluate(() => window.__vvTest.selectionCalls.length)).toBe(0);
     await input.evaluate((el) => {
         el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "ni" }));
     });
+    await expect.poll(async () => page.evaluate(() => window.__vvTest.selectionCalls.length), { timeout: 1000 }).toBeGreaterThanOrEqual(2);
+
+    // Desktop viewport resize must NOT invoke composer caret resync.
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false });
+    const desktopPage = await desktopCtx.newPage();
+    try {
+        await openPhone(desktopPage, { width: 1440, height: 900 });
+        const desktopInput = desktopPage.locator(".ps-prompt-input").first();
+        await desktopInput.focus();
+        await desktopInput.fill("desktop resize check");
+        await desktopPage.evaluate(() => window.__vvTest.clearSelectionCalls());
+        await desktopPage.setViewportSize({ width: 1440, height: 720 });
+        await desktopPage.evaluate(() => window.__vvTest.setViewport({ width: 1440, height: 720, offsetTop: 0, pageTop: 0, scale: 1 }));
+        await desktopPage.waitForTimeout(200);
+        expect(await desktopPage.evaluate(() => window.__vvTest.selectionCalls.length)).toBe(0);
+    } finally {
+        await desktopCtx.close();
+    }
 });

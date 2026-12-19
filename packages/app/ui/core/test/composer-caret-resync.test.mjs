@@ -1,13 +1,10 @@
-// Issue #567: native iOS UIKit caret resync on focused .ps-prompt-input across
-// keyboard takeover and visual-viewport shifts, plus synchronous useLayoutEffect
-// application of body.ps-kb-takeover.
+// Issue #567: native iOS UIKit caret resync on focused .ps-prompt-input and
+// shared IME composition tracking (replay skipped resync on compositionend,
+// reset on focusout if compositionend is missed).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 const webAppMod = await import("../../react/src/web-app.js");
-const WEB_APP_SOURCE = readFileSync(fileURLToPath(new URL("../../react/src/web-app.js", import.meta.url)), "utf8");
 
 function makeMockTextarea({
     value = "",
@@ -16,22 +13,12 @@ function makeMockTextarea({
     selectionDirection = "none",
     scrollTop = 0,
     scrollLeft = 0,
-    transform = "",
     disabled = false,
     className = "ps-prompt-input",
 } = {}) {
     const calls = [];
-    const transformHistory = [];
     let reflowReads = 0;
-    const style = {
-        _transform: transform,
-        get transform() { return this._transform; },
-        set transform(v) {
-            this._transform = v;
-            transformHistory.push(v);
-        },
-    };
-    const el = {
+    return {
         tagName: "TEXTAREA",
         value,
         disabled,
@@ -40,7 +27,6 @@ function makeMockTextarea({
         selectionDirection,
         scrollTop,
         scrollLeft,
-        style,
         get offsetHeight() {
             reflowReads += 1;
             return 44;
@@ -55,10 +41,8 @@ function makeMockTextarea({
             this.selectionDirection = dir;
         },
         _calls: calls,
-        _transformHistory: transformHistory,
         _getReflowReads: () => reflowReads,
     };
-    return el;
 }
 
 function withActiveElement(el, fn) {
@@ -85,8 +69,7 @@ test("resyncComposerCaret nudges and restores collapsed caret without mutating v
         assert.equal(el._calls.length, 2, `expected 2 setSelectionRange calls for "${value}"@${pos}`);
         assert.notEqual(el._calls[0][0], pos, "first call must move caret by 1 char to invalidate UIKit cache");
         assert.deepEqual(el._calls[1], [pos, pos, "forward"]);
-        assert.equal(el.style.transform, "");
-        assert.ok(el._getReflowReads() >= 1, "must force a synchronous layout reflow");
+        assert.ok(el._getReflowReads() >= 1, "must force a synchronous layout read");
     }
 });
 
@@ -116,17 +99,16 @@ test("resyncComposerCaret preserves non-collapsed forward and backward selection
     }
 });
 
-test("resyncComposerCaret handles empty textarea via reflow/transform nudge and setSelectionRange(0, 0)", () => {
+test("resyncComposerCaret handles empty textarea via layout read and setSelectionRange(0, 0)", () => {
     assert.equal(typeof webAppMod.resyncComposerCaret, "function", "resyncComposerCaret must be exported");
-    const el = makeMockTextarea({ value: "", selectionStart: 0, selectionEnd: 0, transform: "" });
+    const el = makeMockTextarea({ value: "", selectionStart: 0, selectionEnd: 0 });
     const ok = withActiveElement(el, () => webAppMod.resyncComposerCaret(el));
     assert.equal(ok, true);
     assert.equal(el.value, "");
     assert.equal(el.selectionStart, 0);
     assert.equal(el.selectionEnd, 0);
     assert.deepEqual(el._calls, [[0, 0, "none"]]);
-    assert.ok(el._transformHistory.includes("translate3d(0, 0, 0)"), "must trigger a layer reflow nudge");
-    assert.equal(el.style.transform, "", "must restore original transform");
+    assert.ok(el._getReflowReads() >= 1, "must perform a layout read");
 });
 
 test("resyncComposerCaret skips setSelectionRange while IME composition is active", () => {
@@ -154,15 +136,36 @@ test("resyncComposerCaret is a safe no-op when element is unfocused, disabled, o
     assert.deepEqual(other._calls, []);
 });
 
-test("useKeyboardTakeover and body.ps-kb-takeover toggle run in useLayoutEffect", () => {
-    const hookIdx = WEB_APP_SOURCE.indexOf("function useKeyboardTakeover(");
-    assert.ok(hookIdx !== -1, "useKeyboardTakeover not found");
-    const hookSlice = WEB_APP_SOURCE.slice(hookIdx, hookIdx + 1200);
-    assert.match(hookSlice, /React\.useLayoutEffect\(/, "useKeyboardTakeover must use React.useLayoutEffect");
+test("shared composition tracker replays skipped caret resync on compositionend and resets on focusout", () => {
+    assert.equal(typeof webAppMod.attachComposerCompositionTracker, "function");
+    assert.equal(typeof webAppMod.requestComposerCaretResync, "function");
+    const win = new EventTarget();
+    const detachA = webAppMod.attachComposerCompositionTracker(win);
+    const detachB = webAppMod.attachComposerCompositionTracker(win);
+    try {
+        const el = makeMockTextarea({ value: "kana", selectionStart: 4, selectionEnd: 4 });
+        withActiveElement(el, () => {
+            win.dispatchEvent(new Event("compositionstart"));
+            webAppMod.requestComposerCaretResync(el);
+            assert.deepEqual(el._calls, [], "must skip setSelectionRange during active composition");
 
-    const toggleIdx = WEB_APP_SOURCE.indexOf('document.body.classList.toggle("ps-kb-takeover"');
-    assert.ok(toggleIdx !== -1, "ps-kb-takeover toggle not found");
-    const beforeToggle = WEB_APP_SOURCE.slice(Math.max(0, toggleIdx - 260), toggleIdx);
-    assert.match(beforeToggle, /React\.useLayoutEffect\(/, "body.ps-kb-takeover must toggle inside React.useLayoutEffect");
-    assert.doesNotMatch(beforeToggle, /React\.useEffect\(/, "body.ps-kb-takeover must not toggle inside React.useEffect");
+            win.dispatchEvent(new Event("compositionend"));
+            assert.equal(el._calls.length, 2, "must replay the skipped caret resync once compositionend fires");
+            assert.equal(el.selectionStart, 4);
+            assert.equal(el.selectionEnd, 4);
+
+            // If compositionend is missed (e.g. blur/unmount), focusout resets composition state.
+            el._calls.length = 0;
+            win.dispatchEvent(new Event("compositionstart"));
+            webAppMod.requestComposerCaretResync(el);
+            assert.deepEqual(el._calls, []);
+            win.dispatchEvent(new Event("focusout"));
+            // Subsequent resync works immediately without being stuck in composing=true.
+            webAppMod.requestComposerCaretResync(el);
+            assert.equal(el._calls.length, 2, "focusout must clear stuck composition state");
+        });
+    } finally {
+        detachA();
+        detachB();
+    }
 });
