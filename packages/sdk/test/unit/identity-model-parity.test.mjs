@@ -27,6 +27,7 @@ import {
     registerIdentity, ambientProvider, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations,
 } from "../../dist/identity-registry.js";
 import { assertNoStampCredentialInIdentityTree, runInIdentityTree } from "../../dist/identity-stamp-guard.js";
+import { identityToolRoute } from "../../dist/identity-tool-policy.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { CHOICE, fakeDecideHost, INSTANCE, QUALIFIED, SPARE, SPARE_INSTANCE } from "../helpers/decide-fixtures.mjs";
 import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
@@ -117,16 +118,21 @@ const admitted = (fake) => fake.log.filter((entry) => entry[0] === "checkDecisio
  * session guard, the agent ceiling guard and the tool identity check, which runs first on each call).
  */
 function turnDecide(manager, sessionId) {
+    return turnTool(manager, sessionId, "decide");
+}
+
+/** Any tool as a turn dispatches it (see turnDecide); `opts` are the turn options runTurn passes (modelSummary, controlToolBridge). */
+function turnTool(manager, sessionId, name, opts = {}) {
     const managed = manager.sessions.get(sessionId);
     const c = managed.config;
     const counts = new Map();
     const turnState = { pendingActions: [], queuedActions: [], session: null, waitThreshold: 30, stop: new AbortController(), toolCallCounts: counts };
-    const all = managed.buildToolHandlers(turnState, { toolCallCounts: counts });
+    const all = managed.buildToolHandlers(turnState, { toolCallCounts: counts, ...opts });
     const identityTools = c.identityRestricted === true ? guardIdentitySessionToolHandlers(all, { durableSessionId: sessionId,
         treeCanvasEnabled: c.identityTreeCanvas === true, treeWorkflowsEnabled: c.identityTreeWorkflows === true, treeFactsEnabled: c.identityTreeFacts,
         treeCanvasKvEnabled: c.identityTreeCanvasKv, treeCanvasAppsEnabled: c.identityTreeCanvasApps }, c.workflowAgentChild === true ? "workflow-agent-step" : "root") : all;
     const dispatched = managed.guardToolIdentity(guardAgentCeilingToolHandlers(identityTools, c.agentToolCeilingAllowlist));
-    return dispatched.find((tool) => tool.name === "decide") ?? null;
+    return dispatched.find((tool) => tool.name === name) ?? null;
 }
 
 /** Opens each identity's session; returns its decide as a turn dispatches it when the session declares decide, else null. */
@@ -350,5 +356,79 @@ test("RM-5 the model list, a switch and a durable child's model resolve the same
     for (const identity of IDENTITIES) {
         await assert.rejects(manager.normalizeModelRefForSession(SESSION[identity], "mine:chat-model", { requireQualified: true }), /Unknown model/,
             `${identity}: a provider the owner cannot use is refused for every identity`);
+    }
+});
+
+// ── Carried forward from plan rev 2 (rev 4 §b) ────────────────────────────────────────────────────────────────────
+
+test("RM-3c a Workflow script step still refuses decide, for every flag set (a script uses a Decision state instead)", () => {
+    for (const canvas of [false, true]) for (const workflows of [false, true]) {
+        const flags = { canvas, workflows, facts: true, canvasKv: true, canvasApps: true, delegatedApp: true };
+        assert.equal(identityToolRoute("decide", "script-step", flags), "refuse-script-no-session", JSON.stringify(flags));
+        for (const context of ["root", "sub-agent", "workflow-agent-step"]) assert.equal(identityToolRoute("decide", context, flags), "run", `${context} ${JSON.stringify(flags)}`);
+    }
+});
+
+test("RM-5a list_available_models and set_session_model through the turn's guards: the same list and the same accepted switch for every identity; a provider the owner cannot use is refused for each", async (t) => {
+    withEnv(t, { [FLAG]: "1" });
+    threeIdentities(t, ALL);
+    const fake = fakeDecideHost();
+    const { manager } = managerFixture(t, fake.host);
+    // The sessions open first (as on a worker); the provider registry stand-in then answers the model list and switch.
+    for (const identity of IDENTITIES) await manager.getOrCreate(SESSION[identity], { toolNames: [] }, { turnIndex: 0 });
+    const registry = { allProviders: [{ id: "azure-openai" }, { id: "spare" }], defaultModel: "azure-openai:chat-model",
+        getModelSummaryForLLM: (allowed) => [...(allowed ?? [])].sort().map((p) => `${p}:chat-model`).join("\n"),
+        normalize: (ref) => ref, getDescriptor: () => ({ supportedReasoningEfforts: [], supportedContextTiers: [] }) };
+    manager.workerDefaults.modelProviders = registry;
+    manager.normalizeModelRef = (ref) => (/^(azure-openai|spare|mine):chat-model$/.test(ref) ? ref : undefined);
+    manager.sessionCatalog.providers = {
+        lookupUserId: async (owner) => (owner?.subject === ALICE.subject ? 4101 : null),
+        listProviders: async (actor) => (actor === 4101 ? [{ name: "azure-openai", usableByMe: true }, { name: "spare", usableByMe: true }, { name: "mine", usableByMe: false }] : []),
+        allCredentials: async () => [],
+    };
+    const listed = {};
+    const switched = {};
+    for (const identity of IDENTITIES) {
+        const sid = SESSION[identity];
+        // runTurn passes getModelSummary as modelSummary, and a bridge whose setSessionModel resolves through
+        // resolveModelSwitchConfigForSession (session-proxy.ts); only the bridge transport is a stand-in.
+        const bridge = { setSessionModel: async ({ model }) => {
+            try { return `[SYSTEM: Model switch accepted. continue on ${(await manager.resolveModelSwitchConfigForSession(sid, model)).model}]`; }
+            catch (error) { return `[SYSTEM: set_session_model failed: ${error.message}]`; }
+        } };
+        const opts = { modelSummary: await manager.getModelSummary(sid), controlToolBridge: bridge };
+        const list = turnTool(manager, sid, "list_available_models", opts);
+        const set = turnTool(manager, sid, "set_session_model", opts);
+        assert.ok(list && set, `${identity}: both offered`);
+        listed[identity] = String(await list.handler({}, { toolCallId: `l-${identity}` })).split("\n\n").slice(1).join("\n\n");
+        switched[identity] = String(await set.handler({ model: "spare:chat-model" }, { toolCallId: `s-${identity}` })).split("\n")[0];
+        const refused = String(await turnTool(manager, sid, "set_session_model", opts).handler({ model: "mine:chat-model" }, { toolCallId: `m-${identity}` }));
+        assert.match(refused, /set_session_model failed: Unknown model/, `${identity}: the owner cannot use "mine"`);
+    }
+    assert.equal(listed.default, "azure-openai:chat-model\nspare:chat-model");
+    assert.equal(listed.user, listed.default);
+    assert.equal(listed.reader, listed.default);
+    assert.match(switched.default, /Model switch accepted\. continue on spare:chat-model/);
+    assert.equal(switched.user, switched.default);
+    assert.equal(switched.reader, switched.default);
+});
+
+test("RM-5b wrong owner: the same identity with another owner gets that owner's providers, never this one's", async (t) => {
+    withEnv(t, { [FLAG]: "1" });
+    threeIdentities(t, ALL);
+    const { manager } = managerFixture(t, fakeDecideHost().host);
+    manager.workerDefaults.modelProviders = { allProviders: [{ id: "azure-openai" }], defaultModel: "azure-openai:chat-model",
+        getModelSummaryForLLM: (allowed) => [...(allowed ?? [])].sort().join(","), normalize: (ref) => ref };
+    const BOB = { provider: "test", subject: "bob" };
+    const owners = { [SESSION.default]: BOB, [SESSION.user]: BOB, [SESSION.reader]: BOB };
+    manager.sessionCatalog.getSession = async (id) => (identityOf(id) ? { sessionId: id, owner: owners[id], state: "running", isSystem: false } : null);
+    manager.sessionCatalog.providers = {
+        lookupUserId: async (owner) => (owner?.subject === "alice" ? 4101 : owner?.subject === "bob" ? 4102 : null),
+        listProviders: async (actor) => (actor === 4101 ? [{ name: "azure-openai", usableByMe: true }] : []),
+        allCredentials: async () => [],
+    };
+    for (const identity of IDENTITIES) {
+        assert.equal(await manager.getModelSummary(SESSION[identity]), "", `${identity}: bob's (empty) list, not alice's`);
+        await assert.rejects(manager.normalizeModelRefForSession(SESSION[identity], "azure-openai:chat-model", { requireQualified: true }), /Unknown model/, identity);
     }
 });

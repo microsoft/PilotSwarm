@@ -250,3 +250,66 @@ test("REGEN-ID-7 spawned distiller: no admitted model spawns nothing, for every 
         assert.deepEqual(spawned, [], `${sessionId}: no session was created`);
     }
 });
+
+// ── Item 17 (plan rev 4 §3a): the transcript disclosure policy, for both distiller paths and every identity ─────────
+// The deployment's disclosure switches decide whether a transcript may leave for any model at all; they are read in the
+// activity, before any eligibility read, seed or send:
+//   PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1  no transcript goes to any model, by either path;
+//   PILOTSWARM_REGEN_LLM_DISTILLER (≠ "1") the in-process path sends nothing (opt-in).
+// With disclosure off, an eligible provider (the owner may use it) receives zero sends, and nothing is tried elsewhere.
+function withRegenEnv(t, values) {
+    const keys = ["PILOTSWARM_REGEN_DETERMINISTIC_ONLY", "PILOTSWARM_REGEN_LLM_DISTILLER"];
+    const before = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) { if (values[k] === undefined) delete process.env[k]; else process.env[k] = values[k]; }
+    t.after(() => { for (const k of keys) { if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; } });
+}
+/** A catalog whose provider reads are counted: disclosure off must not even reach eligibility. */
+function countingCatalog(extra = {}) {
+    const reads = { listProviders: 0, lookupUserId: 0, createSession: 0 };
+    const cat = eligibleCatalog({
+        providers: {
+            lookupUserId: async () => { reads.lookupUserId++; return 4101; },
+            listProviders: async () => { reads.listProviders++; return [{ name: "azure-openai", usableByMe: true }]; },
+            allCredentials: async () => [],
+        },
+        createSession: async () => { reads.createSession++; throw new Error("createSession must not be reached"); },
+        ...extra,
+    });
+    return { cat, reads };
+}
+
+test("REGEN-ID-8 deterministic-only: neither path sends any transcript, for every identity, even to an eligible provider", async (t) => {
+    withRegenEnv(t, { PILOTSWARM_REGEN_DETERMINISTIC_ONLY: "1", PILOTSWARM_REGEN_LLM_DISTILLER: "1" });
+    for (const sessionId of Object.keys(ITEM17)) {
+        // In-process path: the eligible candidate is not even resolved; zero sends, no eligibility read.
+        const { cat, reads } = countingCatalog();
+        const e = edge();
+        const traces = [];
+        const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, attemptId: `a8-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+        assert.equal(e.opened.length, 0, `${sessionId}: in-process sent nothing (${traces.join(" | ")})`);
+        assert.equal(out.distillerModel, "(deterministic)", sessionId);
+        assert.equal(reads.listProviders, 0, `${sessionId}: no eligibility read`);
+        // Spawned path: no distiller session, no seed.
+        const spawn = countingCatalog();
+        const handlers = new Map();
+        const args = [{ registerActivity: (name, fn) => handlers.set(name, fn) }, { resolveModelSessionOptions: (ref) => options(ref ?? "azure-openai:distill-1") },
+            null, undefined, spawn.cat, undefined, "postgres://unused"];
+        args[15] = memoryStore();
+        registerActivities(...args);
+        const result = await handlers.get("runRegenSpawnDistiller")({ traceInfo() {}, traceWarn() {} }, { sessionId, epoch: 0, attemptId: "a8", distillerModel: "azure-openai:distill-1" });
+        assert.deepEqual(result, { fallback: "deterministic-only" }, sessionId);
+        assert.deepEqual(spawn.reads, { listProviders: 0, lookupUserId: 0, createSession: 0 }, `${sessionId}: nothing read or created`);
+    }
+});
+
+test("REGEN-ID-9 the in-process LLM distiller is opt-in: off, it sends nothing for every identity, even to an eligible provider", async (t) => {
+    withRegenEnv(t, {});
+    for (const sessionId of Object.keys(ITEM17)) {
+        const { cat, reads } = countingCatalog();
+        const e = edge();
+        const out = await runRegenDistill(distillDeps(cat, e, []), { sessionId, epoch: 0, attemptId: `a9-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+        assert.equal(e.opened.length, 0, sessionId);
+        assert.equal(out.distillerModel, "(deterministic)", sessionId);
+        assert.equal(reads.listProviders, 0, sessionId);
+    }
+});
