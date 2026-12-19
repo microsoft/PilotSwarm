@@ -31,7 +31,7 @@
  *   could carry a worker or caller credential; never the CLI's environment. Only a host that runs as the default identity
  *   keeps the worker's four workload identity variables.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -240,6 +240,29 @@ interface Host {
     initializeResult: unknown;
 }
 
+/**
+ * The registry's listening address. Linux and macOS: an owner-only Unix socket in the registry's 0700 folder. Windows has
+ * no Unix sockets on file paths (libuv binds only named pipes), so a uniquely named pipe; the single-use ticket is what
+ * admits a client on every platform.
+ */
+export function stdioHostSocketPath(dir: string, platform: NodeJS.Platform = process.platform): string {
+    const name = randomBytes(12).toString("hex");
+    return platform === "win32" ? `\\\\.\\pipe\\pilotswarm-stdiohost-${name}` : path.join(dir, `${name}.sock`);
+}
+
+/** Terminate a host process and its descendants: its process group on POSIX, its process tree on Windows. */
+function signalProcessTree(child: ChildProcess, sig: NodeJS.Signals): void {
+    const pid = child.pid;
+    if (!pid) return;
+    if (process.platform === "win32") {
+        // No process groups or signals on Windows: end the whole tree (the server may have started its own children).
+        try { spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 }); } catch { /* gone */ }
+        try { child.kill(sig); } catch { /* gone */ }
+        return;
+    }
+    try { process.kill(-pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } }
+}
+
 export function createStdioHostRegistry(options: StdioHostRegistryOptions): StdioHostRegistry {
     const log = options.log ?? ((m: string) => console.warn(m));
     const now = options.now ?? Date.now;
@@ -247,7 +270,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const dir = options.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "ps-stdiohost-"));
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
-    const socketPath = path.join(dir, `${randomBytes(12).toString("hex")}.sock`);
+    const socketPath = stdioHostSocketPath(dir);
     const tickets: Ticket[] = [];
     const hosts = new Map<string, Host>();
     const epochs = new Map<string, number>();
@@ -344,7 +367,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             failPending(proc, STDIO_HOST_CLOSED, "The server process stopped.");
             const child = proc.proc;
             if (child && !proc.reaped && child.pid) {
-                const signal = (sig: NodeJS.Signals) => { try { process.kill(-child.pid!, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+                const signal = (sig: NodeJS.Signals) => signalProcessTree(child, sig);
                 signal("SIGTERM");
                 const timer = setTimeout(() => signal("SIGKILL"), killGraceMs);
                 await proc.exited;
@@ -378,7 +401,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
                 for (const [key, value] of Object.entries(host.request.relayEnv ?? {})) if (HOST_ALLOWED_PILOTSWARM.has(key)) specEnv[key] = value;
                 const { env, dropped } = buildStdioHostEnv(specEnv, proc.home, options.workerEnv ?? process.env, bound.executor === defaultId());
                 if (dropped.length) log(`[stdio-host] "${host.request.server}": dropped credential-like variables from its env: ${dropped.join(", ")}`);
-                child = spawn(spec.command!, [...(spec.args ?? [])], { cwd: spec.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+                child = spawn(spec.command!, [...(spec.args ?? [])], { cwd: spec.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true, windowsHide: true });
             } catch (error) {
                 proc.state = "closed";
                 if (host.current === proc) host.current = null;
@@ -706,7 +729,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const killAllOnExit = () => {
         for (const host of hosts.values()) {
             const pid = host.current?.pid;
-            if (pid && !host.current!.reaped) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } }
+            if (pid && !host.current!.reaped && host.current!.proc) signalProcessTree(host.current!.proc, "SIGKILL");
         }
     };
     process.once("exit", killAllOnExit);
@@ -716,7 +739,11 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         netServer = net.createServer(serve);
         listening = new Promise<void>((resolve, reject) => {
             netServer!.once("error", reject);
-            netServer!.listen(socketPath, () => { netServer!.off("error", reject); try { fs.chmodSync(socketPath, 0o600); } catch {} resolve(); });
+            netServer!.listen(socketPath, () => {
+                netServer!.off("error", reject);
+                if (process.platform !== "win32") { try { fs.chmodSync(socketPath, 0o600); } catch {} }
+                resolve();
+            });
         });
         listening.catch(() => {});
         netServer.unref();
@@ -763,7 +790,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             netServer = null;
             listening = null;
             if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-            try { fs.unlinkSync(socketPath); } catch {}
+            if (process.platform !== "win32") { try { fs.unlinkSync(socketPath); } catch {} }
             process.removeListener("exit", killAllOnExit);
         },
         hosts() {

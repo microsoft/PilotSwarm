@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * IDENT-MANIFEST step 5: the launcher shim the Copilot CLI starts in place of a STDIO MCP server. It holds no server code and no
- * credential: it connects to the worker's STDIO host registry over an owner-only Unix socket, presents its single-use
+ * credential: it connects to the worker's STDIO host registry over an owner-only Unix socket (a named pipe on Windows), presents its single-use
  * ticket, and then proxies stdin/stdout to the session's one host process (which runs with a scrubbed environment).
  */
 import net from "node:net";
