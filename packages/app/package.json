@@ -48,6 +48,7 @@
         "web/dist/**/*",
         "web/identity-token-route-errors.js",
         "web/identity-bind-errors.js",
+        "web/identity-rebind-guard.js",
         "web/pre-route-boundary.js",
         "web/runtime.js",
         "web/server.js",

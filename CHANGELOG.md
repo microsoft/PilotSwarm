@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### A session's identity and owner cannot change after creation
+
+**Breaking for Web API callers:** an update of an existing session (any non-GET session operation, through `/api/v1`
+or the legacy `/api/rpc`) that carries an identity selector (`identity`, `identityId`, `identityMode`, `identityLabel`,
+`logicalIdentity`, `runAs`) is refused as a whole with 409 `IDENTITY_BINDING_IMMUTABLE`
+(`{ ok: false, code, error: "The session identity cannot be changed.", fix: "Create a new independent session." }`),
+and one that carries an owner key (`owner`, `ownerKind`, `provider`, `subject`) with 400 `IDENTITY_SELECTOR_INVALID`
+("The caller cannot set the session owner or credentials."). Both apply at the top level and inside `options`, `patch`
+or `input`, by presence: a value equal to the current binding, `null` or `""` is refused too. Before, these keys were
+dropped silently. Another principal still gets 404 first. Create operations keep their identity inputs. The
+`IDENTITY_BINDING_IMMUTABLE` message is now "The session identity cannot be changed." with that fix on every path.
+
 ### A session without the ambient provider never uses the worker's GitHub Copilot token
 
 **Breaking for Run-as-me owners with no stored key:** a session whose identity is owner-bound (Run-as-me, on the

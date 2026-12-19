@@ -6,6 +6,7 @@ import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
 import { identityBindErrorBody } from "../identity-bind-errors.js";
+import { IDENTITY_REBIND_KEYS, sessionUpdateOperation } from "../identity-rebind-guard.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -135,6 +136,13 @@ function collectParams(op, req) {
             if (value !== undefined) params[key] = value;
         } else if (req.body && Object.prototype.hasOwnProperty.call(req.body, key)) {
             params[key] = req.body[key];
+        }
+    }
+    // Row 8: on a session update, identity selectors and owner keys are forwarded by raw presence (only those keys), so
+    // the runtime's one check refuses them instead of this allowlist dropping them silently.
+    if (sessionUpdateOperation(op.name) && req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+        for (const key of IDENTITY_REBIND_KEYS) {
+            if (!Object.hasOwn(params, key) && Object.hasOwn(req.body, key)) params[key] = req.body[key];
         }
     }
     return params;

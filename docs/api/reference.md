@@ -31,6 +31,14 @@ more current than that file. The operation tables below are generated from it.
 - **Query types:** `boolean` params take `true`/`false`; `json` params take
   URL-encoded JSON (e.g. the paging `cursor`); dates are ISO 8601 strings.
 - **Body:** JSON, limit 2 MB (binary artifact uploads ride base64 within it).
+- **A session's identity and owner never change:** every non-GET operation on an existing session refuses a request
+  that carries an identity selector (`identity`, `identityId`, `identityMode`, `identityLabel`, `logicalIdentity`,
+  `runAs`) with `409` `{ "ok": false, "code": "IDENTITY_BINDING_IMMUTABLE", "error": "The session identity cannot be
+  changed.", "fix": "Create a new independent session." }`, and one that carries an owner key (`owner`, `ownerKind`,
+  `provider`, `subject`) with `400` `IDENTITY_SELECTOR_INVALID` ("The caller cannot set the session owner or
+  credentials."), checked first. Keys count by presence, at the top level or inside `options`, `patch` or `input`,
+  whatever their value (the current identity, `null` and `""` included); nothing in the request is applied. Another
+  principal's session answers `404` first.
 
 ## Auth
 
