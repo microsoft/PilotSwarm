@@ -21,7 +21,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
-import { declareToolIdentity } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities } from "../../dist/identity-registry.js";
 import { runtimeStorageProviders } from "../../dist/storage-providers.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
@@ -34,11 +34,14 @@ const ROOT = "root-wiring";
 const MCP_URL = `https://${FIXTURE_RESOURCE_HOST}/mcp`;
 const STORAGE_PROVIDER = "relay-wiring-fake";
 
-// { default, user }; docs admits the caller (runAs inherit), writer admits only default, closed admits nobody.
+// { default, user }; one row per method the test calls: docs' admit the caller (runAs inherit), writer's admit only
+// default, closed's admit nobody. The worker validates these rows against its loaded catalog at startup.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:docs", { visibleTo: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:writer", { visibleTo: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:closed", { visibleTo: [], runAs: "inherit" });
+declareMcpToolIdentities({
+    docs: { tools: { search: { visibleTo: ["default", "user"], runAs: "inherit" }, fetch: { visibleTo: ["default", "user"], runAs: "inherit" } } },
+    writer: { tools: { search: { visibleTo: ["default"], runAs: "inherit" } } },
+    closed: { tools: { search: { visibleTo: [], runAs: "inherit" } } },
+});
 
 const b64u = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${b64u({ typ: "JWT", alg: "none" })}.${b64u({ aud: FIXTURE_RESOURCE, oid: OWNER.subject, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture-sig`;

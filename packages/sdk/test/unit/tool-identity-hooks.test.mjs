@@ -3,7 +3,8 @@
  * session's pre-tool hooks.
  * - Copilot CLI built-ins ("builtin:<name>"): callable from the default identity unless the worker's toolScopeOverrides
  *   replaces the callers; always run as the default identity.
- * - MCP servers ("mcp:<server>"): their declaration; a server without one admits the default identity only.
+ * - MCP methods ("mcp:<server>/<method>"): each method's own row; a method without one is MCP_TOOL_UNDECLARED for every
+ *   caller (the default identity included).
  * The hook decision is pure (toolIdentityHookDecision); the session wraps it outermost around its hooks, resolves the
  * caller from the root session's stored identity (never from the call's own session id), and offers a session only the
  * MCP servers its identity may call.
@@ -17,7 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     registerIdentity, ambientProvider, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
-    declareToolIdentity, validateToolIdentityDeclarations,
+    declareToolIdentity, declareMcpToolIdentities, mcpToolIdentityDeclaration, toolIdentityDeclaration,
+    validateToolIdentityDeclarations, validateMcpToolIdentities,
 } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
@@ -27,23 +29,31 @@ const exported = (name) => {
     assert.equal(typeof check[name], "function", `tool-identity-check.js exports ${name}`);
     return check[name];
 };
+/** A session's trusted MCP servers: each deployment server's canonical id is its own name. */
+const servers = (names) => new Map(names.map((name) => [name, name]));
 const decide = (toolName, callerIdentityId, mcpServerNames = ["docs", "notes"]) =>
-    exported("toolIdentityHookDecision")({ toolName, mcpServerNames, callerIdentityId });
+    exported("toolIdentityHookDecision")({ toolName, mcpServers: servers(mcpServerNames), callerIdentityId });
 
-/** { default, reader }; mcp:docs visible to both, run as the caller; notes undeclared; bash replaced by both, view by default only. */
+/**
+ * { default, reader }; docs/search visible to both, run as the caller; notes/read visible to default only; bash replaced
+ * by both, view by default only.
+ */
 function setup() {
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:docs", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    declareMcpToolIdentities({
+        docs: { tools: { search: { visibleTo: ["default", "reader"], runAs: "inherit" } } },
+        notes: { tools: { read: { visibleTo: ["default"], runAs: "inherit" } } },
+    });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
         tools: [],
-        mcpServers: ["docs", "notes"],
         toolScopeOverrides: { bash: ["default", "reader"], view: ["default"] },
     });
+    validateMcpToolIdentities({ docs: { transport: "http" }, notes: { transport: "http" } });
 }
 
 const brief = (decision) => decision === null ? null : decision.ok
@@ -63,24 +73,37 @@ test("CLI built-ins: an override replaces the list and its callers run as defaul
     }
 });
 
-test("MCP tools: a declared server admits its callers; an undeclared server admits the default identity only", (t) => {
+test("MCP tools: a declared method admits its callers; an undeclared method or server is refused for every caller", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
-    assert.deepEqual(brief(decide("docs-search", "reader")), { ok: true, binding: "mcp:docs", callerIdentityId: "reader", runAsIdentityId: "reader" });
+    assert.deepEqual(brief(decide("docs-search", "reader")), { ok: true, binding: "mcp:docs/search", callerIdentityId: "reader", runAsIdentityId: "reader" });
     assert.deepEqual(brief(decide("notes-read", "reader")), { ok: false, code: "TOOL_CALLER_DENIED" });
-    assert.deepEqual(brief(decide("notes-read", "default")), { ok: true, binding: "mcp:notes", callerIdentityId: "default", runAsIdentityId: "default" });
-    // A server this process never validated is an omission too: default only.
-    assert.deepEqual(brief(decide("extra-read", "reader", ["extra"])), { ok: false, code: "TOOL_CALLER_DENIED" });
-    assert.equal(decide("extra-read", "default", ["extra"]).ok, true);
+    assert.deepEqual(brief(decide("notes-read", "default")), { ok: true, binding: "mcp:notes/read", callerIdentityId: "default", runAsIdentityId: "default" });
+    // A method of a declared server without its own row: refused, the default identity included.
+    for (const caller of ["default", "reader"]) {
+        assert.deepEqual(brief(decide("docs-delete", caller)), { ok: false, code: "MCP_TOOL_UNDECLARED" }, caller);
+    }
+    // A server without any row: no default-only fallback any more.
+    assert.deepEqual(brief(decide("extra-read", "reader", ["extra"])), { ok: false, code: "MCP_TOOL_UNDECLARED" });
+    assert.deepEqual(brief(decide("extra-read", "default", ["extra"])), { ok: false, code: "MCP_TOOL_UNDECLARED" });
 });
 
-test("the longest matching server name wins, whatever the order", (t) => {
+test("overlapping server names: a name is decided on its exact declared pair, whatever the order; two matching pairs are refused", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
-    for (const servers of [["a", "a-b"], ["a-b", "a"]]) {
-        assert.equal(decide("a-b-c", "default", servers).binding, "mcp:a-b", servers.join(","));
-        assert.equal(decide("a-c", "default", servers).binding, "mcp:a", servers.join(","));
+    const row = { visibleTo: ["default"], runAs: "inherit" };
+    declareMcpToolIdentities({ "a-b": { tools: { c: row } }, a: { tools: { c: row } } });
+    for (const names of [["a", "a-b"], ["a-b", "a"]]) {
+        assert.equal(decide("a-b-c", "default", names).binding, "mcp:a-b/c", names.join(","));
+        assert.equal(decide("a-c", "default", names).binding, "mcp:a/c", names.join(","));
+        assert.deepEqual(brief(decide("a-b-d", "default", names)), { ok: false, code: "MCP_TOOL_UNDECLARED" }, names.join(","));
     }
+    // Both "x" (method "y-z") and "x-y" (method "z") declare a pair matching "x-y-z": ambiguous, not the longer prefix.
+    declareMcpToolIdentities({ x: { tools: { "y-z": row } }, "x-y": { tools: { z: row } } });
+    for (const names of [["x", "x-y"], ["x-y", "x"]]) {
+        assert.deepEqual(brief(decide("x-y-z", "default", names)), { ok: false, code: "MCP_TOOL_UNDECLARED" }, names.join(","));
+    }
+    assert.equal(decide("x-y-z", "default", ["x-y"]).binding, "mcp:x-y/z", "one session server: its exact pair");
     assert.equal(decide("a", "default", ["a"]), null, "a bare server name is not a tool of it");
 });
 
@@ -99,11 +122,11 @@ test("no caller: CLI built-ins and MCP tools fail closed with the lookup error",
     }
 });
 
-test("bindings: a CLI built-in or server row is the effective declaration; an undeclared server is a default-only omitted row (until per-method rows)", (t) => {
+test("bindings: a CLI built-in or method row is the effective declaration; an MCP server has no row of its own", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
     const cli = exported("cliBuiltinIdentityBinding");
-    const mcp = exported("mcpServerIdentityBinding");
+    assert.equal(check.mcpServerIdentityBinding, undefined, "the server-row binding is retired");
     assert.equal(cli("write_artifact"), null, "not a CLI built-in");
     assert.deepEqual([...cli("bash").visibleTo], ["default", "reader"]);
     const view = cli("view");
@@ -111,13 +134,17 @@ test("bindings: a CLI built-in or server row is the effective declaration; an un
     assert.equal(view.origin, "builtin");
     assert.deepEqual([...view.visibleTo], ["default"]);
     assert.deepEqual({ ...view.runAs }, { kind: "exact", id: "default" });
-    assert.equal(mcp("docs").source, "declared");
-    const omitted = mcp("unvalidated");
-    assert.equal(omitted.binding, "mcp:unvalidated");
-    assert.equal(omitted.origin, "mcp");
-    assert.equal(omitted.source, "omitted");
-    assert.deepEqual([...omitted.visibleTo], ["default"]);
-    assert.deepEqual({ ...omitted.runAs }, { kind: "exact", id: "default" });
+    const docs = mcpToolIdentityDeclaration("docs", "search");
+    assert.equal(docs.binding, "mcp:docs/search");
+    assert.equal(docs.origin, "mcp");
+    assert.equal(docs.name, "search");
+    assert.equal(docs.source, "declared");
+    assert.deepEqual([...docs.visibleTo], ["default", "reader"]);
+    assert.deepEqual({ ...docs.runAs }, { kind: "inherit" });
+    assert.equal(mcpToolIdentityDeclaration("docs", "delete"), null, "an undeclared method has no row");
+    assert.equal(mcpToolIdentityDeclaration("unvalidated", "read"), null, "an undeclared server has no row (no default-only omission)");
+    assert.throws(() => toolIdentityDeclaration("mcp:docs"), (e) => e.code === "IDENTITY_REGISTRY_INVALID" && /declareMcpToolIdentities/.test(e.message));
+    assert.throws(() => declareToolIdentity("mcp:docs", { runAs: "inherit" }), (e) => e.code === "IDENTITY_REGISTRY_INVALID" && /declareMcpToolIdentities/.test(e.message));
 
     // Before any validation (a standalone manager): a CLI built-in still resolves to its built-in row, visible to every
     // configured identity and run as default.
@@ -184,14 +211,16 @@ function managerFixture(t) {
 
 const pre = (config, toolName, sessionId, root = sessionId) =>
     config.hooks.onPreToolUse({ toolName, toolArgs: {}, sessionId, timestamp: Date.now(), cwd: "/" }, { sessionId: root });
-const preMcp = (config, serverName, sessionId, root = sessionId) =>
-    config.hooks.onPreMcpToolCall({ serverName, toolName: "read", arguments: {}, sessionId }, { sessionId: root });
+const METHOD = { docs: "search", notes: "read" };
+const preMcp = (config, serverName, sessionId, root = sessionId, toolName = METHOD[serverName] ?? "read") =>
+    config.hooks.onPreMcpToolCall({ serverName, toolName, arguments: {}, sessionId }, { sessionId: root });
 const denied = (result) => result?.permissionDecision === "deny";
 
 test("a reader session: CLI built-ins and MCP servers it is not declared for are refused before any other hook", async (t) => {
     const fx = managerFixture(t);
     const config = await fx.open("r-root");
-    assert.deepEqual(Object.keys(config.mcpServers ?? {}), ["docs"], "the undeclared server is not offered to the reader");
+    assert.deepEqual(Object.keys(config.mcpServers ?? {}), ["docs"], "a server with no method admitting the reader is not offered");
+    assert.deepEqual(config.mcpServers.docs.tools, ["search"], "only the admitted methods are offered");
 
     const view = await pre(config, "view", "r-root");
     assert.ok(denied(view), JSON.stringify(view));
@@ -217,6 +246,8 @@ test("a reader session: CLI built-ins and MCP servers it is not declared for are
     await assert.rejects(preMcp(config, "notes", "r-root"), /^Error: TOOL_CALLER_DENIED: /);
     await assert.rejects(preMcp(config, "notes", "r-child-task", "r-root"), /^Error: TOOL_CALLER_DENIED: /);
     assert.deepEqual(fx.inner.mcp, [], "the application hook never saw the refused MCP call");
+    await assert.rejects(preMcp(config, "docs", "r-root", "r-root", "delete"), /^Error: MCP_TOOL_UNDECLARED: /, "an undeclared method");
+    assert.deepEqual(fx.inner.mcp, []);
     await preMcp(config, "docs", "r-root");
     assert.deepEqual(fx.inner.mcp, ["docs"]);
 });

@@ -13,11 +13,14 @@
  * message and nothing else runs (no handler, delegation, approval or credential); an admitted call's handler gets the
  * trusted callerIdentityId and runAsIdentityId in its invocation, never from the model's arguments.
  *
- * The calls PilotSwarm holds no handler for, Copilot CLI built-ins and MCP tools, are decided by
- * toolIdentityHookDecision in the session's pre-tool hooks (session-manager.ts withToolIdentityDeny), on every call.
+ * The calls PilotSwarm holds no handler for, Copilot CLI built-ins and MCP methods, are decided by
+ * toolIdentityHookDecision and mcpPreCallDecision in the session's pre-tool hooks (session-manager.ts
+ * withToolIdentityDeny), on every call. An MCP method is decided on its own (canonical server, exact wire name) row
+ * (mcpToolIdentityDecision), with this same evaluator; a method without a row is MCP_TOOL_UNDECLARED for every caller.
  */
 import {
-    identityRegistry, isBuiltinToolDefinition, toolIdentityDeclaration, type EffectiveToolIdentityDeclaration,
+    identityRegistry, isBuiltinToolDefinition, mcpDeclaredToolNames as mcpDeclaredNames, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
+    type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
@@ -27,7 +30,10 @@ export const TOOL_RUN_AS_DENIED = "TOOL_RUN_AS_DENIED";
 /** A deployment or MCP binding without a declaration: no grant for any caller, the default identity included. */
 export const TOOL_UNDECLARED = "TOOL_UNDECLARED";
 
-export type ToolIdentityCheckCode = typeof TOOL_CALLER_DENIED | typeof TOOL_RUN_AS_DENIED | typeof TOOL_UNDECLARED | typeof IDENTITY_LOOKUP_UNAVAILABLE;
+export { MCP_TOOL_UNDECLARED };
+
+export type ToolIdentityCheckCode = typeof TOOL_CALLER_DENIED | typeof TOOL_RUN_AS_DENIED | typeof TOOL_UNDECLARED
+    | typeof MCP_TOOL_UNDECLARED | typeof IDENTITY_LOOKUP_UNAVAILABLE;
 
 export type ToolIdentityCheckResult =
     | { readonly ok: true; readonly tool: string; readonly binding: string; readonly callerIdentityId: string; readonly runAsIdentityId: string }
@@ -117,56 +123,81 @@ export function cliBuiltinIdentityBinding(name: string): EffectiveToolIdentityDe
     }
 }
 
-/**
- * The effective declaration of an MCP server ("mcp:<server>"): its declaration, else (no declaration, or a name no
- * declaration can carry) callable from and run as the default identity only. null for an empty name, and when the
- * registry cannot be read (the decision then fails closed).
- */
-export function mcpServerIdentityBinding(server: string): EffectiveToolIdentityDeclaration | null {
-    if (typeof server !== "string" || server === "") return null;
-    let declared: EffectiveToolIdentityDeclaration | null = null;
-    try { declared = toolIdentityDeclaration(`mcp:${server}`); } catch { declared = null; }
-    if (declared) return declared;
-    // Until per-method MCP rows replace server rows (step 4): an undeclared server admits the default identity only.
-    try {
-        const defaultId = identityRegistry().defaultIdentity().id;
-        return Object.freeze({
-            binding: `mcp:${server}`, origin: "mcp", name: server, visibleTo: Object.freeze([defaultId]),
-            runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
-        }) as EffectiveToolIdentityDeclaration;
-    } catch { return null; }
+/** A refusal of an MCP call whose (server, method) pair has no row, or cannot be told apart from another. */
+export function mcpToolUndeclared(server: string, tool: string, callerIdentityId: string | null | undefined, detail?: string): ToolIdentityCheckResult {
+    const caller = typeof callerIdentityId === "string" && callerIdentityId !== "" ? callerIdentityId : null;
+    return Object.freeze({
+        ok: false, code: MCP_TOOL_UNDECLARED, tool, callerIdentityId: caller,
+        message: `server ${server}, tool ${tool}${detail ? ` (${detail})` : ""}: no identity declaration for this MCP tool; nothing was called.`,
+    });
 }
 
-/** An MCP server's offered tool names; null, absent or containing "*" means it may offer any name. */
-export type McpServerToolLists = Readonly<Record<string, readonly string[] | null | undefined>>;
+export interface McpToolIdentityDecisionInput {
+    /** The trusted canonical server id of the call's bound server (never a supplied argument or display alias). */
+    readonly server: string;
+    /** The exact wire method name (tools/call params.name). */
+    readonly tool: string;
+    /** The trusted caller X; null when it cannot be established. */
+    readonly callerIdentityId: string | null | undefined;
+}
 
 /**
- * The server of an MCP tool name ("<server>-<tool>"). Without tool lists: the longest server name that prefixes it.
- * With them, two server names can overlap by prefix ("ado" and "ado-rest"), so a server counts only when it may offer
- * the rest of the name: exactly one such server is the answer; none or several leave the name to the exact MCP-call
- * hook (null), so a tool is never decided on another server's row.
+ * The decision for one MCP tools/call, on the current row of its exact (canonical server, wire name) pair, with the one
+ * evaluator: X in visibleTo ([] admits nobody), Y = X for inherit or the declared id. A pair without a row is
+ * MCP_TOOL_UNDECLARED, for the default identity too. Returns X and Y separately. Never throws, never acquires a token.
  */
-function mcpServerOfTool(toolName: string, servers: Iterable<string> | null | undefined, tools?: McpServerToolLists | null): string | null {
-    const prefixed: string[] = [];
-    for (const server of servers ?? []) {
+export function mcpToolIdentityDecision(input: McpToolIdentityDecisionInput): ToolIdentityCheckResult {
+    const server = typeof input?.server === "string" ? input.server : "";
+    const tool = typeof input?.tool === "string" ? input.tool : "";
+    const raw = input?.callerIdentityId;
+    const caller = typeof raw === "string" && raw !== "" ? raw : null;
+    let registered = false;
+    try { registered = caller !== null && Boolean(identityRegistry().get(caller)); } catch { registered = false; }
+    if (!caller || !registered) return lookupFailure(tool, caller, SESSION_IDENTITY_UNKNOWN);
+    let binding: EffectiveToolIdentityDeclaration | null = null;
+    try { binding = server && tool ? mcpToolIdentityDeclaration(server, tool) : null; } catch { binding = null; }
+    if (!binding) return mcpToolUndeclared(server, tool, caller);
+    return evaluateToolIdentity({ binding, callerIdentityId: caller, tool });
+}
+
+/** A session's MCP servers: CLI server name → trusted canonical server id (null: a server no row can be declared for). */
+export type McpSessionServers = ReadonlyMap<string, string | null>;
+
+/**
+ * The (server, method) pair of a CLI tool name "<server>-<tool>", by exact match against the session's trusted servers
+ * and their declared rows. No longest-prefix tie-break: a name no session server prefixes is not an MCP tool (none); a
+ * name that matches exactly one declared pair is that pair; any other prefixed name (no declared pair, or more than one)
+ * is refused as undeclared or ambiguous.
+ */
+export function mcpToolPairOf(toolName: string, servers: McpSessionServers | null | undefined):
+    | { readonly kind: "none" }
+    | { readonly kind: "pair"; readonly server: string; readonly canonical: string; readonly tool: string }
+    | { readonly kind: "refused"; readonly server: string; readonly tool: string; readonly detail?: string } {
+    const candidates: Array<{ server: string; canonical: string | null; tool: string }> = [];
+    for (const [server, canonical] of servers ?? []) {
         if (typeof server !== "string" || server === "") continue;
-        if (toolName.length > server.length + 1 && toolName.startsWith(`${server}-`)) prefixed.push(server);
+        if (toolName.length > server.length + 1 && toolName.startsWith(`${server}-`)) {
+            candidates.push({ server, canonical: typeof canonical === "string" && canonical !== "" ? canonical : null, tool: toolName.slice(server.length + 1) });
+        }
     }
-    if (!tools) return prefixed.reduce<string | null>((found, server) => (found === null || server.length > found.length ? server : found), null);
-    const offering = prefixed.filter((server) => {
-        const list = Object.hasOwn(tools, server) ? tools[server] : undefined;
-        return !Array.isArray(list) || list.includes("*") || list.includes(toolName.slice(server.length + 1));
+    if (!candidates.length) return { kind: "none" };
+    const declared = candidates.filter((c) => {
+        try { return c.canonical !== null && mcpToolIdentityDeclaration(c.canonical, c.tool) !== null; } catch { return false; }
     });
-    return offering.length === 1 ? offering[0] : null;
+    // Exactly one declared pair: that pair (the pre-MCP hook checks the real server of the call again).
+    if (declared.length === 1) return { kind: "pair", server: declared[0]!.server, canonical: declared[0]!.canonical!, tool: declared[0]!.tool };
+    if (candidates.length === 1) return { kind: "refused", server: candidates[0]!.server, tool: candidates[0]!.tool };
+    return {
+        kind: "refused", server: candidates.map((c) => c.server).join("|"), tool: toolName,
+        detail: declared.length ? "ambiguous: more than one session server could own this name" : "matches no declared pair",
+    };
 }
 
 export interface ToolIdentityHookInput {
     /** The CLI's tool name of the call: a CLI built-in, "<server>-<tool>" for an MCP tool, or a PilotSwarm/deployment tool. */
     readonly toolName: unknown;
-    /** The session's MCP server names, to bind an MCP tool name to its server. */
-    readonly mcpServerNames?: Iterable<string> | null;
-    /** Each server's offered tool names, to tell servers whose names overlap by prefix apart (see mcpServerOfTool). */
-    readonly mcpServerTools?: McpServerToolLists | null;
+    /** The session's trusted MCP servers: CLI server name → canonical server id. */
+    readonly mcpServers?: McpSessionServers | null;
     /** The tools this session holds a handler for (PilotSwarm and deployment tools): their handler guard decides them. */
     readonly sessionToolNames?: Iterable<string> | null;
     /** The trusted caller X (the root session's stored identity); null when it cannot be established. */
@@ -174,10 +205,11 @@ export interface ToolIdentityHookInput {
 }
 
 /**
- * The pre-tool hook's decision for one call. A Copilot CLI built-in is decided on its "builtin:<name>" row, an MCP tool on
- * its server's "mcp:<server>" row (the longest matching server name wins; with tool lists, the one server that offers the
- * tool, else none). A tool the session holds a handler for, and anything else, is not the hook's: null
- * (PilotSwarm and deployment tools are decided by guardToolIdentityHandlers around their handlers). Never throws.
+ * The pre-tool hook's decision for one call. A Copilot CLI built-in is decided on its "builtin:<name>" row; an MCP method
+ * on its exact (canonical server, wire name) row, found by exact match against the session's trusted servers
+ * (mcpToolPairOf): an undeclared or ambiguous "<server>-<tool>" name is MCP_TOOL_UNDECLARED. A tool the session holds a
+ * handler for, and a name no session server prefixes, is not the hook's: null (PilotSwarm and deployment tools are
+ * decided by guardToolIdentityHandlers around their handlers). Never throws.
  */
 export function toolIdentityHookDecision(input: ToolIdentityHookInput): ToolIdentityCheckResult | null {
     const toolName = typeof input?.toolName === "string" ? input.toolName : "";
@@ -188,10 +220,53 @@ export function toolIdentityHookDecision(input: ToolIdentityHookInput): ToolIden
     }
     // A tool the session holds a handler for is not an MCP tool, even when its name starts with a server's name.
     try { if (input?.sessionToolNames && new Set(input.sessionToolNames).has(toolName)) return null; } catch { /* decided below */ }
-    let server: string | null = null;
-    try { server = mcpServerOfTool(toolName, input?.mcpServerNames, input?.mcpServerTools); } catch { server = null; }
-    if (server === null) return null;
-    return evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId, tool: toolName });
+    let pair: ReturnType<typeof mcpToolPairOf>;
+    try { pair = mcpToolPairOf(toolName, input?.mcpServers); } catch { return mcpToolUndeclared("?", toolName, callerIdentityId); }
+    if (pair.kind === "none") return null;
+    if (pair.kind === "refused") return mcpToolUndeclared(pair.server, pair.tool, callerIdentityId, pair.detail);
+    return mcpToolIdentityDecision({ server: pair.canonical, tool: pair.tool, callerIdentityId });
+}
+
+/**
+ * The pre-MCP hook's decision: the reported server must be one of the session's trusted servers (by its CLI name), and
+ * the tool name the runtime reports (the wire name, or "<server>-<tool>") must resolve to exactly one declared pair of it.
+ */
+export function mcpPreCallDecision(input: { serverName: unknown; toolName: unknown; mcpServers?: McpSessionServers | null;
+    callerIdentityId: string | null | undefined }): ToolIdentityCheckResult {
+    const serverName = typeof input?.serverName === "string" ? input.serverName : "";
+    const toolName = typeof input?.toolName === "string" ? input.toolName : "";
+    const canonical = serverName ? input?.mcpServers?.get(serverName) : undefined;
+    if (!serverName || !toolName || typeof canonical !== "string" || canonical === "") {
+        return mcpToolUndeclared(serverName || "?", toolName || "?", input?.callerIdentityId, serverName ? "not a server of this session" : undefined);
+    }
+    const names = [...new Set([toolName, ...(toolName.startsWith(`${serverName}-`) ? [toolName.slice(serverName.length + 1)] : [])])];
+    const declared = names.filter((name) => { try { return mcpToolIdentityDeclaration(canonical, name) !== null; } catch { return false; } });
+    if (declared.length !== 1) {
+        return mcpToolUndeclared(serverName, toolName, input?.callerIdentityId, declared.length > 1 ? "ambiguous tool name" : undefined);
+    }
+    return mcpToolIdentityDecision({ server: canonical, tool: declared[0]!, callerIdentityId: input?.callerIdentityId });
+}
+
+/**
+ * INTERIM (until the per-call relay grant, IDENT-MANIFEST step 5): the identity relay of a credentialed server sees HTTP
+ * requests, not MCP methods; each method call was already decided on its own row by the session's hooks before the CLI
+ * sent it. The relay sends a request only when some method row of the server admits the caller and runs as the caller
+ * itself (inherit, or an exact id equal to it); otherwise it refuses with the first refusal it finds. Never throws.
+ */
+export function mcpRelayInterimDecision(server: string, callerIdentityId: string | null | undefined): ToolIdentityCheckResult {
+    let names: readonly string[] = [];
+    try { names = mcpDeclaredNames(server); } catch { names = []; }
+    let first: ToolIdentityCheckResult | null = null;
+    for (const tool of names) {
+        const decision = mcpToolIdentityDecision({ server, tool, callerIdentityId });
+        if (decision.ok && decision.runAsIdentityId === decision.callerIdentityId) return decision;
+        if (decision.ok) {
+            first ??= Object.freeze({ ok: false, code: TOOL_RUN_AS_DENIED, tool, callerIdentityId: decision.callerIdentityId,
+                runAsIdentityId: decision.runAsIdentityId,
+                message: `server ${server}, tool ${tool} runs as '${decision.runAsIdentityId}'; the relay sends only as the caller '${decision.callerIdentityId}'.` });
+        } else first ??= decision;
+    }
+    return first ?? mcpToolUndeclared(server, "*", callerIdentityId, "the server declares no method");
 }
 
 /** The failed tool result of a refusal: its code and message only (no arguments, no provider detail). */

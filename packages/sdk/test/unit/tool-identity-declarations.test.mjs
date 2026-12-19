@@ -21,7 +21,8 @@ const { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoIn
 const INVALID = "IDENTITY_REGISTRY_INVALID";
 const BUILTINS = ["wait", "ask_user", "bash", "view"];
 const TOOLS = ["example_tool", "other_tool"];
-const MCP = ["example-server", "other-server"];
+/** The loaded MCP catalog the per-method rows are validated against (validateMcpToolIdentities). */
+const MCP_CATALOG = { "example-server": { transport: "http" }, "other-server": { transport: "http" } };
 
 /** Token requests seen by the spy provider: validation must never acquire one. */
 let tokenRequests = 0;
@@ -55,7 +56,7 @@ function declareBuiltins(names = BUILTINS) {
 }
 
 function inventory(extra = {}) {
-    return { builtins: BUILTINS, tools: TOOLS, mcpServers: MCP, ...extra };
+    return { builtins: BUILTINS, tools: TOOLS, ...extra };
 }
 
 function failure(fn) {
@@ -77,6 +78,11 @@ const view = (binding) => {
     const d = registry.toolIdentityDeclaration(binding);
     return d && plain({ visibleTo: d.visibleTo, runAs: d.runAs });
 };
+/** One MCP (server, method) row, as its effective declaration reads. */
+const mcpView = (server, tool) => {
+    const d = registry.mcpToolIdentityDeclaration(server, tool);
+    return d && plain({ binding: d.binding, visibleTo: d.visibleTo, runAs: d.runAs });
+};
 const DEFAULT_EXACT = { kind: "exact", id: "default" };
 /** registerBase's identities, in registration order: an omitted built-in list is all of them. */
 const ALL_IDS = ["default", "reader", "writer", "owner"];
@@ -95,7 +101,8 @@ test("the old identityScope API is gone and the typed declaration API is exporte
         assert.equal(registry[old], undefined, `${old} is removed from identity-registry`);
         assert.equal(sdk[old], undefined, `${old} is not exported from the package`);
     }
-    for (const name of ["declareToolIdentity", "toolIdentityDeclaration", "declaredToolIdentities", "validateToolIdentityDeclarations"]) {
+    for (const name of ["declareToolIdentity", "toolIdentityDeclaration", "declaredToolIdentities", "validateToolIdentityDeclarations",
+        "declareMcpToolIdentities", "mcpToolIdentityDeclaration", "declaredMcpToolIdentities", "validateMcpToolIdentities"]) {
         assert.equal(typeof registry[name], "function", `identity-registry exports ${name}`);
         assert.equal(sdk[name], registry[name], `the package exports ${name}`);
     }
@@ -112,12 +119,15 @@ test("default-only startup passes: built-ins run as default for default; a bindi
     assert.deepEqual(view("builtin:wait"), { visibleTo: ["default"], runAs: DEFAULT_EXACT });
     // A missing declaration is not an omitted visibleTo list: it grants nothing here.
     assert.equal(registry.toolIdentityDeclaration("tool:example_tool"), null);
-    assert.equal(registry.toolIdentityDeclaration("mcp:example-server"), null);
+    assert.equal(registry.mcpToolIdentityDeclaration("example-server", "list_items"), null, "an MCP method without a row has none");
+    assertInvalid(() => registry.toolIdentityDeclaration("mcp:example-server"), "mcp:example-server", "declareMcpToolIdentities");
+    registry.validateMcpToolIdentities(MCP_CATALOG);
+    assert.equal(registry.declaredMcpToolIdentities().size, 0);
     assert.equal(registry.toolIdentityDeclaration("tool:not_in_inventory"), null);
     assert.equal(registry.toolIdentityDeclaration("builtin:not_a_builtin"), null);
     const listed = registry.declaredToolIdentities();
     for (const binding of ["builtin:wait", "builtin:bash"]) assert.ok(listed.has(binding), binding);
-    for (const binding of ["tool:example_tool", "mcp:example-server"]) assert.equal(listed.has(binding), false, binding);
+    for (const binding of ["tool:example_tool", "mcp:example-server", "mcp:example-server/list_items"]) assert.equal(listed.has(binding), false, binding);
 });
 
 test("inherit and exact normalize to a tagged executor; ids stay raw; an omitted visibleTo is every configured identity", () => {
@@ -125,21 +135,31 @@ test("inherit and exact normalize to a tagged executor; ids stay raw; an omitted
     declareBuiltins();
     registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default", "reader"], runAs: "inherit" });
     registry.declareToolIdentity("tool:other_tool", { visibleTo: ["reader", "owner"], runAs: "inherit" });
-    registry.declareToolIdentity("mcp:example-server", { visibleTo: ["reader"], runAs: "writer" });
-    registry.declareToolIdentity("mcp:other-server", { runAs: "inherit" });
+    registry.declareMcpToolIdentities({
+        "example-server": { tools: { list_items: { visibleTo: ["reader"], runAs: "writer" } } },
+        "other-server": { tools: { read: { runAs: "inherit" } } },
+    });
     registry.validateToolIdentityDeclarations(inventory());
+    registry.validateMcpToolIdentities(MCP_CATALOG);
     assert.deepEqual(view("tool:example_tool"), { visibleTo: ["default", "reader"], runAs: { kind: "inherit" } });
     assert.deepEqual(view("tool:other_tool"), { visibleTo: ["reader", "owner"], runAs: { kind: "inherit" } });
-    assert.deepEqual(view("mcp:example-server"), { visibleTo: ["reader"], runAs: { kind: "exact", id: "writer" } });
-    assert.deepEqual(view("mcp:other-server").visibleTo.sort(), ["default", "owner", "reader", "writer"], "omitted: every configured identity");
-    const stored = registry.toolIdentityDeclaration("mcp:example-server");
+    assert.deepEqual(mcpView("example-server", "list_items"),
+        { binding: "mcp:example-server/list_items", visibleTo: ["reader"], runAs: { kind: "exact", id: "writer" } });
+    assert.deepEqual(mcpView("other-server", "read").visibleTo.sort(), ["default", "owner", "reader", "writer"], "omitted: every configured identity");
+    assert.equal(registry.mcpToolIdentityDeclaration("other-server", "write"), null, "another method of the server has no row");
+    const stored = registry.mcpToolIdentityDeclaration("example-server", "list_items");
     assert.ok(Object.isFrozen(stored) && Object.isFrozen(stored.visibleTo), "lookups are frozen");
+    // An identical MCP server declaration again is idempotent; other rows for the same server are a conflict (no merge).
+    registry.declareMcpToolIdentities("example-server", { tools: { list_items: { visibleTo: ["reader"], runAs: "writer" } } });
+    assertInvalid(() => registry.declareMcpToolIdentities("example-server", { tools: { list_items: { visibleTo: ["reader"], runAs: "inherit" } } }), "example-server");
+    assertInvalid(() => registry.declareMcpToolIdentities("example-server", { tools: { list_items: { visibleTo: ["reader"], runAs: "writer" }, other: { runAs: "inherit" } } }), "example-server");
     // Declaring the same row again is idempotent; a different row for the same binding is a conflict.
     registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default", "reader"], runAs: "inherit" });
     assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: ["default"], runAs: "inherit" }), "tool:example_tool");
-    // The same name in another origin is another binding.
-    registry.declareToolIdentity("mcp:example_tool", { visibleTo: ["writer"], runAs: "inherit" });
+    // The same name as an MCP method is another binding.
+    registry.declareMcpToolIdentities({ example_tool: { tools: { example_tool: { visibleTo: ["writer"], runAs: "inherit" } } } });
     assert.deepEqual(view("tool:example_tool").visibleTo, ["default", "reader"]);
+    assert.deepEqual(mcpView("example_tool", "example_tool").visibleTo, ["writer"]);
 });
 
 test("runAs is inherit or a registered id: the retired none and exact: forms are refused, and none and inherit are reserved ids", () => {
@@ -156,15 +176,18 @@ test("runAs is inherit or a registered id: the retired none and exact: forms are
 test("[] is a legal deny-all row: it stays [] (never omission) and its identities are still checked", () => {
     sealBase();
     registry.declareToolIdentity("tool:example_tool", { visibleTo: [], runAs: "writer" });
-    registry.declareToolIdentity("mcp:example-server", { visibleTo: [], runAs: "inherit" });
+    registry.declareMcpToolIdentities({ "example-server": { tools: { list_items: { visibleTo: [], runAs: "inherit" } } } });
     registry.validateToolIdentityDeclarations(inventory({ builtins: [] }));
+    registry.validateMcpToolIdentities(MCP_CATALOG);
     assert.deepEqual(view("tool:example_tool").visibleTo, []);
-    assert.deepEqual(view("mcp:example-server"), { visibleTo: [], runAs: { kind: "inherit" } });
+    assert.deepEqual(mcpView("example-server", "list_items"), { binding: "mcp:example-server/list_items", visibleTo: [], runAs: { kind: "inherit" } });
     assert.deepEqual(plain(registry.declaredToolIdentities().get("tool:example_tool").visibleTo), []);
     assert.equal(registry.toolIdentityDeclaration("tool:example_tool").source, "declared");
     // A disabled row naming an unknown identity still fails startup.
     declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: [], runAs: "ghost" }));
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "tool:example_tool", "ghost");
+    declareThenSeal(() => registry.declareMcpToolIdentities({ "example-server": { tools: { list_items: { visibleTo: [], runAs: "ghost" } } } }));
+    assertInvalid(() => registry.validateMcpToolIdentities(MCP_CATALOG), "example-server", "list_items", "ghost");
 });
 
 test("an unknown visibleTo id or exact target fails startup naming the binding and the id", () => {
@@ -174,13 +197,16 @@ test("an unknown visibleTo id or exact target fails startup naming the binding a
         ["unknown exact target, omitted list", { runAs: "ghost" }],
     ];
     for (const [label, declaration] of cases) {
-        declareThenSeal(() => registry.declareToolIdentity("mcp:example-server", declaration));
-        const error = assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "mcp:example-server", "ghost");
-        assert.ok(error, label);
+        declareThenSeal(() => registry.declareToolIdentity("tool:example_tool", declaration));
+        assert.ok(assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ builtins: [] })), "tool:example_tool", "ghost"), label);
+        declareThenSeal(() => registry.declareMcpToolIdentities({ "example-server": { tools: { list_items: declaration } } }));
+        assert.ok(assertInvalid(() => registry.validateMcpToolIdentities(MCP_CATALOG), "example-server", "list_items", "ghost"), label);
     }
     // Declared after the seal, an unknown identity fails at once as well.
     sealBase();
     assertInvalid(() => registry.declareToolIdentity("tool:example_tool", { visibleTo: ["ghost"], runAs: "inherit" }), "tool:example_tool", "ghost");
+    assertInvalid(() => registry.declareMcpToolIdentities({ "example-server": { tools: { list_items: { visibleTo: ["ghost"], runAs: "inherit" } } } }), "example-server", "ghost");
+    assert.equal(registry.mcpToolIdentityDeclaration("example-server", "list_items"), null, "nothing was installed");
 });
 
 test("malformed, partial, duplicate and old-shape rows fail with the binding and the reason", () => {
@@ -207,12 +233,29 @@ test("malformed, partial, duplicate and old-shape rows fail with the binding and
         assertInvalid(() => registry.declareToolIdentity("tool:example_tool", declaration), "tool:example_tool", reason);
     }
     assert.equal(registry.toolIdentityDeclaration("tool:example_tool"), null, "no failed declaration was stored");
-    // Bindings: origin-qualified canonical keys only; MCP is per server, never per method.
+    // Bindings: origin-qualified canonical keys only; an MCP server has no row of its own, in any key form.
     for (const binding of ["example_tool", "plugin:example_tool", "tool:", "tool:a b", "mcp:example-server/list_items", "mcp:example-server/"]) {
         assertInvalid(() => registry.declareToolIdentity(binding, { visibleTo: ["default"], runAs: "inherit" }), binding);
     }
-    assertInvalid(() => registry.toolIdentityDeclaration("mcp:example-server/list_items"), "mcp:example-server/list_items");
-    assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ mcpServers: ["example-server/list_items"] })), "example-server/list_items");
+    for (const binding of ["mcp:example-server", "mcp:example-server/list_items"]) {
+        assertInvalid(() => registry.declareToolIdentity(binding, { visibleTo: ["default"], runAs: "inherit" }), binding, "declareMcpToolIdentities");
+        assertInvalid(() => registry.toolIdentityDeclaration(binding), binding, "declareMcpToolIdentities");
+    }
+    // MCP rows: per exact method; a server-level row, a wildcard or a malformed method row is refused and installs nothing.
+    const badMcp = [
+        [{ visibleTo: ["default"], runAs: "inherit" }, "unknown field"],
+        [{ tools: { list_items: { visibleTo: ["default"], runAs: "inherit" } }, runAs: "inherit" }, "unknown field"],
+        [{ tools: ["list_items"] }, "tools"],
+        [{ tools: { "*": { runAs: "inherit" } } }, "wildcard"],
+        [{ tools: { list_items: { visibleTo: ["default"] } } }, "runAs"],
+        [{ tools: { list_items: { visibleTo: ["default", "default"], runAs: "inherit" } } }, "duplicate"],
+    ];
+    for (const [entry, reason] of badMcp) {
+        assertInvalid(() => registry.declareMcpToolIdentities({ "example-server": entry }), "example-server", reason);
+    }
+    assert.equal(registry.declaredMcpToolIdentities().size, 0, "no failed MCP declaration was stored");
+    // The retired inventory field is ignored.
+    registry.validateToolIdentityDeclarations(inventory({ mcpServers: ["example-server/list_items"] }));
     // Duplicate inventory entries and built-in rows declared as deployment rows.
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ tools: ["example_tool", "example_tool"] })), "example_tool", "duplicate");
     assertInvalid(() => registry.declareToolIdentity("builtin:wait", { visibleTo: ["default"], runAs: "default" }), "builtin:wait");
@@ -222,9 +265,18 @@ test("a declared binding missing from the inventory fails startup (unknown bindi
     sealBase();
     registry.declareToolIdentity("tool:gone_tool", { visibleTo: ["default"], runAs: "inherit" });
     assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "tool:gone_tool", "unknown");
+    // An MCP server missing from the loaded catalog fails MCP validation (the tool inventory does not see MCP rows).
     sealBase();
-    registry.declareToolIdentity("mcp:gone-server", { visibleTo: [], runAs: "inherit" });
-    assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "mcp:gone-server", "unknown");
+    registry.declareMcpToolIdentities({ "gone-server": { tools: { list_items: { visibleTo: [], runAs: "inherit" } } } });
+    registry.validateToolIdentityDeclarations(inventory());
+    assertInvalid(() => registry.validateMcpToolIdentities(MCP_CATALOG), "gone-server", "unknown");
+    // A STDIO server whose methods declare more than one runAs is a conflict; the same rows over HTTP are valid.
+    sealBase();
+    registry.declareMcpToolIdentities({ "example-server": { tools: { read: { runAs: "inherit" }, write: { visibleTo: ["reader"], runAs: "writer" } } } });
+    registry.validateMcpToolIdentities(MCP_CATALOG);
+    const conflict = failure(() => registry.validateMcpToolIdentities({ ...MCP_CATALOG, "example-server": { transport: "stdio" } }));
+    assert.equal(conflict?.code, "MCP_STDIO_RUN_AS_CONFLICT", JSON.stringify(conflict));
+    assert.match(conflict.message, /read=inherit.*write=writer/);
 });
 
 test("validation needs the sealed registry and acquires no token", () => {
@@ -247,9 +299,9 @@ test("built-in overrides: omitted is every configured identity, [reader] replace
     assert.deepEqual(view("builtin:ask_user"), { visibleTo: ["default", "reader"], runAs: DEFAULT_EXACT }, "both run as default");
     assert.deepEqual(view("builtin:bash"), { visibleTo: [], runAs: DEFAULT_EXACT }, "[] admits nobody, default included");
     assert.equal(registry.toolIdentityDeclaration("builtin:bash").source, "override");
-    // Overrides are built-in only: an undeclared deployment tool or MCP server gets no row from them.
+    // Overrides are built-in only: an undeclared deployment tool or MCP method gets no row from them.
     assert.equal(view("tool:example_tool"), null);
-    assert.equal(view("mcp:example-server"), null);
+    assert.equal(registry.mcpToolIdentityDeclaration("example-server", "list_items"), null);
 });
 
 test("built-in overrides: non-built-in keys, non-arrays, unknown or duplicate ids and executor changes fail startup", () => {

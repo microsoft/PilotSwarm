@@ -16,7 +16,7 @@ import {
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import {
-    declaredToolIdentities, declareToolIdentity, identityRegistry, resetIdentityRegistryForTests,
+    declaredToolIdentities, declareMcpToolIdentities, declareToolIdentity, identityRegistry, resetIdentityRegistryForTests,
     validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
@@ -26,19 +26,29 @@ const owner = { provider: "test", subject: "alice", email: null, displayName: nu
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
 function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(); }
-// src's copy of declareRunAsMeToolAccess({ mcpServers }) in ../helpers/identity-registry.mjs: each server callable from
-// default and user, run as the caller, validated as the worker validates at startup. An undeclared server admits the
-// default identity only, so a Run-as-me session is offered only the servers declared here.
+// src's copy of declareRunAsMeToolAccess({ mcpServers }) in ../helpers/identity-registry.mjs: mcpServers is
+// { <server>: [<method>, ...] }, one row per method, callable from default and user and run as the caller; the tool rows
+// are validated as the worker validates at startup. A method without a row is offered to nobody, so a session is
+// offered only the methods declared here (and by declareDefaultOnlyMcp).
 function declareRunAsMeMcpAccess(mcpServers) {
     if (!identityRegistry().get("user")) throw new Error("declareRunAsMeMcpAccess needs the { default, user } registry");
-    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { visibleTo: ["default", "user"], runAs: "inherit" });
+    if (Array.isArray(mcpServers)) throw new Error("declareRunAsMeMcpAccess: mcpServers is { <server>: [<method>, ...] } (one row per method)");
+    declareMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, methods]) => [server, {
+        tools: Object.fromEntries(methods.map(method => [method, { visibleTo: ["default", "user"], runAs: "inherit" }])),
+    }])));
     const known = [...declaredToolIdentities().keys()];
     const named = origin => known.filter(key => key.startsWith(`${origin}:`)).map(key => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
     validateToolIdentityDeclarations({
-        builtins, tools: named("tool"), mcpServers: named("mcp"),
+        builtins, tools: named("tool"),
         toolScopeOverrides: Object.fromEntries(builtins.map(name => [name, ["default", "user"]])),
     });
+}
+// The servers that, before per-method rows, were undeclared and so admitted the default identity only: the same, as rows.
+function declareDefaultOnlyMcp(servers) {
+    declareMcpToolIdentities(Object.fromEntries(Object.entries(servers).map(([server, methods]) => [server, {
+        tools: Object.fromEntries(methods.map(method => [method, { visibleTo: ["default"], runAs: "inherit" }])),
+    }])));
 }
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
@@ -81,7 +91,9 @@ function publishedSource() {
 
 async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
     useRunAsMeRegistry();
-    declareRunAsMeMcpAccess(["public_me", "user_me"]);
+    // Every fixture server offers "*"; the one method each session may call is "query".
+    declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"] });
+    declareDefaultOnlyMcp({ cluster_only: ["query"], twin: ["query"], pkg_mcp: ["query"] });
     // The deployment's stamp tool has a row (visible to both, runs as default); the Run-as-me service-credential refusal,
     // not the row, keeps it from the user session.
     declareToolIdentity("tool:deploy_lookup", { visibleTo: ["default", "user"], runAs: "default" });

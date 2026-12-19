@@ -10,6 +10,7 @@ import {
     resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider, identityProviderKind, assertIdentityFingerprint,
     LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, BIND_SETUP_REQUIRED, BIND_SETUP_FIX,
     declareToolIdentity, toolIdentityDeclaration, validateToolIdentityDeclarations, builtinToolIdentity,
+    declareMcpToolIdentities, mcpToolIdentityDeclaration, validateMcpToolIdentities,
 } from "../../dist/identity-registry.js";
 import { filterIdentityVisibleSessions, SESSION_IDENTITY_ROW } from "../../dist/identity-sessions.js";
 import { decideTypedInputAuthority } from "../../dist/workflow/authority.js";
@@ -491,7 +492,9 @@ test("cross-tree messaging, Workflow paths: typed input, send, request and respo
 test("tool identity declarations: declared by code only, one row per binding, ids checked against the sealed registry, built-ins run as default", () => {
     fresh();
     declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "inherit" });
-    declareToolIdentity("mcp:scope-test-b", { visibleTo: ["cluster", "user"], runAs: "inherit" });
+    // An MCP server has no server-level row: one row per method, by declareMcpToolIdentities.
+    assert.equal(code(() => declareToolIdentity("mcp:scope-test-b", { visibleTo: ["cluster", "user"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
+    declareMcpToolIdentities({ "scope-test-b": { tools: { read: { visibleTo: ["cluster", "user"], runAs: "inherit" } } } });
     declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "inherit" });
     assert.equal(code(() => declareToolIdentity("tool:scope_test_a", { visibleTo: ["cluster"], runAs: "user" })).code, "IDENTITY_REGISTRY_INVALID");
     // A built-in is never declared as a deployment row; the retired identityScope shape is refused, not read as omission.
@@ -502,13 +505,15 @@ test("tool identity declarations: declared by code only, one row per binding, id
     declareToolIdentity("tool:scope_test_d", { visibleTo: ["partner-only"], runAs: "inherit" });
     registerTwo();
     sealIdentityRegistry({ env: {} });
-    const inventory = { builtins: ["decide"], tools: ["scope_test_a", "scope_test_d", "scope_test_never"], mcpServers: ["scope-test-b"] };
+    const inventory = { builtins: ["decide"], tools: ["scope_test_a", "scope_test_d", "scope_test_never"] };
     assert.equal(code(() => validateToolIdentityDeclarations(inventory)).code, "IDENTITY_REGISTRY_INVALID");
+    validateMcpToolIdentities({ "scope-test-b": { transport: "http" } });
+    assert.equal(mcpToolIdentityDeclaration("scope-test-b", "read").binding, "mcp:scope-test-b/read");
     fresh(); registerTwo(); sealIdentityRegistry({ env: {} });
     assert.equal(code(() => declareToolIdentity("tool:scope_test_e", { visibleTo: ["nope"], runAs: "inherit" })).code, "IDENTITY_REGISTRY_INVALID");
     declareToolIdentity("tool:scope_test_f", { visibleTo: ["cluster"], runAs: "user" });
     builtinToolIdentity("decide");
-    validateToolIdentityDeclarations({ builtins: ["decide"], tools: ["scope_test_f", "scope_test_never"], mcpServers: [] });
+    validateToolIdentityDeclarations({ builtins: ["decide"], tools: ["scope_test_f", "scope_test_never"] });
     assert.deepEqual(JSON.parse(JSON.stringify(toolIdentityDeclaration("tool:scope_test_f").runAs)), { kind: "exact", id: "user" });
     // Undeclared, though in the inventory: no row (a missing declaration is not an omitted visibleTo list).
     assert.equal(toolIdentityDeclaration("tool:scope_test_never"), null);

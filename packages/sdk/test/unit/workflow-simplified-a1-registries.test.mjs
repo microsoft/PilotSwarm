@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { identityRefusesMcp } from "../helpers/identity-mode.mjs";
+import { declareTestMcpMethods } from "../helpers/identity-registry.mjs";
 import {
     WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT, WORKFLOW_DEFINITION_TOOLS_REFUSED, workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters,
 } from "../../dist/workflow/input-policy.js";
@@ -54,6 +55,9 @@ test("the permission gate refuses a definition tool named the way Copilot runtim
     }
     assert.deepEqual(gate({ kind: "mcp", serverName: "github", toolName: "github-read_workflow", readOnly: true }, {}), { kind: "approve-once" });
 });
+
+// The base "pilotswarm" server's methods this file names, one row each; a server with no row is not offered.
+declareTestMcpMethods({ pilotswarm: Object.fromEntries(["read_workflow", "update_workflow", "spawn_workflow"].map((tool) => [tool, { runAs: "inherit" }])) });
 
 /** A SessionManager with one base MCP server whose Copilot transport is stubbed; each handle's config. */
 function managerFixture(t) {

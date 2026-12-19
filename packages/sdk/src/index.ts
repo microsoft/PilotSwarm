@@ -206,12 +206,22 @@ export {
     toolIdentityDeclaration,
     declaredToolIdentities,
     validateToolIdentityDeclarations,
+    declareMcpToolIdentities,
+    mcpToolIdentityDeclaration,
+    declaredMcpToolIdentities,
+    validateMcpToolIdentities,
+    checkMcpStdioRunAs,
+    mcpCanonicalServerId,
+    MCP_TOOL_UNDECLARED,
+    MCP_STDIO_RUN_AS_CONFLICT,
 } from "./identity-registry.js";
 export { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
-export { evaluateToolIdentity, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, TOOL_UNDECLARED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
+export { evaluateToolIdentity, mcpToolIdentityDecision, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, TOOL_UNDECLARED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
 export type {
     ToolIdentityDeclaration,
     EffectiveToolIdentityDeclaration,
+    McpServerToolIdentities,
+    McpToolIdentityManifest,
     ToolRunAs,
     ToolBindingOrigin,
     ToolScopeOverrides,

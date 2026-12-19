@@ -21,6 +21,14 @@ caller (`TOOL_UNDECLARED`), and the worker logs it. A tool whose row does not ad
 that session. Workflow script owner-token tool calls are checked on the tool's row before consent. The Copilot CLI shell
 and file tools run in Run-as-me sessions when their rows admit it.
 
+**Breaking:** MCP identity is declared per method: `declareMcpToolIdentities({ <server>: { tools: { <exact method>:
+{ runAs, visibleTo? } } } })`, the same row as any other tool, keyed by the canonical server id (`pkg:<packageId>/<name>`
+for a package server). The server-level `mcp:<server>` row is gone (`declareToolIdentity("mcp:...")` is refused) and so is
+the default-only fallback: a method without a row is refused for every caller (`MCP_TOOL_UNDECLARED`) and never offered.
+Sessions are offered only the methods their caller's rows admit; a `<server>-<tool>` name two servers could own is
+refused as ambiguous. A STDIO server whose methods declare more than one runAs stops the worker
+(`MCP_STDIO_RUN_AS_CONFLICT`). The bundled app declares its three DeepWiki methods.
+
 ### A logical identity does not change model or provider choice
 
 Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which

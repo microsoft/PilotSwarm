@@ -1,11 +1,12 @@
 /**
  * Overlapping MCP server names at the identity relay (row 11/15 follow-up).
  *
- * The relay checks each request of a credentialed MCP server on that server's one "mcp:<server>" declaration. With
- * servers whose names overlap by prefix ("ado" / "ado-rest", "geneva" / "geneva-metrics"), and method names that start
- * with the other server's name, each relay must decide on its own server's row only, in both directions: the narrow
- * name does not inherit the wide one's callers, and the wide name does not take the narrow one's refusal. A refused
- * request asks for no credential and sends nothing.
+ * The relay checks each request of a credentialed MCP server on that server's own per-method rows (interim rule, until
+ * the per-call relay grant: it sends only when some method row of the server admits the caller and runs as the caller).
+ * With servers whose names overlap by prefix ("ado" / "ado-rest", "geneva" / "geneva-metrics"), and method names that
+ * start with the other server's name, each relay must decide on its own server's rows only, in both directions: the
+ * narrow name does not inherit the wide one's callers, and the wide name does not take the narrow one's refusal. A
+ * refused request asks for no credential and sends nothing.
  *
  * The harness is the one of mcp-method-identity.test.mjs: the real relay over the real user delegation and broker;
  * only the token store (credential provider) and the network hop to a loopback MCP server are fakes.
@@ -21,7 +22,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
-import { declareToolIdentity, validateToolIdentityDeclarations, identityRegistry } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, validateMcpToolIdentities, validateToolIdentityDeclarations, identityRegistry } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { resolveSessionIdentityId } from "../../dist/identity-sessions.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
@@ -38,19 +39,22 @@ const realFetch = globalThis.fetch;
 
 // { default, user }: "ado" admits the user and "ado-rest" does not (the short name is the wide one); "geneva-metrics"
 // admits the user and "geneva" does not (the long name is the wide one). All four use the same credential target, so
-// only the declaration differs.
+// only the declaration differs. Each server declares a row for every method the test sends it, the same row for all.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:ado", { visibleTo: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:ado-rest", { visibleTo: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:geneva", { visibleTo: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:geneva-metrics", { visibleTo: ["default", "user"], runAs: "inherit" });
+const rows = (visibleTo, ...methods) => ({ tools: Object.fromEntries(methods.map((method) => [method, { visibleTo, runAs: "inherit" }])) });
+declareMcpToolIdentities({
+    "ado": rows(["default", "user"], "rest-list", "ado-rest-list"),
+    "ado-rest": rows(["default"], "list", "ado-list"),
+    "geneva": rows(["default"], "metrics-query", "geneva-metrics-query"),
+    "geneva-metrics": rows(["default", "user"], "geneva_metrics_query", "query"),
+});
 identityRegistry(); // sealed at its first read, as in production
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
     tools: [],
-    mcpServers: ["ado", "ado-rest", "geneva", "geneva-metrics"],
     toolScopeOverrides: {},
 });
+validateMcpToolIdentities(Object.fromEntries(["ado", "ado-rest", "geneva", "geneva-metrics"].map((name) => [name, { transport: "http" }])));
 
 const b64u = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const jwt = (claims) => `${b64u({ typ: "JWT", alg: "none" })}.${b64u(claims)}.fixture-sig`;
@@ -196,6 +200,8 @@ test("OVERLAP-RELAY each relay decides on its own server's row only, in both dir
         { server: "geneva", method: "geneva-metrics-query", sends: false },
         { server: "geneva-metrics", method: "geneva_metrics_query", sends: true },
         { server: "geneva-metrics", method: "query", sends: true },
+        // A server with no rows at all (an overlapping name too): refused as undeclared, never as another server's row.
+        { server: "ado-rest-x", method: "list", sends: false, code: "MCP_TOOL_UNDECLARED" },
     ];
     let id = 0;
     const sent = [];
@@ -207,7 +213,7 @@ test("OVERLAP-RELAY each relay decides on its own server's row only, in both dir
             assert.equal(answer.status, 200, `${c.server} ${c.method}: ${JSON.stringify(answer)}`);
             sent.push({ method: c.method, authorization: `Bearer ${GOOD_TOKEN}`, verdict: "ok" });
         } else {
-            assert.equal(answer.error?.code, "TOOL_CALLER_DENIED", `${c.server} ${c.method}: ${JSON.stringify(answer)}`);
+            assert.equal(answer.error?.code, c.code ?? "TOOL_CALLER_DENIED", `${c.server} ${c.method}: ${JSON.stringify(answer)}`);
             assert.equal(wired.tokens.lookups.length, before, `${c.server} ${c.method}: no credential request`);
         }
         assert.deepEqual(wired.loopback.received, sent, `${c.server} ${c.method}: only admitted requests reach the server`);

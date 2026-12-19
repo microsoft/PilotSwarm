@@ -21,7 +21,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { getIdentityTokenResource, resolveIdentityTokenResources, type IdentityTokenResource } from "./identity-token-resources.js";
 import { currentIdentityUserFetch, type IdentityUserDelegation } from "./identity-user-fetch.js";
 import { identityTokenMaskedPath, IDENTITY_SIGNIN_PENDING } from "./identity-token-broker.js";
-import { evaluateToolIdentity, mcpServerIdentityBinding, TOOL_RUN_AS_DENIED } from "./tool-identity-check.js";
+import { mcpRelayInterimDecision } from "./tool-identity-check.js";
 
 export const IDENTITY_MCP_RELAY_SOCKET_ENV = "PILOTSWARM_IDENTITY_RELAY_SOCKET";
 export const IDENTITY_MCP_RELAY_TICKET_ENV = "PILOTSWARM_IDENTITY_RELAY_TICKET";
@@ -143,16 +143,13 @@ export function createIdentityMcpRelayHost(options: {
     };
 
     const callerIdentity = options.callerIdentity;
-    /** Row 15: the server's declaration decides each request, before the credential: only the caller's own. */
+    /** The server's method rows decide each request, before the credential: only the caller's own (interim, see mcpRelayInterimDecision). */
     const checkCall = async (relay: Relay): Promise<void> => {
         if (!callerIdentity) return;
         let caller: string | null = null;
         try { caller = (await callerIdentity(relay.sessionId)) ?? null; } catch { caller = null; }
-        const decision = evaluateToolIdentity({ binding: mcpServerIdentityBinding(relay.server), callerIdentityId: caller, tool: relay.server });
+        const decision = mcpRelayInterimDecision(relay.server, caller);
         if (!decision.ok) throw new RelayError(decision.code, `${decision.message} Nothing was sent.`);
-        if (decision.runAsIdentityId !== decision.callerIdentityId) {
-            throw new RelayError(TOOL_RUN_AS_DENIED, `MCP server "${relay.server}" runs as '${decision.runAsIdentityId}'; the relay sends only as the caller '${decision.callerIdentityId}'. Nothing was sent.`);
-        }
     };
 
     const handleFrame = async (relay: Relay, frame: any): Promise<Record<string, unknown>> => {

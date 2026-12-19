@@ -41,7 +41,7 @@ function setup({ declare = () => {}, overrides } = {}) {
     declare();
     sealIdentityRegistry({ env: {} });
     for (const name of BUILTINS) registry.builtinToolIdentity(name);
-    validateToolIdentityDeclarations({ builtins: BUILTINS, tools: TOOLS, mcpServers: [], toolScopeOverrides: overrides });
+    validateToolIdentityDeclarations({ builtins: BUILTINS, tools: TOOLS, toolScopeOverrides: overrides });
 }
 
 const row = (binding) => toolIdentityDeclaration(binding);

@@ -27,7 +27,7 @@ function setup({ declare = () => {}, tools = TOOLS, ids = IDS } = {}) {
     declareNoInteractionPolicy();
     declare();
     sealIdentityRegistry({ env: {} });
-    return validateToolIdentityDeclarations({ builtins: [], tools, mcpServers: [] });
+    return validateToolIdentityDeclarations({ builtins: [], tools });
 }
 
 const decide = (binding, caller) => {
@@ -97,7 +97,7 @@ test("T1.4b: an unregistered id fails validation, naming the binding and the id;
     declareNoInteractionPolicy();
     declareToolIdentity("tool:alpha", { runAs: "ghost", visibleTo: ["phantom"] });
     sealIdentityRegistry({ env: {} });
-    refusedInvalid(() => validateToolIdentityDeclarations({ builtins: [], tools: TOOLS, mcpServers: [] }), /tool:alpha: names unregistered identities: phantom, ghost/);
+    refusedInvalid(() => validateToolIdentityDeclarations({ builtins: [], tools: TOOLS }), /tool:alpha: names unregistered identities: phantom, ghost/);
 });
 
 test("T1.5: a listed caller runs as the declared identity even when that identity is not listed; the unlisted one is refused", () => {
@@ -131,9 +131,9 @@ test("T1.7: an admitted call always names its executor (there is no credential-f
 test("T1.8: validation runs again on reload; a failed reload keeps the last valid rows and lists", () => {
     setup({ declare: () => declareToolIdentity("tool:alpha", { runAs: "inherit", visibleTo: ["reader"] }) });
     const first = toolIdentityDeclaration("tool:alpha");
-    assert.throws(() => validateToolIdentityDeclarations({ builtins: [], tools: TOOLS, mcpServers: [], toolScopeOverrides: { nope: ["reader"] } }),
+    assert.throws(() => validateToolIdentityDeclarations({ builtins: [], tools: TOOLS, toolScopeOverrides: { nope: ["reader"] } }),
         /IDENTITY_REGISTRY_INVALID/);
     assert.deepEqual(JSON.parse(JSON.stringify(toolIdentityDeclaration("tool:alpha"))), JSON.parse(JSON.stringify(first)), "unchanged");
-    const again = validateToolIdentityDeclarations({ builtins: [], tools: TOOLS, mcpServers: [] });
+    const again = validateToolIdentityDeclarations({ builtins: [], tools: TOOLS });
     assert.deepEqual([...again.get("tool:alpha").visibleTo], ["reader"]);
 });

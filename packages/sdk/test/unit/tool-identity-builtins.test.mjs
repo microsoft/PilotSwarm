@@ -31,7 +31,7 @@ function setup(overrides) {
     declareNoInteractionPolicy();
     sealIdentityRegistry({ env: {} });
     const builtins = [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
-    validateToolIdentityDeclarations({ builtins, tools: ["example"], mcpServers: [], toolScopeOverrides: overrides });
+    validateToolIdentityDeclarations({ builtins, tools: ["example"], toolScopeOverrides: overrides });
 }
 const hook = (toolName, caller) => {
     const result = check.toolIdentityHookDecision({ toolName, callerIdentityId: caller });

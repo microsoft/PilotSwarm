@@ -4,8 +4,9 @@
 // whose model is a local scripted endpoint (the only fake, with the session catalog), and a spy that wraps the composed
 // hooks counts what the runtime actually invokes.
 // - A reader session whose rows hide every CLI built-in (two model catalogs) is offered none of them; it names them
-//   anyway (one of them twice), a declared MCP tool and an undeclared one: every built-in call is refused (by the hook
-//   with TOOL_CALLER_DENIED, or by the runtime for a tool it did not offer) and leaves no trace; the declared MCP tool runs.
+//   anyway (one of them twice), an MCP tool whose row admits it and one whose row does not: every built-in call is
+//   refused (by the hook with TOOL_CALLER_DENIED, or by the runtime for a tool it did not offer) and leaves no trace;
+//   the admitted MCP tool runs.
 // - A default session (control) runs the same kinds of calls, and they take effect.
 // - A cached approve-for-session does not skip the hook: after the CLI approved bash for the session, the session's
 //   caller changes and the next bash and MCP calls are refused by the hook.
@@ -17,8 +18,8 @@ import { fileURLToPath } from "node:url";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import {
-    ambientProvider, declareNoInteractionPolicy, declareToolIdentity, registerIdentity, resetIdentityRegistryForTests,
-    sealIdentityRegistry, validateToolIdentityDeclarations,
+    ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests,
+    sealIdentityRegistry, validateMcpToolIdentities, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
@@ -30,19 +31,24 @@ const MODELS = ["fixture-model", "gpt-5.6-terra"];
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
-/** { default, reader }; mcp:docs visible to both; mcp:notes undeclared; every CLI built-in overridden to [default]. */
+/**
+ * { default, reader }; each method of docs (read_note, write_note) visible to both, each of notes visible to default only
+ * (one row per method, one runAs per STDIO server); every CLI built-in overridden to [default].
+ */
 function registerIdentities() {
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:docs", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    const rows = (visibleTo) => ({ tools: { read_note: { visibleTo, runAs: "inherit" }, write_note: { visibleTo, runAs: "inherit" } } });
+    declareMcpToolIdentities({ docs: rows(["default", "reader"]), notes: rows(["default"]) });
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-        tools: [], mcpServers: ["docs", "notes"],
+        tools: [],
         toolScopeOverrides: Object.fromEntries(COPILOT_CLI_BUILTIN_TOOL_NAMES.map(name => [name, ["default"]])),
     });
+    validateMcpToolIdentities({ docs: { transport: "stdio" }, notes: { transport: "stdio" } });
     cleanup.push(async () => resetIdentityRegistryForTests());
 }
 
@@ -198,7 +204,7 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
         const mcpTool = (name) => name.startsWith("docs-") || name.startsWith("notes-");
         const cliBuiltins = offered.filter(name => !pilotswarm.has(name) && !mcpTool(name));
         console.log(`[f3] ${model}/${native} CLI tools offered to the reader: ${cliBuiltins.join(", ")}; MCP: ${offered.filter(mcpTool).join(", ")}`);
-        expect(offered.some(n => n.startsWith("notes-")), "the undeclared server is not offered to the reader").toBe(false);
+        expect(offered.some(n => n.startsWith("notes-")), "a server none of whose methods admits the reader is not offered").toBe(false);
         const cli = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
         expect(cliBuiltins.filter(name => cli.has(name)), "no CLI built-in hidden from the reader is offered").toEqual([]);
 
@@ -243,7 +249,7 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
         expect(spy.mcp.map(m => [m.serverName, m.toolCallId, m.error])).toEqual([["docs", docs.id, undefined]]);
         expect(docs.result).toBe("NOTE_READ_RESULT");
         expect(lines(docsCalls)).toEqual(["read_note"]);
-        // The undeclared server: never started, never called.
+        // The server whose rows refuse the reader: never started, never called.
         expect(lines(notesCalls)).toEqual([]);
     });
 

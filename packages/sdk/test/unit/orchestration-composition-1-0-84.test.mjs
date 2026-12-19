@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { declareTestTools } from "../helpers/identity-registry.mjs";
+import { declareTestMcpMethods, declareTestTools } from "../helpers/identity-registry.mjs";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
 import * as routing from "../../dist/activity-routing.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -15,6 +15,8 @@ import { workflowToolGrant, readWorkflowToolBinding } from "../../dist/workflow/
 import { handleSubAgentAction } from "../../dist/orchestration/agents.js";
 
 declareTestTools("pkg_tool", "fixture");
+// The package's "data" server: the one method the tests call, so the server is offered (a server with no row is not).
+declareTestMcpMethods({ data: { read: { runAs: "inherit" } } });
 
 const read = name => readFileSync(new URL(`../../src/${name}`, import.meta.url), "utf8");
 const spawn = options => ManagedSession.subAgentToolDefs(options).find(tool => tool.name === "spawn_agent").parameters.properties;

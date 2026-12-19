@@ -380,7 +380,7 @@ test("T2.3 (IDENT-MANIFEST): a tool whose row hides it from the caller is neithe
     const UNDECLARED = "example_undeclared_tool";
     declareToolIdentity(`tool:${USER_TOOL}`, { visibleTo: ["user"], runAs: "inherit" });
     const builtins = [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
-    validateToolIdentityDeclarations({ builtins, tools: [USER_TOOL, UNDECLARED], mcpServers: [],
+    validateToolIdentityDeclarations({ builtins, tools: [USER_TOOL, UNDECLARED],
         toolScopeOverrides: { bash: ["default"], store_fact: ["default"] } });
     const { manager, configs } = managerFixture(t, identityCatalog());
     const plain = { name: UNDECLARED, description: "Example tool without a row.", parameters: { type: "object", properties: {} }, handler: async () => "ran" };

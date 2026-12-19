@@ -110,8 +110,9 @@ function fixture(t, { rows = {} } = {}) {
         // Direct worker-config servers apply to every session (the base map).
         mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"] }) },
     });
-    // The deployment's explicit Run-as-me access (an omission admits the default identity only), so the ceiling decides.
-    declareRunAsMeToolAccess({ mcpServers: ["common", "userapi", "opsapi", "memo", "wiki"] });
+    // The deployment's explicit Run-as-me access, one row per method each server offers (a method without a row is offered
+    // to nobody), so the ceiling decides.
+    declareRunAsMeToolAccess({ mcpServers: Object.fromEntries(["common", "userapi", "opsapi", "memo", "wiki"].map((server) => [server, ["read"]])) });
     // The worker's user delegation is what lets a relayed server run as you; a stand-in here, as the relay below is.
     worker._identityUserDelegation = {};
     const manager = worker.sessionManager;

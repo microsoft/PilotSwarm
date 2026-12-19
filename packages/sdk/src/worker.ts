@@ -1,5 +1,5 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { declaredToolIdentities, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations } from "./identity-registry.js";
+import { declaredToolIdentities, mcpCanonicalServerId, mcpToolIdentityFailures, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateMcpToolIdentities, validateToolIdentityDeclarations, type McpToolIdentityCatalogEntry } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
@@ -481,6 +481,10 @@ export class PilotSwarmWorker {
     private _agentPackageToolsByPackage = new Map<string, Map<string, Tool<any>>>();
     /** Package-qualified MCP maps; package names never resolve through the legacy flat catalog. */
     private _agentPackageMcpServersByPackage = new Map<string, Record<string, any>>();
+    /** Loaded server name → its canonical id ("<name>" for a deployment server, "pkg:<packageId>/<name>" for a package's). */
+    private _mcpCanonicalIds = new Map<string, string>();
+    /** Canonical ids whose rows failed validation after a catalog change: offered no methods until they validate again. */
+    private _mcpRejectedServers = new Set<string>();
     /** Last install report — carried in the registry heartbeat's state. */
     private _agentPackagesInstalled: Record<string, { semver: string; sha256: string; status: string; error?: string }> = {};
     /** Worker-registry lifecycle phase (docs/proposals/worker-registry.md). */
@@ -517,7 +521,6 @@ export class PilotSwarmWorker {
         validateToolIdentityDeclarations({
             builtins: [...new Set([...bindingNames("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
             tools: bindingNames("tool"),
-            mcpServers: bindingNames("mcp"),
             toolScopeOverrides: options.toolScopeOverrides,
         });
         this.config = {
@@ -574,6 +577,9 @@ export class PilotSwarmWorker {
 
         // Load plugins and merge with direct config — must happen before SessionManager init
         this._loadPlugins();
+        // The per-method MCP rows against the loaded catalog: an unknown deployment server or a STDIO server whose methods
+        // declare more than one runAs stops the worker here, before it serves.
+        this._validateMcpToolIdentities("startup");
 
         // Load model providers: explicit file path > auto-discover > env vars
         // fallback. The reloader mtime-watches the resolved file so a
@@ -623,6 +629,7 @@ export class PilotSwarmWorker {
                 identityMcpRelay: () => this._identityMcpRelayWhenReady(),
                 runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null }) => this.runAsMeAgentEligibility(agent),
                 deploymentMcpNames: this._deploymentMcpNames,
+                mcpCanonicalServerId: (name: string, sources?: readonly CapabilitySource[]) => this.mcpCanonicalServerId(name, sources),
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
                 turnTimeoutMs: this.config.turnTimeoutMs,
@@ -2037,6 +2044,7 @@ export class PilotSwarmWorker {
             this._resetLoadedPluginState();
             this.config.pluginDirs = [...this._basePluginDirs, ...okDirs];
             this._loadPlugins();
+            this._validateMcpToolIdentities("refresh");
             this._agentPackageTools = packageTools;
             this._agentPackageToolsByPackage = packageToolsByPackage;
             this._pushMergedToolRegistry();
@@ -2525,6 +2533,44 @@ export class PilotSwarmWorker {
     }
 
     /**
+     * The trusted canonical id of a server a session may hold: a deployment server's own name, a package server's
+     * "pkg:<packageId>/<name>" (from the loaded catalog, else the published capability source that defines it), or null
+     * (no row can be declared for it, or its rows failed validation after a catalog change): such a server is offered no
+     * methods.
+     */
+    mcpCanonicalServerId(name: string, sources?: readonly CapabilitySource[]): string | null {
+        let id = this._mcpCanonicalIds.get(name) ?? null;
+        if (id === null && !this._deploymentMcpNames.has(name)) {
+            const source = (sources ?? this._getCapabilitySources()).find((candidate) => candidate.source !== "static" && candidate.packageId
+                && Object.hasOwn(candidate.mcpServers ?? {}, name));
+            id = source?.packageId ? mcpCanonicalServerId(name, source.packageId) : null;
+        }
+        return id !== null && !this._mcpRejectedServers.has(id) ? id : null;
+    }
+
+    /**
+     * The per-method MCP rows against the loaded catalog (canonical id → transport). At startup a failure stops the worker.
+     * After a reload or package merge each server whose own rows fail (an unknown deployment server, a STDIO runAs
+     * conflict) is logged and offered no methods until its rows validate again; the others keep theirs.
+     */
+    private _validateMcpToolIdentities(phase: "startup" | "refresh"): void {
+        const catalog: Record<string, McpToolIdentityCatalogEntry> = {};
+        for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
+            const id = this._mcpCanonicalIds.get(name);
+            if (!id) continue;
+            const type = (cfg as { type?: unknown } | null)?.type;
+            catalog[id] = { transport: type === "http" || type === "sse" ? "http" : "stdio" };
+        }
+        if (phase === "startup") { validateMcpToolIdentities(catalog); return; }
+        const failures = mcpToolIdentityFailures(catalog);
+        this._mcpRejectedServers.clear();
+        for (const [id, reason] of failures) {
+            console.error(`[PilotSwarmWorker] MCP server ${id} is offered no methods after a catalog change: ${reason}`);
+            this._mcpRejectedServers.add(id);
+        }
+    }
+
+    /**
      * Resolve each loaded agent's MCP server references against the merged
      * deployment catalog (capability-profiles Phase 1).
      *
@@ -2537,6 +2583,13 @@ export class PilotSwarmWorker {
      * merged, so the catalog is complete.
      */
     private _resolveAgentMcpServers(): void {
+        this._mcpCanonicalIds.clear();
+        for (const name of Object.keys(this._loadedMcpServers)) {
+            if (this._deploymentMcpNames.has(name)) { this._mcpCanonicalIds.set(name, mcpCanonicalServerId(name, null)); continue; }
+            for (const [packageId, servers] of this._agentPackageMcpServersByPackage) {
+                if (Object.hasOwn(servers, name)) { this._mcpCanonicalIds.set(name, mcpCanonicalServerId(name, packageId)); break; }
+            }
+        }
         const defaults: Record<string, any> = {};
         const identityEnabled = runAsMeRegistered();
         this._mcpAllowedAgents.clear();

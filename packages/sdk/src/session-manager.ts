@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry, isBuiltinToolDefinition } from "./identity-registry.js";
+import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, mcpServerIdentityBinding, evaluateToolIdentity, toolIdentityBinding, toolIdentityHookDecision } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -554,6 +554,8 @@ export interface WorkerDefaults {
     runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null }) => RunAsMeEligibility | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
+    /** The trusted canonical id of a session's server (deployment "<name>", package "pkg:<packageId>/<name>"); null: no rows. */
+    mcpCanonicalServerId?: (name: string, sources?: readonly CapabilitySource[]) => string | null;
     /**
      * @deprecated Use `modelProviders` instead. Kept for backwards compatibility.
      * Custom LLM provider config (BYOK). Passed to every session.
@@ -747,13 +749,20 @@ export function agentCeilingToolAllowlist(ceiling: readonly string[], platformAl
     return [...new Set([...platform, ...identityMcpToolAllowlist(servers, workflowAllowlist)])].sort();
 }
 
-/** May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. */
+/**
+ * May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. The
+ * runtime may report the tool as its wire name or as "<server>-<tool>"; the offered list holds wire names (the methods
+ * whose rows admit the caller).
+ */
 export function identityMcpToolPermitted(servers: Record<string, { tools?: unknown }>, server: unknown, tool: unknown,
     workflowAllowlist: readonly string[] | null): boolean {
     if (typeof server !== "string" || typeof tool !== "string" || !Object.hasOwn(servers, server)) return false;
     const listed = servers[server]?.tools;
-    if (!Array.isArray(listed) || !(listed.includes("*") || listed.includes(tool))) return false;
-    return !workflowAllowlist || mcpToolLimitNames(server, tool).some(name => workflowAllowlist.includes(name));
+    if (!Array.isArray(listed)) return false;
+    const wire = listed.includes("*") || listed.includes(tool) ? tool
+        : tool.startsWith(`${server}-`) && listed.includes(tool.slice(server.length + 1)) ? tool.slice(server.length + 1) : null;
+    if (wire === null) return false;
+    return !workflowAllowlist || mcpToolLimitNames(server, wire).some(name => workflowAllowlist.includes(name));
 }
 
 /**
@@ -1022,20 +1031,22 @@ export function withWorkflowVisitDeny(hooks: SessionConfig["hooks"], decided: ((
  * its built-ins (bash, view, edit, ...) and MCP tools itself, so guardToolIdentityHandlers never sees them, and an
  * approve-for-session decision means the permission handler is not asked again. Outermost around the session's hooks, so
  * a parent's and a native task's calls both pass here before anything else: a refused call reaches no other hook.
- * - onPreToolUse: a CLI built-in on its "builtin:<name>" row, an MCP tool ("<server>-<tool>") on its server's
- *   "mcp:<server>" row (toolIdentityHookDecision); a refusal is a deny with "<code>: <message>". Any other tool is
- *   PilotSwarm's or the deployment's, checked by its handler guard, and goes on to the inner hooks.
- * - onPreMcpToolCall: the server's "mcp:<server>" row; a refusal throws an Error whose message starts with the code.
+ * - onPreToolUse: a CLI built-in on its "builtin:<name>" row, an MCP method ("<server>-<tool>") on its exact (canonical
+ *   server, wire name) row, matched against the session's trusted servers with no prefix tie-break
+ *   (toolIdentityHookDecision); a refusal is a deny with "<code>: <message>". Any other tool is PilotSwarm's or the
+ *   deployment's, checked by its handler guard, and goes on to the inner hooks.
+ * - onPreMcpToolCall: the reported server must be one of the session's servers, and its (server, method) pair is decided
+ *   on its current row (mcpPreCallDecision); a refusal throws an Error whose message starts with the code.
  * The caller is the root session's trusted identity (resolveCaller), never the call's own session id; one that cannot
- * be established refuses both kinds with IDENTITY_LOOKUP_UNAVAILABLE. An MCP server without a declaration, and a CLI
- * built-in without a toolScopeOverrides entry, admit the default identity only.
+ * be established refuses both kinds with IDENTITY_LOOKUP_UNAVAILABLE. An MCP method without a row is MCP_TOOL_UNDECLARED
+ * for every caller.
  */
 export function withToolIdentityDeny(
     hooks: SessionConfig["hooks"],
     opts: {
-        resolveCaller: () => Promise<string | null>; mcpServerNames: readonly string[];
-        /** Each server's offered tool names: overlapping server names ("ado", "ado-rest") are told apart by them. */
-        mcpServerTools?: Readonly<Record<string, readonly string[] | null | undefined>>;
+        resolveCaller: () => Promise<string | null>;
+        /** The session's trusted MCP servers: CLI server name → canonical server id (null: no rows can apply). */
+        mcpServers: McpSessionServers;
         /** The session's own handler-held tools: never bound to an MCP server's row, whatever their name. */
         sessionToolNames?: readonly string[];
     },
@@ -1048,7 +1059,7 @@ export function withToolIdentityDeny(
         ...hooks,
         onPreToolUse: async (input: any, invocation: any) => {
             const decision = toolIdentityHookDecision({
-                toolName: input?.toolName, mcpServerNames: opts.mcpServerNames, mcpServerTools: opts.mcpServerTools,
+                toolName: input?.toolName, mcpServers: opts.mcpServers,
                 sessionToolNames: opts.sessionToolNames, callerIdentityId: await caller(),
             });
             if (decision && !decision.ok) {
@@ -1057,9 +1068,8 @@ export function withToolIdentityDeny(
             return inner?.onPreToolUse?.(input, invocation);
         },
         onPreMcpToolCall: async (input: any, invocation: any) => {
-            const serverName = typeof input?.serverName === "string" ? input.serverName : "";
-            const decision = evaluateToolIdentity({
-                binding: mcpServerIdentityBinding(serverName), callerIdentityId: await caller(), tool: serverName,
+            const decision = mcpPreCallDecision({
+                serverName: input?.serverName, toolName: input?.toolName, mcpServers: opts.mcpServers, callerIdentityId: await caller(),
             });
             if (!decision.ok) throw new Error(`${decision.code}: ${decision.message}`);
             return inner?.onPreMcpToolCall?.(input, invocation);
@@ -4425,20 +4435,54 @@ export class SessionManager {
         // Admission runs twice: here, and again after the capability pass, which awaits the owner lookup. A server keeps
         // the credential target and definition its first check recorded; a later check may add a relay requirement but
         // never clears one, so a catalog refresh in between cannot start a relayed server plain (RELAY-01).
-        // WO-TOOL-DECL: a server is offered only when its "mcp:<server>" declaration admits the session's caller too (an
-        // undeclared server: the default identity only). The hooks check every call again (withToolIdentityDeny).
+        // IDENT-MANIFEST: a server is offered only the methods whose own (canonical server, wire name) row admits the
+        // session's caller, within the server's configured tools (unless "*"); a method without a row is never offered, and
+        // a server left with none is not offered at all. A STDIO server whose methods declare more than one runAs is not
+        // offered. The hooks check every call again (withToolIdentityDeny).
         const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
         const identityDroppedMcpServers = new Set<string>();
-        const identityDroppedMcpServerTools: Record<string, readonly string[] | undefined> = {};
-        const mcpIdentityAdmits = (server: string) =>
-            evaluateToolIdentity({ binding: mcpServerIdentityBinding(server), callerIdentityId: mcpCallerIdentityId, tool: server }).ok;
+        const mcpCanonicalIds = new Map<string, string | null>();
+        const canonicalMcpServerId = (server: string): string | null => {
+            if (mcpCanonicalIds.has(server)) return mcpCanonicalIds.get(server)!;
+            let id: string | null;
+            try {
+                // The sources this session binds from: an attached published package's server is "pkg:<packageId>/<name>".
+                const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
+                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources);
+                else if (!this.workerDefaults.deploymentMcpNames || this.workerDefaults.deploymentMcpNames.has(server)) id = server;
+                else {
+                    const source = sources.find(candidate => candidate.source !== "static" && candidate.packageId
+                        && Object.hasOwn(candidate.mcpServers ?? {}, server));
+                    id = source?.packageId ? mcpCanonicalServerIdFor(server, source.packageId) : null;
+                }
+            } catch { id = null; }
+            mcpCanonicalIds.set(server, id);
+            return id;
+        };
+        const mcpOfferedTools = (server: string, definition: { tools?: unknown; command?: unknown } | undefined): string[] => {
+            const canonical = canonicalMcpServerId(server);
+            if (!canonical) return [];
+            if (typeof definition?.command === "string") {
+                const conflict = mcpStdioRunAsConflict(canonical);
+                if (conflict) {
+                    console.warn(`[SessionManager] MCP server "${server}" not offered: ${conflict}`);
+                    return [];
+                }
+            }
+            const configured = definition?.tools;
+            const listed = Array.isArray(configured) ? configured.filter((t): t is string => typeof t === "string") : [];
+            // No tools list, or "*": the rows alone decide; a list narrows them.
+            const any = !Array.isArray(configured) || listed.includes("*");
+            return mcpDeclaredToolNames(canonical).filter(tool => (any || listed.includes(tool))
+                && mcpToolIdentityDecision({ server: canonical, tool, callerIdentityId: mcpCallerIdentityId }).ok);
+        };
         const keepContextMcpServers = () => {
             for (const server of Object.keys(effectiveMcpServers)) {
-                if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
-                else if (!mcpIdentityAdmits(server)) {
+                const offered = mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)
+                    ? mcpOfferedTools(server, effectiveMcpServers[server] as { tools?: unknown; command?: unknown } | undefined) : null;
+                if (offered === null) delete effectiveMcpServers[server];
+                else if (offered.length === 0) {
                     identityDroppedMcpServers.add(server);
-                    const offered = (effectiveMcpServers[server] as { tools?: unknown } | undefined)?.tools;
-                    identityDroppedMcpServerTools[server] = Array.isArray(offered) ? offered.filter((t): t is string => typeof t === "string") : undefined;
                     delete effectiveMcpServers[server];
                 }
                 // A "user" server that needs the owner's credential runs only through the relay: without it, none.
@@ -4446,6 +4490,7 @@ export class SessionManager {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
                     delete effectiveMcpServers[server];
                 } else {
+                    effectiveMcpServers[server] = { ...(effectiveMcpServers[server] as object), tools: offered } as typeof effectiveMcpServers[string];
                     if (admittedMcpTargets.get(server) === undefined) {
                         admittedMcpTargets.set(server, this.workerDefaults.mcpCredentialTargets?.get(server));
                     }
@@ -4902,16 +4947,11 @@ export class SessionManager {
         });
         const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
             ?? (config.workspaceCleared ? process.cwd() : undefined);
-        // WO-TOOL-DECL: outermost, the identity check of CLI built-ins and MCP tools (withToolIdentityDeny). Its MCP names
-        // are this session's servers, those its identity was not offered included, so a call naming one is still bound.
-        const toolIdentityMcpServerNames = [...new Set([...Object.keys(effectiveMcpServers), ...identityDroppedMcpServers])];
-        // Each server's offered tools (a dropped server's as it was defined), so a tool of "ado" named "ado-rest-..." is
-        // never decided on "ado-rest"'s row; and the session's own tools, which their handler guard decides.
-        const toolIdentityMcpServerTools: Record<string, readonly string[] | undefined> = { ...identityDroppedMcpServerTools };
-        for (const [server, definition] of Object.entries(effectiveMcpServers)) {
-            const offered = (definition as { tools?: unknown } | undefined)?.tools;
-            toolIdentityMcpServerTools[server] = Array.isArray(offered) ? offered.filter((t): t is string => typeof t === "string") : undefined;
-        }
+        // IDENT-MANIFEST: outermost, the identity check of CLI built-ins and MCP methods (withToolIdentityDeny). Its servers
+        // are this session's, those its identity was offered nothing of included, each with its trusted canonical id, so a
+        // call naming one is still decided on that server's own rows.
+        const toolIdentityMcpServers: McpSessionServers = new Map([...new Set([...Object.keys(effectiveMcpServers), ...identityDroppedMcpServers])]
+            .map(server => [server, canonicalMcpServerId(server)] as const));
         const toolIdentitySessionToolNames = (rawSessionTools as Array<{ name?: unknown }>)
             .map((tool) => tool?.name).filter((name): name is string => typeof name === "string" && name !== "");
         const baseComposedHooks = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
@@ -4924,8 +4964,7 @@ export class SessionManager {
             } : null,
         ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)), {
             resolveCaller: () => this._toolCallerIdentityId(sessionId),
-            mcpServerNames: toolIdentityMcpServerNames,
-            mcpServerTools: toolIdentityMcpServerTools,
+            mcpServers: toolIdentityMcpServers,
             sessionToolNames: toolIdentitySessionToolNames,
         });
         const effectivePermissionHandler = (() => {

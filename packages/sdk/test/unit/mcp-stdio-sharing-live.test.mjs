@@ -9,8 +9,8 @@
  * credential every request carried.
  *
  * Sessions: "default" and "ops" (default identity, the same server config), "alice" and "bob" (Run-as-me, identity
- * "user", two owners), "reviewer" (identity "reviewer"). The server's one declaration "mcp:notes" admits default and
- * user, not reviewer.
+ * "user", two owners), "reviewer" (identity "reviewer"). The server's method rows ("mcp:notes/read_note",
+ * "mcp:notes/write_note", the same row, one runAs as a STDIO server needs) admit default and user, not reviewer.
  *
  * Run: node --test test/unit/mcp-stdio-sharing-live.test.mjs
  */
@@ -26,7 +26,7 @@ import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
 import {
-    ambientProvider, declareToolIdentity, identityRegistry, registerIdentity, validateToolIdentityDeclarations,
+    ambientProvider, declareMcpToolIdentities, identityRegistry, registerIdentity, validateMcpToolIdentities, validateToolIdentityDeclarations,
 } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
@@ -44,12 +44,16 @@ const realFetch = globalThis.fetch;
 
 useRunAsMeRegistry();
 registerIdentity({ id: "reviewer", label: "Reviewer", provider: ambientProvider(), policy: { sharing: "allowed" } });
-declareToolIdentity("mcp:notes", { visibleTo: ["default", "user"], runAs: "inherit" });
+declareMcpToolIdentities({ notes: { tools: {
+    read_note: { visibleTo: ["default", "user"], runAs: "inherit" },
+    write_note: { visibleTo: ["default", "user"], runAs: "inherit" },
+} } });
 identityRegistry();
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-    tools: [], mcpServers: ["notes"], toolScopeOverrides: {},
+    tools: [], toolScopeOverrides: {},
 });
+validateMcpToolIdentities({ notes: { transport: "stdio" } });
 
 /** The real STDIO MCP server: newline-delimited JSON-RPC on stdin/stdout. argv: log file, marker directory. */
 const SERVER_SOURCE = String.raw`
@@ -353,7 +357,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             assert.ok(o.notes.some((n) => n.endsWith("-read_note")) && o.notes.some((n) => n.endsWith("-write_note")), JSON.stringify(o));
         }
         for (const r of results.filter((x) => x.caller === "reviewer")) {
-            assert.match(r.content, /TOOL_CALLER_DENIED: Identity 'reviewer' cannot call 'notes'/, "refused by the declaration, on this call");
+            assert.match(r.content, new RegExp(`TOOL_CALLER_DENIED: Identity 'reviewer' cannot call '${r.method}'`), "refused by the method's own row, on this call");
             assert.doesNotMatch(r.content, /by reviewer in \d+/, "no server answer");
         }
         assert.equal(calls.filter((c) => c.caller === "reviewer").length, 0, "the server logged no reviewer call");

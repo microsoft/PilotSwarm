@@ -242,7 +242,7 @@ function managerFixture(t) {
     });
     sealIdentityRegistry({ env: {} });
     registry.validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-        tools: [], mcpServers: [], toolScopeOverrides: {} });
+        tools: [], toolScopeOverrides: {} });
     registry.validateMcpToolIdentities({ docs: { transport: "stdio" }, notes: { transport: "http" } });
     const home = tmp("ps-mcp-tool-identity-");
     const configs = [];
@@ -288,7 +288,7 @@ test("T4.3: a hidden or undeclared method named anyway is refused by both hooks 
         assert.match(pre.permissionDecisionReason, new RegExp(`^${code}: `), toolName);
     }
     for (const [serverName, toolName, code] of [["docs", "admin", "TOOL_CALLER_DENIED"], ["docs", "delete", "MCP_TOOL_UNDECLARED"]]) {
-        await assert.rejects(hooks.onPreMcpToolCall({ serverName, toolName }, { sessionId: "r-root" }), new RegExp(`^${code}: `));
+        await assert.rejects(hooks.onPreMcpToolCall({ serverName, toolName }, { sessionId: "r-root" }), { message: new RegExp(`^${code}: `) });
     }
     const allowed = await hooks.onPreToolUse({ toolName: "docs-browse", toolArgs: {} }, { sessionId: "r-root" });
     assert.notEqual(allowed?.permissionDecision, "deny");

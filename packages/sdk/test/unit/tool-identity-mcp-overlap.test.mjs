@@ -3,10 +3,11 @@
  *
  * The CLI names an MCP tool "<server>-<tool>" in the pre-tool hook, without the server. With two servers whose names
  * overlap by prefix ("ado" and "ado-rest", "geneva" and "geneva-metrics"), one CLI name can start with both. A tool of
- * one server must be decided on that server's own "mcp:<server>" row only, never on the other server's row, in both
- * directions: a narrow server does not inherit a wide one's callers, and a wide server does not refuse a narrow one's
- * tool. The relay and the MCP-call hook name the server exactly; this file covers the pre-tool hook, which must use
- * each server's offered tool list to tell them apart.
+ * one server must be decided on that server's own "mcp:<server>/<method>" row only, never on the other server's rows,
+ * in both directions: a narrow server does not inherit a wide one's callers, and a wide server does not refuse a narrow
+ * one's tool. The relay and the MCP-call hook name the server exactly; this file covers the pre-tool hook, which tells
+ * them apart by the exact declared (server, method) pairs: no longest-prefix tie-break, and a name two servers both
+ * declare a matching pair for is refused as ambiguous (MCP_TOOL_UNDECLARED).
  *
  * Only the CLI edge is fake (the hook inputs and the created session); the registry, the declarations, the hook
  * decision and the session manager's hook wiring are the real code.
@@ -20,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     registerIdentity, ambientProvider, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
-    declareToolIdentity, validateToolIdentityDeclarations,
+    declareToolIdentity, declareMcpToolIdentities, validateToolIdentityDeclarations, validateMcpToolIdentities,
 } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
@@ -36,7 +37,8 @@ const SERVERS = {
     "geneva-metrics": { type: "http", url: "https://mcp.example.com/geneva-metrics", tools: ["geneva_metrics_query"] },
 };
 const NAMES = Object.keys(SERVERS);
-const TOOLS = Object.fromEntries(Object.entries(SERVERS).map(([name, def]) => [name, def.tools]));
+/** A session's trusted MCP servers: a deployment server's canonical id is its own name. */
+const sessionServers = (names) => new Map(names.map((name) => [name, name]));
 
 // Each call: the server that really owns the tool, the CLI's name for it, and the reader's expected outcome (its own
 // server's row).
@@ -55,8 +57,13 @@ function setup() {
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     declareNoInteractionPolicy();
-    declareToolIdentity("mcp:ado", { visibleTo: ["default", "reader"], runAs: "inherit" });
-    declareToolIdentity("mcp:geneva-metrics", { visibleTo: ["default", "reader"], runAs: "inherit" });
+    // One row per offered method: ado's and geneva-metrics' admit the reader; ado-rest's and geneva's the default only.
+    declareMcpToolIdentities({
+        "ado": { tools: { "rest-list": { visibleTo: ["default", "reader"], runAs: "inherit" } } },
+        "ado-rest": { tools: { "ado-list": { visibleTo: ["default"], runAs: "inherit" } } },
+        "geneva": { tools: { "metrics-query": { visibleTo: ["default"], runAs: "inherit" } } },
+        "geneva-metrics": { tools: { geneva_metrics_query: { visibleTo: ["default", "reader"], runAs: "inherit" } } },
+    });
     // Deployment tools whose names start with an MCP server's name (row 11 known gap): each has its own declaration,
     // the opposite of the server it collides with.
     declareToolIdentity("tool:geneva-report", { visibleTo: ["default", "reader"], runAs: "inherit" });
@@ -65,9 +72,9 @@ function setup() {
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
         tools: DEPLOYMENT_TOOLS,
-        mcpServers: NAMES,
         toolScopeOverrides: {},
     });
+    validateMcpToolIdentities(Object.fromEntries(NAMES.map((name) => [name, { transport: "http" }])));
 }
 
 test("OVERLAP-01 the hook decision binds each tool to its own server's row, in both directions, whatever the order", (t) => {
@@ -75,40 +82,48 @@ test("OVERLAP-01 the hook decision binds each tool to its own server's row, in b
     t.after(() => resetIdentityRegistryForTests());
     for (const names of [NAMES, [...NAMES].reverse()]) {
         for (const call of CALLS) {
-            const decision = toolIdentityHookDecision({ toolName: call.cli, mcpServerNames: names, mcpServerTools: TOOLS, callerIdentityId: "reader" });
-            assert.equal(decision?.binding ?? decision?.code, call.reader ? `mcp:${call.server}` : "TOOL_CALLER_DENIED", `${call.cli} (${names.join(",")})`);
+            const decision = toolIdentityHookDecision({ toolName: call.cli, mcpServers: sessionServers(names), callerIdentityId: "reader" });
+            assert.equal(decision?.binding ?? decision?.code, call.reader ? `mcp:${call.server}/${call.tool}` : "TOOL_CALLER_DENIED", `${call.cli} (${names.join(",")})`);
             assert.equal(decision.ok, call.reader, `${call.cli}: the reader gets ${call.server}'s answer`);
-            const asDefault = toolIdentityHookDecision({ toolName: call.cli, mcpServerNames: names, mcpServerTools: TOOLS, callerIdentityId: "default" });
-            assert.equal(asDefault.binding, `mcp:${call.server}`, `${call.cli}: decided on ${call.server}'s row`);
+            const asDefault = toolIdentityHookDecision({ toolName: call.cli, mcpServers: sessionServers(names), callerIdentityId: "default" });
+            assert.equal(asDefault.binding, `mcp:${call.server}/${call.tool}`, `${call.cli}: decided on ${call.server}'s row`);
         }
     }
 });
 
-test("OVERLAP-02 a name both overlapping servers may offer is not given to either: the exact MCP-call hook decides", (t) => {
+test("OVERLAP-02 a name both overlapping servers declare a matching pair for is given to neither: refused as ambiguous", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
-    // Both servers offer every tool ("*"): "ado-rest-list" is ado's "rest-list" or ado-rest's "list"; the name alone
-    // cannot say which, so the pre-tool hook takes neither server's row.
-    const wildcard = { "ado": ["*"], "ado-rest": ["*"] };
-    for (const caller of ["reader", "default"]) {
-        assert.equal(toolIdentityHookDecision({ toolName: "ado-rest-list", mcpServerNames: ["ado", "ado-rest"], mcpServerTools: wildcard, callerIdentityId: caller }), null, caller);
+    // "wit" declares "rest-list" and "list", "wit-rest" declares "list": "wit-rest-list" is wit's "rest-list" or
+    // wit-rest's "list"; the name alone cannot say which, so the pre-tool hook refuses it (no longest-prefix tie-break).
+    const row = { visibleTo: ["default", "reader"], runAs: "inherit" };
+    declareMcpToolIdentities({ "wit": { tools: { "rest-list": row, list: row } }, "wit-rest": { tools: { list: row } } });
+    for (const names of [["wit", "wit-rest"], ["wit-rest", "wit"]]) {
+        for (const caller of ["reader", "default"]) {
+            const ambiguous = toolIdentityHookDecision({ toolName: "wit-rest-list", mcpServers: sessionServers(names), callerIdentityId: caller });
+            assert.equal(ambiguous?.code, "MCP_TOOL_UNDECLARED", `${caller} (${names.join(",")}): ${JSON.stringify(ambiguous)}`);
+            assert.match(ambiguous.message, /ambiguous/);
+        }
+        // A name only one of them can carry is still decided on that server's row.
+        const decision = toolIdentityHookDecision({ toolName: "wit-list", mcpServers: sessionServers(names), callerIdentityId: "reader" });
+        assert.equal(decision.binding, "mcp:wit/list");
+        // A name both servers prefix but neither declares a matching pair for: undeclared.
+        const none = toolIdentityHookDecision({ toolName: "wit-rest-delete", mcpServers: sessionServers(names), callerIdentityId: "default" });
+        assert.equal(none?.code, "MCP_TOOL_UNDECLARED");
     }
-    // A name only one of them can carry is still decided on that server's row.
-    const decision = toolIdentityHookDecision({ toolName: "ado-list", mcpServerNames: ["ado", "ado-rest"], mcpServerTools: wildcard, callerIdentityId: "reader" });
-    assert.equal(decision.binding, "mcp:ado");
+    // With only one of the two servers in the session, the same name is that server's exact pair.
+    assert.equal(toolIdentityHookDecision({ toolName: "wit-rest-list", mcpServers: sessionServers(["wit-rest"]), callerIdentityId: "reader" }).binding, "mcp:wit-rest/list");
+    assert.equal(toolIdentityHookDecision({ toolName: "wit-rest-list", mcpServers: sessionServers(["wit"]), callerIdentityId: "reader" }).binding, "mcp:wit/rest-list");
 });
 
 test("OVERLAP-05 a deployment tool named '<server>-...' is not the hook's: it is never bound to that server's row", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
-    // With explicit tool lists and with servers that offer every tool ("*"): the session holds a handler for the name.
-    const everyTool = Object.fromEntries(NAMES.map((name) => [name, ["*"]]));
-    for (const tools of [TOOLS, everyTool]) {
-        for (const caller of ["reader", "default"]) {
-            for (const name of DEPLOYMENT_TOOLS) {
-                assert.equal(toolIdentityHookDecision({ toolName: name, mcpServerNames: NAMES, mcpServerTools: tools, sessionToolNames: DEPLOYMENT_TOOLS, callerIdentityId: caller }),
-                    null, `${name} (${caller}): decided by its handler guard, not by an MCP server's row`);
-            }
+    // The session holds a handler for the name, whatever the servers declare.
+    for (const caller of ["reader", "default"]) {
+        for (const name of DEPLOYMENT_TOOLS) {
+            assert.equal(toolIdentityHookDecision({ toolName: name, mcpServers: sessionServers(NAMES), sessionToolNames: DEPLOYMENT_TOOLS, callerIdentityId: caller }),
+                null, `${name} (${caller}): decided by its handler guard, not by an MCP server's row`);
         }
     }
 });
@@ -197,14 +212,19 @@ test("OVERLAP-04 a default session: every server is offered and every tool of ea
     assert.deepEqual(fx.inner.mcp, CALLS.map((call) => `${call.server}/${call.tool}`));
 });
 
-test("OVERLAP-06 a reader session: a deployment tool named '<server>-...' passes the pre-tool hook and gets its own declaration's answer at its handler", async (t) => {
+test("OVERLAP-06 a reader session: a deployment tool named '<server>-...' is never decided on that server's row; a held one passes the pre-tool hook and gets its own declaration's answer at its handler", async (t) => {
     const fx = managerFixture(t);
     const config = await fx.open("r-root");
-    for (const name of DEPLOYMENT_TOOLS) {
-        const pre = await config.hooks.onPreToolUse({ toolName: name, toolArgs: {}, sessionId: "r-root", timestamp: Date.now(), cwd: "/" }, { sessionId: "r-root" });
-        assert.notEqual(pre?.permissionDecision, "deny", `${name}: not decided on an MCP server's row (${JSON.stringify(pre)})`);
-    }
-    assert.deepEqual(fx.inner.pre, DEPLOYMENT_TOOLS, "the application hook saw both calls");
+    const pre = (name) => config.hooks.onPreToolUse({ toolName: name, toolArgs: {}, sessionId: "r-root", timestamp: Date.now(), cwd: "/" }, { sessionId: "r-root" });
+    // geneva-report is visible to the reader, so the session holds its handler: not the hook's (geneva's row would refuse).
+    const report = await pre("geneva-report");
+    assert.notEqual(report?.permissionDecision, "deny", `geneva-report: not decided on an MCP server's row (${JSON.stringify(report)})`);
+    // ado-admin is hidden from the reader, so the session holds no handler for it: "ado-admin" then names ado's method
+    // "admin", which has no row: refused as undeclared, not admitted by ado's "rest-list" row (which admits the reader).
+    const hidden = await pre("ado-admin");
+    assert.equal(hidden?.permissionDecision, "deny", JSON.stringify(hidden));
+    assert.match(hidden.permissionDecisionReason, /^MCP_TOOL_UNDECLARED: /);
+    assert.deepEqual(fx.inner.pre, ["geneva-report"], "the application hook saw only the held tool's call");
     // The handler guard (the same one the session registers its tools through, covered end to end by
     // tool-identity-check.test.mjs) decides on the tool's own declaration: geneva-report admits the reader, ado-admin not.
     const guarded = guardToolIdentityHandlers(fx.tools, { resolveCaller: async () => "reader" });

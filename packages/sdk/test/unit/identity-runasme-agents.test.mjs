@@ -28,7 +28,7 @@ const agentEntry = (name) => ({ prompt: name, kind: "app-agent", toolNames: [], 
 
 function managerFixture(t, { check = true } = {}) {
     identityRegistryFor(t, true);
-    declareRunAsMeToolAccess({ mcpServers: ["userapi"] });
+    declareRunAsMeToolAccess({ mcpServers: { userapi: ["fetch"] } });
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idagents-"));
     const configs = [];
     const opened = [];

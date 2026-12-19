@@ -1,9 +1,10 @@
 /**
- * One declaration per MCP server, checked on every method call.
+ * One declaration per MCP method ("mcp:<server>/<method>"), checked on every method call.
  *
- * Each "mcp:<server>" declaration decides every call of every method of that server: the session's pre-tool hooks check
- * each MCP tool call, and the identity relay checks each HTTP request of a credentialed server before it asks for a
- * credential. An admitted request carries the executor's credential (runAs inherit: the caller's own), a server that runs
+ * Each method's row decides every call of that method: the session's pre-tool hooks check each MCP tool call on its
+ * exact (server, method) row, and the identity relay checks each HTTP request of a credentialed server before it asks
+ * for a credential (interim rule: it sends only when some method row of the server admits the caller and runs as the
+ * caller). An admitted request carries the executor's credential (runAs inherit: the caller's own), a server that runs
  * as another identity is never given the caller's, and a refused call asks for no credential and sends nothing. The service end
  * is a loopback HTTP MCP server that checks the Authorization header of every protected method itself.
  * Only the external edges are fakes: the token store (the credential provider), the network hop to the loopback server.
@@ -20,7 +21,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
-import { declareToolIdentity, validateToolIdentityDeclarations, identityRegistry } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, validateMcpToolIdentities, validateToolIdentityDeclarations, identityRegistry } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { resolveSessionIdentityId } from "../../dist/identity-sessions.js";
 import { withToolIdentityDeny } from "../../dist/session-manager.js";
@@ -36,21 +37,28 @@ const MCP_URL = `https://${FIXTURE_RESOURCE_HOST}/mcp`;
 const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
 const realFetch = globalThis.fetch;
 
-// { default, user }: docs runs as its caller, notes runs as the default identity for both, writer admits only the default identity, and
-// closed admits nobody. All four are credentialed in the worker's catalog (the same target), so only the declaration
-// differs.
+// { default, user }, one row per method (search, fetch), the same row for both methods of a server: docs runs as its
+// caller, notes runs as the default identity for both, writer admits only the default identity, and closed admits
+// nobody. All four are credentialed in the worker's catalog (the same target), so only the declaration differs.
+// "mixed" (hook test only) admits the user on search and not on fetch.
 useRunAsMeRegistry();
-declareToolIdentity("mcp:docs", { visibleTo: ["default", "user"], runAs: "inherit" });
-declareToolIdentity("mcp:notes", { visibleTo: ["default", "user"], runAs: "default" });
-declareToolIdentity("mcp:writer", { visibleTo: ["default"], runAs: "inherit" });
-declareToolIdentity("mcp:closed", { visibleTo: [], runAs: "inherit" });
+const both = (row) => ({ tools: { search: row, fetch: row } });
+declareMcpToolIdentities({
+    docs: both({ visibleTo: ["default", "user"], runAs: "inherit" }),
+    notes: both({ visibleTo: ["default", "user"], runAs: "default" }),
+    writer: both({ visibleTo: ["default"], runAs: "inherit" }),
+    closed: both({ visibleTo: [], runAs: "inherit" }),
+    mixed: { tools: { search: { visibleTo: ["default", "user"], runAs: "inherit" }, fetch: { visibleTo: ["default"], runAs: "inherit" } } },
+});
 identityRegistry(); // sealed at its first read, as in production
 validateToolIdentityDeclarations({
     builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
     tools: [],
-    mcpServers: ["docs", "notes", "writer", "closed"],
     toolScopeOverrides: {},
 });
+validateMcpToolIdentities(Object.fromEntries(["docs", "notes", "writer", "closed", "mixed"].map((name) => [name, { transport: "http" }])));
+/** A session's trusted MCP servers: a deployment server's canonical id is its own name. */
+const sessionServers = (names) => new Map(names.map((name) => [name, name]));
 
 const b64u = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const jwt = (claims) => `${b64u({ typ: "JWT", alg: "none" })}.${b64u(claims)}.fixture-sig`;
@@ -254,10 +262,10 @@ test("each method call is checked on its own: a caller that can no longer be est
     assert.deepEqual(wired.loopback.received.map((r) => r.method), ["search"], "the refused method was not sent");
 });
 
-test("the pre-tool hook checks every MCP method call on the server's one declaration", async () => {
+test("the pre-tool hook checks every MCP method call on its own (server, method) row", async () => {
     const inner = [];
     const hooks = (caller) => withToolIdentityDeny({ onPreMcpToolCall: async (input) => { inner.push([caller, input.serverName, input.toolName]); } },
-        { resolveCaller: async () => caller, mcpServerNames: ["docs", "notes", "writer", "closed"] });
+        { resolveCaller: async () => caller, mcpServers: sessionServers(["docs", "notes", "writer", "closed", "mixed"]) });
     const user = hooks("user");
     for (const toolName of ["search", "fetch"]) {
         await user.onPreMcpToolCall({ serverName: "docs", toolName }, {});
@@ -270,8 +278,17 @@ test("the pre-tool hook checks every MCP method call on the server's one declara
     }
     await hooks("default").onPreMcpToolCall({ serverName: "writer", toolName: "fetch" }, {});
     await assert.rejects(hooks("default").onPreMcpToolCall({ serverName: "closed", toolName: "fetch" }, {}), /TOOL_CALLER_DENIED/);
+    // Per method: one method of a server may admit a caller its other method refuses.
+    await user.onPreMcpToolCall({ serverName: "mixed", toolName: "search" }, {});
+    await assert.rejects(user.onPreMcpToolCall({ serverName: "mixed", toolName: "fetch" }, {}), /^Error: TOOL_CALLER_DENIED/);
+    // A method without a row, and a server that is not the session's: refused for every caller, the default one included.
+    for (const caller of ["user", "default"]) {
+        await assert.rejects(hooks(caller).onPreMcpToolCall({ serverName: "docs", toolName: "delete" }, {}), /^Error: MCP_TOOL_UNDECLARED/);
+        await assert.rejects(hooks(caller).onPreMcpToolCall({ serverName: "other", toolName: "search" }, {}), /^Error: MCP_TOOL_UNDECLARED/);
+    }
     assert.deepEqual(inner, [
         ["user", "docs", "search"], ["user", "notes", "search"], ["user", "docs", "fetch"], ["user", "notes", "fetch"], ["default", "writer", "fetch"],
+        ["user", "mixed", "search"],
     ]);
     assert.equal(identityRegistry().get("user")?.id, "user");
 });
@@ -290,7 +307,7 @@ test("STDIO: allowed callers share one server process; a refused call writes not
     const handles = new Set();
     // One dispatcher per caller session, every one in front of the same process handle.
     const dispatcher = (caller, server) => {
-        const hooks = withToolIdentityDeny({}, { resolveCaller: async () => caller, mcpServerNames: [server] });
+        const hooks = withToolIdentityDeny({}, { resolveCaller: async () => caller, mcpServers: sessionServers([server]) });
         return async (toolName) => {
             await hooks.onPreMcpToolCall({ serverName: server, toolName }, {});
             handles.add(child.pid);

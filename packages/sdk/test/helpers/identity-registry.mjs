@@ -8,7 +8,7 @@
 // transport without the identity API answer "default" for every session, and refuses a base that already has it.
 import {
     registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider,
-    resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity,
+    resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity, declareMcpToolIdentities,
     declaredToolIdentities, validateToolIdentityDeclarations, admitIdentityRoot,
 } from "../../dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../dist/identity-base.js";
@@ -101,7 +101,8 @@ export function defaultIdentityFakes(base) {
  * Explicit Run-as-me tool access, as a deployment declares it. On the current registry, which must list `user`: every
  * built-in visible to default and user (built-ins run as default; the Copilot CLI built-ins included); each of `tools`
  * visible to both and run as the caller; each of `stampTools` visible to both and run as default; each MCP server of
- * `mcpServers` visible to both and run as the caller. Validated as the worker validates at startup.
+ * `mcpServers` ({ <server>: [<method>, ...] }) one row per method, visible to both and run as the caller. Validated as
+ * the worker validates at startup (tool rows; MCP rows are checked against a catalog by validateMcpToolIdentities).
  */
 export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServers = [] } = {}) {
     const registry = identityRegistry();
@@ -110,12 +111,18 @@ export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServe
     for (const name of stampTools) {
         declareToolIdentity(`tool:${name}`, { visibleTo: ["default", "user"], runAs: "default" });
     }
-    for (const server of mcpServers) declareToolIdentity(`mcp:${server}`, { visibleTo: ["default", "user"], runAs: "inherit" });
+    if (Array.isArray(mcpServers)) {
+        if (mcpServers.length) throw new Error("declareRunAsMeToolAccess: mcpServers is { <server>: [<method>, ...] } (one row per method)");
+    } else {
+        declareMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, methods]) => [server, {
+            tools: Object.fromEntries(methods.map((method) => [method, { visibleTo: ["default", "user"], runAs: "inherit" }])),
+        }])));
+    }
     const known = [...declaredToolIdentities().keys()];
     const named = (origin) => known.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
     validateToolIdentityDeclarations({
-        builtins, tools: named("tool"), mcpServers: named("mcp"),
+        builtins, tools: named("tool"),
         toolScopeOverrides: Object.fromEntries(builtins.map((name) => [name, ["default", "user"]])),
     });
 }
@@ -155,4 +162,9 @@ function admittedUserRoot(sessionId, opts) {
  */
 export function declareTestTools(...names) {
     for (const name of names) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+}
+
+/** Per-method MCP rows for test servers: { <server>: { <method>: row } }, declared as the deployment form. */
+export function declareTestMcpMethods(servers) {
+    declareMcpToolIdentities(Object.fromEntries(Object.entries(servers).map(([server, tools]) => [server, { tools }])));
 }

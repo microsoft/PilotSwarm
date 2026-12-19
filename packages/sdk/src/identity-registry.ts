@@ -806,12 +806,12 @@ export interface ToolIdentityDeclaration {
 /** The executor of a binding: the caller's own identity, or one registered identity. */
 export type ToolRunAs = { readonly kind: "inherit" } | { readonly kind: "exact"; readonly id: string };
 
-/** builtin: PilotSwarm and Copilot CLI built-ins; tool: deployment tools; mcp: MCP servers (one row per server). */
+/** builtin: PilotSwarm and Copilot CLI built-ins; tool: deployment tools; mcp: one MCP method of one server. */
 export type ToolBindingOrigin = "builtin" | "tool" | "mcp";
 
 /** The effective, normalized declaration of one canonical binding. */
 export interface EffectiveToolIdentityDeclaration {
-    /** The canonical binding key: "builtin:<name>", "tool:<name>" or "mcp:<server>". */
+    /** The canonical binding key: "builtin:<name>", "tool:<name>" or "mcp:<canonical server>/<exact tool name>". */
     readonly binding: string;
     readonly origin: ToolBindingOrigin;
     readonly name: string;
@@ -839,8 +839,8 @@ export interface ToolIdentityInventory {
     readonly builtins: readonly string[];
     /** Deployment tool names, without the "tool:" prefix. */
     readonly tools: readonly string[];
-    /** MCP server names, without the "mcp:" prefix. */
-    readonly mcpServers: readonly string[];
+    /** Retired: MCP methods are validated against the loaded catalog by validateMcpToolIdentities. Ignored when present. */
+    readonly mcpServers?: readonly string[];
     readonly toolScopeOverrides?: ToolScopeOverrides | null;
 }
 
@@ -872,9 +872,6 @@ let validatedToolIdentities: {
 } | null = null;
 
 function parseBindingName(origin: string, name: string, where: string): string {
-    if (origin === "mcp" && name.includes("/")) {
-        throw invalid(`${where}: MCP identity declarations are per server; a method-qualified key is not accepted (declare "mcp:<server>"; method allowlists stay separate).`);
-    }
     if (!BINDING_NAME_PATTERN.test(name)) throw invalid(`${where}: the name must be 1-128 characters of [A-Za-z0-9_.-].`);
     return name;
 }
@@ -883,8 +880,11 @@ function parseBinding(binding: unknown): { origin: ToolBindingOrigin; name: stri
     const text = typeof binding === "string" ? binding : "";
     const at = text.indexOf(":");
     const origin = at > 0 ? text.slice(0, at) : "";
-    if (origin !== "builtin" && origin !== "tool" && origin !== "mcp") {
-        throw invalid(`binding ${JSON.stringify(binding)} must be "builtin:<name>", "tool:<name>" or "mcp:<server>".`);
+    if (origin === "mcp") {
+        throw invalid(`binding ${JSON.stringify(binding)}: an MCP server has no server-level row; declare one row per method with declareMcpToolIdentities({ <server>: { tools: { <exact tool name>: { runAs, visibleTo? } } } }).`);
+    }
+    if (origin !== "builtin" && origin !== "tool") {
+        throw invalid(`binding ${JSON.stringify(binding)} must be "builtin:<name>" or "tool:<name>" (MCP methods: declareMcpToolIdentities).`);
     }
     return { origin, name: parseBindingName(origin, text.slice(at + 1), `binding ${text}`) };
 }
@@ -937,8 +937,8 @@ function sameRow(a: StoredToolIdentityRow, b: StoredToolIdentityRow): boolean {
 }
 
 /**
- * Declare which identities see a deployment tool ("tool:<name>") or an MCP server ("mcp:<server>") and which identity it
- * runs as. Trusted startup code only. A binding declared twice with a different declaration, a malformed row, the retired
+ * Declare which identities see a deployment tool ("tool:<name>") and which identity it runs as (MCP methods:
+ * declareMcpToolIdentities). Trusted startup code only. A binding declared twice with a different declaration, a malformed row, the retired
  * identityScope shape or a built-in binding throws IDENTITY_REGISTRY_INVALID; once the registry is sealed, an
  * unregistered id throws at once as well. validateToolIdentityDeclarations() checks every row at startup.
  */
@@ -1095,12 +1095,12 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
     const input = (inventory && typeof inventory === "object" ? inventory : {}) as Partial<ToolIdentityInventory>;
     const builtins = inventoryNames(input.builtins, "builtin", "builtins", errors);
     const tools = inventoryNames(input.tools, "tool", "tools", errors);
-    const mcpServers = inventoryNames(input.mcpServers, "mcp", "mcpServers", errors);
+    const mcpServers = new Set<string>();
 
     for (const name of builtinToolNames) if (!builtins.has(name)) errors.push(`builtin:${name}: unknown built-in (not in the inventory).`);
     for (const [binding, row] of toolIdentityRows) {
         const { origin, name } = parseBinding(binding);
-        if (!(origin === "tool" ? tools : mcpServers).has(name)) errors.push(`${binding}: unknown binding (not in the inventory).`);
+        if (origin === "tool" && !tools.has(name)) errors.push(`${binding}: unknown binding (not in the inventory).`);
         const unknown = unregisteredIds(row, registry);
         if (unknown.length) errors.push(`${binding}: names unregistered identities: ${unknown.join(", ")}.`);
     }
@@ -1114,7 +1114,7 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
             for (const key of Object.keys(raw)) {
                 const where = `toolScopeOverrides.${key}`;
                 if (!builtins.has(key)) {
-                    const deployment = key.includes(":") || tools.has(key) || mcpServers.has(key);
+                    const deployment = key.includes(":") || tools.has(key);
                     errors.push(deployment
                         ? `${where}: not a built-in; deployment tools and MCP servers declare their visibleTo with declareToolIdentity().`
                         : `${where}: unknown built-in.`);
@@ -1139,6 +1139,210 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
     if (errors.length) throw invalid(`tool identity declarations are invalid: ${errors.join(" ")}`);
     validatedToolIdentities = { builtins, tools, mcpServers, overrides };
     return declaredToolIdentities();
+}
+
+
+// ── MCP method identity declarations ───────────────────────────────
+
+/** A call names an MCP (server, method) pair that has no row: refused, for every caller, the default identity included. */
+export const MCP_TOOL_UNDECLARED = "MCP_TOOL_UNDECLARED";
+/** The methods of one STDIO server declare more than one runAs (inherit and an id, or two ids). */
+export const MCP_STDIO_RUN_AS_CONFLICT = "MCP_STDIO_RUN_AS_CONFLICT";
+
+/** One MCP server's rows: one per exact wire method name. No server-level row, wildcard, merge or default. */
+export interface McpServerToolIdentities {
+    readonly tools: Readonly<Record<string, ToolIdentityDeclaration>>;
+}
+
+/**
+ * The deployment form: mcpServers[canonicalServerId].tools[exactWireName], each the same row as any other tool. A
+ * canonical server id is the deployment catalog name of the server, or "pkg:<packageId>/<name>" for an agent package's.
+ */
+export type McpToolIdentityManifest = Readonly<Record<string, McpServerToolIdentities>>;
+
+/** The transport of a loaded catalog server, for the STDIO common-runAs rule. */
+export interface McpToolIdentityCatalogEntry {
+    readonly transport: "stdio" | "http";
+}
+
+const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const MCP_PACKAGE_ID_PATTERN = /^[A-Za-z0-9@][A-Za-z0-9_.@-]{0,127}$/;
+const MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const MCP_SERVER_FIELDS = new Set(["tools"]);
+
+/** Trusted per-method rows, by canonical server id, then exact wire method name. */
+const mcpToolRows = new Map<string, ReadonlyMap<string, StoredToolIdentityRow>>();
+
+function parseMcpServerId(id: string, where: string): string {
+    if (MCP_SERVER_NAME_PATTERN.test(id)) return id;
+    const pkg = /^pkg:([^/]+)\/(.+)$/.exec(id);
+    if (pkg && MCP_PACKAGE_ID_PATTERN.test(pkg[1]!) && MCP_SERVER_NAME_PATTERN.test(pkg[2]!)) return id;
+    throw invalid(`${where}: the MCP server id must be a deployment server name (1-128 characters of [A-Za-z0-9_.-]) or "pkg:<packageId>/<name>".`);
+}
+
+/**
+ * The canonical id of a server: its own name for a deployment catalog server (packageId null), else
+ * "pkg:<packageId>/<name>". A package server therefore never takes a deployment server's rows, whatever its name.
+ */
+export function mcpCanonicalServerId(name: string, packageId: string | null | undefined): string {
+    return typeof packageId === "string" && packageId !== "" ? `pkg:${packageId}/${name}` : name;
+}
+
+function normalizeMcpServer(server: string, entry: unknown): ReadonlyMap<string, StoredToolIdentityRow> {
+    parseMcpServerId(server, `mcpServers[${JSON.stringify(server)}]`);
+    const where = `mcpServers.${server}`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw invalid(`${where}: must be { tools: { <tool>: { runAs, visibleTo? } } }.`);
+    const record = entry as Record<string, unknown>;
+    const extra = Object.keys(record).filter((key) => !MCP_SERVER_FIELDS.has(key));
+    if (extra.length) throw invalid(`${where}: unknown field ${extra.join(", ")} (a server carries only tools; there is no server-level row).`);
+    const tools = record.tools;
+    if (tools === null || typeof tools !== "object" || Array.isArray(tools)) throw invalid(`${where}: tools must be an object keyed by exact tool name.`);
+    const rows = new Map<string, StoredToolIdentityRow>();
+    for (const [tool, declaration] of Object.entries(tools as Record<string, unknown>)) {
+        if (tool.includes("*")) throw invalid(`${where}.tools: a wildcard tool name is not accepted; name each method.`);
+        if (!MCP_TOOL_NAME_PATTERN.test(tool)) throw invalid(`${where}.tools: tool name ${JSON.stringify(tool)} must be 1-128 characters of [A-Za-z0-9_.-].`);
+        rows.set(tool, normalizeDeclaration(declaration, `${where}.tools.${tool}`));
+    }
+    return rows;
+}
+
+function sameServerRows(a: ReadonlyMap<string, StoredToolIdentityRow>, b: ReadonlyMap<string, StoredToolIdentityRow>): boolean {
+    if (a.size !== b.size) return false;
+    for (const [tool, row] of a) { const other = b.get(tool); if (!other || !sameRow(row, other)) return false; }
+    return true;
+}
+
+/**
+ * Declare who sees each method of MCP servers and which identity it runs as, in the deployment form
+ * mcpServers[canonicalServerId].tools[exactWireName] = { runAs, visibleTo? }, or one server as (canonicalServerId,
+ * { tools }). Trusted startup code only. All or nothing: a malformed or retired row, a wildcard, an unknown field, an
+ * unregistered id (once sealed) or a server declared again with other rows throws IDENTITY_REGISTRY_INVALID and installs
+ * nothing; an identical repeat is accepted. A method without a row is never offered or callable, by any identity.
+ */
+export function declareMcpToolIdentities(manifest: McpToolIdentityManifest): void;
+export function declareMcpToolIdentities(server: string, declaration: McpServerToolIdentities): void;
+export function declareMcpToolIdentities(first: McpToolIdentityManifest | string, second?: McpServerToolIdentities): void {
+    const manifest: Record<string, unknown> = typeof first === "string" ? { [first]: second } : first as Record<string, unknown>;
+    if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
+        throw invalid("mcpServers must be an object keyed by MCP server id.");
+    }
+    const staged = new Map<string, ReadonlyMap<string, StoredToolIdentityRow>>();
+    for (const [server, entry] of Object.entries(manifest)) {
+        const rows = normalizeMcpServer(server, entry);
+        if (sealed) {
+            for (const [tool, row] of rows) {
+                const unknown = unregisteredIds(row, sealed);
+                if (unknown.length) throw invalid(`mcpServers.${server}.tools.${tool} names unregistered identities: ${unknown.join(", ")}.`);
+            }
+        }
+        const existing = mcpToolRows.get(server);
+        if (existing && !sameServerRows(existing, rows)) throw invalid(`mcpServers.${server} is declared twice with different tools or rows (no merge).`);
+        staged.set(server, rows);
+    }
+    for (const [server, rows] of staged) mcpToolRows.set(server, rows);
+}
+
+/**
+ * The effective row of one MCP (server, method) pair, by canonical server id and exact wire name, or null when the pair
+ * has no row (there is no server row, wildcard or default). An omitted visibleTo reads as every configured identity.
+ */
+export function mcpToolIdentityDeclaration(server: string, tool: string): EffectiveToolIdentityDeclaration | null {
+    if (typeof server !== "string" || typeof tool !== "string") return null;
+    const row = mcpToolRows.get(server)?.get(tool);
+    if (!row) return null;
+    const visibleTo = row.visibleTo ?? Object.freeze([...identityRegistry().ids()]);
+    return Object.freeze({ binding: `mcp:${server}/${tool}`, origin: "mcp", name: tool, visibleTo, runAs: row.runAs, source: "declared" });
+}
+
+/** The exact method names declared for a canonical server ([] when it declares none). */
+export function mcpDeclaredToolNames(server: string): readonly string[] {
+    return [...(mcpToolRows.get(server)?.keys() ?? [])].sort();
+}
+
+/** Every declared MCP pair's effective row, by canonical server id then method name, for listings. */
+export function declaredMcpToolIdentities(): ReadonlyMap<string, ReadonlyMap<string, EffectiveToolIdentityDeclaration>> {
+    const out = new Map<string, ReadonlyMap<string, EffectiveToolIdentityDeclaration>>();
+    for (const server of [...mcpToolRows.keys()].sort()) {
+        const tools = new Map<string, EffectiveToolIdentityDeclaration>();
+        for (const tool of [...mcpToolRows.get(server)!.keys()].sort()) tools.set(tool, mcpToolIdentityDeclaration(server, tool)!);
+        out.set(server, tools);
+    }
+    return out;
+}
+
+function runAsLabel(runAs: ToolRunAs): string {
+    return runAs.kind === "exact" ? runAs.id : runAs.kind;
+}
+
+function stdioConflict(server: string, rows: ReadonlyMap<string, StoredToolIdentityRow>): string | null {
+    const entries = [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    if (!entries.length) return null;
+    // One host per (server, session): every method, [] rows included, shares one runAs. Inherit for several callers is
+    // valid (the host runs as the session's identity); so is one exact id for callers other than it.
+    const labels = new Set(entries.map(([, row]) => (row.runAs.kind === "exact" ? `exact:${row.runAs.id}` : row.runAs.kind)));
+    if (labels.size <= 1) return null;
+    return `server ${server}, ${entries.map(([tool, row]) => `${tool}=${runAsLabel(row.runAs)}`).join(", ")}; all methods of a STDIO server must share one runAs`;
+}
+
+function stdioConflictError(message: string): IdentitySessionError {
+    return new IdentitySessionError(`${MCP_STDIO_RUN_AS_CONFLICT}: ${message}`, MCP_STDIO_RUN_AS_CONFLICT, 500);
+}
+
+/** The STDIO conflict of a declared server's current rows ("MCP_STDIO_RUN_AS_CONFLICT: ..."), or null. */
+export function mcpStdioRunAsConflict(server: string): string | null {
+    const rows = mcpToolRows.get(server);
+    const conflict = rows ? stdioConflict(server, rows) : null;
+    return conflict ? `${MCP_STDIO_RUN_AS_CONFLICT}: ${conflict}` : null;
+}
+
+/**
+ * The STDIO rule for one server's rows, as a pure check for an attach or a reload before anything starts: every row (a
+ * [] row included) declares the server's one runAs. Throws MCP_STDIO_RUN_AS_CONFLICT naming each method's runAs; a
+ * malformed row throws IDENTITY_REGISTRY_INVALID.
+ */
+export function checkMcpStdioRunAs(server: string, tools: Readonly<Record<string, ToolIdentityDeclaration>>): void {
+    const conflict = stdioConflict(server, normalizeMcpServer(server, { tools }));
+    if (conflict) throw stdioConflictError(conflict);
+}
+
+/**
+ * Each declared server's failure against the loaded catalog (canonical id → transport), by canonical id; empty when
+ * every declaration is valid. A deployment server missing from the catalog or a row naming an unregistered identity is
+ * IDENTITY_REGISTRY_INVALID; a STDIO server whose methods do not share one runAs starts with MCP_STDIO_RUN_AS_CONFLICT.
+ * A "pkg:" server that is not loaded is skipped (its package may not be installed here).
+ */
+export function mcpToolIdentityFailures(catalog: Readonly<Record<string, McpToolIdentityCatalogEntry>>): ReadonlyMap<string, string> {
+    if (!sealed) throw invalid("MCP tool identity declarations are validated after sealIdentityRegistry().");
+    const registry = sealed;
+    const out = new Map<string, string>();
+    const known = catalog && typeof catalog === "object" ? catalog : {};
+    for (const [server, rows] of mcpToolRows) {
+        const reasons: string[] = [];
+        for (const [tool, row] of rows) {
+            const unknown = unregisteredIds(row, registry);
+            if (unknown.length) reasons.push(`mcpServers.${server}.tools.${tool}: names unregistered identities: ${unknown.join(", ")}.`);
+        }
+        const entry = Object.hasOwn(known, server) ? known[server] : undefined;
+        if (!entry && !server.startsWith("pkg:")) reasons.push(`mcpServers.${server}: unknown MCP server (not in the loaded catalog).`);
+        if (reasons.length) { out.set(server, reasons.join(" ")); continue; }
+        const conflict = entry?.transport === "stdio" ? stdioConflict(server, rows) : null;
+        if (conflict) out.set(server, `${MCP_STDIO_RUN_AS_CONFLICT}: ${conflict}`);
+    }
+    return out;
+}
+
+/**
+ * Validate the declared MCP rows against the loaded catalog before it is published: at startup, on a reload, a package
+ * merge and an attach. Throws IDENTITY_REGISTRY_INVALID (an unknown deployment server, an unregistered id), else
+ * MCP_STDIO_RUN_AS_CONFLICT. A catalog server without rows is valid: none of its methods is offered.
+ */
+export function validateMcpToolIdentities(catalog: Readonly<Record<string, McpToolIdentityCatalogEntry>>): void {
+    const failures = [...mcpToolIdentityFailures(catalog).values()];
+    const prefix = `${MCP_STDIO_RUN_AS_CONFLICT}: `;
+    const errors = failures.filter((reason) => !reason.startsWith(prefix));
+    if (errors.length) throw invalid(`MCP tool identity declarations are invalid: ${errors.join(" ")}`);
+    const conflicts = failures.filter((reason) => reason.startsWith(prefix)).map((reason) => reason.slice(prefix.length));
+    if (conflicts.length) throw stdioConflictError(conflicts.join(" | "));
 }
 
 // ── Root admissions ────────────────────────────────────────────────
@@ -1176,6 +1380,7 @@ export function resetIdentityRegistryForTests(): void {
     sealed = null;
     registrationFailure = null;
     toolIdentityRows.clear();
+    mcpToolRows.clear();
     builtinToolNames.clear();
     validatedToolIdentities = null;
 }
