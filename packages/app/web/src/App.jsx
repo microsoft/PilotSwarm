@@ -6,7 +6,7 @@ import React from "react";
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
 import { createPortal } from "react-dom";
-import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer } from "pilotswarm/ui-react";
+import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer, resyncComposerCaret } from "pilotswarm/ui-react";
 import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
@@ -20,6 +20,11 @@ import {
     readDeepLinkTargetFromUrl,
     writeShowChromeParam,
 } from "./lib/deep-link.js";
+import {
+    isEditableElement,
+    readBrowserViewportSample,
+    reconcileVisualViewport,
+} from "./lib/visual-viewport.js";
 
 const DEFAULT_PORTAL_LOGO_SVG = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
@@ -192,33 +197,70 @@ function usePortalPublicConfig() {
 }
 
 function useVisualViewportHeight() {
+    const baselineRef = React.useRef(null);
     const readViewport = () => {
         if (typeof window === "undefined") return null;
-        const viewport = window.visualViewport;
-        return {
-            height: Math.round(viewport?.height || window.innerHeight || 0),
-            top: Math.round(viewport?.offsetTop || 0),
-        };
+        const next = reconcileVisualViewport(
+            baselineRef.current,
+            readBrowserViewportSample(window, typeof document === "undefined" ? null : document),
+        );
+        baselineRef.current = next.baseline;
+        return { height: next.height, top: next.top };
     };
     const [viewport, setViewport] = React.useState(readViewport);
     React.useLayoutEffect(() => {
+        if (typeof window === "undefined") return undefined;
         let frame = 0;
+        let settleTimer = 0;
+        const clearSettle = () => {
+            if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = 0;
+            }
+        };
         const update = () => {
-            frame = 0;
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
             const next = readViewport();
             setViewport(previous => previous?.height === next?.height && previous?.top === next?.top ? previous : next);
         };
-        const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+        const onFocusIn = () => {
+            clearSettle();
+            update();
+        };
+        const onFocusOut = () => {
+            if (!frame) frame = requestAnimationFrame(update);
+            clearSettle();
+            settleTimer = setTimeout(() => {
+                settleTimer = 0;
+                if (typeof document !== "undefined" && !isEditableElement(document.activeElement)) {
+                    const residualScrollY = window.scrollY ?? window.pageYOffset ?? 0;
+                    if (residualScrollY !== 0) {
+                        try { window.scrollTo(0, 0); } catch { /* noop */ }
+                    }
+                }
+                update();
+            }, 150);
+        };
         const visual = window.visualViewport;
         update();
-        window.addEventListener("resize", schedule);
-        visual?.addEventListener("resize", schedule);
-        visual?.addEventListener("scroll", schedule);
+        window.addEventListener("resize", update);
+        window.addEventListener("scroll", update);
+        window.addEventListener("focusin", onFocusIn);
+        window.addEventListener("focusout", onFocusOut);
+        visual?.addEventListener("resize", update);
+        visual?.addEventListener("scroll", update);
         return () => {
             if (frame) cancelAnimationFrame(frame);
-            window.removeEventListener("resize", schedule);
-            visual?.removeEventListener("resize", schedule);
-            visual?.removeEventListener("scroll", schedule);
+            clearSettle();
+            window.removeEventListener("resize", update);
+            window.removeEventListener("scroll", update);
+            window.removeEventListener("focusin", onFocusIn);
+            window.removeEventListener("focusout", onFocusOut);
+            visual?.removeEventListener("resize", update);
+            visual?.removeEventListener("scroll", update);
         };
     }, []);
     return viewport;
@@ -1049,6 +1091,19 @@ export default function App() {
     const shellStyle = appViewport
         ? { "--ps-app-height": `${appViewport.height}px`, "--ps-app-top": `${appViewport.top}px` }
         : undefined;
+    const composingRef = React.useRef(false);
+    const prevAppViewportRef = React.useRef(appViewport);
+    React.useEffect(() => {
+        if (typeof window === "undefined") return undefined;
+        const onStart = () => { composingRef.current = true; };
+        const onEnd = () => { composingRef.current = false; };
+        window.addEventListener("compositionstart", onStart, true);
+        window.addEventListener("compositionend", onEnd, true);
+        return () => {
+            window.removeEventListener("compositionstart", onStart, true);
+            window.removeEventListener("compositionend", onEnd, true);
+        };
+    }, []);
     // Mirror visual-viewport variables onto :root so overlays portalled to
     // document.body track the same visible rectangle as .portal-app-shell.
     React.useLayoutEffect(() => {
@@ -1061,7 +1116,19 @@ export default function App() {
             rootStyle.removeProperty("--ps-app-height");
             rootStyle.removeProperty("--ps-app-top");
         }
+        const prev = prevAppViewportRef.current;
+        const changed = Boolean(appViewport && prev && (prev.height !== appViewport.height || prev.top !== appViewport.top));
+        prevAppViewportRef.current = appViewport;
+        let settleTimer = 0;
+        if (changed) {
+            resyncComposerCaret(document.activeElement, { isComposing: composingRef.current });
+            settleTimer = setTimeout(() => {
+                settleTimer = 0;
+                resyncComposerCaret(document.activeElement, { isComposing: composingRef.current });
+            }, 120);
+        }
         return () => {
+            if (settleTimer) clearTimeout(settleTimer);
             rootStyle.removeProperty("--ps-app-height");
             rootStyle.removeProperty("--ps-app-top");
         };
