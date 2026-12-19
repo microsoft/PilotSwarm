@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### A session without the ambient provider never uses the worker's GitHub Copilot token
+
+**Breaking for Run-as-me owners with no stored key:** a session whose identity is owner-bound (Run-as-me, on the
+owner-token broker) no longer runs on the worker's default GitHub Copilot token when its owner has no stored key, or an
+empty one. Turn start refuses it with `GHCP_KEY_MISSING` (400, not retryable, nothing was run). The image (vision)
+check reads model details on the same credential turn start uses: the owner's current key through the session's
+lineage (an ownerless child uses its lineage owner), or the provider's own token. A key or identity that cannot be read,
+or an unregistered identity, refuses the whole turn (`IDENTITY_LOOKUP_UNAVAILABLE`); it never falls back to the worker's
+client or its model-catalog cache, and a model list that answers 401 is not retried on another token. A model of a
+non-GitHub provider without declared vision reports no vision for such a session instead of reading the worker's Copilot
+catalog. Default and ambient-identity sessions are unchanged.
+
 ### One tool identity declaration: `{ runAs, visibleTo? }`
 
 **Breaking:** `declareToolIdentity(binding, { runAs, visibleTo? })` replaces `{ callableFrom, runAs, allowedPairs? }`.

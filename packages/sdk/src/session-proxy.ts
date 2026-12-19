@@ -5908,6 +5908,9 @@ export function registerActivities(
                         visionLookupError = visionInfo.lookupError;
                     }
                 } catch (err: any) {
+                    // A refusal of this session's own credential refuses the whole turn; the images are never checked
+                    // on another credential and the turn does not continue without them.
+                    if (err instanceof IdentitySessionError) throw err;
                     visionLookupError = err?.message ?? String(err);
                 }
                 if (visionLookupError) {

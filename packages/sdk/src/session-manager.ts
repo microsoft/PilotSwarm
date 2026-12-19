@@ -1136,6 +1136,8 @@ function folderReleaseRequest(
  * a NUL, so the separator cannot occur inside one.
  */
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
+/** A session's owner has no GitHub Copilot key (the web API answers 400); also the turn-start refusal for a worker with none. */
+const GHCP_KEY_MISSING = "GHCP_KEY_MISSING";
 
 /** How long a one-shot activity (title, distillation) waits for the session's owner before using the cluster setting. */
 const ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
@@ -1915,6 +1917,7 @@ export class SessionManager {
     private async _resolveVisionGitHubToken(
         sessionId: string | undefined,
         normalizedRef: string,
+        restricted = false,
     ): Promise<string | undefined> {
         let resolvedProvider: ReturnType<ModelProviderRegistry["resolve"]> | undefined;
         try {
@@ -1927,6 +1930,16 @@ export class SessionManager {
         }
         if (resolvedProvider && resolvedProvider.type !== "github") {
             return undefined;
+        }
+        if (sessionId && restricted) {
+            // A session without the ambient provider: the owner's current key through its verified lineage, read as turn
+            // start reads it. A warm route's token is not taken on its own; any failure refuses (never the worker's token).
+            if (!this.sessionCatalog || !(resolvedProvider?.type === "github" || normalizedRef.startsWith("github-copilot:"))) {
+                return undefined;
+            }
+            const lineage = await this._readTurnLineage(sessionId);
+            return await this._resolveSessionGitHubToken(sessionId, {} as ManagedSessionConfig, normalizedRef,
+                lineage.row ?? undefined, { owner: lineage.owner, identityRestricted: true });
         }
         if (sessionId) {
             const warmRouting = this.sessionModelRoutings.get(sessionId);
@@ -1942,6 +1955,24 @@ export class SessionManager {
             }
         }
         return undefined;
+    }
+
+    /**
+     * Whether the model-metadata lookup of a session runs without the ambient provider (an owner-bound identity). Only a
+     * known ambient binding answers false: a warm session's own turn-start selection, else the selection turn start makes.
+     * An identity that cannot be read, or is not registered, refuses (IdentitySessionError); it is never taken as default.
+     */
+    private async _visionIdentityRestricted(sessionId: string): Promise<boolean> {
+        const warm = this.sessionConfigs.get(sessionId)?.identityRestricted;
+        if (typeof warm === "boolean") return warm;
+        try {
+            return await this._identityRestrictedSession(sessionId);
+        } catch (error) {
+            if (error instanceof IdentitySessionError) throw error;
+            throw new IdentitySessionError(
+                `Session ${sessionId}: its identity could not be established, so its model details were not read; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+        }
     }
 
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
@@ -2016,6 +2047,14 @@ export class SessionManager {
             }
             return resolvedSessionToken;
         };
+        // A session without the ambient provider never reads the catalog on the worker's credential, client or cache:
+        // its own token is resolved first (a refusal propagates), and with none the Copilot catalog is not read at all.
+        const restricted = opts?.sessionId ? await this._visionIdentityRestricted(opts.sessionId) : false;
+        if (restricted) {
+            resolvedSessionToken = await this._resolveVisionGitHubToken(opts!.sessionId, normalizedRef, true);
+            sessionTokenResolved = true;
+            if (!resolvedSessionToken) return { modelId: sdkModelName, known: false, vision: false };
+        }
 
         if (opts?.sessionId) {
             let key = this.sessionClientKeys.get(opts.sessionId);
@@ -2026,6 +2065,14 @@ export class SessionManager {
             if (warmKey !== undefined) {
                 client = warm;
                 key = warmKey;
+            }
+            // An SDK 1 client is bound to one token: one recorded for another token is not this session's credential now.
+            if (restricted && key != null) {
+                const recorded = this._parsePoolKey(key);
+                if (recorded.sdkVersion !== "v2" && recorded.token !== resolvedSessionToken) {
+                    client = undefined;
+                    key = undefined;
+                }
             }
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
                 const token = (await getSessionToken()) || "";
@@ -2049,7 +2096,7 @@ export class SessionManager {
                     client = pooled;
                     poolKey = this._poolKeyOf(client, key) ?? key;
                 } else {
-                    const sameCred = this._findStartedClientForCredential(key, Date.now());
+                    const sameCred = restricted ? undefined : this._findStartedClientForCredential(key, Date.now());
                     if (sameCred) {
                         client = sameCred.client;
                         poolKey = sameCred.key;
@@ -2085,7 +2132,13 @@ export class SessionManager {
         const isV2 = this._parsePoolKey(poolKey).sdkVersion === "v2" || isCopilotClientV2(client);
         const defaultToken = this._resolveDefaultGitHubToken() || "";
         const sessionToken = isV2 ? ((await getSessionToken()) || "") : "";
-        const hasDistinctSessionToken = Boolean(sessionToken && sessionToken !== defaultToken);
+        if (restricted && (isV2 ? !sessionToken : this._parsePoolKey(poolKey).token !== resolvedSessionToken)) {
+            throw new IdentitySessionError(
+                `Session ${opts?.sessionId}: no model credential of its own was selected for its model details; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        // A restricted session lists on its own token even when it equals the worker's, so it never reads the default cache.
+        const hasDistinctSessionToken = Boolean(sessionToken && (restricted || sessionToken !== defaultToken));
         const cacheKey = isV2 && hasDistinctSessionToken
             ? `${poolKey}\0tok:${createHash("sha256").update(sessionToken).digest("hex")}`
             : poolKey;
@@ -2968,6 +3021,13 @@ export class SessionManager {
         } catch (error) {
             throw new IdentitySessionError(`Session ${sessionId}: its owner's model credential could not be read; nothing was run.`,
                 IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+        }
+        // A session without the ambient provider never runs on the worker's default token: no stored key refuses.
+        if (lineage?.identityRestricted && (typeof userKey !== "string" || userKey.length === 0)) {
+            throw new IdentitySessionError(
+                `Session ${sessionId}: its owner has no GitHub Copilot key stored, so it cannot run as you; nothing was run. `
+                + "Set your per-user GitHub Copilot key in Admin, then try again.",
+                GHCP_KEY_MISSING, 400);
         }
         return userKey ?? undefined;
     }
