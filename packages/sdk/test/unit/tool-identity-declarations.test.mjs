@@ -261,10 +261,14 @@ test("malformed, partial, duplicate and old-shape rows fail with the binding and
     assertInvalid(() => registry.declareToolIdentity("builtin:wait", { visibleTo: ["default"], runAs: "default" }), "builtin:wait");
 });
 
-test("a declared binding missing from the inventory fails startup (unknown binding)", () => {
+test("a declared binding missing from the inventory is not bound: it grants nothing, and startup goes on", () => {
     sealBase();
     registry.declareToolIdentity("tool:gone_tool", { visibleTo: ["default"], runAs: "inherit" });
-    assertInvalid(() => registry.validateToolIdentityDeclarations(inventory()), "tool:gone_tool", "unknown");
+    // Ruling on rows that bind later: an absent named tool stays a warning (the worker logs it) and grants nothing.
+    registry.validateToolIdentityDeclarations(inventory());
+    assert.equal(registry.toolIdentityDeclaration("tool:gone_tool"), null);
+    registry.validateToolIdentityDeclarations(inventory({ tools: ["gone_tool"] }));
+    assert.deepEqual([...registry.toolIdentityDeclaration("tool:gone_tool").visibleTo], ["default"], "bound once the inventory lists it");
     // An MCP server missing from the loaded catalog fails MCP validation (the tool inventory does not see MCP rows).
     sealBase();
     registry.declareMcpToolIdentities({ "gone-server": { tools: { list_items: { visibleTo: [], runAs: "inherit" } } } });

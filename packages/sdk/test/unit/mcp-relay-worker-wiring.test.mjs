@@ -21,7 +21,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
 } from "../support/identity-token-fixture.mjs";
-import { declareMcpToolIdentities } from "../../dist/identity-registry.js";
+import * as registry from "../../dist/identity-registry.js";
 import { runtimeStorageProviders } from "../../dist/storage-providers.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
@@ -36,12 +36,14 @@ const STORAGE_PROVIDER = "relay-wiring-fake";
 
 // { default, user }; one row per method the test calls: docs' admit the caller (runAs inherit), writer's admit only
 // default, closed's admit nobody. The worker validates these rows against its loaded catalog at startup.
-useRunAsMeRegistry();
-declareMcpToolIdentities({
+const { declareMcpToolIdentities } = registry;
+const ROWS = {
     docs: { tools: { search: { visibleTo: ["default", "user"], runAs: "inherit" }, fetch: { visibleTo: ["default", "user"], runAs: "inherit" } } },
     writer: { tools: { search: { visibleTo: ["default"], runAs: "inherit" } } },
     closed: { tools: { search: { visibleTo: [], runAs: "inherit" } } },
-});
+};
+useRunAsMeRegistry();
+declareMcpToolIdentities(ROWS);
 
 const b64u = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${b64u({ typ: "JWT", alg: "none" })}.${b64u({ aud: FIXTURE_RESOURCE, oid: OWNER.subject, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture-sig`;
@@ -71,6 +73,8 @@ async function upstream(t) {
 /** The session database edge: a token store holding one sealed token for the owner, and each session's stored identity. */
 async function sessionDatabase() {
     const lookups = [];
+    // The dispatch check (the broker's last read before a send) can be held by a test.
+    const hold = { promise: null, checks: 0 };
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
     }, TOKEN, storedBearerCredential(FIXTURE_RESOURCE_KEY, TOKEN_RESOURCES));
@@ -80,7 +84,11 @@ async function sessionDatabase() {
             return root === ROOT && resource === FIXTURE_RESOURCE_KEY && owner?.subject === OWNER.subject
                 ? { envelope, expiresAt: Date.now() + 3_600_000, generation: 0, ownerGeneration: 0 } : null;
         },
-        async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
+        async isCurrent({ generation, ownerGeneration }) {
+            hold.checks++;
+            if (hold.promise) await hold.promise;
+            return generation === 0 && ownerGeneration === 0;
+        },
         async putStoredToken() { return true; },
         async revokeStoredToken() { return false; },
         async evictStoredToken() { return false; },
@@ -106,7 +114,7 @@ async function sessionDatabase() {
                 ...(sessionId === "s-unregistered" ? { identity: "nobody-registered" } : {}) };
         },
     };
-    return { catalog, lookups };
+    return { catalog, lookups, hold };
 }
 
 const factStore = new Proxy({}, {
@@ -165,7 +173,7 @@ async function startedWorker(t) {
     t.after(async () => { await worker.stop(); });
     const relay = worker.sessionManager.workerDefaults.identityMcpRelay?.();
     assert.ok(relay, "the worker built the identity MCP relay");
-    return { relay, loopback, lookups: db.lookups };
+    return { relay, loopback, lookups: db.lookups, hold: db.hold, worker };
 }
 
 async function connect(t, relay, sessionId, server) {
@@ -218,4 +226,49 @@ test("the worker's relay refuses a caller its server does not admit, and sends a
     assert.equal(answer.status, 200, JSON.stringify(answer));
     assert.deepEqual(lookups, [{ root: ROOT, resource: FIXTURE_RESOURCE_KEY, subject: OWNER.subject }], "one credential lookup, for the caller");
     assert.deepEqual(loopback.received, [{ method: "fetch", authorization: `Bearer ${TOKEN}` }], "one request with the caller's token");
+});
+
+test("B5: the worker fronts each HTTP server with the gate; the owner's route is the real user fetch; a reload during its dispatch check refuses", async (t) => {
+    const { loopback, lookups, hold, worker } = await startedWorker(t);
+    const manager = worker.sessionManager;
+    const definitions = Object.fromEntries(["docs", "writer"].map((name) => [name, { type: "http", url: `${MCP_URL}?s=${name}`, tools: ["search", "fetch"], timeout: 30_000 }]));
+    const cli = await manager._dispatchMcpServers("s-docs", definitions, (name) => worker.mcpCanonicalServerId(name));
+    for (const name of ["docs", "writer"]) {
+        assert.equal(cli[name].type, "http");
+        assert.match(cli[name].url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//, "a local gate endpoint");
+        assert.equal(cli[name].headers, undefined, "the CLI holds no header");
+        assert.deepEqual(cli[name].tools, ["search", "fetch"]);
+        assert.equal(cli[name].timeout, 30_000);
+        assert.equal(manager.describeMcpLaunch(cli[name]).url, `${MCP_URL}?s=${name}`, "the gate binds the published upstream");
+    }
+    const rpc = async (url, id, name) => {
+        const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } }) });
+        return JSON.parse(await res.text());
+    };
+    const refusal = (reply) => reply?.error?.message?.split(":")[0];
+
+    // A caller writer's row does not admit: no lookup, no send.
+    assert.equal(refusal(await rpc(cli.writer.url, 1, "search")), "TOOL_CALLER_DENIED");
+    assert.deepEqual(lookups, []);
+    // The admitted caller: one lookup and one send with the owner's token, through the worker's real user fetch.
+    const ok = await rpc(cli.docs.url, 2, "fetch");
+    assert.equal(ok.result?.content?.[0]?.text, "done", JSON.stringify(ok));
+    assert.deepEqual(loopback.received, [{ method: "fetch", authorization: `Bearer ${TOKEN}` }]);
+
+    // T4.8: the user fetch's dispatch check waits; a reload removes the caller meanwhile: refused before the send.
+    let release;
+    hold.promise = new Promise((resolve) => { release = resolve; });
+    const checks = hold.checks;
+    const pending = rpc(cli.docs.url, 3, "fetch");
+    while (hold.checks === checks) await new Promise((resolve) => setTimeout(resolve, 5));
+    const before = registry.mcpToolPolicyGeneration();
+    registry.publishMcpToolPolicy({ rows: { ...ROWS, docs: { tools: { ...ROWS.docs.tools, fetch: { visibleTo: ["default"], runAs: "inherit" } } } } });
+    assert.ok(registry.mcpToolPolicyGeneration() > before);
+    release();
+    hold.promise = null;
+    assert.equal(refusal(await pending), "MCP_DISPATCH_STALE");
+    assert.equal(loopback.received.length, 1, "nothing more was sent");
+    assert.equal(refusal(await rpc(cli.docs.url, 4, "fetch")), "TOOL_CALLER_DENIED", "the retry is decided on the current row");
+    assert.equal(loopback.received.length, 1);
 });
