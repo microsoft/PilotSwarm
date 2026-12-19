@@ -2,7 +2,7 @@ import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient } from "./auth/client-restriction.js";
-import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor } from "pilotswarm-sdk";
+import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError } from "pilotswarm-sdk";
 import { assertNoIdentityRebind } from "./identity-rebind-guard.js";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -407,6 +407,17 @@ function resourceTargetBinding(resource) {
     return resource ? identityTokenTargetBinding(resource) : "";
 }
 
+/**
+ * Share-class calls that cannot widen access: narrowing visibility to private, revoking a grant, removing a public link,
+ * and reading the shares or link state to clean them up. A no-sharing identity does not refuse them, so an owner can
+ * always withdraw what a tree still stores (Developer default pending Architect, Q4).
+ */
+const SHARE_CLEANUP_METHODS = new Set(["revokeSessionShare", "listSessionShares", "removeCanvasShareLink", "getCanvasShareLink"]);
+function shareCallNarrows(method, params) {
+    if (SHARE_CLEANUP_METHODS.has(method)) return true;
+    return method === "setSessionVisibility" && String(params?.visibility ?? "").trim().toLowerCase() === "private";
+}
+
 export class PortalRuntime {
     constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands, identityCredentialProviders } = {}) {
         this.identityCredentialProviders = identityCredentialProviders ?? null;
@@ -613,7 +624,8 @@ export class PortalRuntime {
 
         if (access.startsWith("session:")) {
             const sessionId = safeParams[spec.sessionParam];
-            return this._gateSession(method, access, sessionId, authContext, { owner, isAdmin });
+            const narrowing = access === "session:share" && shareCallNarrows(method, safeParams);
+            return this._gateSession(method, access, sessionId, authContext, { owner, isAdmin, narrowing });
         }
 
         return { snapshot: null };
@@ -657,7 +669,32 @@ export class PortalRuntime {
         return snapshot;
     }
 
-    async _gateSession(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce = false }) {
+    async _gateSession(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce = false, narrowing = false }) {
+        try {
+            return await this._gateSessionDecision(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce, narrowing });
+        } catch (error) {
+            throw await this._typedSharingRefusal(sessionId, error);
+        }
+    }
+
+    /**
+     * A share refused by the identity of a session the caller may see, as the typed refusal of that identity's current
+     * policy (sharingRefusalFor: the same decision the catalog makes), or IDENTITY_UNAVAILABLE when the identity cannot be
+     * established. Any other error is returned unchanged. A snapshot without the decision is decided from the identity.
+     */
+    async _typedSharingRefusal(sessionId, error) {
+        if (!error?.identityShareRefusal) return error;
+        let identity = null;
+        try {
+            const lookup = this.transport.getSessionIdentity ?? this.transport.mgmt?.getSessionIdentity?.bind(this.transport.mgmt);
+            identity = typeof lookup === "function" ? await lookup.call(this.transport, String(sessionId)) : null;
+        } catch {
+            identity = null;
+        }
+        return sharingRefusalFor(identity) ?? error;
+    }
+
+    async _gateSessionDecision(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce = false, narrowing = false }) {
         // session:share is a brand-new capability with no pre-model behavior
         // to preserve, so it is enforced even during the ownership dark-launch
         // — otherwise a user could pre-plant a durable grant that survives the
@@ -688,11 +725,11 @@ export class PortalRuntime {
                 if (!effectiveEnforce) return { snapshot: null };
                 throw notFoundError();
             }
-            return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce });
+            return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce, narrowing });
         }
 
         const snapshot = await this._getAccessSnapshot(sessionId, owner);
-        return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce });
+        return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce, narrowing });
     }
 
     /**
@@ -1318,7 +1355,7 @@ export class PortalRuntime {
         };
     }
 
-    _decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce }) {
+    _decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce, narrowing = false }) {
         // Identity sessions are enforced whatever the ownership switch
         // says: no dark launch and no admin break-glass for them. A tree whose
         // identity's policy says no sharing is enforced too: its stored grants
@@ -1328,6 +1365,7 @@ export class PortalRuntime {
             isAdmin,
             adminScope: this.authz.adminScope,
             systemReadable: this.authz.systemVisibility === "read",
+            narrowing,
         });
 
         if (decision.allowed) {
@@ -1356,7 +1394,11 @@ export class PortalRuntime {
         });
 
         if (!effectiveEnforce) return { snapshot };
-        throw decision.notFound ? notFoundError() : forbiddenError(decision.reason);
+        if (decision.notFound) throw notFoundError();
+        // A share refused by the session's identity, for a caller who may see it: the typed refusal of its policy.
+        if (decision.sharing) throw new SharingDisabledError(decision.identityId, decision.identityLabel, decision.sharing);
+        if (decision.identity && accessClass === "session:share") throw Object.assign(forbiddenError(decision.reason), { identityShareRefusal: true });
+        throw forbiddenError(decision.reason);
     }
 
     /**
@@ -1772,9 +1814,10 @@ export class PortalRuntime {
             });
             throw systemSessionSharingError();
         }
-        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share") {
-            // Identity sessions are never shared — the owner included.
-            throw forbiddenError("Identity sessions cannot be shared.");
+        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share" && !shareCallNarrows(method, safeParams)) {
+            // Identity sessions are never shared — the owner included (the typed refusal of the identity's policy).
+            throw await this._typedSharingRefusal(safeParams.sessionId,
+                Object.assign(forbiddenError("Identity sessions cannot be shared."), { identityShareRefusal: true }));
         }
         if (IDENTITY_CANVAS_PORTAL_UNSUPPORTED.has(method)
             || (method === "sendMessage" && typeof safeParams.prompt === "string" && safeParams.prompt.startsWith("[canvas-action] "))) {
@@ -2511,6 +2554,8 @@ export class PortalRuntime {
                     } : {}),
                     viewerGroupId: rootView?.viewerGroupId ?? null,
                     enforced: this.authz.enforce,
+                    // The identity's current sharing policy (the catalog's one decision); absent when it is unknown.
+                    ...(snapshot.sharingDecision ? { sharing: snapshot.sharingDecision } : {}),
                 };
             }
             case "setSessionVisibility": {

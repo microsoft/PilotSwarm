@@ -167,9 +167,35 @@ export function sessionIdentityLabel(state, session) {
     return bindableIdentitiesOf(state).find((row) => row.id === id)?.label ?? id;
 }
 
-/** Identity ("Run as me") sessions are never shared; every other session follows the usual sharing rules. */
+/** The typed code of a share refused by the session identity's policy (the server's one decision). */
+export const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY_POLICY";
+/** Shown when a session's sharing decision is missing or malformed (Developer default pending Architect, Q5). */
+export const SHARING_UNKNOWN_TEXT = "Sharing status is unavailable. Refresh to try again.";
+
+/** A well-formed disabled decision from the server, or null. Its reason is display text only: never parsed. */
+export function sharingDisabledDecision(value) {
+    if (!value || typeof value !== "object" || value.allowed !== false || value.reasonCode !== SHARING_DISABLED_BY_IDENTITY_POLICY) return null;
+    const reason = typeof value.reason === "string" ? value.reason.trim() : "";
+    if (!reason || reason.length > 240) return null;
+    return { allowed: false, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY, reason };
+}
+
+/**
+ * A session's sharing state from the server's decision on its view (`sharing`), never from its identity's id, label or
+ * mode: "allowed" (the ordinary checks apply), "disabled" with the server's reason, or "unknown" (missing or malformed:
+ * sharing actions stay disabled until a refresh brings a decision).
+ */
+export function sessionSharingState(session) {
+    const sharing = session?.sharing;
+    if (sharing && typeof sharing === "object" && sharing.allowed === true) return { state: "allowed", reason: null };
+    const disabled = sharingDisabledDecision(sharing);
+    if (disabled) return { state: "disabled", reason: disabled.reason };
+    return { state: "unknown", reason: SHARING_UNKNOWN_TEXT };
+}
+
+/** Whether a sharing action may be offered: only on the server's { allowed: true }. */
 export function sessionAllowsSharing(session) {
-    return session?.identityMode !== "user";
+    return sessionSharingState(session).state === "allowed";
 }
 
 /** The Settings section title; the pane's text and rows are in identity-connected-sessions.js (loaded with the pane). */

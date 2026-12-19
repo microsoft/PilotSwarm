@@ -15,7 +15,7 @@
  * identity whose provider is neither the worker's own credentials nor the owner-token broker cannot be bound yet.
  */
 import { createHash } from "node:crypto";
-import { DEFAULT_IDENTITY_MODE, IdentitySessionError, identityPlatformRefusal, type IdentityPlatformStorage, type SessionIdentityMode } from "./identity-base.js";
+import { DEFAULT_IDENTITY_MODE, IdentitySessionError, LEGACY_PRIVATE_SHARING_REASON, identityPlatformRefusal, type IdentityPlatformStorage, type SessionIdentityMode } from "./identity-base.js";
 import { setUserSessionSettingsRunAsMeProbe, userSessionSettingsForSeal } from "./user-session-settings.js";
 
 export const IDENTITY_REGISTRY_INVALID = "IDENTITY_REGISTRY_INVALID";
@@ -184,6 +184,11 @@ export interface IdentityPolicy {
     ownerBound?: boolean;
     /** private: the tree is created private and can never be shared or widened. Owner-bound identities must say private. */
     sharing?: "allowed" | "private";
+    /**
+     * Private policies only: the plain text shown to a viewer who may see the session when sharing is refused (1-240
+     * characters, no control characters or interpolation markers). Omitted: the legacy private reason. Display only.
+     */
+    sharingDisabledReason?: string;
     /** Who may bind a new root to this identity. Absent: anyone ordinary authorization admits. Must return a boolean. */
     canBind?: (principal: IdentityBindPrincipal | null, ctx: IdentityBindContext) => boolean;
     /** A trusted local check of a prerequisite without which the binding cannot be stored. Never reads tokens or grants. */
@@ -212,6 +217,8 @@ export interface RegisteredIdentity {
     readonly providerKind: IdentityProviderKind;
     readonly ownerBound: boolean;
     readonly sharing: "allowed" | "private";
+    /** The reason a viewer sees when sharing is refused: set only for a private identity (configured or legacy). */
+    readonly sharingReason: string | null;
     readonly policy: Readonly<IdentityPolicy>;
 }
 
@@ -357,10 +364,26 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
     if (policy?.sharing !== undefined && policy.sharing !== "allowed" && policy.sharing !== "private") {
         throw invalid(`identity ${reg.id}: policy.sharing must be "allowed" or "private".`);
     }
+    if (policy?.sharingDisabledReason !== undefined) checkSharingDisabledReason(reg.id, policy);
     if (policy?.canBind !== undefined && typeof policy.canBind !== "function") throw invalid(`identity ${reg.id}: policy.canBind must be a function.`);
     if (policy?.bindPrerequisite !== undefined && typeof policy.bindPrerequisite !== "function") {
         throw invalid(`identity ${reg.id}: policy.bindPrerequisite must be a function.`);
     }
+}
+
+/** Template and format markers a reason must not hold: ${…}, {{…}}, printf %x and $NAME (Developer default pending Architect, Q6). */
+const SHARING_REASON_INTERPOLATION = /\$\{|\{\{|\}\}|%[sdifjoO%]|\$[A-Za-z_]/;
+const SHARING_REASON_MAX = 240;
+
+function checkSharingDisabledReason(id: string, policy: IdentityPolicy): void {
+    const value = policy.sharingDisabledReason as unknown;
+    const text = typeof value === "string" ? value.trim() : null;
+    // eslint-disable-next-line no-control-regex
+    if (text === null || text.length < 1 || text.length > SHARING_REASON_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(text)
+        || SHARING_REASON_INTERPOLATION.test(text)) {
+        throw invalid(`identity ${id}: policy.sharingDisabledReason must be plain text of 1-${SHARING_REASON_MAX} characters without control characters or interpolation.`);
+    }
+    if (policy.sharing !== "private") throw invalid(`identity ${id}: policy.sharingDisabledReason is only for sharing: "private".`);
 }
 
 /** Register one identity. Trusted startup code only; throws once the registry is sealed. */
@@ -457,6 +480,9 @@ function freezeIdentity(reg: IdentityRegistration): RegisteredIdentity {
         providerKind: identityProviderKind(reg.provider),
         ownerBound: policy.ownerBound === true,
         sharing: policy.sharing ?? "allowed",
+        sharingReason: policy.sharing === "private"
+            ? (typeof policy.sharingDisabledReason === "string" ? policy.sharingDisabledReason.trim() : LEGACY_PRIVATE_SHARING_REASON)
+            : null,
         policy,
     });
 }
@@ -465,12 +491,18 @@ function fnSource(fn: unknown): string | null {
     return typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
 }
 
+/**
+ * Policy fields that are display text, not configuration: kept out of the fingerprint, so a wording change does not
+ * strand queued work (Developer default pending Architect, Q1). Every surface still reads the live text.
+ */
+const POLICY_DISPLAY_FIELDS: ReadonlySet<string> = new Set(["sharingDisabledReason"]);
+
 /** The policy's non-function data, in a stable order; a value JSON cannot express refuses (startup error). */
 function policyData(policy: Readonly<IdentityPolicy>): unknown {
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(policy).sort()) {
         const value = policy[key];
-        if (typeof value === "function") continue;
+        if (typeof value === "function" || POLICY_DISPLAY_FIELDS.has(key)) continue;
         let text: string | undefined;
         try { text = JSON.stringify(value); } catch { text = undefined; }
         if (text === undefined) throw invalid(`identity policy field ${key} cannot be part of the sealed configuration.`);

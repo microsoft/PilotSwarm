@@ -1,5 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
-import { CONNECTED_SESSIONS_TITLE, sessionAllowsSharing, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
+import { CONNECTED_SESSIONS_TITLE, sessionSharingState, SHARING_DISABLED_BY_IDENTITY_POLICY, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
     identityToolCallsTabVisible, inspectorTabsForSession, defaultBindableIdentityId } from "../../core/src/identity-ui.js";
 import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
@@ -5656,6 +5656,16 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
         : session.visibility === "shared_write" ? "shared · write"
             : session.visibility === "shared_read" ? "shared · read"
                 : "private";
+    // A session whose identity's policy refuses sharing says so beside its access, in the server's words (visible text,
+    // clamped to the row; the full reason is the element's text and accessible name). Groups have no identity.
+    const sharingState = session && !session.isGroup ? sessionSharingState(session) : null;
+    const accessField = () => (sharingState?.state === "disabled"
+        ? React.createElement("div", { className: "ps-session-detail-field is-sharing-off", key: "Access" },
+            React.createElement("span", { className: "ps-session-detail-label" }, "Access"),
+            React.createElement("span", { className: "ps-session-detail-value", title: `${access} · ${sharingState.reason}` },
+                access, " · ",
+                React.createElement("span", { className: "ps-sharing-off-mark", role: "note" }, sharingState.reason)))
+        : field("Access", access));
 
     // Groups have members rather than descendants; both answer "how many are
     // under this row", so they share the field.
@@ -5797,7 +5807,7 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
         // selectSessionStatusSummary for why raw made this flip idle/waiting.
         field("Updated", statusSummary ? `${statusSummary.relative} (${statusSummary.status})` : null),
         workflow ? null : field("Children", children),
-        field("Access", access),
+        accessField(),
         // Outside the fixed grid above: this one is a sentence, and the grid's
         // whole point is that every row is one clamped line.
         pauseBlock);
@@ -7425,8 +7435,9 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
             // box: seeding the stored title made Save prefix the agent twice.
             initialTitle: getRenameSessionEditableTitle(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
             titlePrefix: getRenameSessionPrefix(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
-            // An identity ("Run as me") session has no Access tab.
-            allowSharing: !actionsOnly && sessionAllowsSharing(activeSession),
+            allowSharing: !actionsOnly,
+            // The server's sharing decision for this session: anything but allowed disables the widening controls.
+            sharingState: sessionSharingState(activeSession),
             currentModel: activeSession.model || "",
             currentReasoningEffort: activeSession.reasoningEffort || "",
             principal: viewState.auth?.principal || null,
@@ -7865,14 +7876,26 @@ function useActiveSessionAccess(controller, activeSessionId, isGroup) {
 // rename, copy link, plus (for the owner/admin) sharing — visibility +
 // per-person grants. Fetches its own access snapshot so callers only pass the
 // session id + current title.
-function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix = null, currentModel, currentReasoningEffort, principal, onClose, onSwitchModel, onChanged, allowSharing = true }) {
-    const [tab, setTab] = React.useState("general");
-    const [access, setAccess] = React.useState(null);
+/** The server's reason a session cannot be shared, inline and referenced by the disabled controls (never tooltip-only). */
+function SharingPolicyNote({ id, reason }) {
+    return React.createElement("p", { id, role: "note", className: "ps-share-policy-note" }, reason);
+}
+
+function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix = null, currentModel, currentReasoningEffort, principal, onClose, onSwitchModel, onChanged, allowSharing = true,
+    sharingState = { state: "allowed", reason: null }, initialTab = "general", initialAccess = null, initialShares = null }) {
+    // A session whose identity's policy refuses sharing (or whose decision is unknown) keeps the Access tab for cleanup:
+    // narrowing to private and removing grants stay open; widening controls are disabled with the server's reason inline.
+    const sharingBlocked = sharingState?.state !== "allowed";
+    const sharingNoteId = `ps-share-policy-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, "")}`;
+    const blockedAttrs = sharingBlocked ? { disabled: true, "aria-describedby": sharingNoteId } : {};
+    // initialTab/initialAccess/initialShares seed the first render only (the effects below load the live values).
+    const [tab, setTab] = React.useState(initialTab);
+    const [access, setAccess] = React.useState(initialAccess);
     const [title, setTitle] = React.useState(initialTitle || "");
-    const [shares, setShares] = React.useState([]);          // committed baseline
-    const [draftShares, setDraftShares] = React.useState([]); // staged, applied on Apply
+    const [shares, setShares] = React.useState(Array.isArray(initialShares) ? initialShares : []);          // committed baseline
+    const [draftShares, setDraftShares] = React.useState(Array.isArray(initialShares) ? initialShares : []); // staged, applied on Apply
     const [shareStateUnverified, setShareStateUnverified] = React.useState(false);
-    const [visibility, setVisibility] = React.useState("private");
+    const [visibility, setVisibility] = React.useState(initialAccess?.visibility || "private");
     const [granteeQuery, setGranteeQuery] = React.useState("");
     const [granteeAccess, setGranteeAccess] = React.useState("write");
     const [directory, setDirectory] = React.useState([]);
@@ -7927,7 +7950,13 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     const run = async (fn) => {
         setBusy(true); setError(null);
         try { await fn(); onChanged?.(); }
-        catch (err) { setError(err?.message || String(err)); }
+        catch (err) {
+            // A refusal of the session identity's policy after a stale read: the session's decision is replaced and read
+            // again; the refused change is not retried.
+            const refusal = err?.code === SHARING_DISABLED_BY_IDENTITY_POLICY ? err : err?.cause?.code === SHARING_DISABLED_BY_IDENTITY_POLICY ? err.cause : null;
+            if (refusal) await controller.applySharingRefusal?.(sessionId, refusal);
+            setError(refusal ? (refusal.sharing?.reason || refusal.message) : (err?.message || String(err)));
+        }
         finally { setBusy(false); }
     };
 
@@ -8162,6 +8191,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
 
             // ── Access (owner / admin only) ───────────────────────────
             (activeTab === "access" && canManage) ? React.createElement(React.Fragment, null,
+                sharingBlocked && !sharingRestricted ? React.createElement(SharingPolicyNote, { id: sharingNoteId, reason: sharingState.reason }) : null,
                 sharingRestricted ? React.createElement("div", { className: "ps-share-section-sub" },
                     "System session sharing is controlled by deployment policy. Existing individual grants are inactive and can be removed; after Apply, they cannot be added back while this remains a system session.") : null,
                 React.createElement("div", { className: "ps-share-section-label" }, "General access"),
@@ -8179,6 +8209,8 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                                 React.createElement("input", {
                                     type: "radio", name: "visibility", checked: visibility === value,
                                     disabled: busy, onChange: () => setVisibility(value),
+                                    // Narrowing to private stays open; widening is refused by the identity's policy.
+                                    ...(value !== "private" ? blockedAttrs : {}),
                                 }),
                                 React.createElement("span", { className: "ps-share-radio-glyph" }, VISIBILITY_META[value].glyph),
                                 React.createElement("span", null, VISIBILITY_META[value].label),
@@ -8213,16 +8245,19 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                                 className: "ps-share-add-input", placeholder: "Name, email, or id",
                                 value: granteeQuery, disabled: busy, autoComplete: "off",
                                 onChange: (e) => setGranteeQuery(e.target.value),
-                                onKeyDown: (e) => { if (e.key === "Enter") addGrant(); },
+                                onKeyDown: (e) => { if (e.key === "Enter" && !sharingBlocked) addGrant(); },
+                                ...blockedAttrs,
                             }),
                             React.createElement("select", {
                                 className: "ps-share-add-select", value: granteeAccess, disabled: busy,
                                 onChange: (e) => setGranteeAccess(e.target.value),
+                                ...blockedAttrs,
                             },
                             React.createElement("option", { value: "read" }, "can read"),
                             React.createElement("option", { value: "write" }, "can write")),
-                            React.createElement("button", { className: "ps-mini-button", disabled: busy || !granteeQuery.trim(), onClick: addGrant }, "Add")),
-                        suggestions.length > 0
+                            React.createElement("button", { className: "ps-mini-button", disabled: busy || !granteeQuery.trim(),
+                                onClick: sharingBlocked ? undefined : addGrant, ...blockedAttrs }, "Add")),
+                        suggestions.length > 0 && !sharingBlocked
                             ? React.createElement("div", { className: "ps-share-suggestions" },
                                 suggestions.map((u) => React.createElement("button", {
                                     key: `${u.provider}/${u.subject}`,
@@ -9464,7 +9499,11 @@ const CANVAS_SHARE_TABS = [
     { id: "public", label: "Anyone with link" },
 ];
 
-function CanvasShareDialog({ controller, sessionId, slot, onClose }) {
+function CanvasShareDialog({ controller, sessionId, slot, onClose, sharingState = null }) {
+    // A public link is a share: refused (and never requested) unless the session's sharing decision is allowed.
+    // Removing an existing link stays open.
+    const linkBlocked = Boolean(sharingState) && sharingState.state !== "allowed";
+    const linkNoteId = `ps-canvas-share-policy-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, "")}`;
     const [info, setInfo] = React.useState(null);        // { exists, createdAt } | null while loading
     const [freshLink, setFreshLink] = React.useState(null); // the just-minted URL, shown once
     const [busy, setBusy] = React.useState(false);
@@ -9532,13 +9571,17 @@ function CanvasShareDialog({ controller, sessionId, slot, onClose }) {
     };
 
     const mint = (isReset) => {
+        if (linkBlocked) return;
         setBusy(true); setError("");
         transport.resetCanvasShareLink(sessionId, slot)
             .then(({ token }) => {
                 setFreshLink(`${window.location.origin}/?canvasShare=${encodeURIComponent(token)}`);
                 setInfo({ exists: true });
             })
-            .catch((err) => setError(err?.message || String(err)))
+            .catch(async (err) => {
+                if (err?.code === SHARING_DISABLED_BY_IDENTITY_POLICY) await controller.applySharingRefusal?.(sessionId, err);
+                setError(err?.code === SHARING_DISABLED_BY_IDENTITY_POLICY ? (err.sharing?.reason || err.message) : (err?.message || String(err)));
+            })
             .finally(() => setBusy(false));
         void isReset;
     };
@@ -9634,8 +9677,10 @@ function CanvasShareDialog({ controller, sessionId, slot, onClose }) {
                                 ? React.createElement("div", { className: "ps-canvas-share-sub" },
                                     `A link exists${info.createdAt ? ` (created ${new Date(info.createdAt).toLocaleString()})` : ""}. For safety it cannot be re-shown — Reset to get a new one.`)
                                 : React.createElement("div", { className: "ps-canvas-share-sub" }, "No public link yet."),
+                    linkBlocked ? React.createElement(SharingPolicyNote, { id: linkNoteId, reason: sharingState.reason }) : null,
                     React.createElement("div", { className: "ps-canvas-share-actions" },
-                        React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy, onClick: () => mint(info?.exists) },
+                        React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy || linkBlocked,
+                            ...(linkBlocked ? { "aria-describedby": linkNoteId } : { onClick: () => mint(info?.exists) }) },
                             info?.exists ? "Reset link" : "Create link"),
                         info?.exists
                             ? React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy, onClick: remove }, "Remove link")
@@ -10566,6 +10611,9 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
 
     const zenOn = useControllerSelector(controller, (s) => s?.ui?.canvasZen === true);
     const [shareOpen, setShareOpen] = React.useState(false);
+    // The canvas session's sharing decision (the server's), for the public link in the share dialog.
+    const canvasSharing = useControllerSelector(controller, (s) => s?.sessions?.byId?.[view.sessionId]?.sharing);
+    const canvasSharingState = sessionSharingState({ sharing: canvasSharing });
     const [toolbarSlot, setToolbarSlot] = React.useState(null);
     React.useEffect(() => {
         if (!maximized) { setToolbarSlot(null); return undefined; }
@@ -10791,6 +10839,7 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                 sessionId: view.sessionId,
                 slot: view.slot,
                 onClose: () => setShareOpen(false),
+                sharingState: canvasSharingState,
             })
             : null);
 }
@@ -19525,4 +19574,5 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
 }
 
 // Browser hosts may compose these existing surfaces with isolated controllers.
-export { SessionHeaderStatus, ChatPane, CanvasFrame, SessionPane, SessionRowContent, SessionDetailBox, SessionComposer, ScopedModalLayer, ControllerContext };
+export { SessionHeaderStatus, ChatPane, CanvasFrame, SessionPane, SessionRowContent, SessionDetailBox, SessionComposer, ScopedModalLayer, ControllerContext,
+    SessionModifyModal, CanvasShareDialog };

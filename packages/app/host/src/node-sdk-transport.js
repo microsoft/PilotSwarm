@@ -510,7 +510,7 @@ function resolveUserPrincipalFor(transport, principal) {
 /** The non-secret identity fields of a created session's view, when it has them. */
 function identityFieldsOf(view) {
     if (!view || typeof view.identityId !== "string") return {};
-    return { identityId: view.identityId, identityLabel: view.identityLabel, identityImmutable: true };
+    return { identityId: view.identityId, identityLabel: view.identityLabel, identityImmutable: true, ...(view.sharing ? { sharing: view.sharing } : {}) };
 }
 
 export class NodeSdkTransport {

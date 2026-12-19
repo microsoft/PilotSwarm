@@ -30,6 +30,12 @@ async function readErrorEnvelope(response) {
             // Identity selection failures: { ok: false, code, error, fix? } (fixed code, message and fix).
             if (typeof payload.code === "string" && payload.code) code = payload.code;
             if (typeof payload.fix === "string" && payload.fix) extra = { fix: payload.fix };
+            // A share refused by the session identity's policy: its typed decision and identity, kept only when the
+            // decision is well formed (a malformed one is dropped; the code stays).
+            const sharing = sharingDisabledOf(payload.sharing);
+            if (sharing && typeof payload.identityId === "string" && typeof payload.identityLabel === "string") {
+                extra = { ...extra, sharing, identityId: payload.identityId, identityLabel: payload.identityLabel };
+            }
         } else if (error && typeof error === "object") {
             if (error.message) message = error.message;
             if (error.code) code = error.code;
@@ -40,6 +46,15 @@ async function readErrorEnvelope(response) {
         }
     } catch {}
     return new ApiError(message, { code, status: response.status, candidates, ...extra });
+}
+
+const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY_POLICY";
+
+/** A well-formed disabled-sharing decision as a fresh frozen object, or null. */
+function sharingDisabledOf(value) {
+    if (!value || typeof value !== "object" || value.allowed !== false || value.reasonCode !== SHARING_DISABLED_BY_IDENTITY_POLICY
+        || typeof value.reason !== "string" || !value.reason.trim() || value.reason.length > 240) return null;
+    return Object.freeze({ allowed: false, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY, reason: value.reason });
 }
 
 /** Workspace files: a conflict's current etag (null: the file is gone) and a too-large file's size. */

@@ -1,11 +1,11 @@
 import express from "express";
-import { identityBindErrorBody } from "./identity-bind-errors.js";
+import { identityBindErrorBody, sharingDisabledErrorBody } from "./identity-bind-errors.js";
 import http from "node:http";
 import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WS_PATH } from "pilotswarm-sdk/api";
+import { WS_PATH, OPERATIONS } from "pilotswarm-sdk/api";
 import { buildSessionCatalogPgClientConfig, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
 import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./config.js";
 import { authenticateRequest, getAuthConfig, getAuthProvider } from "./auth.js";
@@ -68,10 +68,16 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     ORCHESTRATION_VERSION_RETIRED: 409,
     PAYLOAD_TOO_LARGE: 413,
     IDENTITY_SESSIONS_DISABLED: 403,
+    SHARING_DISABLED_BY_IDENTITY_POLICY: 403,
 };
 
 
+/** The legacy RPC's no-store methods: the operations the versioned API marks noStore. */
+const NO_STORE_RPC_METHODS = new Set(OPERATIONS.filter((op) => op.noStore).map((op) => op.name));
+
 export function createJsonRpcError(error, fallbackStatus = 500) {
+    const sharing = sharingDisabledErrorBody(error);
+    if (sharing) return sharing;
     const bind = identityBindErrorBody(error);
     if (bind) return bind;
     const status = LEGACY_RPC_STATUS_BY_CODE[error?.code]
@@ -362,8 +368,9 @@ export async function startServer(opts = {}) {
             res.status(400).json({ ok: false, error: "RPC method is required" });
             return;
         }
-        // Identity discovery: no shared or browser cache may keep any answer, success or failure.
-        if (method === "listBindableIdentities") res.setHeader("Cache-Control", "private, no-store");
+        // Identity discovery and the session ops the versioned API marks noStore (session data, sharing state and
+        // refusals): no shared or browser cache may keep any answer, success or failure.
+        if (method === "listBindableIdentities" || NO_STORE_RPC_METHODS.has(method)) res.setHeader("Cache-Control", "private, no-store");
         try {
             const result = await runtime.call(method, req.body?.params || {}, req.auth);
             res.json({ ok: true, result });

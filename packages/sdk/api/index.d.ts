@@ -47,7 +47,17 @@ export declare class ApiError extends Error {
     etag?: string | null;
     /** Workspace files: a too-large file's size in bytes. */
     size?: number;
-    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number });
+    /** A refusal's details the server marked safe to show. */
+    details?: unknown;
+    /** An identity selection failure's fixed fix text. */
+    fix?: string;
+    /** SHARING_DISABLED_BY_IDENTITY_POLICY: the session identity's current policy, with its reason. */
+    sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
+    identityId?: string;
+    identityLabel?: string;
+    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number;
+        details?: unknown; fix?: string; sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
+        identityId?: string; identityLabel?: string });
 }
 
 export interface NonManagementOperationOwner {

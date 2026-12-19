@@ -27,6 +27,45 @@ export class IdentitySessionError extends Error {
     }
 }
 
+/** The typed refusal of a share, a shared visibility or a public link on a session whose identity policy says private. */
+export const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY_POLICY" as const;
+/** The reason of a private identity that registered none. */
+export const LEGACY_PRIVATE_SHARING_REASON = "This session\u2019s identity policy does not allow sharing.";
+
+export type SharingDisabled = Readonly<{ allowed: false; reasonCode: typeof SHARING_DISABLED_BY_IDENTITY_POLICY; reason: string }>;
+/** allowed: true means the identity's policy permits the ordinary sharing checks; it is neither a share nor permission. */
+export type SessionSharing = Readonly<{ allowed: true }> | SharingDisabled;
+
+export const SHARING_ALLOWED: SessionSharing = Object.freeze({ allowed: true as const });
+
+export function sharingDisabled(reason: string): SharingDisabled {
+    return Object.freeze({ allowed: false as const, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY, reason });
+}
+
+/**
+ * A share, shared visibility or public link refused by the current policy of the session's identity. Only thrown for a
+ * caller already entitled to see the session and its identity; its body is the typed 403 (toJSON).
+ */
+export class SharingDisabledError extends IdentitySessionError {
+    readonly identityId: string;
+    readonly identityLabel: string;
+    readonly sharing: SharingDisabled;
+    constructor(identityId: string, identityLabel: string, sharing: SharingDisabled) {
+        super(sharing.reason, SHARING_DISABLED_BY_IDENTITY_POLICY, 403, false);
+        this.name = "SharingDisabledError";
+        this.identityId = identityId;
+        this.identityLabel = identityLabel;
+        this.sharing = sharing;
+    }
+    toJSON(): { ok: false; code: typeof SHARING_DISABLED_BY_IDENTITY_POLICY; error: string; identityId: string; identityLabel: string; sharing: SharingDisabled } {
+        return { ok: false, code: SHARING_DISABLED_BY_IDENTITY_POLICY, error: this.sharing.reason, identityId: this.identityId, identityLabel: this.identityLabel, sharing: { ...this.sharing } };
+    }
+}
+
+export function isSharingDisabledError(error: unknown): error is SharingDisabledError {
+    return error instanceof SharingDisabledError;
+}
+
 /**
  * No cluster managed identity in identity mode. Identity
  * mode refuses to enable, and identity sessions refuse to start, when the

@@ -515,13 +515,22 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         return (ctx.mgmt as any)[op]?.(...positional);
     };
     const shareError = (err: unknown, session_id: string) => {
-        const detail = err as { code?: unknown; status?: unknown } | null;
+        const detail = err as { code?: unknown; status?: unknown; sharing?: unknown; identityId?: unknown; identityLabel?: unknown } | null;
+        // A share refused by the session identity's policy keeps its typed decision and identity (the server sent them
+        // only to a caller who may see the session).
+        const sharing = detail?.sharing && typeof detail.sharing === "object" && (detail.sharing as { allowed?: unknown }).allowed === false
+            ? detail.sharing : undefined;
         return {
             content: [{ type: "text" as const, text: JSON.stringify({
                 error: err instanceof Error ? err.message : String(err),
                 session_id,
                 ...(typeof detail?.code === "string" ? { code: detail.code } : {}),
                 ...(typeof detail?.status === "number" ? { status: detail.status } : {}),
+                ...(sharing ? {
+                    sharing,
+                    ...(typeof detail?.identityId === "string" ? { identity_id: detail.identityId } : {}),
+                    ...(typeof detail?.identityLabel === "string" ? { identity_label: detail.identityLabel } : {}),
+                } : {}),
             }) }],
             isError: true,
         };

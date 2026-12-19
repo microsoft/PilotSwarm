@@ -5,7 +5,7 @@ import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
-import { identityBindErrorBody } from "../identity-bind-errors.js";
+import { identityBindErrorBody, sharingDisabledErrorBody } from "../identity-bind-errors.js";
 import { IDENTITY_REBIND_KEYS, sessionUpdateOperation } from "../identity-rebind-guard.js";
 
 /**
@@ -54,6 +54,7 @@ const ERROR_STATUS_BY_CODE = {
     // Identity sessions. IDENTITY_SESSION_DENIED carries its own status
     // (403 refusal, 400 bad create request); creating with the gate off is 403.
     IDENTITY_SESSIONS_DISABLED: 403,
+    SHARING_DISABLED_BY_IDENTITY_POLICY: 403,
 };
 
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive
@@ -75,6 +76,13 @@ function statusForError(error) {
 }
 
 function sendError(res, error, fallbackStatus) {
+    // A share refused by the session identity's policy: the typed body, never cached.
+    const sharing = sharingDisabledErrorBody(error);
+    if (sharing) {
+        res.setHeader("Cache-Control", "private, no-store");
+        res.status(sharing.status).json(sharing.body);
+        return;
+    }
     // Identity selection failures answer one fixed body per code: { ok: false, code, error, fix? }, nothing else.
     const bind = identityBindErrorBody(error);
     if (bind) {

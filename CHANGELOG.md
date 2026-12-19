@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Why a session cannot be shared: a typed 403 and a visible reason (row 9b)
+
+A private identity may register `policy.sharingDisabledReason` (plain text, 1-240 characters; otherwise "This session’s
+identity policy does not allow sharing."). Session detail, list items, create results and `getSessionAccess` carry a
+readonly `sharing` decision from the current policy of the session's stored identity. **Breaking for callers that match
+the old refusal:** a shared visibility, a new or widened grant, or a new or renewed public canvas link on such a session
+now answers HTTP 403 `{ ok: false, code: "SHARING_DISABLED_BY_IDENTITY_POLICY", error, identityId, identityLabel,
+sharing }` (the RPC, SDK client and MCP tools keep these fields) instead of `IDENTITY_SESSION_DENIED`/`FORBIDDEN` with
+prose; an unresolved identity answers `IDENTITY_UNAVAILABLE` (409). Only a viewer who may see the session gets it;
+everyone else keeps the identical not-found. The owner may now narrow such a session to private, revoke grants and
+remove public links through the portal. Session reads, lists, creates and sharing calls are `private, no-store`. The
+portal keeps Share visible but disabled with the server's reason inline, and decides from `sharing` only, never from the
+identity's mode or label. The reason is display text and is not part of the identity registry fingerprint.
+
 ### Run-as-me capability discovery and `use_package` follow the tool's identity row
 
 A Run-as-me session's `search_capabilities` and `list_session_capabilities` no longer return a deployment or package

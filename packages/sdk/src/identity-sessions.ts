@@ -15,13 +15,16 @@ import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
-    identityRegistry, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
+    identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
 } from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export * from "./identity-base.js";
-import { DEFAULT_IDENTITY_MODE, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IdentitySessionError, identityPlatformRefusal, type SessionIdentityMode } from "./identity-base.js";
+import {
+    DEFAULT_IDENTITY_MODE, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IdentitySessionError, identityPlatformRefusal,
+    LEGACY_PRIVATE_SHARING_REASON, SHARING_ALLOWED, SharingDisabledError, sharingDisabled, type SessionIdentityMode, type SessionSharing,
+} from "./identity-base.js";
 // Whether Run-as-me sessions exist is the sealed registry's answer.
 export { identitySessionsDisabledReason, identitySessionsEnabled, runAsMeRegistered } from "./identity-registry.js";
 
@@ -454,10 +457,11 @@ export function identityDenialFor(
     if (!identity) return null;
     const id = resolveSessionIdentityId(identity.identity, identity.mode);
     const registered = id ? identityRegistry().get(id) : null;
+    const decision = sessionSharingFor(identity.identity, identity.mode);
     // A row whose identity cannot be established: a named identity is private (fail closed); a legacy row is private
     // and owner-bound when its mode says so.
-    const privateTree = registered
-        ? registered.sharing === "private"
+    const privateTree = decision
+        ? !decision.allowed
         : identity.mode === "user" || !isLegacyIdentityName(identity.identity);
     const ownerBound = registered ? registered.ownerBound : identity.mode === "user";
     if (opts?.isShareOrVisibility && privateTree) return "Identity sessions cannot be shared.";
@@ -479,25 +483,59 @@ export function isLegacyIdentityName(stored: string | null | undefined): boolean
  * mode-based rules apply); one whose pin resolves follows the pinned identity.
  */
 export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined): "allowed" | "private" | null {
+    const decision = sessionSharingFor(stored, mode);
+    if (!decision) return isLegacyIdentityName(stored) ? null : "private";
+    return decision.allowed ? "allowed" : "private";
+}
+
+/**
+ * The one sharing decision of a stored session identity: the current policy of the exact identity the row resolves to
+ * (its own name, or a legacy sentinel through the CMS pin; children store their root's). Private (or owner-bound) gives
+ * the identity's registered reason. Null when the identity cannot be established: never another identity's policy.
+ */
+export function sessionSharingFor(stored: string | null | undefined, mode: string | null | undefined): SessionSharing | null {
     const id = resolveSessionIdentityId(stored, mode);
     const entry = id ? identityRegistry().get(id) : null;
-    if (!entry) return isLegacyIdentityName(stored) ? null : "private";
-    return entry.ownerBound || entry.sharing === "private" ? "private" : "allowed";
+    if (!entry) return null;
+    if (!entry.ownerBound && entry.sharing !== "private") return SHARING_ALLOWED;
+    return sharingDisabled(entry.sharingReason ?? LEGACY_PRIVATE_SHARING_REASON);
+}
+
+/**
+ * The refusal of a share, a shared visibility or a public link on a stored session identity, or null when its policy
+ * permits the ordinary checks. A known private policy is the typed SharingDisabledError; an identity that cannot be
+ * established where today's rules deny is IDENTITY_UNAVAILABLE (never a policy reason). A legacy default row that does
+ * not resolve keeps its mode rule (allowed).
+ */
+export function sharingRefusalFor(identity: SessionIdentity | null | undefined): IdentitySessionError | null {
+    if (!identity) return null;
+    const decision = sessionSharingFor(identity.identity, identity.mode);
+    if (decision) {
+        if (decision.allowed) return null;
+        const entry = identityRegistry().get(resolveSessionIdentityId(identity.identity, identity.mode)!)!;
+        return new SharingDisabledError(entry.id, entry.label, decision);
+    }
+    // Developer default pending Architect (Q2): an unresolved identity is IDENTITY_UNAVAILABLE (409).
+    return identity.mode === "user" || !isLegacyIdentityName(identity.identity) ? identityBindError(IDENTITY_UNAVAILABLE) : null;
 }
 
 /**
  * Apply the tree's identity sharing policy to a raw access snapshot. A private identity's grants and shared visibility
  * give nobody access: the viewer's share and the tree's visibility read as none. Ownership is untouched.
  */
-export function applyIdentitySharing<T extends { visibility: string; viewerShareAccess: "read" | "write" | null; sharing?: "allowed" | "private" }>(
+export function applyIdentitySharing<T extends { visibility: string; viewerShareAccess: "read" | "write" | null; sharing?: "allowed" | "private"; sharingDecision?: SessionSharing; identityId?: string; identityLabel?: string }>(
     access: T,
     stored: string | null | undefined,
     mode: string | null | undefined,
 ): T {
     const sharing = identitySharingFor(stored, mode);
     if (sharing === null) return access;
-    if (sharing === "allowed") return { ...access, sharing };
-    return { ...access, sharing, visibility: "private", viewerShareAccess: null };
+    // The typed decision and the identity's display fields, for a viewer the access rules already let see the session.
+    const decision = sessionSharingFor(stored, mode);
+    const entry = decision ? identityRegistry().get(resolveSessionIdentityId(stored, mode)!) : null;
+    const typed = decision && entry ? { sharingDecision: decision, identityId: entry.id, identityLabel: entry.label } : {};
+    if (sharing === "allowed") return { ...access, sharing, ...typed };
+    return { ...access, sharing, ...typed, visibility: "private", viewerShareAccess: null };
 }
 
 const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:"];

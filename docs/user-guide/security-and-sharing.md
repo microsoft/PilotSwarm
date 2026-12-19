@@ -131,6 +131,16 @@ has not been shared with you"* — deliberately the same message whether the id
 is wrong or the session simply isn't shared — instead of being silently
 dropped onto a different session.
 
+## When a session's identity does not allow sharing
+
+A session runs as one identity for good, and a deployment can register an identity whose sessions are never shared (for
+example sessions that run with your own sign-in). On such a session the portal keeps the Share controls visible but
+disabled, and shows why, in the deployment's words, right beside them and in the session details — never only as a
+tooltip. Nothing is sent when you click a disabled control. If the policy changed after the page loaded, the refused
+request shows the current reason and the session is read again; the change is not retried. You can still make the
+session private, remove existing grants and remove an existing public canvas link. Someone without access to the session
+sees the same "not found" as for a session that does not exist, never the reason.
+
 ## System sessions
 
 System sessions are readable (metadata + transcript) by everyone by default, but

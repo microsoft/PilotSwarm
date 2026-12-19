@@ -89,7 +89,7 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
-import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, sessionAllowsSharing,
+import { identityRefusalText, pickConnectedSessionRow, sessionSharingState, sharingDisabledDecision, SHARING_DISABLED_BY_IDENTITY_POLICY,
     IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow,
     normalizeBindableIdentities, identityOptionsForSelection, sessionBoundToNonDefaultIdentity,
     bindableIdentitiesOf, defaultBindableIdentityId, identityPickerView, initialIdentityId } from "./identity-ui.js";
@@ -12560,8 +12560,10 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "Groups don't have visibility" });
             return;
         }
-        if (!sessionAllowsSharing(session)) {
-            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
+        // The server's decision on the session view; a disabled or unknown one sends nothing.
+        const sharingState = sessionSharingState(session);
+        if (sharingState.state !== "allowed") {
+            this.dispatch({ type: "ui/status", text: sharingState.reason });
             return;
         }
         if (typeof this.transport.getSessionAccess !== "function") {
@@ -12598,8 +12600,23 @@ export class PilotSwarmUiController {
             await this.refreshSessions();
             this.dispatch({ type: "ui/status", text: `Visibility → ${next}` });
         } catch (error) {
+            if (await this.applySharingRefusal(sessionId, error)) return;
             this.dispatch({ type: "ui/status", text: error?.message || String(error) });
         }
+    }
+
+    /**
+     * A share refused by the session identity's policy after a stale allowed read: the cached decision becomes the
+     * refusal's (unknown when it carries none well formed), the status shows its reason, and the session is read again
+     * once. The refused change is never retried. False for any other error.
+     */
+    async applySharingRefusal(sessionId, error) {
+        if (!sessionId || error?.code !== SHARING_DISABLED_BY_IDENTITY_POLICY) return false;
+        const decision = sharingDisabledDecision(error.sharing);
+        this.dispatch({ type: "sessions/merged", session: { sessionId, sharing: decision } });
+        this.dispatch({ type: "ui/status", text: sessionSharingState({ sharing: decision }).reason });
+        await this.syncSessionDetail(sessionId).catch(() => {});
+        return true;
     }
 
     /**
@@ -12621,8 +12638,9 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "Groups can't be shared" });
             return;
         }
-        if (!sessionAllowsSharing(session)) {
-            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
+        const sharingState = sessionSharingState(session);
+        if (sharingState.state !== "allowed") {
+            this.dispatch({ type: "ui/status", text: sharingState.reason });
             return;
         }
         if (typeof this.transport.getSessionAccess !== "function" || typeof this.transport.listSessionShares !== "function") {
@@ -12835,6 +12853,7 @@ export class PilotSwarmUiController {
             );
             this.dispatch({ type: "ui/status", text: `Granted ${access} to ${who}` });
         } catch (error) {
+            if (await this.applySharingRefusal(sessionId, error)) return;
             this.dispatch({ type: "ui/status", text: error?.message || String(error) });
         }
     }

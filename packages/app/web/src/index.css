@@ -6175,7 +6175,22 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
   gap: 8px;
   padding: 5px 0;
 }
-.ps-share-link-row .ps-share-section-sub { margin: 0; }
+.ps-share-link-row /* Row 9b: why a session cannot be shared, in the server's words. Inline, never tooltip-only. */
+.ps-share-policy-note {
+  margin: 0 0 0.6rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 3px solid var(--ps-muted);
+  font-size: 0.95rem;
+}
+.ps-sharing-off-mark {
+  color: var(--ps-muted);
+}
+.ps-session-detail-field.is-sharing-off .ps-session-detail-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ps-share-section-sub { margin: 0; }
 .ps-share-grant-name { flex: 1; font-size: 1.04rem; }
 .ps-share-grant-access {
   font-size: 0.89rem;

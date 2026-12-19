@@ -12,7 +12,7 @@
  */
 
 import { identityRegistry, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
-import { resolveSessionIdentityId } from "./identity-sessions.js";
+import { resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
@@ -248,12 +248,16 @@ import { userSessionSettings } from "./user-session-settings.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
-/** The bound identity of a session row as non-secret display fields: id, label and immutability. */
-function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true } {
+/**
+ * The bound identity of a session row as non-secret display fields: id, label, immutability and the sharing decision of
+ * its current policy (sessionSharingFor). All absent when the identity cannot be resolved: a client reads that as unknown.
+ */
+function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true; sharing?: SessionSharing } {
     if (row.identityMode == null && row.identityId == null) return {};
     const id = resolveSessionIdentityId(row.identityId ?? null, row.identityMode ?? null);
     const identity = id ? identityRegistry().get(id) : null;
-    return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true } : {};
+    const sharing = identity ? sessionSharingFor(row.identityId ?? null, row.identityMode ?? null) : null;
+    return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true, ...(sharing ? { sharing } : {}) } : {};
 }
 
 export interface CreateSessionForWorkflowOptions {
@@ -713,6 +717,11 @@ export interface PilotSwarmSessionView {
     identityLabel?: string;
     /** Always true: a session's identity never changes. */
     identityImmutable?: true;
+    /**
+     * The current sharing policy of that identity: { allowed: true } (the ordinary checks apply; not a share) or the
+     * disabled reason. Absent when the identity cannot be resolved: treat as unknown (sharing actions disabled).
+     */
+    readonly sharing?: SessionSharing;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.
