@@ -2178,6 +2178,31 @@ export class PgSessionCatalog implements SessionCatalog {
         }
     }
 
+    private async requireSpawnedRowLocked(client: import("pg").PoolClient, sessionId: string, parentSessionId: string,
+        expected: WorkflowSpawnBinding): Promise<void> {
+        const s = `"${this.sql.schema}"`;
+        const { rows } = await client.query(
+            `SELECT c.parent_session_id, c.identity, c.identity_mode, c.identity_provider, c.identity_subject,
+                    COALESCE(c.root_session_id, c.session_id) AS root, u.provider AS owner_provider, u.subject AS owner_subject
+               FROM ${s}.sessions c
+               LEFT JOIN ${s}.session_owners so ON so.session_id = c.session_id
+               LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+              WHERE c.session_id = $1`, [sessionId]);
+        const row = rows[0];
+        const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+        const ownerBound = row?.identity_mode === "user";
+        const mismatch = !row
+            || row.parent_session_id !== parentSessionId
+            || !same(row.identity, expected.identity) || !same(row.identity_mode, expected.identityMode)
+            || !same(row.identity_provider, expected.identityProvider) || !same(row.identity_subject, expected.identitySubject)
+            || (ownerBound && (row.root !== expected.rootSessionId || !expected.owner
+                || row.owner_provider !== expected.owner.provider || row.owner_subject !== expected.owner.subject));
+        if (mismatch) {
+            throw Object.assign(new Error(`Session ${sessionId.slice(0, 8)} was not stored as a child of ${parentSessionId.slice(0, 8)} in its `
+                + "identity tree; it is not created."), { code: SPAWN_IDENTITY_MISMATCH, status: 409 });
+        }
+    }
+
     async createWorkflowSession(sessionId: string, opts: {
         parentSessionId: string | null;
         owner: SessionOwnerInfo | null;
@@ -2222,6 +2247,9 @@ export class PgSessionCatalog implements SessionCatalog {
             } else if (opts.parentSessionId) {
                 await client.query(`SELECT ${this.sql.fn.inheritSessionOwner}($1, $2)`, [sessionId, opts.parentSessionId]);
             }
+            // The post-create check, before the claim commits: the row as stored is a child of the locked parent with the
+            // binding its run recorded. Otherwise the whole claim is rolled back (the catch below): nothing of it stays.
+            if (opts.expectedParent && opts.parentSessionId) await this.requireSpawnedRowLocked(client, sessionId, opts.parentSessionId, opts.expectedParent);
             await client.query("COMMIT");
             return { created: true };
         } catch (err) {
