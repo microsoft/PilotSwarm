@@ -21,6 +21,8 @@ Every new regression test must fail before the fix (RED) and pass after the fix 
 | U5 | `CapabilityCatalog.load(..., { includeSkillDir: false })` strips `dir` and `notice`; curated skills and agents remain unaffected. | `load` ignores `includeSkillDir` and returns no `dir`/`notice`. |
 | U6 | User-scope package skill: owner gets `dir` via Base V1 `_skillCatalogForSession`, Base V2 `_skillCatalogForSession`, and `CapabilityCatalog.load`; another user, system session, and ownerless session get neither the skill nor its `dir` and are rejected on `cap1.` load. | Base V2 catalog entry and `CapabilityCatalog.load` omit `dir`. |
 | U7 | Deployment skill directory: invoking the `load_skill` tool handler by name returns `(Skill folder: <dir>. ...)` and reading `path.join(folder, "references/guide.md")` returns the file content; with disk tools excluded, the footer is omitted. | Handler output lacks `(Skill folder: ...)`. |
+| U8 | `composeDeclaredSkillsPrompt` appends `(Skill folder: <resolved dir>. ...)` to `[PRELOADED SKILL: ...]` when `dir` is set. It omits the line when `includeSkillDir` is false or `dir` is missing. Two workers with the same layout produce byte-identical prompts. | Composed prompt lacks `(Skill folder: ...)`. |
+| U9 | `SessionManager._buildLastInstructionsSection` includes the preloaded skill folder line for normal sessions and omits it when `canReadWorkerDisk` is false. | Rendered prompt lacks `(Skill folder: ...)` or fails to omit it when restricted. |
 
 ### 2. Local integration test — `packages/sdk/test/local/load-skill-folder.test.js`
 
@@ -33,6 +35,7 @@ Uses real local PostgreSQL 16, `publishAgentPackageDir`, `FilesystemArtifactStor
 | I3 | Publish a user-scope package owned by Alice with `skills/alice-guide/SKILL.md` and `skills/alice-guide/references/secret.md`. Alice's session gets the folder and reads `references/secret.md`. Bob's session calling `load_skill({ name: "alice-guide" })` gets a miss error with no path, and Bob's `cap1.` load is rejected. | Alice's Base V2 `load_skill` returns no `(Skill folder: ...)` line. |
 | I4 | Session with `excludedTools: ["builtin:*"]` and session with `workflowToolLimit: ["load_skill", "read_facts"]` call `load_skill({ name: "ops-guide" })` and `cap1.` load: both return the `SKILL.md` body with no folder path and no folder notice. | Not applicable until I1–I3 exist; verified alongside I1–I3. |
 | I5 | Package update from `1.0.0` to `1.1.0` changes the unpacked folder hash; after worker refresh, a warm session calling `load_skill({ name: "ops-guide" })` again gets the new folder path and reads the updated `references/guide.md`. | `load_skill` returns no `(Skill folder: ...)` line. |
+| I6 | Published package agent and deployment plugin agent declaring `skills:` include `(Skill folder: ...)` in their rendered session prompt; the session reads `references/guide.md` through that folder; two workers with the same `cacheDir` produce byte-identical prompts; a disk-restricted session omits the folder line. | Rendered preloaded prompt lacks `(Skill folder: ...)`. |
 
 ## Targeted Test Commands
 

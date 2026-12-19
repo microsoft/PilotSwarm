@@ -12,13 +12,13 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 
 | Step | File | Functions / Symbols Changed |
 |---|---|---|
-| 1 | `packages/sdk/src/skills.ts` | Add `WORKER_DISK_READ_TOOLS`, `SKILL_FOLDER_CAPABILITY_NOTICE`, `formatSkillFolderNote`, `formatLoadSkillResult`, and `sessionCanReadWorkerDisk`. |
+| 1 | `packages/sdk/src/skills.ts` | Sort `loadSkillsSync` entries; add `WORKER_DISK_READ_TOOLS`, `SKILL_FOLDER_CAPABILITY_NOTICE`, `formatSkillFolderNote`, `formatLoadSkillResult`, `sessionCanReadWorkerDisk`; update `composeDeclaredSkillsPrompt`. |
 | 2 | `packages/sdk/src/types.ts` | Add runtime-only `canReadWorkerDisk?: boolean` on `ManagedSessionConfig`. |
 | 3 | `packages/sdk/src/capability-catalog.ts` | Add `dir?: string` on `CapabilityArtifact`; update `CapabilityCatalog.load` to return `dir` and `notice` for disk-backed skills when `includeSkillDir !== false`. |
-| 4 | `packages/sdk/src/worker.ts` | Attach `dir: skill.dir` when building skill `CapabilityArtifact` entries in `_loadPluginDir`, `_loadSdkSkillDir`, and inline `skillDirectories`. |
-| 5 | `packages/sdk/src/session-manager.ts` | Compute `canReadWorkerDisk` in `getOrCreate`, pass `{ includeSkillDir }` to `capabilityCatalog.load`, attach `dir` in Base V2 `_skillCatalogForSession` and `loadedSkillCatalog`, and refresh V1 warm catalogs when owner-scoped skills exist. |
+| 4 | `packages/sdk/src/worker.ts` | Attach `dir: skill.dir` on skill `CapabilityArtifact` entries; compose folder-free preloaded prompt variants in `_applyDeclaredAgentSkills` and expose them in `_finalizeAgentPromptLookup`. |
+| 5 | `packages/sdk/src/session-manager.ts` | Add `promptWithoutSkillDirs?`/`baseV2PromptWithoutSkillDirs?` to `AgentCopyEntry`; compute `canReadWorkerDisk`; wire `capabilityCatalog.load`, `_skillCatalogForSession`, `loadedSkillCatalog`, and `_buildLastInstructionsSection`. |
 | 6 | `packages/sdk/src/managed-session.ts` | Update `LOAD_SKILL_TOOL_SPEC.description`, widen `skillCatalog` and `loadedSkillCatalog` types to include `dir?: string`, update `load_skill` handler (`name` and `cap1.` branches), and sync `canReadWorkerDisk` in `updateConfig`. |
-| 7 | `docs/building-agent-packages.md` | Document supporting files inside `skills/<name>/`, how `load_skill` returns the folder path, staleness refresh, and disk-restricted sessions in section 4. |
+| 7 | `docs/building-agent-packages.md` | Document supporting files inside `skills/<name>/`, `load_skill` and preloaded prompt folder lines, multi-worker path uniformity, staleness refresh, and disk-restricted sessions in section 4. |
 
 ## Ordered Steps
 
@@ -41,6 +41,11 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
    - Treat a tool as excluded if `excludedTools` contains `*`, `builtin:*`, `<tool>`, or `builtin:<tool>`.
    - Treat a tool as allowed if `allowlist` is not an array, or contains `*`, `builtin:*`, `<tool>`, or `builtin:<tool>`.
    - Return `true` iff at least one entry in `WORKER_DISK_READ_TOOLS` is allowed and not excluded.
+6. In `loadSkillsSync`, sort `entries` deterministically by `entry.name` using code-unit comparison so multi-worker skill loading never depends on filesystem directory order.
+7. Update `composeDeclaredSkillsPrompt(agentPrompt, declaredSkillNames, skills, options?)`:
+   - Accept optional `options?: { includeSkillDir?: boolean }` (defaults to `true`).
+   - When `includeSkillDir` is true and `skill.dir` is a non-empty string, normalize `dir = path.resolve(skill.dir)` and append `\n\n${formatSkillFolderNote(dir)}` after `skill.prompt` inside `[PRELOADED SKILL: ${name}]`.
+   - When `includeSkillDir` is false or `skill.dir` is empty, emit `[PRELOADED SKILL: ${name}]\n${skill.prompt}` unchanged.
 
 ### Step 2 — Runtime config field (`types.ts`)
 
@@ -57,21 +62,25 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
    - If `kind === "skill"`, `options?.includeSkillDir !== false`, and `dir` is a non-empty string, include `dir` and `notice: SKILL_FOLDER_CAPABILITY_NOTICE` in the returned object.
    - Keep the existing `kind === "agent"` notice unchanged.
 
-### Step 4 — Preserve `skill.dir` on worker capability sources (`worker.ts`)
+### Step 4 — Preserve `skill.dir` and preloaded prompt variants (`worker.ts`)
 
 1. In `_loadPluginDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
 2. In `_loadSdkSkillDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
 3. In `_loadPlugins` Tier 5 (`this.config.skillDirectories`), add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
+4. In `_applyDeclaredAgentSkills`, also compute `baseV2PromptWithoutSkillDirs` and `promptWithoutSkillDirs` via `composeDeclaredSkillsPrompt(..., { includeSkillDir: false })`.
+5. In `_finalizeAgentPromptLookup`, include `promptWithoutSkillDirs` and `baseV2PromptWithoutSkillDirs` on `AgentCopyEntry` whenever they differ from `prompt` / `baseV2Prompt`.
 
 ### Step 5 — Session manager wiring (`session-manager.ts`)
 
 1. Import `sessionCanReadWorkerDisk` from `./skills.js`.
-2. Add `"canReadWorkerDisk"` to the per-turn reset list in `getOrCreate`.
-3. Compute `canReadWorkerDisk` in `getOrCreate` from `config.excludedTools` / `options?.workflowTools?.excludedTools` and `options?.workflowTools?.tools` / `workflowAgentToolAllowlist(config)`. Assign `config.canReadWorkerDisk = canReadWorkerDisk`.
-4. In `config.capabilityServices.load`, pass `{ includeSkillDir: canReadWorkerDisk }` to `capabilityCatalog.load`.
-5. Build `loadedSkillCatalog` from `resolvedLoads.skillCatalog` and `resolvedLoads.source?.skillFolders` without mutating `resolvedLoads.skillCatalog`, and pass it to `setLoadedSkillCatalog` on both warm and cold paths.
-6. In `_skillCatalogForSession` (Base V2 branch), copy `...(artifact.dir ? { dir: artifact.dir } : {})` onto each catalog entry.
-7. On warm turns, refresh `existing.setSkillCatalog(...)` when `config.baseAgentPolicy?.version === "v2"` or `(this.workerDefaults.ownerScopedSkills?.size ?? 0) > 0`.
+2. Add optional `promptWithoutSkillDirs?: string` and `baseV2PromptWithoutSkillDirs?: string` on `AgentCopyEntry`.
+3. Add `"canReadWorkerDisk"` to the per-turn reset list in `getOrCreate`.
+4. Compute `canReadWorkerDisk` in `getOrCreate` from `config.excludedTools` / `options?.workflowTools?.excludedTools` and `options?.workflowTools?.tools` / `workflowAgentToolAllowlist(config)`. Assign `config.canReadWorkerDisk = canReadWorkerDisk`.
+5. In `config.capabilityServices.load`, pass `{ includeSkillDir: canReadWorkerDisk }` to `capabilityCatalog.load`.
+6. Build `loadedSkillCatalog` from `resolvedLoads.skillCatalog` and `resolvedLoads.source?.skillFolders` without mutating `resolvedLoads.skillCatalog`, and pass it to `setLoadedSkillCatalog` on both warm and cold paths.
+7. In `_skillCatalogForSession` (Base V2 branch), copy `...(artifact.dir ? { dir: artifact.dir } : {})` onto each catalog entry.
+8. On warm turns, refresh `existing.setSkillCatalog(...)` when `config.baseAgentPolicy?.version === "v2"` or `(this.workerDefaults.ownerScopedSkills?.size ?? 0) > 0`.
+9. In `_buildLastInstructionsSection`, select `baseV2PromptWithoutSkillDirs` / `promptWithoutSkillDirs` when `latest.canReadWorkerDisk === false`.
 
 ### Step 6 — `load_skill` tool spec and handler (`managed-session.ts`)
 
@@ -92,6 +101,7 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
    - A skill folder may hold supporting files alongside `SKILL.md` (reference guides, scripts, templates).
    - Both convention mode and manifest mode pack every regular file and subdirectory inside the skill folder (no symlinks).
    - `load_skill` returns the current absolute skill folder for sessions with worker disk access. Name loads append `(Skill folder: ...)`, and `cap1.` JSON loads include `dir`.
+   - When an agent declares a skill in `skills:`, the `[PRELOADED SKILL: <name>]` block includes the same `(Skill folder: ...)` line for sessions with worker disk access. Every worker should use the same package cache and plugin paths so the composed prompt stays identical across workers.
    - Relative paths in `SKILL.md` start at that folder.
    - Sessions must call `load_skill` again for the current folder after a package update or worker move instead of storing the path.
    - Sessions without worker disk-read tools do not receive the folder path.
