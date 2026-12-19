@@ -15,6 +15,7 @@ test("NodeSdkTransport shares management storage pools with client and stops cli
 
     const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "remote" });
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         async start() {
             order.push("mgmt.start");
         },
@@ -79,6 +80,7 @@ test("NodeSdkTransport.sendMessage rejects failed retired 1.0.80 session with 40
     for (const mode of ["local", "remote"]) {
         const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode });
         transport.mgmt = {
+            _catalog: { getSessionIdentity: async () => null },
             async getSession(sessionId) {
                 return {
                     sessionId,
@@ -104,6 +106,7 @@ test("NodeSdkTransport.sendMessage rejects failed retired 1.0.80 session with 40
 test("NodeSdkTransport.sendMessage preserves generic terminal error on failed current-version session", async () => {
     const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "remote" });
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         async getSession(sessionId) {
             return {
                 sessionId,

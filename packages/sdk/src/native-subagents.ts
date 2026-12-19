@@ -172,14 +172,44 @@ export function nativeWorkflowToolLimit(limit: readonly string[] | null | undefi
     return Array.isArray(limit) ? new NativeWorkflowToolLimit(limit) : undefined;
 }
 
+/**
+ * A native task's MCP selection is { <server>: { tools } } only. A server definition (command, URL, headers, env) must
+ * never reach a native agent: its servers are the session's own dispatch of this selection. Throws otherwise.
+ */
+export function assertNativeMcpSelection(servers: Record<string, unknown> | undefined): void {
+    for (const [server, entry] of Object.entries(servers ?? {})) {
+        const keys = entry && typeof entry === "object" ? Object.keys(entry) : [];
+        if (keys.length !== 1 || keys[0] !== "tools" || !Array.isArray((entry as { tools?: unknown }).tools)) {
+            throw new Error(`NATIVE_MCP_RAW_DEFINITION: native task MCP server "${server}" carries a server definition; only its dispatch may reach the CLI.`);
+        }
+    }
+}
+
+/**
+ * A native task's MCP entries as the CLI gets them: each must be a gate endpoint this worker issued (describe answers
+ * for it), and none may be a STDIO launch (native tasks have no STDIO MCP for now). Throws otherwise.
+ */
+export function assertNativeMcpEntries(servers: Record<string, any>, describe: (cfg: any) => Record<string, unknown> | null): void {
+    for (const [server, cfg] of Object.entries(servers)) {
+        if (typeof cfg?.command === "string" || cfg?.type === "stdio") {
+            throw new Error(`NATIVE_MCP_STDIO: native task MCP server "${server}" is a STDIO launch; native tasks have no STDIO MCP.`);
+        }
+        if (typeof cfg?.url !== "string" || !describe(cfg) || cfg.headers !== undefined) {
+            throw new Error(`NATIVE_MCP_RAW_DEFINITION: native task MCP server "${server}" is not a gate endpoint of this worker.`);
+        }
+    }
+}
+
 export function nativeSubagentDefinitions(model: string, access?: NativeTaskAccess, limit?: NativeWorkflowToolLimit): CustomAgentConfig[] {
+    if (access) for (const task of ["swarm-explore", "swarm-task"] as const) assertNativeMcpSelection(access.mcpServers[task]);
     return limitNativeAgents([
         { name: "swarm-explore", description: "Explore the local workspace and return concise source-backed findings.",
             prompt: "Investigate the delegated question in the local workspace. Return concise findings with file references. Do not edit files. If you need user input or durable tools, report that to the parent. Complete the assigned investigation and return.", },
         { name: "swarm-task", description: "Run local tests, builds, and commands; summarize success and include failure details.",
             prompt: "Perform the delegated commands in the local workspace. Return a concise outcome; include actionable error details on failure. Await your commands; do not detach processes or schedule later work. If you need user input or durable tools, report that to the parent.", },
     ].map(agent => ({ ...agent, model, tools: [...NATIVE_SUBAGENT_TOOLS, ...(access?.tools[agent.name as "swarm-explore" | "swarm-task"] ?? [])],
-        ...(access ? { mcpServers: access.mcpServers[agent.name as "swarm-explore" | "swarm-task"],
+        // The selection only ({ tools } per server): the session replaces it with its own dispatch before the CLI starts.
+        ...(access ? { mcpServers: access.mcpServers[agent.name as "swarm-explore" | "swarm-task"] as Record<string, any>,
             description: agent.name === "swarm-explore"
                 ? "Investigate local files and allowlisted external sources; return concise source-backed findings."
                 : "Perform bounded local work with explicitly granted external tools and report results.",

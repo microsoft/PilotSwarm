@@ -12,6 +12,7 @@ import {
     isEnhancedFactStore,
     horizonConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    workflowStepKindsOptionFromEnv,
     loadModelProviders,
     ModelProviderRegistry,
     loadSkills,
@@ -22,6 +23,7 @@ import {
     type EnhancedFactStore,
     type GraphStore,
 } from "pilotswarm-sdk";
+import { sealIdentityRegistry } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
 import { createApiTokenProvider } from "./auth.js";
 
@@ -165,6 +167,8 @@ export interface CreateContextOptions {
      * update_workflow, and in direct mode no person's commands (a test).
      */
     workflowCommands?: { testMode?: boolean } | null;
+    /** The MCP transport this context serves ("stdio" when omitted). */
+    transport?: string;
 }
 
 /** The session an MCP server acts for (PILOTSWARM_ORIGINATING_SESSION_ID, trimmed), or null when it was not started for one. */
@@ -195,6 +199,8 @@ export function createDirectArtifactStore(env: Record<string, string | undefined
 }
 
 export async function createContext(opts: CreateContextOptions): Promise<ServerContext> {
+    // The identity registry is sealed before any client, MCP server or request: a later registration throws.
+    sealIdentityRegistry();
     let client: PilotSwarmClient;
     let mgmt: SharedManagementSurface;
     // One value, so the api/web pair can only ever be set together.
@@ -295,6 +301,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             artifactStore,
             ...(opts.workflowCommands !== undefined ? { workflowCommands: opts.workflowCommands } : {}),
             ...workflowScriptsOptionFromEnv(),
+            ...workflowStepKindsOptionFromEnv(),
         });
         await mgmt.start();
 

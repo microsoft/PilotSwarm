@@ -266,7 +266,7 @@ function clampProse(value: unknown): string | undefined {
  *                               draw path treats this as fail-closed when no
  *                               explicit contract argument saves the draw.
  */
-export function extractCanvasAppManifest(html: string): { manifest: CanvasAppManifest | null; error?: string } {
+export function extractCanvasAppManifest(html: string): { manifest: CanvasAppManifest | null; error?: string; interactiveKeys?: string[] } {
     const head = String(html ?? "").slice(0, MANIFEST_SCAN_WINDOW + 65_536);
     // A manifest is a comment that OPENS with the marker: "<!--" followed by
     // optional whitespace and CANVAS-APP-MANIFEST. Scanning comment OPENS
@@ -334,7 +334,10 @@ export function extractCanvasAppManifest(html: string): { manifest: CanvasAppMan
     const workspace = normalizeCanvasWorkspaceManifest(raw.workspace);
     if (workspace.error) return { manifest: null, error: `CANVAS-APP-MANIFEST workspace: ${workspace.error}` };
     if (workspace.workspace) manifest.workspace = workspace.workspace;
-    return { manifest };
+    // The keys that ask for more than display, present in the JSON whether or not they normalize: a display-only
+    // caller (a Run-as-me session) refuses on these rather than on what survived normalization.
+    const interactiveKeys = ["responseContract", "kv", "workspace"].filter((key) => raw[key] !== undefined);
+    return interactiveKeys.length ? { manifest, interactiveKeys } : { manifest };
 }
 
 /**

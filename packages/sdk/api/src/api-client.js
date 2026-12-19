@@ -25,8 +25,12 @@ async function readErrorEnvelope(response) {
     try {
         const payload = await response.json();
         const error = payload?.error;
-        if (typeof error === "string" && error) message = error;
-        else if (error && typeof error === "object") {
+        if (typeof error === "string" && error) {
+            message = error;
+            // Identity selection failures: { ok: false, code, error, fix? } (fixed code, message and fix).
+            if (typeof payload.code === "string" && payload.code) code = payload.code;
+            if (typeof payload.fix === "string" && payload.fix) extra = { fix: payload.fix };
+        } else if (error && typeof error === "object") {
             if (error.message) message = error.message;
             if (error.code) code = error.code;
             if (Array.isArray(error.candidates)) candidates = error.candidates;

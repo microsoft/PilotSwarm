@@ -120,10 +120,11 @@ test("draw is atomic: derive→write→record in one awaited, serialized section
 });
 
 test("queue position is fixed at call time: nothing is awaited between target resolution and enqueueing", () => {
+    // Draw and tick resolve and authorize their target through the same helper, so their awaits match.
     for (const method of ["drawCanvas: async", "updateCanvas: async"]) {
         const body = CO.slice(CO.indexOf(method), CO.indexOf("enqueueCanvasWrite(target, async () =>", CO.indexOf(method)));
-        const afterResolve = body.slice(body.indexOf("await resolveCanvasTarget(deps, args.session_id)") + "await resolveCanvasTarget".length);
-        assert.ok(body.includes("await resolveCanvasTarget(deps, args.session_id)"), `${method} resolves before it enqueues`);
+        const afterResolve = body.slice(body.indexOf("await resolveWriteTarget(args.session_id") + "await resolveWriteTarget".length);
+        assert.ok(body.includes("await resolveWriteTarget(args.session_id"), `${method} resolves before it enqueues`);
         assert.ok(!/\bawait\b/.test(afterResolve), `${method} must not await between resolution and enqueueing`);
     }
 });
@@ -483,10 +484,10 @@ test("the bridge resolves targets through the parent chain and refuses non-ances
     assert.match(CO, /parent chain \(parent, grandparent, root\)/, "and the allowed set");
     // Every canvas bridge method resolves before acting.
     const canvasBlock = CO.slice(CO.indexOf("drawCanvas: async"));
-    const resolves = canvasBlock.match(/await resolveCanvasTarget\(deps, args\.session_id\)/g) || [];
+    const resolves = canvasBlock.match(/await resolveCanvasTarget\(deps, args\.session_id\)|await resolveWriteTarget\(args\.session_id,/g) || [];
     assert.equal(resolves.length, 6, "draw, update, read, show, canvasKv, publishCanvasApp all resolve the target");
-    assert.equal((CO.match(/await resolveCanvasTarget\(deps, args\.session_id\)/g) || []).length, 6,
-        "and nothing else in the module resolves a target");
+    assert.equal((CO.match(/await resolveCanvasTarget\(deps, (args\.session_id|requested)\)/g) || []).length, 5,
+        "and nothing else in the module resolves a target: four methods directly, draw and update through resolveWriteTarget");
 });
 
 test("draw revs are minted atomically with the legacy seed floor", () => {

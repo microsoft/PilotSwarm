@@ -2,6 +2,7 @@ import path from "node:path";
 import os from "node:os";
 import { PilotSwarmWorker, horizonConfigFromEnv, loadExtensionModules, parseExtensionModules } from "pilotswarm-sdk";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
+import { declareBundledMcpToolIdentities } from "./mcp-identities.js";
 
 /**
  * Start `count` workers in this process. `testOptions` (test-only: the Workflow test environment switch) is passed to
@@ -12,6 +13,7 @@ export async function startEmbeddedWorkers({ count, store, testOptions }) {
     if (!count || count <= 0) return workers;
 
     const pluginDirs = getPluginDirsFromEnv();
+    declareBundledMcpToolIdentities(pluginDirs);
     const sessionStateDir = process.env.SESSION_STATE_DIR || path.join(os.homedir(), ".copilot", "session-state");
     const originalConsole = {
         log: console.log,

@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assertUnlimitedOffer } from "../helpers/identity-mode.mjs";
 import { compileWorkflow, parseWorkflowIr, WORKFLOW_AGENT_TOOLS_MAX } from "../../dist/workflow/compiler.js";
 import { describeWorkflowStates } from "../../dist/workflow/runtime.js";
 import { SessionManager, buildBindingFingerprintInput, workflowAgentToolAllowlist, workflowLimitedSdkTools } from "../../dist/session-manager.js";
@@ -152,11 +153,11 @@ test("a session under a limit is offered only its tools; the state's session kee
     assert.deepEqual(configs.at(-1).availableTools, ["read_facts", "spawn_agent"]);
     assert.deepEqual(declared(configs.at(-1)), ["read_facts", "spawn_agent"]);
     await manager.getOrCreate("plain", { toolNames: [] }, { turnIndex: 0 });
-    assert.equal(Object.hasOwn(configs.at(-1), "availableTools"), false);
+    await assertUnlimitedOffer(assert, configs.at(-1));
     assert.ok(declared(configs.at(-1)).includes("store_fact") && declared(configs.at(-1)).includes("spawn_agent"), "a session without a limit keeps every tool");
     // A later turn without the limit (a state that no longer limits it is a new session; this checks the flag is not kept).
     const before = configs.length;
     await manager.getOrCreate("node-owner", { toolNames: [], workflowInsideWorkflow: true, workflowAgentChild: true }, { turnIndex: 1 });
     assert.ok(configs.length > before, "a changed limit makes the handle again");
-    assert.equal(Object.hasOwn(configs.at(-1), "availableTools"), false);
+    await assertUnlimitedOffer(assert, configs.at(-1));
 });

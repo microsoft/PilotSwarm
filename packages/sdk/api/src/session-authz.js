@@ -77,6 +77,25 @@ export function evaluateSessionAccess(accessClass, snapshot, { isAdmin = false, 
         return { allowed: true };
     }
 
+    // Identity sessions: bound to their owner's identity. Nobody (the
+    // owner included) can share them; only the identity owner reaches them;
+    // everyone else, admins included (no break-glass), gets not-found.
+    if (snapshot.identityMode === "user") {
+        // Anyone but the identity owner must not learn the session exists.
+        if (snapshot.viewerIsIdentityOwner !== true) return { allowed: false, notFound: true, identity: true };
+        if (accessClass === "session:share") {
+            return { allowed: false, reason: "Identity sessions cannot be shared.", identity: true };
+        }
+        return { allowed: true };
+    }
+
+    // A private identity's tree (its registered sharing policy): nobody shares it. Who cannot read it gets not-found.
+    if (snapshot.sharing === "private" && accessClass === "session:share") {
+        return snapshot.viewerIsOwner || adminCanAccessResource(isAdmin, adminScope, snapshot.isSystem)
+            ? { allowed: false, reason: "Sharing is disabled for this identity's sessions.", identity: true }
+            : { allowed: false, notFound: true };
+    }
+
     // Workspace files (the portal's Workspace pane): the session's owner
     // only. Admins get no special access, because a session's folders
     // include its owner's own folder. System sessions have none to show.

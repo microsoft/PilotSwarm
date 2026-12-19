@@ -33,6 +33,7 @@ import { workflowSessionGuidance, WORKFLOW_SESSION_GUIDANCE } from "../../dist/w
 import { normalizeDecisionResponse } from "../../dist/decision-provider.js";
 import { branchScopeId, registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 import fs from "node:fs";
+import { defaultIdentityFakes } from "../helpers/identity-registry.mjs";
 
 const sha = text => createHash("sha256").update(text).digest("hex");
 const ok = (kind = "success", value = null) => ({ kind, value });
@@ -300,7 +301,7 @@ for (const generation of ["legacy", "admitted"]) for (const identical of [false,
         const worker = () => {
             const activities = new Map();
             registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-                store, catalog: {}, enabled: () => true,
+                store, catalog: defaultIdentityFakes({}), enabled: () => true,
                 resolveToolBinding: async () => ({ tools: ["read_job", "audit"].map(name => ({ name, schemaHash: "h" })), excludedTools: [] }),
                 openToolExecutor: async () => { executorOpenings++; assert.fail("test opened a live tool executor"); },
             });
@@ -362,7 +363,7 @@ test("script runtime uses per-execution call identities for state/visit selectio
         },
     };
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-        store, catalog: {}, enabled: () => true, resolveToolBinding: async () => null,
+        store, catalog: defaultIdentityFakes({}), enabled: () => true, resolveToolBinding: async () => null,
         openToolExecutor: async () => { assert.fail("test opened a live tool executor"); },
     });
     const run = async id => {
@@ -424,7 +425,7 @@ test("a caught admitted fixture error consumes call 1; an identical retry needs 
             },
         };
         registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-            store, catalog: {}, enabled: () => true, resolveToolBinding: async () => null,
+            store, catalog: defaultIdentityFakes({}), enabled: () => true, resolveToolBinding: async () => null,
             openToolExecutor: async () => { executorOpenings += 1; assert.fail("test opened a live tool executor"); },
         });
         const { result } = await activities.get(WORKFLOW_ACTIVITIES.runScript)({ isCancelled: () => false, traceWarn: () => {} },
@@ -798,6 +799,7 @@ test("RLR-F6: a test bench's expect (and revision) is part of its creation: a re
             },
             getSession: async id => ({ sessionId: id, sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, owner: null }),
             getSessionCreationConfig: async () => claimed,
+            getSessionIdentity: async () => null,
         },
         store: { readDefinition: async () => null,
             createDefinition: async input => { reached.push(input.operationId); return { receipt: { run: null }, replayed: reached.length > 1 }; } },

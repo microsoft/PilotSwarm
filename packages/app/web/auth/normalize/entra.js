@@ -20,6 +20,10 @@ export function normalizeEntraPrincipal(payload = {}) {
         groups: toStringArray(payload.groups),
         roles: toStringArray(payload.roles),
         tenantId: String(payload.tid || "").trim() || null,
+        // Explicit Entra object and tenant ids, null when the claim is absent.
+        // Identity token handover requires both; it never falls back to `sub`.
+        oid: String(payload.oid || "").trim() || null,
+        tid: String(payload.tid || "").trim() || null,
         rawClaims: payload,
     };
 }

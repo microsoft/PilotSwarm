@@ -194,6 +194,33 @@ Operators control the posture with these environment variables:
 | `AUTHZ_ENFORCE_OWNERSHIP` | `true` / `false` | Enforce the rules above. `false` = legacy everyone-sees-everything, but still records would-be denials for a safe dark-launch. |
 | `SESSIONS_DEFAULT_VISIBILITY` | `private` / `shared_read` / `shared_write` | Visibility for newly created sessions. `shared_write` reproduces the old trusted-team behavior. |
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
+| `PILOTSWARM_USER_SESSION_INTERACTION` | `isolated` / `open` | Whether sessions with different identity bindings (a regular session and a Run-as-me session, or two people's Run-as-me sessions) may message, control, inspect or read each other. Default `open`, as for regular sessions; `isolated` keeps them apart. |
+| `PILOTSWARM_USER_SESSION_WORKFLOWS`, `_STEP_KINDS`, `_CANVAS`, `_CANVAS_SCRIPTS` | see [Configuration](../developer/reference/configuration.md) | What Run-as-me sessions may use: Workflows, step kinds (`script`, `agent`), canvases, canvas page scripts. All are on by default, as for regular sessions. |
+| `PILOTSWARM_USER_SESSION_CANVAS_KV`, `_CANVAS_APPS`, `_FACTS` | see [Configuration](../developer/reference/configuration.md) | Whether Run-as-me sessions may use canvas KV, canvas apps (find and publish), and facts, graph and skill search. All are on by default, as for regular sessions. Each reaches data shared beyond the session tree; see the warnings below. |
+
+With the defaults, a Run-as-me tree can use the deployment-wide fact store,
+graph and skill search and the shared canvas KV, and can find and publish
+canvas apps. Facts are not user-scoped yet: the fact store, graph and skill
+search are deployment-wide.
+
+Warnings:
+
+- `PILOTSWARM_USER_SESSION_FACTS=on` is unsafe until the server scopes fact
+  reads, writes and searches to the signed-in user's session tree.
+- `PILOTSWARM_USER_SESSION_CANVAS_KV=true` is safe only with per-caller
+  permission checks. Every viewer of a canvas can change its KV.
+- `PILOTSWARM_USER_SESSION_CANVAS_APPS=true`: finding app templates is safe,
+  but publishing a live canvas is not. The one setting turns on both.
+
+To keep Run-as-me sessions isolated, set these on the workers, the portal and
+the MCP server:
+
+```bash
+PILOTSWARM_USER_SESSION_INTERACTION=isolated
+PILOTSWARM_USER_SESSION_CANVAS_KV=false
+PILOTSWARM_USER_SESSION_CANVAS_APPS=false
+PILOTSWARM_USER_SESSION_FACTS=off
+```
 
 `SESSIONS_DEFAULT_VISIBILITY` affects only sessions created after the setting
 is deployed. Migration `0029` stamps existing sessions as `private`; changing
@@ -201,6 +228,201 @@ the default does not reopen them. Before enabling ownership enforcement on an
 existing collaborative stamp, explicitly share/update the session trees that
 should remain collaborative, or leave enforcement disabled while owners make
 that transition.
+
+## Audit of calls made as you (Run-as-me)
+
+In a Run-as-me session, a tool that acts as you (one that declares
+`identityCredential: "user"`) sends your delegated token to the service. The deployment decides whether
+PilotSwarm also keeps its own record of each such call, with the worker setting
+`PILOTSWARM_IDENTITY_TOOL_AUDIT`:
+
+| Value | Meaning |
+|---|---|
+| unset or `off` | No internal per-call audit. No row is written for any call: chat, agent step or Workflow script step. The only records are the services' own audit logs (under your name) and the worker's `[identity] ...` log line. |
+| `on` | One row per call in the `identity_tool_calls` table. |
+
+Any other value, a blank one included, stops the worker at startup with
+`IDENTITY_TOOL_AUDIT_INVALID`, naming the setting.
+
+With the audit on, each row names:
+
+- you (provider and subject) and the root of your session tree;
+- the session whose tool ran: your chat session, an agent step's session, or
+  the Workflow's session for a script step;
+- for a Workflow script step, also its run, node execution and step;
+- the tool, the service (the resource key from `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`), the start and end time;
+- the outcome: `attempt` while the call runs, then `ok`, `HTTP_<status>`, an
+  error code, or `IDENTITY_OUTCOME_UNKNOWN` when the request left and no answer
+  came back. A call refused before it is sent gets one row with the refusal's
+  code.
+
+Each row also holds the call's base URL (scheme, host and path, at most 512
+characters). A row never holds a token, a header, the
+query string, the request body or the result. The row is written before the call is sent; if it
+cannot be written, nothing is sent. If the audit is on and the deployment has
+no audit table, calls made as you are refused rather than run unaudited.
+
+Row-level security limits reads to the owner's own rows, and lets a row change
+only from `attempt` to its final outcome, once. The portal's read also names the
+owner in its own query, so a database login that bypasses row security still
+reads only that owner's rows.
+
+### Seeing the calls made as you
+
+In the portal, a Run-as-me session's Inspector has an **As you** tab. It lists
+the calls made as you anywhere in that session's tree (the session, its agent
+steps and its Workflow script steps), newest first, at most 200. Each line shows:
+
+- when the call started and ended (in your own time zone; "Running" while it is still out);
+- the tool;
+- the target host only, never the path or query of the address;
+- the service (the resource key);
+- the outcome;
+- the Workflow step, for a script step's call.
+
+It never shows arguments, request or response bodies, tokens, URL paths, call
+ids or owner fields. Only you see the tab: anyone else, admins included, gets
+"not found" for the session, and a session that does not run as you has no such
+list. The tab reads the API operation `listIdentityToolCalls`
+(`GET /api/v1/sessions/:sessionId/identity-tool-calls`), which answers the same
+fields with the same rules.
+
+With `PILOTSWARM_IDENTITY_TOOL_AUDIT` unset or `off`, no row is written, so the
+list stays empty: "No calls made as you in this session yet."
+
+## Delegated tools and credentials (Run-as-me)
+
+A Run-as-me tree never mixes identities. Every outbound authenticated call uses
+your token, through the token broker. A tool with no user-token path is refused
+with `IDENTITY_USER_AUTH_UNAVAILABLE`. Tree-local tools (canvas, tree facts,
+Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
+so they run as in any other session. Inside an identity tree, the worker's own
+credential sources (`DefaultAzureCredential`, workload-identity token reads)
+throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
+
+**Models.** Your identity does not change which models or model providers you
+can use. A Run-as-me session lists, picks and switches models, starts sub-agents
+and Workflows, and regenerates its context with the same models and providers
+as a regular session of yours: the providers you may use. The `decide` tool and
+the regeneration distiller call the provider through its own inference boundary:
+only the provider's resolution and send run there, with the provider's own
+credential; admission, budget and the usage ledger stay in your tree, and a
+failure never falls back to another model or provider. Who may call `decide`
+is still the deployment's choice (`toolScopeOverrides`); without an entry, only
+the default identity may call it.
+
+Whether a transcript may go to a model at all during regeneration is the
+deployment's choice, the same for every identity:
+`PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` sends nothing by either distiller path
+(the deterministic package only), and the in-process distiller sends only with
+`PILOTSWARM_REGEN_LLM_DISTILLER=1`. A regeneration you request as deterministic
+(`distillMode: "deterministic"`) sends nothing to any model, by either path, and
+so does a regeneration started before this release: only a regeneration the
+current runtime accepted as an llm request may use a model.
+When a path may send, it sends only to a provider your session may use.
+
+**Resources.** The deployment names every service a tool may ask your token
+for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
+`{key: {displayName, resource, audiences?}}`); there are no built-in
+resources. The Allow prompt and Connected sessions show the resource's
+`displayName`. The browser asks Entra for `<resource>/.default` only.
+
+**How a tool declares its credential.** Each tool the application registers
+declares one of:
+
+| `identityCredential` | In a Run-as-me session |
+|---|---|
+| `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
+| `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
+| none | Treated as stamp (fail closed), unless it is a tree-local platform tool or a platform tool that a `PILOTSWARM_USER_SESSION_*` setting turns on. |
+
+Regular sessions are unchanged. A tool cannot claim `"user"` through its
+description, and a platform or stamp tool never becomes a user tool.
+
+**Agent packages.** No agent package is published, imported or changed
+from a Run-as-me session. The package tools (`stage_agent_package_edit`,
+`propose_agent_patch`, `publish_agent_package`, `import_agent_package`,
+`set_agent_package_enabled`, `pin_agent_package_version`) are not offered, and
+each handler refuses a call with `IDENTITY_TOOL_NOT_SUPPORTED` before it reads
+or writes anything (a failed identity lookup refuses too). No setting changes
+this. The portal's package operations are your own signed-in calls, not a
+session's. Use a regular session or the portal to publish.
+
+**Canvas apps.** `publish_canvas_app` and `find_canvas_app` follow
+`PILOTSWARM_USER_SESSION_CANVAS_APPS` (default `true`). Off, each refuses with
+`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything. On, a
+Run-as-me session may find app templates and publish a canvas of its own tree.
+A published app is visible to the whole deployment.
+
+**`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the
+`resource` or one of the `audiences` of a configured resource; anything else
+refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. `describe` is
+`{ routeTemplate, target, readOnly, action? }`: the route template (for example
+`/{project}/items/{id}`) and short target the Allow prompt shows. The prompt
+never shows prompt text, a query string or a body. `init` takes `method`,
+`headers`, `body`, `timeoutMs`, `signal`, `maxResponseBytes` and an optional
+`rateLimit: { key, calls, windowMs }`. The SDK attaches your token as a bearer
+header, sends one request and returns the `Response`; the token never reaches
+the tool, its result, an event or a log.
+
+**What the SDK enforces: transport hygiene only.**
+
+- https only; no user name, password or port in the URL
+  (`IDENTITY_DELEGATED_URL_INVALID`);
+- redirects are refused, so the token is never forwarded
+  (`IDENTITY_DELEGATED_REQUEST_FAILED`);
+- the tool may not set `Authorization`, `Proxy-Authorization`, `Cookie` or a
+  method-override header (`IDENTITY_TOOL_NOT_SUPPORTED`);
+- the response is capped at 16 MiB (`IDENTITY_DELEGATED_RESPONSE_TOO_LARGE`)
+  and the call times out after 60 s by default;
+- an optional per-session rate limit refuses with `IDENTITY_RATE_LIMITED`,
+  naming the seconds to wait before a retry;
+- an expired token is never sent, a revoke seen by the last check before the
+  send stops the call (best effort), and an abort before the send sends
+  nothing.
+
+**What the hosting application owns.** Which hosts, paths, methods and
+parameters a tool may use (its host allow-list and request rules) is the
+application's policy. The tool checks it before it calls `userFetch`. The SDK
+keeps no host allow-list.
+
+### Emergency stop
+
+An admin can stop all calls made as users at once, with no restart, with the
+admin operation `setIdentityTokenStop` (`{ "stopped": true, "reason": "..." }`,
+reason at most 200 characters); `getIdentityTokenStop` shows the state, who
+changed it and why. Only a signed-in admin can read or change the stop. A
+portal without sign-in refuses both operations to every visitor. The changer
+recorded is the admin who signed in. While the stop is on, the portal takes no token you hand
+over (Deny still works); an Allow that is still being processed when the stop
+takes effect is refused too, and your request stays pending. No token is
+released for a call, a wait for your
+approval ends, and each worker aborts the calls made as you that are in flight
+within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
+fail with `IDENTITY_TOKEN_STOPPED`. A worker still aborts them if the stop was
+lifted again before it next looked, and a call that started before a stop is
+refused before it is sent even if the stop was lifted meanwhile: ask again. A
+worker that has just started makes no call as you until it has read the stop
+once. A request that had already been sent may still have reached the service.
+
+A worker that cannot check the stop, because the catalog does not answer, ends
+the calls made as you that it is running once it has gone
+`PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS` (45 s by default) without a good
+read. Those calls fail with `IDENTITY_TOKEN_STOP_UNAVAILABLE`; ask again a
+little later.
+
+The stop is required. If a worker or the portal cannot read it, the worker
+releases no token for calls made as you and the portal takes no token you hand
+over (Deny still works). A worker whose token store has no stop flag does not
+turn on calls made as users. Workers and portals from before the stop ignore
+it, so administrators should upgrade or drain both before relying on it. The
+15 s is how often each worker reads the stop, not a promise that calls in
+flight end within that time.
+
+The admin resumes with `{ "stopped": false }`. The stop does not delete or
+revoke your stored tokens: after the resume your sessions use them again until
+they expire or you revoke them. See
+[Configuration](../developer/reference/configuration.md#emergency-stop-of-user-tokens).
 
 ## A note on prompt-injection blast radius
 

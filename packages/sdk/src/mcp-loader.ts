@@ -37,6 +37,7 @@
  * @module
  */
 
+import { DEFAULT_IDENTITY_MODE } from "./identity-base.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -69,6 +70,23 @@ export interface MCPLocalServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+    /**
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
+     * contexts this server serves, "default" (a session that runs as the
+     * deployment's default identity) and "user" (a Run-as-me session, which runs
+     * as its owner). Missing means ["default"]; any other value refuses the
+     * catalog, the retired cluster and me included. Stripped by the
+     * worker before configs reach the Copilot CLI. Refused in package dirs.
+     */
+    identityContexts?: McpIdentityContext[];
+    /**
+     * PilotSwarm-only deployment tag: the identity token target
+     * (PILOTSWARM_IDENTITY_TOKEN_RESOURCES key) a "user" session's server
+     * process uses through the worker's identity relay. It never receives a
+     * token. Valid only with "user" in identityContexts. Stripped by the worker;
+     * refused in package dirs.
+     */
+    credentialTarget?: string;
 }
 
 export interface MCPRemoteServerConfig {
@@ -93,6 +111,68 @@ export interface MCPRemoteServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+    /**
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
+     * contexts this server serves, "default" (a session that runs as the
+     * deployment's default identity) and "user" (a Run-as-me session, which runs
+     * as its owner). Missing means ["default"]; any other value refuses the
+     * catalog, the retired cluster and me included. Stripped by the
+     * worker before configs reach the Copilot CLI. Refused in package dirs.
+     */
+    identityContexts?: McpIdentityContext[];
+}
+
+// ─── Identity contexts ──────────────────────────────────────────
+
+/** "default": a session that runs as the deployment's default identity. "user": a Run-as-me session (as its owner). */
+export type McpIdentityContext = typeof DEFAULT_IDENTITY_MODE | "user";
+const MCP_IDENTITY_CONTEXTS: readonly McpIdentityContext[] = [DEFAULT_IDENTITY_MODE, "user"];
+
+/**
+ * The identity contexts a deployment server serves. A missing field is
+ * ["default"]. An empty list, a non-list or an unknown value (the retired
+ * cluster and me included: they are not aliases) throws: the
+ * catalog fails closed rather than guessing who may use the server.
+ */
+export function mcpIdentityContexts(name: string, cfg: unknown): Set<McpIdentityContext> {
+    const value = cfg && typeof cfg === "object" ? (cfg as { identityContexts?: unknown }).identityContexts : undefined;
+    if (value === undefined) return new Set([DEFAULT_IDENTITY_MODE]);
+    if (!Array.isArray(value) || value.length === 0
+        || !value.every(item => MCP_IDENTITY_CONTEXTS.includes(item as McpIdentityContext))) {
+        throw new Error(`MCP server "${name}": identityContexts must be a non-empty list of ${MCP_IDENTITY_CONTEXTS.map(v => `"${v}"`).join(" or ")}; got ${JSON.stringify(value)}.`);
+    }
+    return new Set(value as McpIdentityContext[]);
+}
+
+/** Does the server serve the context? A server without an entry serves "default" only. */
+export function mcpIdentityContextAdmits(contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, server: string,
+    context: McpIdentityContext): boolean {
+    return (contexts?.get(server) ?? new Set<string>([DEFAULT_IDENTITY_MODE])).has(context);
+}
+
+/** The servers of a map that serve the context. */
+export function mcpServersForIdentityContext<T>(servers: Record<string, T>,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, context: McpIdentityContext): Record<string, T> {
+    return Object.fromEntries(Object.entries(servers).filter(([name]) => mcpIdentityContextAdmits(contexts, name, context)));
+}
+
+const CREDENTIAL_TARGET = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * The server's credential target, or undefined. A value that is not a valid
+ * target key, or a target on a server that does not serve "user", throws: the
+ * catalog is refused.
+ */
+export function mcpCredentialTarget(name: string, cfg: unknown, contexts: ReadonlySet<string>): string | undefined {
+    const value = cfg && typeof cfg === "object" ? (cfg as { credentialTarget?: unknown }).credentialTarget : undefined;
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || !CREDENTIAL_TARGET.test(value)) {
+        throw new Error(`MCP server "${name}": credentialTarget must be an identity token target key; got ${JSON.stringify(value)}.`);
+    }
+    if (!contexts.has("user")) {
+        throw new Error(`MCP server "${name}": credentialTarget is only valid when identityContexts includes "user".`);
+    }
+    return value;
 }
 
 // ─── Allowlist ──────────────────────────────────────────────────

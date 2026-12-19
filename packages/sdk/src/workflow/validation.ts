@@ -3,6 +3,7 @@ import { workflowSaveCompilation } from "./agent-models.js";
 import { compileWorkflow, type WorkflowDiagnostic } from "./compiler.js";
 import { WORKFLOW_SCRIPTS_DISABLED, workflowScriptNodes, workflowScriptsDisabledText } from "./scripts-gate.js";
 import { workflowToolDiagnostics } from "./tool-requirements.js";
+import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindRefusalText, workflowStepKindViolation, type WorkflowStepKindPolicy } from "./step-kind-policy.js";
 import { workflowGraphJson } from "./tools.js";
 
 export interface WorkflowValidationDiagnostic {
@@ -45,6 +46,8 @@ export async function validateWorkflowYaml(
     yaml: string,
     options?: {
         scripts?: boolean;
+        /** The deployment's step-kind policy: one list for every identity, so a refused kind is an error. */
+        stepKinds?: { policy: WorkflowStepKindPolicy };
         decisionCapability?: () => Promise<ClusterDecisionCapability>;
     },
 ): Promise<WorkflowValidationResult> {
@@ -64,6 +67,18 @@ export async function validateWorkflowYaml(
                 code: WORKFLOW_SCRIPTS_DISABLED,
                 path: `states.${scriptNodes[0]}.type`,
                 message: workflowScriptsDisabledText(scriptNodes, "save"),
+            });
+        }
+    }
+
+    if (options?.stepKinds) {
+        const violation = workflowStepKindViolation(options.stepKinds.policy, compiled.ir);
+        if (violation) {
+            extraDiagnostics.push({
+                severity: "error",
+                code: WORKFLOW_STEP_KIND_NOT_ALLOWED,
+                path: `states.${violation.nodes[0]}.type`,
+                message: workflowStepKindRefusalText(violation.kind, violation.nodes),
             });
         }
     }

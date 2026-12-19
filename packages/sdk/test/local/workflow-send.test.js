@@ -65,6 +65,7 @@ import {
     workflowSendClientMessageId, workflowSendInstanceId, workflowSendPrompt,
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -253,7 +254,7 @@ function testQueue() {
  * state delivers through that test queue; without it, through the runtime's default (its activity's durable client).
  * With `wrapStore`, the runtime's store is the one it returns for that store.
  */
-async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true } = {}) {
+async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true, recipientVersion = "1.0.89" } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -274,7 +275,9 @@ async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 5
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async (sessionId) => catalog.softDeleteSession(sessionId),
         wakeBackstopMs,
-        ...(queue ? { sessionQueue: queue.wrap(sessionQueueTransport(client)) } : {}),
+        // The recipient test double stands for a session at `recipientVersion` (round 6: readable text is queued only for
+        // a recipient that rechecks it at its release, 1.0.89 or later).
+        sessionQueue: { ...(queue ? queue.wrap(sessionQueueTransport(client)) : sessionQueueTransport(client)), version: async () => recipientVersion },
     });
     await runtime.start();
     const host = { catalog, store, duroxideClient: client };
@@ -364,6 +367,15 @@ function compressFinalizeSchedule(delayMs) {
         WORKFLOW_FINALIZE_DELAYS_MS.splice(0, WORKFLOW_FINALIZE_DELAYS_MS.length, ...PRODUCTION_FINALIZE_DELAYS_MS);
         expect([...WORKFLOW_FINALIZE_DELAYS_MS]).toEqual(PRODUCTION_FINALIZE_DELAYS_MS);
     };
+}
+
+
+/** Seal this process's registry as another identity configuration: the "default" identity under the given rule and version. */
+function sealIdentityConfiguration(version, rule = () => "allow") {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version });
+    sealIdentityRegistry();
 }
 
 describe("workflow messaging send", () => {
@@ -1176,4 +1188,80 @@ describe("workflow messaging send", () => {
             expect((await h.store.listInbox(late.receiver.runId)).map(message => message.messageId)).toEqual([late.given.messageId]);
         } finally { await h.stop(); }
     });
+
+    it("IDR-REL-1 releases no payload when the recipient or the identity configuration changes between the attempt's claim and its release", { timeout: TIMEOUT }, async () => {
+        const queue = testQueue();
+        let afterBegin = null;
+        let onRelease = null;
+        const h = await harness(getEnv(), {
+            queue,
+            wrapStore: store => {
+                const wrapped = Object.create(store);
+                wrapped.beginDelivery = async (...args) => {
+                    const begun = await store.beginDelivery(...args);
+                    if (begun.kind === "deliver" && afterBegin) { const change = afterBegin; afterBegin = null; await change(); }
+                    return begun;
+                };
+                wrapped.deliveryReleaseRefusal = async (...args) => {
+                    try { return await store.deliveryReleaseRefusal(...args); } catch (error) {
+                        if (onRelease) { const restore = onRelease; onRelease = null; restore(error); }
+                        throw error;
+                    }
+                };
+                return wrapped;
+            },
+        });
+        try {
+            const alice = { provider: "test", subject: `alice-${randomUUID()}` };
+            const parent = await sessionOf(h, alice);
+
+            // The recipient is deleted after the attempt was counted and before its payload is queued: nothing is queued.
+            const peer = await sessionOf(h, alice);
+            await inboxOf(h, peer.sessionId, 1);
+            afterBegin = () => h.catalog.softDeleteSession(peer.sessionId);
+            const deleted = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: peer.sessionId } });
+            expect(await finished(h.store, deleted.runId)).toMatchObject({ status: "failed",
+                terminalOutput: { code: "unavailable", details: { sessionId: peer.sessionId } } });
+            expect(await tellOf(h.store, deleted.runId)).toMatchObject({ outcome: "unavailable", winner: "delivery" });
+            expect(await h.store.listOutbox(deleted.runId)).toEqual([expect.objectContaining({ state: "failed", attempts: 1, receipt: null })]);
+            expect(queue.calls.enqueue).toEqual([]);
+
+            // Another identity configuration takes over after the claim: the release refuses before anything is queued. The
+            // configuration is restored when the release refuses, and the retry delivers the message once.
+            const other = await sessionOf(h, alice);
+            const otherInbox = await inboxOf(h, other.sessionId, 1);
+            let refusedWith = null;
+            let queuedAtRefusal = null;
+            afterBegin = () => sealIdentityConfiguration("another-configuration");
+            onRelease = (error) => { refusedWith = error.code; queuedAtRefusal = queue.calls.enqueue.length; resetIdentityRegistryForTests(); };
+            const changed = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: other.sessionId } });
+            expect(await finished(h.store, changed.runId)).toMatchObject({ status: "completed", terminalOutput: { attempts: 2 } });
+            expect(refusedWith).toBe("IDENTITY_REGISTRY_MISMATCH");
+            expect(queuedAtRefusal).toBe(0);
+            expect(queue.calls.enqueue).toHaveLength(1);
+            expect(await otherInbox.messages()).toHaveLength(1);
+        } finally { resetIdentityRegistryForTests(); await h.stop(); }
+    });
+
+    // Identity model step A, Security round 6 (finding 2): outside the durable intake a send's readable text is queued
+    // only for a recipient that rechecks it at its release (1.0.89). An older or unknown recipient gets no queue event.
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+    for (const [label, recipientVersion] of [["1.0.88", "1.0.88"], ["unknown", null]]) {
+        it(`R6-WFSEND fails a send unsupported_contract for a recipient at ${label}: no queue event reaches it`, { timeout: TIMEOUT }, async () => {
+            const queue = testQueue();
+            const h = await harness(getEnv(), { queue, recipientVersion });
+            try {
+                const alice = { provider: "test", subject: `alice-${randomUUID()}` };
+                const parent = await sessionOf(h, alice);
+                const peer = await sessionOf(h, alice);
+                const peerInbox = await inboxOf(h, peer.sessionId, 1);
+                const run = await started(h, parent, SENDER({ recipient: '"${kv.peer}"' }), { owner: alice, vars: { peer: peer.sessionId } });
+                expect(await finished(h.store, run.runId)).toMatchObject({ status: "failed", terminalOutput: { code: "unsupported_contract" } });
+                expect(await tellOf(h.store, run.runId)).toMatchObject({ outcome: "unsupported_contract", winner: "delivery" });
+                expect(queue.calls.enqueue).toEqual([]);
+                // The recipient test double read nothing: it still waits for its one message.
+                expect((await h.client.getStatus(peerInbox.instanceId)).status).toBe("Running");
+            } finally { await h.stop(); }
+        });
+    }
 });

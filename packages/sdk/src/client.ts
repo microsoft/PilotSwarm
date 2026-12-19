@@ -44,6 +44,10 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
+import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
+import { isTransientCmsError } from "./cms-retry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
+import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
@@ -241,10 +245,112 @@ export class PilotSwarmClient {
          * and stays deleted; without it a create brings a deleted row back, as before.
          */
         refuseDeleted?: boolean;
+        /**
+         * Identity sessions: "user" binds a new ROOT session to `owner`'s identity for good; it can never be
+         * shared. Requires an authenticated owner and a deployment that registers Run-as-me (the identity registry).
+         * "default" is the deployment's default identity; any other value (the retired managed included) is refused
+         * first (IDENTITY_SELECTOR_INVALID). Children inherit it; never pass it with parentSessionId.
+         */
+        identityMode?: SessionIdentityMode;
+        /**
+         * The registered identity a new ROOT binds to (identity-registry.ts). Omitted: the registry's default. Checked here,
+         * at the create boundary, with `owner` as the verified principal, before anything is written, queued or acquired.
+         * On a child it is only an equality assertion against the inherited identity.
+         */
+        identityId?: string;
+        /** Where the create came in, for the identity's bind rule. Trusted in-process callers only; defaults to the SDK. */
+        identityBindContext?: IdentityBindContext;
+        /**
+         * Who authorizes creating a child under an identity session — its owner, or a
+         * session of its own tree. Without it, creating under an identity session is refused.
+         */
+        identityAccess?: IdentityAccess;
+        /** Set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
+        [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<PilotSwarmSession> {
+        // The identity-mode input first: an old or unknown value refuses before any default, admission or lookup.
+        assertIdentityModeInput(config?.identityMode);
         // ── Policy enforcement (client-side) ─────────────────
-        const policy = this._sessionPolicy;
+        let stepParent: WorkflowStepParent | null = null;
+        if (config?.parentSessionId) {
+            if (config[WORKFLOW_STEP_PARENT] === true) {
+                stepParent = await authorizeWorkflowStepParent(this._catalog as any, config.parentSessionId, config.owner);
+            }
+            if (!stepParent) {
+                await checkSessionInteraction(this._catalog as any, { access: config.identityAccess }, config.parentSessionId, { action: "Spawn under", kind: "spawn" });
+            }
+        }
         const isSubAgent = !!config?.parentSessionId;
+
+        const assertOwnerBoundRoot = () => {
+            // Also refused on a managed identity (Entra) database (env or catalog).
+            const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
+            if (disabled) {
+                throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);
+            }
+            if (isSubAgent) {
+                throw new IdentitySessionError("An identity session must be a root session; children inherit their parent's identity.", IDENTITY_SESSION_DENIED, 400);
+            }
+            if (!config?.owner?.provider || !config?.owner?.subject) {
+                throw new IdentitySessionError("An identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
+            }
+        };
+        if (config?.identityMode === "user") assertOwnerBoundRoot();
+
+        // The identity binding: resolved and bind-checked here, at the authoritative create boundary, on every attempt.
+        let identityMode: SessionIdentityMode | undefined = config?.identityMode === "user" ? "user" : undefined;
+        let identityId: string | null = null;
+        if (!isSubAgent) {
+            const registry = identityRegistry();
+            const owner = config?.owner;
+            const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
+            const ctx: IdentityBindContext = config?.identityBindContext
+                ?? { surface: "sdk", route: config?.agentId ? "agent" : "generic", ...(config?.agentId ? { agentName: config.agentId } : {}) };
+            // A Workflow's coordinating root selects its identity with identityId only: the legacy selector is not one there.
+            if (ctx.route === "workflow" && config?.identityMode === "user") throw identityBindError(IDENTITY_SELECTOR_INVALID);
+            const legacyMode = config?.identityMode === "user" || config?.identityMode === "default" ? config.identityMode : undefined;
+            const bound = registry.resolveCreate({
+                ...(config?.identityId !== undefined ? { identityId: config.identityId } : {}),
+                ...(legacyMode ? { identityMode: legacyMode } : {}),
+            }, principal, ctx, { legacyPins: legacyIdentityPins() });
+            identityId = bound.id;
+            if (registry.projectedMode(bound.id) === "user") {
+                // MCP asserts no signed-in person: an owner-bound identity is not bindable there.
+                if (ctx.surface === "mcp") throw identityBindError(IDENTITY_NOT_BINDABLE);
+                // A Workflow's coordinating root binds like any root (owner, privacy, admission below), unless the
+                // deployment does not run Workflows as you.
+                if (ctx.route === "workflow" && !userSessionSettings().workflows) {
+                    throw new IdentitySessionError(WORKFLOWS_NOT_AS_YOU, IDENTITY_SESSION_DENIED, 400);
+                }
+                if (identityMode !== "user") assertOwnerBoundRoot();
+                identityMode = "user";
+            }
+        } else {
+            // A child inherits its parent's identity. A parent whose stored identity id is removed or mode-incompatible
+            // starts no child: nothing is written or queued under it.
+            // A session with a parent id is never a root, a system child included: a parent identity read that fails or does
+            // not answer in time, or a parent that is not there, refuses the create before anything is written.
+            let parent: Awaited<ReturnType<NonNullable<SessionCatalog["getSessionIdentity"]>>> | null = null;
+            if (this._catalog?.getSessionIdentity) {
+                try {
+                    parent = await parentReadWithin(this._catalog.getSessionIdentity(config!.parentSessionId!));
+                } catch (error) {
+                    if (error instanceof IdentitySessionError) throw error;
+                    throw identityParentUnavailable(config?.sessionId ?? null, config!.parentSessionId!, isTransientCmsError(error));
+                }
+                if (!parent) throw identityParentMissing(config?.sessionId ?? null, config!.parentSessionId!);
+            }
+            const inherited = parent ? resolveSessionIdentityId(parent.identity, parent.mode) : null;
+            if (parent && typeof parent.identity === "string" && parent.identity !== "" && !inherited) {
+                throw new IdentitySessionError(
+                    `Create refused: the identity of session ${config!.parentSessionId} is no longer registered as it was; no child was created.`,
+                    IDENTITY_LOOKUP_UNAVAILABLE, 503);
+            }
+            // A selector is only an equality assertion and never rebinds.
+            if (config?.identityId !== undefined && (!inherited || inherited !== config.identityId)) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
+        }
+
+        const policy = this._sessionPolicy;
 
         // The "default" agent is a prompt overlay, not a session-level agent.
         // Reject it unconditionally regardless of policy mode.
@@ -341,7 +447,11 @@ export class PilotSwarmClient {
             ...(agentId ? { agentId } : {}),
             owner: config?.owner ?? null,
             groupId: config?.groupId ?? null,
-            visibility: config?.visibility ?? null,
+            visibility: identityMode === "user" || (identityId && identityRegistry().get(identityId)?.sharing === "private")
+                ? "private" : (config?.visibility ?? null),
+            ...(identityMode === "user" ? { identityMode: "user" as const } : {}),
+            ...(identityId ? { identityId } : {}),
+            ...(identityId && !isSubAgent ? { identityAdmission: admitIdentityRoot(sessionId, identityId) } : {}),
             creationConfig: configForRow
                 ? {
                     ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
@@ -359,6 +469,9 @@ export class PilotSwarmClient {
         if (createdRow?.sessionKind === "workflow" || createdConfig?.workflow) {
             throw Object.assign(new Error(`Session ${sessionId} already exists as a workflow session; no session was created.`),
                 { code: "SESSION_EXISTS", status: 409 });
+        }
+        if (stepParent && config?.parentSessionId) {
+            await assertWorkflowStepRow(this._catalog as any, sessionId, config.parentSessionId, stepParent);
         }
         if (fullConfig) this.sessionConfigs.set(sessionId, fullConfig);
         if (resolved) {
@@ -408,7 +521,15 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
+        /** "user": a Run-as-me root bound to this agent. The caller checks the agent's eligibility; the worker re-checks at bind. */
+        identityMode?: SessionIdentityMode;
+        /** The registered identity of the new root; see createSession. */
+        identityId?: string;
+        /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
+        identityBindContext?: IdentityBindContext;
     }): Promise<PilotSwarmSession> {
+        // The identity-mode input first: an old or unknown value refuses before the agent, a default or any lookup.
+        assertIdentityModeInput(opts?.identityMode);
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
         if (!allowed.includes(agentName)) {
@@ -430,6 +551,9 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.identityMode === "user" ? { identityMode: "user" as const } : {}),
+            ...(opts?.identityId !== undefined ? { identityId: opts.identityId } : {}),
+            identityBindContext: opts?.identityBindContext ?? { surface: "sdk", route: "agent", agentName },
         });
 
         // Set agent metadata in CMS (agentId + prefixed title)
@@ -508,6 +632,7 @@ export class PilotSwarmClient {
             contextTier: resolved.context ?? undefined,
             modelResolutionSource: resolved.source,
             isSystem: true,
+            identityId: systemSessionIdentityId(),
         });
         await this._catalog.recordEvents(sessionId, [{
             eventType: "session.model_resolved",
@@ -567,7 +692,15 @@ export class PilotSwarmClient {
 
     async resumeSession(sessionId: string, config?: ManagedSessionConfig & {
         onUserInputRequest?: UserInputHandler;
+        /** The owner or same-tree session authorizing a handle on an identity session. */
+        identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
+        // The handle sends and enqueues; an identity session gives one only to its owner or its own tree.
+        await checkSessionInteraction(this._catalog as any, { access: config?.identityAccess }, sessionId, { action: "Resume session", kind: "resume" });
+        if (config) {
+            const { identityAccess: _identityAccess, ...rest } = config;
+            config = rest as typeof config;
+        }
         const persisted = await this._catalog.getSession(sessionId).catch(() => null);
         if (persisted?.sessionKind === "workflow") {
             throw Object.assign(
@@ -667,7 +800,7 @@ export class PilotSwarmClient {
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts).
         const rows = (await this._catalog.listSessions()).filter(row => !isWorkflowTestBench(row));
-        return rows.map(row => ({
+        return rows.map(row => Object.defineProperty({
             sessionId: row.sessionId,
             sessionKind: row.sessionKind ?? "agent",
             status: (row.state as PilotSwarmSessionStatus) ?? "pending",
@@ -686,19 +819,31 @@ export class PilotSwarmClient {
             shortSummary: row.shortSummary ?? undefined,
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
+            rootSessionId: row.rootSessionId ?? row.sessionId,
+            identityMode: row.identityMode === "user" ? "user" as const : "default" as const,
+        } as PilotSwarmSessionInfo, SESSION_IDENTITY_ROW, {
+            // The stored name and binding, for the identity filter only (a hidden symbol: never serialized or copied).
+            value: Object.freeze({ identityId: row.identityId ?? null, identity: row.identity ?? null }),
+            enumerable: false,
         }));
     }
 
-    async deleteSession(sessionId: string): Promise<void> {
-        return this._deleteSession(sessionId);
+    async deleteSession(sessionId: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
+        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Delete session", kind: "control" });
+        await this._deleteSession(sessionId);
+    }
+
+    /** @internal A handle's own delete: the handle was authorized when it was created or resumed. */
+    async _deleteSessionAuthorized(sessionId: string): Promise<void> {
+        await this._deleteSession(sessionId);
     }
 
     /**
      * @internal
-     * Delete a session and its descendants. When `skipSelfOrchestrationCancel`
-     * is true (used by a session's own orchestration delete activity in 1.0.88+),
-     * descendants are still cancelled via Duroxide, while the target session's
-     * own orchestration is left to commit its command response and return
+     * Delete a session and its descendants, with no identity check: callers check access first.
+     * When `skipSelfOrchestrationCancel` is true (used by a session's own orchestration delete
+     * activity in 1.0.88+), descendants are still cancelled via Duroxide, while the target
+     * session's own orchestration is left to commit its command response and return
      * `"deleted"` itself.
      */
     async _deleteSession(
@@ -797,9 +942,10 @@ export class PilotSwarmClient {
      * their UI-generated client message ids. Convenience wrapper around
      * `PilotSwarmSession.cancelPendingMessage`.
      */
-    async cancelPendingMessage(sessionId: string, clientMessageIds: string[]): Promise<void> {
+    async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
+        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Cancel pending message", kind: "control" });
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");
@@ -1963,7 +2109,7 @@ export class PilotSwarmSession {
 
     async destroy(): Promise<void> {
         this._stopPolling();
-        await this.client.deleteSession(this.sessionId);
+        await this.client._deleteSessionAuthorized(this.sessionId);
     }
 
     /** Get a provider-capped latest page of persisted events from CMS. Use event paging to drain complete history. */

@@ -11,7 +11,10 @@ import {
     assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, jsonbSafeValue, jsonSha256, kindValueSha256, parseStoredJson, sha256Hex,
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
-import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
+import { interactionAllowed } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IdentitySessionError } from "../identity-base.js";
+import { assertIdentityFingerprint, identityRegistry } from "../identity-registry.js";
+import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority, type WorkflowMessageDirection } from "./authority.js";
 import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
     type WorkflowErrorRedaction,
@@ -281,6 +284,13 @@ export interface WorkflowRunRow {
     agentModels: string | null;
     /** Private immutable shared-provider bindings for Decision states (migration 0100). */
     decisionProviderBindings?: string | null;
+    /**
+     * The run's persisted identity binding (migration 0116): copied from its Workflow session at insert and immutable.
+     * Undefined when the schema or the row source does not carry it.
+     */
+    identity?: string | null;
+    identityProvider?: string | null;
+    identitySubject?: string | null;
     /** Re-run from a chosen visit provenance & cut guard (migration 0104). */
     rerunOfWorkflowSessionId?: string | null;
     rerunOfRunId?: string | null;
@@ -560,6 +570,19 @@ function authoritySessionFrom(row: Row): AuthoritySession {
     return {
         deleted: row.deleted_at !== null, isSystem: row.is_system === true, sessionKind: strOrNull(row, "session_kind"),
         parentSessionId: strOrNull(row, "parent_session_id"), owner: provider && subject ? { provider, subject } : null,
+        ...identityOfAuthorityRow(row),
+    };
+}
+/** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
+function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "identity" | "rootSessionId"> {
+    const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "default" ? "default" as const : null;
+    const provider = strOrNull(row, "identity_provider");
+    const subject = strOrNull(row, "identity_subject");
+    return {
+        identityMode: mode,
+        identityId: strOrNull(row, "identity"),
+        identity: mode === "user" && provider && subject ? { provider, subject } : null,
+        rootSessionId: strOrNull(row, "root_session_id"),
     };
 }
 function int(row: Row, column: string): number {
@@ -661,6 +684,9 @@ function runFrom(row: Row): WorkflowRunRow {
         agentModels: Object.hasOwn(row, "agent_models") ? strOrNull(row, "agent_models") : null,
         decisionProviderBindings: Object.hasOwn(row, "decision_provider_bindings")
             ? strOrNull(row, "decision_provider_bindings") : null,
+        ...(Object.hasOwn(row, "identity") ? { identity: strOrNull(row, "identity"),
+            identityProvider: Object.hasOwn(row, "identity_provider") ? strOrNull(row, "identity_provider") : null,
+            identitySubject: Object.hasOwn(row, "identity_subject") ? strOrNull(row, "identity_subject") : null } : {}),
         rerunOfWorkflowSessionId: Object.hasOwn(row, "rerun_of_workflow_session_id") ? strOrNull(row, "rerun_of_workflow_session_id") : null,
         rerunOfRunId: Object.hasOwn(row, "rerun_of_run_id") ? strOrNull(row, "rerun_of_run_id") : null,
         rerunFromExecutionId: Object.hasOwn(row, "rerun_from_execution_id") ? strOrNull(row, "rerun_from_execution_id") : null,
@@ -2064,6 +2090,17 @@ export class WorkflowStore {
     }
 
     /**
+     * A message is delivered only by a process with the identity configuration that admitted it (registry
+     * fingerprint). Another configuration throws IDENTITY_REGISTRY_MISMATCH before any side effect: the delivery may be
+     * retried after the rollout and is never revived as allowed. A message admitted before 0116 carries none.
+     */
+    private async assertAdmittedUnderThisConfiguration(client: PoolClient, exchangeId: string): Promise<void> {
+        const { rows } = await client.query(`SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [exchangeId]);
+        const admitted = rows[0]?.admission_fingerprint ?? null;
+        if (admitted !== null) assertIdentityFingerprint(admitted);
+    }
+
+    /**
      * Lock the workflow's session row and a typed-input sender's, then decide
      * the sender's authority (authority.ts) on what this transaction reads
      * after both locks are held: an input's acceptance and a receive's
@@ -2086,12 +2123,13 @@ export class WorkflowStore {
      * transaction: an admission is then retried by its activity, and a send
      * may be repeated with its operation id.
      */
-    private async lockInputSessions(client: PoolClient, workflowSessionId: string, senderSessionId: string)
+    private async lockInputSessions(client: PoolClient, workflowSessionId: string, senderSessionId: string,
+        direction: WorkflowMessageDirection = "input")
         : Promise<{ live: boolean; authority: TypedInputAuthority; senderParentSessionId: string | null }> {
         const locked = await this.lockSessionPair(client, workflowSessionId, senderSessionId);
         return {
             live: locked.workflow !== null && !locked.workflow.deleted,
-            authority: decideTypedInputAuthority({ workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId }),
+            authority: decideTypedInputAuthority({ workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId, direction }),
             senderParentSessionId: locked.other?.parentSessionId ?? null,
         };
     }
@@ -2123,6 +2161,14 @@ export class WorkflowStore {
         }
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
+                    CASE WHEN to_jsonb(s) ? 'identity_mode'
+                         THEN to_jsonb(s) ->> 'identity_mode'
+                         ELSE 'default'
+                    END AS identity_mode,
+                    to_jsonb(s) ->> 'identity_provider' AS identity_provider,
+                    to_jsonb(s) ->> 'identity_subject' AS identity_subject,
+                    to_jsonb(s) ->> 'identity' AS identity,
+                    COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
                LEFT JOIN ${this.t.sessionOwners} so ON so.session_id = s.session_id
@@ -4910,7 +4956,8 @@ export class WorkflowStore {
             const workflowSessionId = await this.workflowOfRun(client, input.runId);
             const sender = input.receive?.from ?? null;
             const other = sender ?? input.send?.recipient ?? input.request?.recipient ?? null;
-            const decided = other === null ? null : await this.lockInputSessions(client, workflowSessionId, other);
+            const direction = sender !== null ? "input" as const : input.send?.recipient ? "send" as const : "request" as const;
+            const decided = other === null ? null : await this.lockInputSessions(client, workflowSessionId, other, direction);
             const live = decided === null ? await this.lockLiveSession(client, workflowSessionId) : decided.live;
             const senderAuthority = decided === null || sender === null ? null : decided.authority;
             const run = await this.lockRun(client, input.runId);
@@ -5265,10 +5312,10 @@ export class WorkflowStore {
                 await client.query(
                     `INSERT INTO ${this.t.outbox}
                         (exchange_id, node_execution_id, workflow_session_id, run_id, mode, recipient_session_id, recipient_kind, contract, payload,
-                         payload_sha256, correlation, created_at)
-                     SELECT $1, $1, $2, $3, 'send', $4, $5, $6, $7, $8, $9, entered_at FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                         payload_sha256, correlation, created_at, admission_fingerprint)
+                     SELECT $1, $1, $2, $3, 'send', $4, $5, $6, $7, $8, $9, entered_at, $10 FROM ${this.t.nodes} WHERE node_execution_id = $1`,
                     [node.nodeExecutionId, workflowSessionId, input.runId, send.recipient, recipientKind, send.contract, send.payloadText,
-                        sha256Hex(send.payloadText), send.correlationText]);
+                        sha256Hex(send.payloadText), send.correlationText, identityRegistry().fingerprint]);
             }
             // A request admitted pending: its message's intent (outbox, mode request) and its immutable request record,
             // with the node's deadline and entry time, before any delivery.
@@ -5276,10 +5323,10 @@ export class WorkflowStore {
                 await client.query(
                     `INSERT INTO ${this.t.outbox}
                         (exchange_id, node_execution_id, workflow_session_id, run_id, mode, recipient_session_id, recipient_kind, contract, payload,
-                         payload_sha256, correlation, created_at)
-                     SELECT $1, $1, $2, $3, 'request', $4, 'agent', $5, $6, $7, $8, entered_at FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                         payload_sha256, correlation, created_at, admission_fingerprint)
+                     SELECT $1, $1, $2, $3, 'request', $4, 'agent', $5, $6, $7, $8, entered_at, $9 FROM ${this.t.nodes} WHERE node_execution_id = $1`,
                     [node.nodeExecutionId, workflowSessionId, input.runId, request.recipient, request.contract, request.payloadText,
-                        sha256Hex(request.payloadText), request.correlationText]);
+                        sha256Hex(request.payloadText), request.correlationText, identityRegistry().fingerprint]);
                 const { rows: recorded } = await client.query(
                     `INSERT INTO ${this.t.requests}
                         (exchange_id, workflow_session_id, run_id, responder_session_id, contract, request_sha256, response_schema, deadline_at, created_at)
@@ -6057,6 +6104,9 @@ export class WorkflowStore {
                 requester: locked.workflow, definition: locked.definition, actor: locked.other,
                 actorSessionId: input.actorSessionId, responderSessionId: request.responderSessionId,
             }) !== "allowed") throw notFound();
+            // A response is written only by a process with the identity configuration that admitted the request: another
+            // configuration throws IDENTITY_REGISTRY_MISMATCH before any write (replays and operation bindings included).
+            await this.assertAdmittedUnderThisConfiguration(client, request.exchangeId);
             const requesterLive = locked.workflow !== null && !locked.workflow.deleted;
 
             // 2. The operation id and the call, for the responder only.
@@ -6291,6 +6341,7 @@ export class WorkflowStore {
             if (locked.workflow === null || locked.workflow.deleted || node.state !== "pending") return { result: "decided" as const, node };
             const authority = decideTypedInputAuthority({
                 workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId: request.responderSessionId,
+                direction: "response",
             });
             const decision = authority !== "allowed" ? results.refused[authority] : results.ended;
             if (decision === null) return { result: "live" as const, node };
@@ -6309,6 +6360,26 @@ export class WorkflowStore {
             if (!completed[0]) return { result: "expired" as const, node };
             await this.project(client, projection);
             return { result: "failed" as const, node: nodeFrom(completed[0]) };
+        });
+    }
+
+    /**
+     * The release recheck of an agent delivery (a send's or a request's plain prompt): immediately before the payload
+     * is put on the recipient's queue, the Workflow and its recipient are locked and decided again by the rule for the
+     * message's real operation, and the message must have been admitted under this process's identity configuration
+     * (another configuration throws IDENTITY_REGISTRY_MISMATCH: nothing is released and the attempt may be retried).
+     * Returns the refusal that now stands, or null when the payload may be released. Writes nothing.
+     */
+    async deliveryReleaseRefusal(nodeExecutionId: string): Promise<RecipientRefusal | null> {
+        return this.transaction(async client => {
+            const { rows: found } = await client.query(
+                `SELECT workflow_session_id, recipient_session_id, mode FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
+            if (!found[0]) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${nodeExecutionId} has no outbox message.`);
+            const decided = await this.lockInputSessions(client, str(found[0], "workflow_session_id"), str(found[0], "recipient_session_id"),
+                str(found[0], "mode") === "request" ? "request" : "send");
+            await this.assertAdmittedUnderThisConfiguration(client, nodeExecutionId);
+            if (!decided.live) return "unavailable";
+            return (await this.recipientDecision(client, decided.authority, str(found[0], "recipient_session_id"))).refusal;
         });
     }
 
@@ -6338,7 +6409,8 @@ export class WorkflowStore {
             const { rows: found } = await client.query(
                 `SELECT workflow_session_id, recipient_session_id FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
             if (!found[0]) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${nodeExecutionId} has no outbox message.`);
-            const decided = await this.lockInputSessions(client, str(found[0], "workflow_session_id"), str(found[0], "recipient_session_id"));
+            const decided = await this.lockInputSessions(client, str(found[0], "workflow_session_id"), str(found[0], "recipient_session_id"), "request");
+            await this.assertAdmittedUnderThisConfiguration(client, nodeExecutionId);
             const { rows: nodes } = await client.query(`SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
             const { rows: messages } = await client.query(
                 `SELECT ${OUTBOX_COLUMNS} FROM ${this.t.outbox} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
@@ -6630,10 +6702,12 @@ export class WorkflowStore {
         const attemptToken = intake === undefined ? null : intakeId(intake.attemptToken, "attemptToken");
         return this.transaction(async client => {
             const { rows: found } = await client.query(
-                `SELECT workflow_session_id, recipient_session_id FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
+                `SELECT workflow_session_id, recipient_session_id, mode FROM ${this.t.outbox} WHERE node_execution_id = $1`, [nodeExecutionId]);
             if (!found[0]) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${nodeExecutionId} has no outbox message.`);
             const workflowSessionId = str(found[0], "workflow_session_id");
-            const decided = await this.lockInputSessions(client, workflowSessionId, str(found[0], "recipient_session_id"));
+            const decided = await this.lockInputSessions(client, workflowSessionId, str(found[0], "recipient_session_id"),
+                str(found[0], "mode") === "request" ? "request" : "send");
+            await this.assertAdmittedUnderThisConfiguration(client, nodeExecutionId);
             const { rows: nodes } = await client.query(`SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
             const { rows: messages } = await client.query(
                 `SELECT ${OUTBOX_COLUMNS} FROM ${this.t.outbox} WHERE node_execution_id = $1 FOR UPDATE`, [nodeExecutionId]);
@@ -7022,6 +7096,18 @@ export class WorkflowStore {
         return this.transaction<WorkflowIntakeClaimResult>(async client => {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
+            // A message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
+            if (!locked.sender || !locked.recipient || !interactionAllowed(locked.sender, locked.recipient, "send")) {
+                return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
+            }
+            // Admitted under another identity configuration (registry fingerprint): not delivered here; a retry after the
+            // rollout may deliver it, it is never revived as allowed. A message admitted before 0116 carries none.
+            const { rows: admitted } = await client.query(
+                `SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [envelope.exchangeId]);
+            const fingerprint = admitted[0]?.admission_fingerprint ?? null;
+            if (fingerprint !== null && fingerprint !== identityRegistry().fingerprint) {
+                return { result: "unverified", reason: "the exchange was admitted under another identity configuration" };
+            }
             const { outbox } = locked;
             const { rows: existing } = await client.query(
                 `SELECT ${INTAKE_COLUMNS} FROM ${this.t.intake} WHERE exchange_id = $1 FOR UPDATE`, [outbox.exchangeId]);
@@ -7069,6 +7155,45 @@ export class WorkflowStore {
     }
 
     /**
+     * Immediately before an intake item's text is released (bound to an invocation, or admitted into a model request,
+     * retries included): each message must have been admitted under this process's identity configuration (another
+     * throws IDENTITY_REGISTRY_MISMATCH), and the Workflow that sent it and its recipient must still pass the
+     * interaction rule for a send, on their live rows as they are now (a deleted party, or a refusal, throws
+     * IDENTITY_SESSION_DENIED). Either
+     * refusal writes nothing and releases no text; the step may be retried. Rows are read in the caller's transaction.
+     */
+    private async assertIntakeRelease(client: PoolClient, exchangeIds: readonly string[], recipientSessionId: string): Promise<void> {
+        if (exchangeIds.length === 0) return;
+        const { rows: messages } = await client.query(
+            `SELECT exchange_id, workflow_session_id, admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = ANY($1::text[])`,
+            [[...exchangeIds]]);
+        for (const message of messages) {
+            const admitted = strOrNull(message, "admission_fingerprint");
+            if (admitted !== null) assertIdentityFingerprint(admitted);
+        }
+        const sessionIds = [...new Set([recipientSessionId, ...messages.map((row: Row) => str(row, "workflow_session_id"))])];
+        const { rows } = await client.query(
+            `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
+                    CASE WHEN to_jsonb(s) ? 'identity_mode' THEN to_jsonb(s) ->> 'identity_mode' ELSE 'default' END AS identity_mode,
+                    to_jsonb(s) ->> 'identity_provider' AS identity_provider,
+                    to_jsonb(s) ->> 'identity_subject' AS identity_subject,
+                    to_jsonb(s) ->> 'identity' AS identity,
+                    COALESCE(s.root_session_id, s.session_id) AS root_session_id,
+                    NULL::text AS owner_provider, NULL::text AS owner_subject
+               FROM ${this.t.sessions} s WHERE s.session_id = ANY($1::text[])`, [sessionIds]);
+        const found = new Map<string, AuthoritySession>(rows.map(row => [str(row, "session_id"), authoritySessionFrom(row)] as [string, AuthoritySession]));
+        const recipient = found.get(recipientSessionId) ?? null;
+        const byExchange = new Map<string, Row>(messages.map((row: Row) => [str(row, "exchange_id"), row] as [string, Row]));
+        for (const exchangeId of exchangeIds) {
+            const message = byExchange.get(exchangeId);
+            const workflow = message ? found.get(str(message, "workflow_session_id")) ?? null : null;
+            if (!message || !workflow || !recipient || workflow.deleted || recipient.deleted || !interactionAllowed(workflow, recipient, "send")) {
+                throw new IdentitySessionError(`${IDENTITY_SESSION_DENIED}: the held message ${exchangeId} may no longer reach its recipient and was not released.`);
+            }
+        }
+    }
+
+    /**
      * Bind held claims to an invocation (design 5.2, 5.5): the logical
      * admission. Under the invocation's lock (lockIntakeInvocation), its
      * first bind stores its complete membership once (each exchange with its
@@ -7105,6 +7230,9 @@ export class WorkflowStore {
                     intakeBroken(row.exchangeId, `it is bound to invocation ${invocationId} but is not one of its members`);
                 }
             }
+            // Rechecked immediately before the text leaves the store: a policy or configuration change since the claim
+            // binds nothing and releases no text.
+            await this.assertIntakeRelease(client, items.map(item => item.exchangeId), recipientSessionId);
             const texts: WorkflowIntakeBoundText[] = items.map(item => {
                 const row = rows.get(item.exchangeId) ?? intakeBroken(item.exchangeId, "it has no intake row");
                 assertIntakeHolder(row, recipientSessionId, item.claimId);
@@ -7204,6 +7332,8 @@ export class WorkflowStore {
                 active.push(row);
             }
             if (stale) return { allowed: false, reason: "settled" };
+            // Rechecked immediately before the items may be included in a model request, retries included.
+            await this.assertIntakeRelease(client, items.map(item => item.exchangeId), recipientSessionId);
             if (active.length !== items.length || active.some((row, index) => row.exchangeId !== items[index].exchangeId)) {
                 return intakeBroken(items[0].exchangeId, `the admission does not name invocation ${invocationId}'s active batch in its order`);
             }

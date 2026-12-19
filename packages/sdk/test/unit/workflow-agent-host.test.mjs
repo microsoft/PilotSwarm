@@ -20,6 +20,7 @@
  * Run: node --test test/unit/workflow-agent-host.test.mjs
  */
 import test from "node:test";
+import { WORKFLOW_STEP_PARENT } from "../../dist/identity-sessions.js";
 import assert from "node:assert/strict";
 import {
     clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
@@ -256,7 +257,7 @@ test("the client-based creator starts a client, creates the child, titles it and
     assert.deepEqual(calls, [
         "start",
         // Review DRR-1: the child is never brought back from a deletion.
-        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, refuseDeleted: true, model: "azure-openai:gpt-test",
+        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, refuseDeleted: true, [WORKFLOW_STEP_PARENT]: true, model: "azure-openai:gpt-test",
             workspace: spec.workspace, workspaceDefaults: spec.workspaceDefaults,
             boundAgentName: "kit:reviewer", agentId: "reviewer", toolNames: ["read_file"] }],
         ["title", "child-1", { title: "Workflow step: review" }],
@@ -284,4 +285,25 @@ test("review DRR-1: a create that finds the agent session deleted is refused una
         createChild: async () => { throw new Error("connection reset"); },
     });
     await assert.rejects(flaky.spawn(request()), /connection reset/);
+});
+
+test("an owner read that fails after the level check refuses the step: the child is never created ownerless", async () => {
+    const sessions = rows();
+    let reads = 0;
+    const created = [];
+    const host = createWorkflowAgentNodeHost({
+        getSession: async id => {
+            if (id === "P" && ++reads > 1) throw Object.assign(new Error("raw catalog text 5d0"), { code: "ECONNRESET" });
+            return sessions[id] ?? null;
+        },
+        getSessionCreationConfig: async () => null,
+        resolveAgent: async () => null,
+        createChild: async spec => { created.push(spec); },
+    });
+    let outcome;
+    try { outcome = await host.spawn(request()); } catch (error) { outcome = { thrown: error }; }
+    assert.deepEqual(created, [], "nothing is created");
+    const code = outcome?.thrown?.code ?? outcome?.refused?.code;
+    assert.ok(code, `the step is refused: ${JSON.stringify(outcome)}`);
+    assert.ok(!JSON.stringify(outcome?.refused ?? outcome?.thrown?.message ?? "").includes("raw catalog text 5d0"));
 });

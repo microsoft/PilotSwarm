@@ -88,6 +88,7 @@ import { workflowLiveControllerInstanceId, workflowSendClientMessageId, workflow
 import { nodeExecutionIdFor, WorkflowStore } from "../../src/workflow/store.ts";
 import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { runWorkflowIntakeSettle } from "../../src/workflow/intake-activities.ts";
+import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-intake-store-test" };
@@ -353,6 +354,15 @@ async function intakeHarness(env) {
             await hookedPool.end();
         },
     };
+}
+
+
+/** Seal this process's registry as another identity configuration: the "default" identity under the given rule and version. */
+function sealIdentityConfiguration(version, rule = () => "allow") {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerInteractionPolicy(rule, { refusalCodes: ["EXAMPLE_REFUSED"], version });
+    sealIdentityRegistry();
 }
 
 describe("workflow durable intake: the outbox fence", () => {
@@ -1524,5 +1534,46 @@ describe("workflow durable intake: the possible-exposure record and its fences (
             expect(await x.exposure("inv-1")).toEqual(record);
             expect(await x.read(a)).toEqual(bound);
         } finally { await h.stop(); }
+    });
+
+    it("IDR-REL-3 binds and admits no held text when the interaction policy or the identity configuration changed after the claim", { timeout: TIMEOUT }, async () => {
+        // One configuration for the whole test, whose rule reads `decision` when it is applied: the policy changes, the
+        // configuration (and so its fingerprint) does not.
+        let decision = "allow";
+        const configure = (version) => sealIdentityConfiguration(version, () => (decision === "allow" ? "allow" : { refuse: "EXAMPLE_REFUSED" }));
+        configure("dynamic-1");
+        const h = await intakeHarness(getEnv());
+        try {
+            const x = await exposureItems(h, 3);
+            const [a, b, c] = x.ids;
+            const heldA = await x.read(a);
+            // The policy now refuses the pair: the bind releases nothing and writes nothing.
+            decision = "deny";
+            await expectCode(x.bind("inv-1", [a]), "IDENTITY_SESSION_DENIED");
+            expect(await x.read(a)).toEqual(heldA);
+            decision = "allow";
+            expect(await x.bind("inv-1", [a])).toMatchObject({ bound: true });
+            // Refused again at the model-request admission: no exposure is recorded, and the own retry under the allowing
+            // policy is admitted.
+            decision = "deny";
+            await expectCode(x.expose("inv-1", "att-1", [a]), "IDENTITY_SESSION_DENIED");
+            expect(await x.exposure("inv-1")).toBeNull();
+            decision = "allow";
+            expect(await x.expose("inv-1", "att-1", [a])).toEqual({ allowed: true });
+
+            // Another identity configuration after the claim: the bind refuses before it reads the text.
+            const heldB = await x.read(b);
+            configure("dynamic-2");
+            await expectCode(x.bind("inv-2", [b]), "IDENTITY_REGISTRY_MISMATCH");
+            configure("dynamic-1");
+            expect(await x.read(b)).toEqual(heldB);
+            expect(await x.bind("inv-2", [b])).toMatchObject({ bound: true });
+
+            // The sending Workflow is deleted after the claim (its row still exists): its held text is never released.
+            const heldC = await x.read(c);
+            await h.catalog.softDeleteSession((await h.store.readOutboxMessage(c)).workflowSessionId);
+            await expectCode(x.bind("inv-3", [c]), "IDENTITY_SESSION_DENIED");
+            expect(await x.read(c)).toEqual(heldC);
+        } finally { await h.stop(); resetIdentityRegistryForTests(); }
     });
 });

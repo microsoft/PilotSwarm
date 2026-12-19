@@ -507,6 +507,13 @@ states, clock waits, revision tests and a person's workflow commands, on every
 deployment. Script states run by default; `PILOTSWARM_WORKFLOW_SCRIPTS=0` on
 every worker (and the portal and the MCP server) turns them off. Workflow test
 mode still needs `PILOTSWARM_WORKFLOW_TEST_MODE=on`.
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (unset: every step kind) limits the step
+kinds of every session, whatever its identity, for example
+`default=agent,script,decision,spawn`; `PILOTSWARM_USER_SESSION_STEP_KINDS` is
+retired and stops startup. Set them on
+the workers, the portal and the MCP server alike. A malformed or blank value fails startup.
+Drain every worker that does not enforce the setting (an older image) before
+you rely on it.
 
 A script runs on the worker's Node, and Node's permission model does not limit
 the network: a script, like an agent shell, reaches what the worker pod

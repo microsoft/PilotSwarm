@@ -33,6 +33,7 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
         parentSessionId: child ? "parent-session" : null, rootSessionId: child ? "parent-session" : "capability-session" };
     const rows = new Map([[row.sessionId, row], ["parent-session", { ...row, sessionId: "parent-session", parentSessionId: null }]]);
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => rows.get(id) ?? null,
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},

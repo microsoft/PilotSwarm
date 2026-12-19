@@ -1,11 +1,14 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
+import { CONNECTED_SESSIONS_TITLE, sessionAllowsSharing, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
+    identityToolCallsTabVisible, inspectorTabsForSession, defaultBindableIdentityId } from "../../core/src/identity-ui.js";
+import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { FeatureFlagsPanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -108,6 +111,8 @@ import {
     isVirtualSessionRowId,
     selectSessionStatusSummary,
     selectStatusBar,
+    selectIdentityWaitingBar,
+    selectIdentityParkedBar,
     selectThemePickerModal,
     selectTurnControlView,
     selectTurnStateLabel,
@@ -116,6 +121,7 @@ import {
     STEER_HOLD_MS,
     SESSION_NAV_SETTLE_MS,
     selectConfirmModal,
+    identityTokenCountdownText,
     defaultOwnerFilterForPrincipal,
     normalizeStoredLayoutAdjustments,
     normalizeChatReading,
@@ -182,6 +188,7 @@ const INSPECTOR_TAB_LABELS = {
     history: "Duroxide Event History",
     files: "Files",
     stats: "Stats",
+    [IDENTITY_TOOL_CALLS_TAB]: IDENTITY_TOOL_CALLS_TAB_LABEL,
 };
 // Glyphs for the icon-only Inspector tab row (labels move into hover/long-press
 // tooltips via IconButton, matching the session toolbar treatment).
@@ -196,6 +203,7 @@ const INSPECTOR_TAB_ICONS = {
     history: DuroxideGlyph,
     files: FilesGlyph,
     stats: StatsGlyph,
+    [IDENTITY_TOOL_CALLS_TAB]: AsYouGlyph,
 };
 
 function cycleTabs(tabs, current, delta) {
@@ -278,6 +286,17 @@ export function setPortalWorkspaceFiles(on) {
 function copySessionLinkText(url) {
     const text = formatPortalLinksForCopy(buildPortalLinks(url, portalLinkOrigins));
     if (navigator?.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+/** Time left on a sign-in request, refreshed every second while the prompt is open. */
+function IdentityTokenCountdown({ expiresAt }) {
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [expiresAt]);
+    const text = identityTokenCountdownText(expiresAt, now);
+    return text ? React.createElement("p", { className: "ps-identity-countdown", role: "timer", "aria-live": "off", style: { margin: 0 } }, text) : null;
 }
 
 /**
@@ -816,10 +835,19 @@ async function saveProfileSettings(controller, settings) {
     finally { if (profileSaveQueues.get(controller) === next) profileSaveQueues.delete(controller); }
 }
 
+// "As you" joins the row only for a session bound to a non-default identity (identity-ui.js).
 function getVisibleInspectorTabs(controller) {
-    return supportsArtifactBrowser(controller)
+    const base = supportsArtifactBrowser(controller)
         ? INSPECTOR_TABS
         : INSPECTOR_TABS.filter((tab) => tab !== "files");
+    const state = controller?.getState?.();
+    const sessions = state?.sessions;
+    return inspectorTabsForSession(base, sessions?.byId?.[sessions?.activeSessionId], controller?.transport, defaultBindableIdentityId(state));
+}
+
+function useIdentityToolCallsTabVisible(controller) {
+    return useControllerSelector(controller, (state) =>
+        identityToolCallsTabVisible(state.sessions.byId?.[state.sessions.activeSessionId], controller?.transport, defaultBindableIdentityId(state)));
 }
 
 function shallowEqualObject(left, right) {
@@ -2187,6 +2215,18 @@ function Runs({ runs, theme }) {
                 const words = run.title || "Has Workflows";
                 return React.createElement("span", { key: index, className: "ps-workflow-owner-mark", title: words, role: "img", "aria-label": words,
                     "data-workflow-owner": "true" }, React.createElement(WorkflowGlyph, { decorative: true }));
+            }
+            if (run?.role === "identityPending") {
+                // A token request from this session or its tree waits for the owner's Allow.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-pending", style, title: "A tool call is waiting for you to Allow or Deny it." }, String(run.text || "").trim());
+            }
+            if (run?.role === "identityWaiting") {
+                // A sign-in request expired unanswered: the session waits until the owner wakes it.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-waiting", style, title: "Waiting on your approval. Open the session and click Retry and ask me, or send it any message." }, String(run.text || "").trim());
+            }
+            if (run?.role === "identityBadge") {
+                // An identity ("Run as me") session, beside its title.
+                return React.createElement("span", { key: index, className: "ps-identity-badge", title: "Uses your sign-in. Private, no sharing." }, String(run.text || "").trim());
             }
             if (run?.role === "sessionKind") {
                 // Stage 2.3: a session made for a package's Workflow Definition says which one.
@@ -4050,11 +4090,16 @@ function HtmlArtifactPreviewPanel({
     // a pane resize changes only the SCALE — the document does not need to be
     // reloaded, and reloading would cost the reader their scroll position on
     // something as ordinary as rotating the phone.
-    const frames = useHtmlPreviewReload(frameHostRef, mode === "rendered" && !fitActive, `${sessionId}/${filename}`, zoom);
+    // HTML from a session that is not loaded or has no known identity mode is never rendered: it is shown as source
+    // text, the same as its canvas, and no frame or object URL is made for it.
+    const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
+    const restricted = !framePolicy.rendered;
+    const viewMode = restricted ? "source" : mode;
+    const frames = useHtmlPreviewReload(frameHostRef, viewMode === "rendered" && !fitActive, `${sessionId}/${filename}`, zoom);
     // On a phone the page reports two fingers, so Back and Forward work over
     // it too. Desktop previews keep their exact bytes.
     const phone = useMediaQuery(MOBILE_MEDIA_QUERY);
-    useArtifactTouchSwipe(phone && mode === "rendered", frameHostRef);
+    useArtifactTouchSwipe(phone && viewMode === "rendered", frameHostRef);
 
     // The object URL is owned by this component — created on mount, revoked on
     // unmount or artifact change. It deliberately does not share the thumbnail
@@ -4063,7 +4108,7 @@ function HtmlArtifactPreviewPanel({
     React.useEffect(() => {
         setFrameUrl(null);
         setError(null);
-        if (mode !== "rendered" || !controller || !sessionId || !filename) return undefined;
+        if (viewMode !== "rendered" || !controller || !sessionId || !filename) return undefined;
         let cancelled = false;
         let created = null;
         fetchArtifactHtmlObjectUrl(controller, sessionId, filename, false, false, phone)
@@ -4080,15 +4125,15 @@ function HtmlArtifactPreviewPanel({
             cancelled = true;
             if (created) URL.revokeObjectURL(created);
         };
-    }, [controller, sessionId, filename, mode, phone]);
+    }, [controller, sessionId, filename, viewMode, phone]);
 
     const deepLink = buildArtifactLinkUrl(sessionId, filename);
     const actions = chromeless ? null : React.createElement(React.Fragment, null,
-        React.createElement(HtmlViewModeToggle, { mode, setMode }),
-        mode === "rendered"
+        !restricted ? React.createElement(HtmlViewModeToggle, { mode, setMode }) : null,
+        viewMode === "rendered"
             ? React.createElement(HtmlFitWidthToggle, { fitWidth, setFitWidth })
             : null,
-        mode === "rendered"
+        viewMode === "rendered"
             ? React.createElement(HtmlZoomControl, { zoom, setZoom })
             : null,
         deepLink
@@ -4099,8 +4144,10 @@ function HtmlArtifactPreviewPanel({
             })
             : null);
 
-    const body = mode === "source"
-        ? React.createElement(HtmlArtifactSourcePanel, { controller, sessionId, filename, theme })
+    const body = viewMode === "source"
+        ? React.createElement(HtmlArtifactSourcePanel, {
+            controller, sessionId, filename, theme, notice: restricted ? IDENTITY_HTML_SOURCE_NOTICE : null, SourceText: HtmlSourceText,
+        })
         : error
             ? React.createElement("div", { className: "ps-html-preview-status" },
                 React.createElement("p", null, `Could not load ${filename}: ${error}`),
@@ -4146,11 +4193,12 @@ function HtmlArtifactPreviewPanel({
                         src: frameUrl,
                         title: filename || "HTML artifact",
                         // No allow-same-origin — see the block comment above.
-                        sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+                        // A rendered policy carries its sandbox: scripted, or static (no script) for a Run as me page.
+                        sandbox: framePolicy.sandbox,
                         // Opaque origin ≠ "self", so the autoplay policy would
                         // silently mute an interactive artifact (same fix the
                         // canvas frame carries).
-                        allow: "autoplay *",
+                        ...(framePolicy.allow ? { allow: framePolicy.allow } : {}),
                         referrerPolicy: "no-referrer",
                         onLoad: () => frames.promote(nonce),
                     }))
@@ -4163,7 +4211,7 @@ function HtmlArtifactPreviewPanel({
 
     // The measured host wraps the rendered branch only — in Source mode there
     // is no document whose layout could go stale, so nothing observes width.
-    const hosted = mode === "rendered"
+    const hosted = viewMode === "rendered"
         ? React.createElement("div", {
             ref: frameHostRef,
             // The frame's layout box stays HTML_PREVIEW_FIT_LAYOUT_WIDTH_PX wide
@@ -4177,41 +4225,12 @@ function HtmlArtifactPreviewPanel({
 }
 
 /**
- * Source view for an HTML artifact — highlighted, and fetched in full rather
- * than reusing the 200k-truncated preview text, so toggling Rendered→Source
- * does not silently lose two thirds of a large document.
+ * HTML shown as source text. React renders the string (and the highlighter's tokens) as text nodes, so the browser
+ * never parses it as markup. Canvases and HTML previews from an unknown-mode session use this instead of a frame.
  */
-function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme }) {
-    const [text, setText] = React.useState(null);
-    const [error, setError] = React.useState(null);
-    React.useEffect(() => {
-        setText(null);
-        setError(null);
-        const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
-        if (typeof downloadResponse !== "function" || !sessionId || !filename) {
-            setError("artifact download unavailable");
-            return undefined;
-        }
-        let cancelled = false;
-        downloadResponse.call(controller.transport.api, sessionId, filename)
-            .then(async (response) => {
-                if (!response?.ok) throw new Error(`download failed (${response?.status})`);
-                return response.text();
-            })
-            .then((value) => { if (!cancelled) setText(value); })
-            .catch((err) => { if (!cancelled) setError(err?.message || String(err)); });
-        return () => { cancelled = true; };
-    }, [controller, sessionId, filename]);
-
-    if (error) {
-        return React.createElement("div", { className: "ps-html-preview-status" },
-            React.createElement("p", null, `Could not load source: ${error}`));
-    }
-    if (text == null) {
-        return React.createElement("div", { className: "ps-html-preview-status" },
-            React.createElement("p", null, "Loading source…"));
-    }
+function HtmlSourceText({ text, theme, notice = null }) {
     return React.createElement("div", { className: "ps-scroll-panel is-preview ps-diff-preview" },
+        notice ? React.createElement("p", { className: "ps-html-preview-meta ps-identity-source-notice" }, notice) : null,
         React.createElement("pre", { className: "ps-md-code-pre" },
             React.createElement("code", null, renderHighlightedCode(text, "html", theme))));
 }
@@ -7406,7 +7425,8 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
             // box: seeding the stored title made Save prefix the agent twice.
             initialTitle: getRenameSessionEditableTitle(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
             titlePrefix: getRenameSessionPrefix(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
-            allowSharing: !actionsOnly,
+            // An identity ("Run as me") session has no Access tab.
+            allowSharing: !actionsOnly && sessionAllowsSharing(activeSession),
             currentModel: activeSession.model || "",
             currentReasoningEffort: activeSession.reasoningEffort || "",
             principal: viewState.auth?.principal || null,
@@ -7716,6 +7736,13 @@ function FilesGlyph() {
 // a cell-signal meter instead: monotonically ascending heights, round caps, and
 // nothing anchoring the bars. So these are solid square-shouldered rects with
 // the middle bar tallest, sitting on a rule.
+// A person: the "As you" tab of a Run as me session.
+function AsYouGlyph() {
+    return React.createElement(Glyph, null,
+    React.createElement("circle", { cx: "12", cy: "8", r: "3.6" }),
+    React.createElement("path", { d: "M4.5 20.5c0-4.1 3.4-7 7.5-7s7.5 2.9 7.5 7" }));
+}
+
 function StatsGlyph() {
     return React.createElement(Glyph, null,
     React.createElement("rect", { x: "4.2", y: "12", width: "3.6", height: "8", rx: "0.6", fill: "currentColor", stroke: "none" }),
@@ -8496,6 +8523,39 @@ export function activeSessionIsWorkflowSession(state) {
  * tab (spec 18: one screen for a Workflow everywhere; the old workflow screen, with its Notices and Publish review, is
  * no longer mounted).
  */
+/**
+ * "Waiting on your approval": the shown session (or a session in its tree) asked for the owner's sign-in and nobody
+ * answered in time. The call failed closed; the button wakes the session, which asks again with a fresh request.
+ */
+function IdentityWaitingBar({ controller }) {
+    const bar = useControllerSelector(controller, selectIdentityWaitingBar, shallowEqualObject);
+    const parked = useControllerSelector(controller, selectIdentityParkedBar, shallowEqualObject);
+    const [busy, setBusy] = React.useState(false);
+    // A sign-in prompt the owner closed without answering: still open; Review shows it again.
+    const parkedBar = parked
+        ? React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+            React.createElement("span", { className: "ps-identity-waiting-text" }, parked.text),
+            React.createElement("button", {
+                type: "button",
+                className: "ps-identity-waiting-button",
+                onClick: () => { void controller.reviewIdentityTokenRequest(parked.requestId); },
+            }, parked.buttonLabel))
+        : null;
+    if (!bar) return parkedBar;
+    const waitingBar = React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+        React.createElement("span", { className: "ps-identity-waiting-text" }, bar.text),
+        React.createElement("button", {
+            type: "button",
+            className: "ps-identity-waiting-button",
+            disabled: busy,
+            onClick: () => {
+                setBusy(true);
+                Promise.resolve(controller.wakeIdentityWaitingSession(bar.sessionId)).finally(() => setBusy(false));
+            },
+        }, bar.buttonLabel));
+    return parkedBar ? React.createElement(React.Fragment, null, parkedBar, waitingBar) : waitingBar;
+}
+
 function ChatPane(props) {
     const workflow = useControllerSelector(props.controller, state => state.sessions.byId[state.sessions.activeSessionId]?.sessionKind === "workflow");
     if (!workflow) return React.createElement(ChatTranscriptPane, props);
@@ -8790,6 +8850,9 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
                         : `You have view access to this session. Ask ${access.owner?.displayName || access.owner?.email || "the owner"} for write access to participate.`)
                 : React.createElement(PromptComposer, { controller, mobile, active: true }))
         : null;
+    const identityWaitingBar = composerBase && !readOnly
+        ? React.createElement(IdentityWaitingBar, { controller })
+        : null;
 
     // A failed deep-link intent with nothing else loaded replaces the pane
     // body with the nav-error empty state (the reducer refuses fallback
@@ -8846,7 +8909,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         className: "is-wrapped",
         panelClassName: `ps-chat-panel${reading ? ` is-reading is-reading-${reading.align}` : ""}`,
         panelRef,
-        bottomContent: composer,
+        bottomContent: identityWaitingBar && composer ? React.createElement(React.Fragment, null, identityWaitingBar, composer) : composer,
         topContent: ({ topPullDistance, loadingOlderHistory }) => {
             const loading = loadingOlderHistory || manualLoadingSessionId === viewState.activeSessionId;
             if (!showLoadOlder && topPullDistance <= 0 && !loading) return null;
@@ -8894,7 +8957,11 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     }, shallowEqualObject);
 
     const descriptor = describeArtifact(view.filename);
-    const htmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
+    // A Run as me page has no Rendered view, so it gets none of the rendering controls (Security F1).
+    const pageRenders = useControllerSelector(controller,
+        (state) => canvasFramePolicy(state?.sessions?.byId?.[view.sessionId], state?.ui).rendered);
+    const storedHtmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
+    const htmlViewMode = pageRenders ? storedHtmlViewMode : "source";
     const htmlFitWidth = useControllerSelector(controller, (state) => Boolean(state.files.htmlFitWidth));
     const setHtmlFitWidth = React.useCallback((next) => {
         controller.dispatch({ type: "files/htmlFitWidth", enabled: next });
@@ -8933,7 +9000,7 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     React.createElement("header", { className: "ps-artifact-pane-bar" },
         // Rendered/Source lives HERE for HTML rather than in a second header
         // row below — one bar owns the artifact, the way the reference does.
-        descriptor.kind === "page"
+        descriptor.kind === "page" && pageRenders
             ? React.createElement(HtmlViewModeToggle, { mode: htmlViewMode, setMode: setHtmlViewMode })
             : null,
         // The panel is chromeless in here, so this bar owns the fit control —
@@ -9672,7 +9739,66 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null }) {
+// A session with a known identity mode (managed or Run as me) gets a rendered canvas frame: scripted, or static for a Run
+// as me session when the deployment does not allow its canvas scripts. A canvas whose session is not loaded or has no
+// known identity mode is shown as source text.
+function CanvasFrame(props) {
+    const { controller, sessionId } = props;
+    const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
+    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, props);
+}
+
+/**
+ * An unknown-mode canvas as page source text. No frame, object URL, bridge or KV subscription: each revision and each
+ * data tick reads the stored document again and shows it as text (React text nodes), so it is never parsed as HTML.
+ */
+function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visible = true, dataRev = 0 }) {
+    const [text, setText] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
+    const theme = getTheme(themeId);
+    React.useEffect(() => {
+        setError(null);
+        const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
+        if (!controller || !sessionId || !latestRev) return undefined;
+        if (typeof downloadResponse !== "function") { setError("artifact download unavailable"); return undefined; }
+        let cancelled = false;
+        downloadResponse.call(controller.transport.api, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`)
+            .then(async (response) => {
+                if (!response?.ok) throw new Error(`download failed (${response?.status})`);
+                return response.text();
+            })
+            .then((value) => {
+                if (cancelled) return;
+                setText(value);
+                if (visible) {
+                    controller.dispatch({ type: "canvas/viewed", sessionId, slot, rev: latestRev, ...(dataRev ? { dataRev } : {}) });
+                }
+            })
+            .catch((err) => { if (!cancelled) setError(err?.message || String(err)); });
+        return () => { cancelled = true; };
+        // visible is read at load time only; the effect below files the receipt when the pane is shown later.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [controller, sessionId, slot, latestRev, dataRev]);
+    React.useEffect(() => {
+        if (visible && text != null && controller && sessionId) {
+            controller.dispatch({ type: "canvas/viewed", sessionId, slot, rev: latestRev, ...(dataRev ? { dataRev } : {}) });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visible]);
+    if (error) {
+        return React.createElement("div", { className: "ps-canvas-load-error", role: "status" },
+            React.createElement("span", null, `Could not load the canvas source: ${error}`));
+    }
+    if (text == null) {
+        return React.createElement("div", { className: "ps-html-preview-status" }, React.createElement("p", null, "Loading canvas source…"));
+    }
+    return React.createElement(HtmlSourceText, { text, theme, notice: IDENTITY_HTML_SOURCE_NOTICE });
+}
+
+const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "default" });
+
+function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null, framePolicy = SCRIPTED_FRAME_POLICY }) {
     const panelKeyRef = React.useRef(onPanelKey); panelKeyRef.current = onPanelKey;
     const panelKeys = Boolean(onPanelKey);
     const [live, setLive] = React.useState(null);       // { url, rev }
@@ -10104,7 +10230,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         if (!controller || !sessionId || !latestRev) return undefined;
         let cancelled = false;
         let retryTimer = null;
-        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true)
+        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true, false)
             .then((url) => {
                 if (cancelled) { URL.revokeObjectURL(url); return; }
                 // A staging revision that never loaded is superseded here —
@@ -10296,12 +10422,12 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
             src: frame.url,
             title: "Session canvas",
             // Same sandbox contract as artifact previews — no allow-same-origin.
-            sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+            sandbox: framePolicy.sandbox,
             // The autoplay Permissions Policy defaults to `self`, and a
             // sandboxed frame has an OPAQUE origin — so a canvas page could
             // build an AudioContext, get no error, and emit nothing. Granting
             // autoplay is what lets a game's sound effects actually play.
-            allow: "autoplay *",
+            ...(framePolicy.allow ? { allow: framePolicy.allow } : {}),
             referrerPolicy: "no-referrer",
             onLoad: frame === staging
                 ? () => promote(frame)
@@ -10675,7 +10801,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
 const MobileDiagnosticsContext = React.createContext(null);
 
 function InspectorTabs({ activeTab, controller }) {
-    const visibleTabs = React.useMemo(() => getVisibleInspectorTabs(controller), [controller]);
+    const asYouVisible = useIdentityToolCallsTabVisible(controller);
+    const visibleTabs = React.useMemo(() => getVisibleInspectorTabs(controller), [controller, asYouVisible]);
     const phoneDiagnostics = React.useContext(MobileDiagnosticsContext);
     const activityActive = Boolean(phoneDiagnostics?.activityActive);
     // Icon-only tabs: the full label (e.g. "Node Map") lives in the IconButton
@@ -11136,8 +11263,10 @@ function InspectorPane({ controller, mobile = false, panelClassName = "", extraA
             logsTailing: state.logs.tailing,
             filesFullscreen: Boolean(state.files.fullscreen),
             contentWidth: getPortalInspectorContentWidth(paneWidth, inspectorTab, mobile),
+            themeId: state.ui.themeId,
         };
     }, shallowEqualObject);
+    const asYouVisible = useIdentityToolCallsTabVisible(controller);
     const selectorState = React.useMemo(() => ({
         sessions: {
             activeSessionId: viewState.activeSessionId,
@@ -11286,6 +11415,18 @@ function InspectorPane({ controller, mobile = false, panelClassName = "", extraA
 
     if (viewState.inspectorTab === "files" && !inspector.disabled) {
         return React.createElement(FilesPane, { controller, focused: viewState.focused, mobile });
+    }
+    if (viewState.inspectorTab === IDENTITY_TOOL_CALLS_TAB && asYouVisible) {
+        return React.createElement(Panel, {
+            title: IDENTITY_TOOL_CALLS_TAB_LABEL,
+            color: "magenta",
+            focused: viewState.focused,
+            actions: extraActions,
+            theme: getTheme(viewState.themeId),
+            className: panelClassName,
+        },
+        React.createElement(InspectorTabs, { activeTab: IDENTITY_TOOL_CALLS_TAB, controller }),
+        React.createElement(IdentityToolCallsPane, { controller, sessionId: viewState.activeSessionId, mobile }));
     }
 
     const actions = [];
@@ -15595,7 +15736,58 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
-    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
+    // The Identity section of the new-session picker, below the agent details and above Create: one native radio
+    // row per identity the server lists (its label, and its description as the helper line when it has one), or the
+    // one message for loading, failure (with Retry) or an empty list. A single identity is a read-only row.
+    const renderIdentitySection = (identity) => {
+        if (!identity) return null;
+        const rowText = (row) => React.createElement("span", { className: "ps-identity-text" },
+            React.createElement("span", { className: "ps-identity-label" }, row.label),
+            row.description ? React.createElement("span", { className: "ps-identity-helper" }, row.description) : null,
+            !row.enabled && row.reason ? React.createElement("span", { className: "ps-identity-reason" }, row.reason) : null,
+            !row.enabled && row.fix ? React.createElement("span", { className: "ps-identity-fix" }, row.fix) : null);
+        let body;
+        if (identity.message) {
+            body = React.createElement("div", { className: `ps-identity-message${identity.status === "error" ? " is-error" : ""}`,
+                role: identity.status === "error" ? "alert" : "status", title: identity.error || undefined },
+                React.createElement("span", null, identity.message),
+                identity.canRetry ? React.createElement("button", {
+                    type: "button",
+                    className: "ps-modal-button ps-identity-retry",
+                    onClick: () => controller.retrySessionIdentities().catch(() => {}),
+                }, "Retry") : null);
+        } else if (identity.readOnly) {
+            body = React.createElement("div", { className: `ps-identity-row ps-identity-readonly${identity.options[0].enabled ? "" : " is-disabled"}` },
+                rowText(identity.options[0]));
+        } else {
+            body = React.createElement("div", { className: "ps-identity-rows", role: "radiogroup", "aria-label": identity.label },
+                identity.options.map((row) => React.createElement("label", {
+                    key: row.id,
+                    className: `ps-identity-row${row.enabled ? "" : " is-disabled"}${row.id === identity.selectedId ? " is-selected" : ""}`,
+                },
+                    React.createElement("input", {
+                        type: "radio",
+                        name: "ps-new-session-identity",
+                        value: row.id,
+                        checked: row.id === identity.selectedId,
+                        disabled: !row.enabled,
+                        onChange: () => controller.setSessionIdentity(row.id),
+                        // A focused radio is an input, so the page's Enter shortcut skips it: Enter submits from here.
+                        onKeyDown: (event) => {
+                            if (event.key !== "Enter") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {});
+                        },
+                    }),
+                    rowText(row))));
+        }
+        return React.createElement("section", { className: "ps-identity-section", "aria-label": identity.label, title: identity.tooltip },
+            React.createElement("div", { className: "ps-identity-title" }, identity.label),
+            body);
+    };
+
+    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, { bodyExtras = null, confirmDisabled = false } = {}) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
         const usesHangingIndent = modal.type === "modelPicker" || modal.type === "reasoningEffortPicker" || modal.type === "contextTierPicker" || modal.type === "sessionAgentPicker";
@@ -15670,12 +15862,14 @@ export function ModalLayer({ controller }) {
                     normalizeLines(presentation.detailsLines || []).map((line, index) => React.createElement(Line, { key: `detail:${index}`, line, theme, className: "ps-modal-detail-line" })),
                 ),
             ),
+            bodyExtras,
             React.createElement("div", { className: "ps-modal-footer" },
                 footerExtras,
                 React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
                 React.createElement("button", {
                     type: "button",
                     className: "ps-modal-button is-primary",
+                    disabled: confirmDisabled || undefined,
                     onClick: () => controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {}),
                 }, confirmLabel)),
         ));
@@ -15690,7 +15884,7 @@ export function ModalLayer({ controller }) {
         const isRegen = modal.action === "regenerateSession";
         const extras = modal.extras || {};
         const titleId = `${confirmDialogId}-title`, messageId = `${confirmDialogId}-message`;
-        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
+        return React.createElement("div", { className: "ps-modal-backdrop", onClick: modalState.confirm.closesOnBackdrop === false ? undefined : close },
             React.createElement(ModalDialog, { className: "ps-modal is-narrow", titleId, messageId },
                 React.createElement("div", { className: "ps-modal-header" },
                     React.createElement("div", { className: "ps-modal-title", id: titleId }, modalState.confirm.title),
@@ -15699,6 +15893,27 @@ export function ModalLayer({ controller }) {
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                modalState.confirm.queueText
+                    ? React.createElement("p", { className: "ps-identity-queue", role: "status", style: { margin: 0, fontWeight: 600 } }, modalState.confirm.queueText)
+                    : null,
+                modalState.confirm.errorText
+                    ? React.createElement("p", { className: "ps-identity-error", role: "alert", style: { margin: 0, fontWeight: 600, color: "#f87171" } }, modalState.confirm.errorText)
+                    : null,
+                modalState.confirm.countdownText
+                    ? React.createElement(IdentityTokenCountdown, { expiresAt: modalState.confirm.expiresAt })
+                    : null,
+                modalState.confirm.details?.length
+                    ? React.createElement("dl", { className: "ps-modal-details", style: { margin: 0, display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 12px" } },
+                        ...modalState.confirm.details.flatMap((row) => {
+                            const href = row.sessionId ? buildSessionLinkUrl(row.sessionId) : null;
+                            return [
+                                React.createElement("dt", { key: `${row.label}-t`, style: { color: "#94a3b8" } }, row.label),
+                                React.createElement("dd", { key: `${row.label}-d`, style: { margin: 0, overflowWrap: "anywhere" } },
+                                    row.text,
+                                    href ? React.createElement("a", { href, target: "_blank", rel: "noopener noreferrer", style: { marginLeft: "8px" } }, "Open session") : null),
+                            ];
+                        }))
+                    : null,
                 isRegen
                     ? React.createElement("div", { className: "ps-modal-fields" },
                         React.createElement("label", { className: "ps-modal-field-label" },
@@ -15728,7 +15943,11 @@ export function ModalLayer({ controller }) {
                     )
                     : null),
                 React.createElement("div", { className: "ps-modal-footer" },
-                    isAlert ? null : React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
+                    isAlert ? null : React.createElement("button", {
+                        type: "button",
+                        className: "ps-modal-button",
+                        onClick: modalState.confirm.cancelDenies ? () => controller.denyIdentityTokenPrompt() : close,
+                    }, modalState.confirm.cancelLabel || "Cancel"),
                     React.createElement("button", {
                         type: "button",
                         className: `ps-modal-button ${isDestructive ? "is-danger" : "is-primary"}`,
@@ -15774,6 +15993,13 @@ export function ModalLayer({ controller }) {
                 // every OTHER key has to stay here — the modal binds j and k to
                 // move the selection, and without this you cannot type "kusto".
                 onKeyDown: (event) => {
+                    // Alt+←/→ changes the new session's identity (named in the footer hint).
+                    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        controller.cycleSessionIdentity(event.key === "ArrowLeft" ? -1 : 1);
+                        return;
+                    }
                     const passes = ["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"];
                     if (!passes.includes(event.key)) event.stopPropagation();
                 },
@@ -15788,7 +16014,11 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar);
+        const identity = modalState.sessionAgentPicker.identity;
+        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar, {
+            bodyExtras: renderIdentitySection(identity),
+            confirmDisabled: Boolean(identity && !identity.canCreate),
+        });
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");
@@ -16279,6 +16509,11 @@ function useKeyboardShortcuts(controller, mobile, suspended = false) {
                 if (event.key === "Enter" || (modal.type === "confirm" && event.key === "y")) {
                     event.preventDefault();
                     controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {});
+                    return;
+                }
+                if (modal.type === "sessionAgentPicker" && event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                    event.preventDefault();
+                    controller.cycleSessionIdentity(event.key === "ArrowLeft" ? -1 : 1);
                     return;
                 }
                 if (event.key === "Tab" && event.shiftKey) {
@@ -16783,6 +17018,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showWorkers = view.section === "workers";
     const showFeatures = view.section === "features";
     const showAppearance = view.section === "appearance";
+    const showConnected = view.section === "connected";
     const showMotd = view.section === "motd";
     const motdSection = showMotd
         ? React.createElement(MotdAdminPanel, { controller, state: motds, images: motdImages, canRead: motdReadable, mobile,
@@ -16928,7 +17164,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
 
     if (mobile) {
         const section = mobilePath[1]?.section;
-        const sectionTitles = { appearance: "Appearance", providers: "Model Providers", features: "Feature flags",
+        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TITLE, providers: "Model Providers", features: "Feature flags",
             packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
@@ -16949,6 +17185,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
+                : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true, buildSessionLink: buildSessionLinkUrl })
                 : section === "motd" ? motdSection : section === "features" ? featureSection : providerSection;
         }
         return React.createElement("div", { className: "ps-admin-console is-mobile" },
@@ -17001,7 +17238,9 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                         ? React.createElement(AdminWorkersPane, { controller, view })
                         : showAppearance
                             ? React.createElement(AppearanceSettingsPane, { controller })
-                            : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
+                            : showConnected
+                                ? React.createElement(ConnectedSessionsPane, { controller, buildSessionLink: buildSessionLinkUrl })
+                                : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
@@ -17099,7 +17338,7 @@ function highlightPackageQuery(text, query) {
 }
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
-    const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
+    const summaries = { appearance: "Touch size and theme", connected: "Sessions that act as you, and revoke", providers: "Your model connections and defaults",
         features: "Deployment capabilities", agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
     const rows = (view.settingsTree || []).filter(row => row.kind === "section");
@@ -17152,8 +17391,8 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                     controller.setAdminModelProviderPage("shared");
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
-                } else if (row.id === "appearance") {
-                    controller.setAdminSection("appearance");
+                } else if (row.id === "appearance" || row.id === "connected") {
+                    controller.setAdminSection(row.id);
                 } else if (row.id === "motd") {
                     controller.setAdminSection("motd");
                 } else {
@@ -18837,12 +19076,13 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         }
     }, [mobile, state.focusRegion, state.requestedFocusRegion]);
 
+    const asYouTabVisible = useIdentityToolCallsTabVisible(controller);
     React.useEffect(() => {
         const visibleTabs = getVisibleInspectorTabs(controller);
         if (!visibleTabs.includes(state.inspectorTab) && visibleTabs.length > 0) {
             controller.selectInspectorTab(visibleTabs[0]).catch(() => {});
         }
-    }, [controller, state.inspectorTab]);
+    }, [controller, state.inspectorTab, asYouTabVisible]);
 
     const layout = React.useMemo(
         () => computeLegacyLayout(gridViewport, state.paneAdjust, effectivePromptRows, state.sessionPaneAdjust, state.activityPaneAdjust),

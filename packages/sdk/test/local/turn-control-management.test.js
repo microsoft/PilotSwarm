@@ -56,6 +56,7 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
     const calls = { add: [], eventReads: [], enqueues: [] };
     let outcomeReads = 0;
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async () => row,
         updateSession: async () => {},
         getSessionAccess: async (sessionId, viewer) => ({

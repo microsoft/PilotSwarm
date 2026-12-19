@@ -45,6 +45,7 @@ import { describe, it, expect, vi } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.mjs";
 import { admitAndSend, INTAKE_NATIVE_VARIANTS, scheduled, eventText, INTAKE_NATIVE_TIMEOUT } from "../helpers/workflow-intake-native-fixture.js";
+import { releaseCheckedVersion } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { WORKFLOW_INTAKE_ACTIVITIES } from "../../src/workflow/intake.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
@@ -76,7 +77,9 @@ async function recordsOf(h, clientMessageId) {
 }
 
 describe.each(INTAKE_NATIVE_VARIANTS)("workflow durable intake: native $version ($turnName, $contract)", ({ version, turnName, epochTurnName, turnTag, intakeNativeCase }) => {
-    it("an epoch-start turn answers a real Workflow request and its response wakes the controller", { timeout: INTAKE_NATIVE_TIMEOUT }, async () => {
+    it(releaseCheckedVersion(version)
+        ? "an epoch-start turn answers a real Workflow request and its response wakes the controller"
+        : "R6-WFREQ-NATIVE a session before 1.0.89 gets no Workflow request: it fails unsupported_contract", { timeout: INTAKE_NATIVE_TIMEOUT }, async () => {
         let requestId;
         let response;
         let fixture;
@@ -96,7 +99,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("workflow durable intake: native $version 
             }));
             return { type: "completed", content: "approved", events: [] };
         };
-        await intakeNativeCase(getEnv(), "epoch request response and wake", script, { inlineClient: true, workflowController: true }, async h => {
+        await intakeNativeCase(getEnv(), "epoch request response and wake", script, { inlineClient: true, workflowController: true, noTurn: !releaseCheckedVersion(version) }, async h => {
             fixture = h;
             await h.start({ iteration: 1, transcriptEpoch: 1, epochStartPending: true, epochStartIteration: 1 });
             await h.until(waiting, "the epoch session waits for a request");
@@ -126,6 +129,16 @@ states:
             expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);
             expect(created.receipt.run.runId).toEqual(expect.any(String));
             const completed = () => h.store.readRun(created.receipt.run.runId);
+            if (!releaseCheckedVersion(version)) {
+                // Identity model step A, Security round 6: a session before 1.0.89 does not recheck a queued request at
+                // its release, so no request is queued for it: the request fails unsupported_contract and no prompt
+                // reaches the session (its turn script never runs).
+                await h.until(async () => (await completed())?.status === "failed", "the request to fail for a session before 1.0.89", 30_000);
+                const ask = (await h.store.listNodeExecutions(created.receipt.run.runId)).find(node => node.nodeId === "ask");
+                expect(ask).toMatchObject({ outcome: "unsupported_contract", winner: "delivery" });
+                expect(requestId).toBeUndefined();
+                return;
+            }
             await h.until(async () => response !== undefined && (await completed())?.status === "completed",
                 "the native response wakes and completes the request workflow", 30_000);
             expect(response).toMatchObject({ ok: true });

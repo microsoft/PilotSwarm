@@ -113,6 +113,7 @@ describe("runTurn config backfill", () => {
         const client = new PilotSwarmClient({});
         client._catalog = {
             async createSession() {},
+            async getSessionIdentity() { return null; },
             async getSession() { return { state: "pending" }; },
             async updateSession() {},
         };

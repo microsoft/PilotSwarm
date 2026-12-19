@@ -53,6 +53,7 @@ describe("facts access control (management client role scoping)", () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl");
             const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m" });
             const sharedKey = `${p}/public`;
             const privateKey = `${p}/secret`;
 
@@ -90,6 +91,7 @@ describe("facts access control (management client role scoping)", () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl-smuggle");
             const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m" });
             await mgmt.storeFact({ key: `${p}/secret`, value: { v: "private" }, shared: false, sessionId: victimSession });
 
             // A crafted query carrying unrestricted/readerSessionId must be ignored:

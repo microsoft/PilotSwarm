@@ -4506,6 +4506,96 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   height: 19px;
 }
 
+/* The Identity section of the agent picker: below the agent details, above Create. Native radio rows, each with
+   the identity's label and, when the API gives one, its description as a helper line. */
+.ps-identity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ps-modal-border);
+  color: var(--ps-modal-muted);
+  font-size: var(--ps-control-font-size, 0.92rem);
+}
+
+.ps-identity-title {
+  font-weight: 600;
+  color: inherit;
+}
+
+.ps-identity-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-identity-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ps-identity-row input {
+  margin: 3px 0 0;
+  cursor: pointer;
+  accent-color: var(--ps-modal-selected-background);
+}
+
+.ps-identity-row.is-disabled,
+.ps-identity-row.is-disabled input {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ps-identity-readonly {
+  cursor: default;
+}
+
+.ps-identity-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ps-identity-label {
+  color: var(--ps-modal-foreground);
+}
+
+.ps-identity-helper,
+.ps-identity-reason,
+.ps-identity-fix {
+  overflow-wrap: anywhere;
+}
+
+.ps-identity-reason,
+.ps-identity-fix {
+  font-style: italic;
+}
+
+.ps-identity-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ps-identity-message.is-error {
+  color: var(--ps-danger, #f87171);
+}
+
+.ps-identity-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  color: var(--ps-warning, #d7a700);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
 .ps-modal-title,
 .ps-modal-details-title,
 .ps-filter-title {
@@ -5081,6 +5171,19 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 
 .ps-access-spacer { flex: 1; }
+
+.ps-identity-waiting-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ps-modal-border);
+  border-radius: var(--ps-radius-sm);
+  font-size: 0.95rem;
+}
+
+.ps-identity-waiting-text { flex: 1; }
 
 .ps-composer-readonly {
   padding: 12px 14px;
@@ -14933,3 +15036,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }
+
+/* ── Settings → Connected sessions (Run as me tokens) ─────────────── */
+.ps-connected-sessions { max-width: none; }
+.ps-connected-sessions__open { margin-left: 6px; font-size: var(--ps-font-size-dense); }
+.ps-connected-sessions__actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }

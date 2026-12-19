@@ -131,6 +131,12 @@ export class HttpApiTransport {
         return this.getWorkflowCapabilities();
     }
 
+    /** What Run as me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    getUserSessionCapabilities() {
+        const value = this.bootstrap?.userSessions;
+        return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    }
+
     getAuthContext() {
         if (this.bootstrap?.auth) return { ...this.bootstrap.auth, adminScope: this.bootstrap.authz?.adminScope ?? "unrestricted" };
         return {
@@ -180,6 +186,11 @@ export class HttpApiTransport {
 
     getSessionCreationPolicy() {
         return this.bootstrap?.sessionCreationPolicy || null;
+    }
+
+    // "available" | "unavailable" from the portal bootstrap; null when the server did not say.
+    getIdentitySessionsCapability() {
+        return this.bootstrap?.identitySessions ?? null;
     }
 
     // ── Sessions ────────────────────────────────────────────────────────
@@ -238,6 +249,11 @@ export class HttpApiTransport {
 
     async createSessionForAgent(agentName, options = {}) {
         return this.api.call("createSessionForAgent", { agentName, ...options });
+    }
+
+    /** The identities the caller may bind a new session to: { identities: [{ id, label, default, available?, unavailableReason?, fix? }] }. */
+    async listBindableIdentities() {
+        return this.api.call("listBindableIdentities", {});
     }
 
     async deleteSession(sessionId) {
@@ -392,6 +408,54 @@ export class HttpApiTransport {
 
     async cancelPendingMessage(sessionId, clientMessageIds) {
         return this.api.call("cancelPendingMessage", { sessionId, clientMessageIds });
+    }
+
+    /** Identity sessions: hand the owner's access token for a pending approval request to the portal. */
+    async submitIdentityToken(sessionId, requestId, token, action) {
+        return this.api.call("submitIdentityToken", { sessionId, requestId, action, token });
+    }
+
+    /** why: { reason } for the portal's denial log, deny_button or signin_failed. */
+    async denyIdentityToken(sessionId, requestId, action, why = {}) {
+        const reason = typeof why?.reason === "string" ? why.reason : undefined;
+        return this.api.call("denyIdentityToken", { sessionId, requestId, action, ...(reason ? { reason } : {}) });
+    }
+
+    async revokeIdentityToken(sessionId, resource) {
+        return this.api.call("revokeIdentityToken", resource ? { sessionId, resource } : { sessionId });
+    }
+
+    /** Identity sessions: the caller's connected sessions (no token material). */
+    async listIdentityTokens() {
+        return this.api.call("listIdentityTokens", {});
+    }
+
+    /** Identity sessions: the caller's pending token approval requests, from every session they own. */
+    async listIdentityTokenRequests() {
+        return this.api.call("listIdentityTokenRequests", {});
+    }
+
+    /** Identity sessions: the calls made as the owner in this session's tree (times, tool, host, resource, outcome, step). */
+    async listIdentityToolCalls(sessionId) {
+        return this.api.call("listIdentityToolCalls", { sessionId });
+    }
+
+    async getIdentityTokenRevokeStatus() {
+        return this.api.call("getIdentityTokenRevokeStatus", {});
+    }
+
+    /** Run-as-me emergency stop (admin): whether user tokens and calls made as users are stopped. */
+    async getIdentityTokenStop() {
+        return this.api.call("getIdentityTokenStop", {});
+    }
+
+    /** Run-as-me emergency stop (admin): stop (true) or resume (false), with an optional reason of at most 200 characters. */
+    async setIdentityTokenStop({ stopped, reason } = {}) {
+        return this.api.call("setIdentityTokenStop", { stopped, ...(reason !== undefined ? { reason } : {}) });
+    }
+
+    async revokeAllIdentityTokens() {
+        return this.api.call("revokeAllIdentityTokens", {});
     }
 
     // ── Session groups ──────────────────────────────────────────────────

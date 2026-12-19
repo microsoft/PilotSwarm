@@ -1,3 +1,7 @@
+import {
+    WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindOf, workflowStepKindRefusal, type WorkflowStepKindPolicy,
+} from "./step-kind-policy.js";
+import { createIdentityScriptToolCaller, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
 import { workflowPublicValuePreview, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
 // Each frozen effect module keeps its own copy of the error redaction and clipping (about 110 lines) on purpose: a
@@ -12,7 +16,9 @@ import {
     WORKFLOW_EFFECT_1_2_0_NAME, WORKFLOW_EFFECT_1_2_0_VERSION, workflowEffect_1_2_0,
 } from "./effect_1_2_0/index.js";
 import type { WorkflowHost } from "./service.js";
-import { resolveEffectiveSpawnOwner } from "../cms.js";
+import { PARENT_DELETED, resolveEffectiveSpawnOwner, type WorkflowSpawnBinding } from "../cms.js";
+import { IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_STEP_MISMATCH, type SessionIdentity } from "../identity-sessions.js";
+import { IdentitySessionError } from "../identity-base.js";
 import { readWorkflowWorkspace } from "../workspace.js";
 import {
     BRANCH_ROUTE,
@@ -69,6 +75,10 @@ import { redactErrorThenClip, redactThenClip, redactWorkflowSecrets, workflowOut
 import { workflowErrorWords } from "./error-words.js";
 import { isWorkflowTestBench } from "./test-bench.js";
 import { WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
+import {
+    classifyScriptIdentity, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, identityToolDeniedMessage,
+    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, ScriptSandboxUnavailableError, scriptToolError,
+} from "./script-sandbox.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
     MESSAGE_SENT,
@@ -114,6 +124,7 @@ import {
 } from "./parallel.js";
 import { intakeEnvelopeSha256, type IntakeEnvelope } from "./intake.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../activity-routing.js";
+import { SESSION_MESSAGE_CHECKED_MIN_VERSION } from "../session-message-admission.js";
 import { faultPoint } from "../fault-injection.js";
 import { RESPOND_SESSION_REQUEST_TOOL } from "./request-service.js";
 import {
@@ -530,15 +541,35 @@ function intakeVersionNumbers(value: string): number[] | null {
     return match && match.index === 0 && match[0] === value ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-/** Whether an observed session orchestration version has the durable intake; a missing, malformed or oversized one has not (fail closed). */
-export function intakeCapableVersion(version: string | null | undefined): boolean {
+/** Whether an observed version is at least `minimumVersion`; a missing, malformed or oversized one is not (fail closed). */
+function versionAtLeast(version: string | null | undefined, minimumVersion: string): boolean {
     const observed = typeof version === "string" ? intakeVersionNumbers(version) : null;
-    const minimum = intakeVersionNumbers(WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION)!;
+    const minimum = intakeVersionNumbers(minimumVersion)!;
     if (observed === null) return false;
     for (let index = 0; index < 3; index += 1) {
         if (observed[index] !== minimum[index]) return observed[index] > minimum[index];
     }
     return true;
+}
+
+/** Whether an observed session orchestration version has the durable intake; a missing, malformed or oversized one has not (fail closed). */
+export function intakeCapableVersion(version: string | null | undefined): boolean {
+    return versionAtLeast(version, WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION);
+}
+
+/**
+ * The first session orchestration version that rechecks a queued Workflow message (a send's message outside the
+ * durable intake, a request state's request) at its release (1.0.89; identity model step A, Security round 6).
+ */
+export const WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION = SESSION_MESSAGE_CHECKED_MIN_VERSION;
+
+/**
+ * Whether an observed session orchestration version rechecks a queued Workflow message at its release. Readable text is
+ * queued only for such a recipient; a missing, malformed or older one gets nothing (fail closed).
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+ */
+export function releaseCheckedVersion(version: string | null | undefined): boolean {
+    return versionAtLeast(version, WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION);
 }
 
 /** What a person reads when a request's responder still runs a session orchestration before the intake version. */
@@ -551,11 +582,21 @@ export const WORKFLOW_PREVIOUS_VERSION_RESPONDER_WORDS = "This session still run
  * gets the requirement.
  */
 export function unsupportedResponderMessage(responder: string, version: string | null | undefined): string {
-    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !intakeCapableVersion(version)) {
+    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !releaseCheckedVersion(version)) {
         return `Session ${responder} cannot answer a request yet. ${WORKFLOW_PREVIOUS_VERSION_RESPONDER_WORDS}`;
     }
     return `Session ${responder} cannot answer a request: it needs the ${RESPOND_SESSION_REQUEST_TOOL} tool and a session orchestration `
-        + `at ${WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION} or later.`;
+        + `at ${WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION} or later.`;
+}
+
+/** What a send reports when its agent recipient does not recheck queued Workflow messages (no durable intake for it). */
+export function unsupportedSendRecipientMessage(recipient: string, version: string | null | undefined): string {
+    if (typeof version === "string" && intakeVersionNumbers(version) !== null && !releaseCheckedVersion(version)) {
+        return `Session ${recipient} cannot receive a Workflow message yet. This session still runs the previous version and moves to `
+            + "the new one after its next turn: send it a message, then start the Workflow again.";
+    }
+    return `Session ${recipient} cannot receive a Workflow message: it needs a session orchestration at `
+        + `${WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION} or later.`;
 }
 
 /** The intake envelope of a durable exchange's copies (design section 3): the message's immutable fields and their hash. */
@@ -578,7 +619,7 @@ export interface WorkflowRuntimeDeps {
      * turn stopped when the visit is decided (session: continue; formal Q2); without it, the turn runs on and only binding
      * by node execution id keeps its late answer from deciding the next visit.
      */
-    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession">>;
+    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession" | "getSessionIdentity">>;
     /** Optional WorkflowHost builder for spawn states; defaults to one built from store, catalog, and the activity client. */
     spawnChildHost?: (client: NonNullable<ReturnType<ActivityContext["getClient"]>>) => WorkflowHost | Promise<WorkflowHost>;
     /**
@@ -586,6 +627,12 @@ export interface WorkflowRuntimeDeps {
      * Workflow engine itself (waits, messages, requests, agents, parallel states) is always on (PRR-1).
      */
     enabled: () => boolean;
+    /**
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). Every state is checked
+     * before it is admitted: a step kind its Workflow session's mode may not run ends the state with a runtime error
+     * (details.code WORKFLOW_STEP_KIND_NOT_ALLOWED) and nothing of it starts. Absent or null: no policy.
+     */
+    stepKinds?: () => WorkflowStepKindPolicy | null;
     resolveToolBinding: (sessionId: string) => Promise<WorkflowToolBinding | null>;
     /**
      * A script state's tool executor. It may wait for the workflow's tool session (one script state holds it at a time);
@@ -593,6 +640,11 @@ export interface WorkflowRuntimeDeps {
      */
     openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number,
         options?: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation }) => Promise<WorkflowToolExecutor>;
+    /**
+     * Owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
+     * script's tool calls are refused as before.
+     */
+    identityScriptTools?: IdentityScriptToolsDeps;
     authorizeParentNotification: (sessionId: string, parentSessionId: string) => Promise<boolean>;
     /**
      * Queue a message for the parent session. `{ delivered: false }` says the parent's session had already ended, so
@@ -2273,6 +2325,17 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return plan;
     });
 
+    const stepKindRefusalOf = async (run: WorkflowRunRow, node: { id: string; type: string }): Promise<NodeResultInput | null> => {
+        const kind = workflowStepKindOf(node);
+        if (!kind) return null;
+        // One check before every governed effect: a session bound to an identity the sealed registry does not list is
+        // refused with or without a policy; then the policy, if any (step-kind-policy.ts).
+        const refusal = await workflowStepKindRefusal(deps.stepKinds?.() ?? null, deps.catalog, run.workflowSessionId, kind, [node.id]);
+        if (!refusal) return null;
+        return runtimeError("unavailable", refusal.text,
+            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, state: node.id, setting: refusal.setting });
+    };
+
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
         const input = record(rawInput, "enter input");
         const runId = text(input.runId, "runId");
@@ -2312,6 +2375,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // A run with an accepted stop admits nothing (store.enterNode decides it again under the locks; a stop is never
         // withdrawn, so this early answer only saves the evaluation).
         if (ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null) return stoppingRefusal(run);
+        // A step kind the Workflow session's mode may not run is refused before anything of the state starts, whatever
+        // the definition was checked against when it was saved (an older definition, a policy or mode changed since).
+        const stepKindRefusal = await stepKindRefusalOf(run, node);
         // A branch's states see its manifest item and index.
         const branch = await branchOf(run, scopeId, ir);
         // The admission pins the KV revision that is current when it commits.
@@ -2341,6 +2407,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const arrived = arrivalRoute === BRANCH_ROUTE ? branchArrival(ir, nodeId, predecessorId, branch)
                 : await arrival(current, ir, kv, nodeId, predecessorId, arrivalRoute, scopeId);
             if ("failure" in arrived) immediate = arrived.failure;
+            else if (stepKindRefusal) immediate = stepKindRefusal;
             else {
                 value = arrived.incoming;
                 // E2: maxVisits is decided FIRST, before carry and input evaluation; output is the incoming value.
@@ -3314,6 +3381,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "decision") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a Decision state.`);
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Decision state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3408,9 +3479,21 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
+        // Scripts run in identity session trees too, but never with the worker's credentials. Each
+        // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
+        // entry is stored or any process starts: an explicit "default" answer, as always; "user" (an identity tree), credential-
+        // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, no answer or a failed lookup refuses this run only.
+        const identityClass = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
+        if (identityClass.kind === "refused") return { kind: "result", result: runtimeError("unavailable", identityClass.message) };
+        const scrubbed = identityClass.kind === "user";
         // Everything the script needs is prepared before its entry, so the
-        // entry decision and the process start are one step (store.enterScript).
-        const binding = await deps.resolveToolBinding(run.workflowSessionId);
+        // entry decision and the process start are one step (store.enterScript). An identity-tree script gets no tool, so
+        // its grant is not read.
+        const binding = scrubbed ? null : await deps.resolveToolBinding(run.workflowSessionId);
         // The script's tool executor, opened at its first tool call (once, whatever calls race to it), and the means to stop
         // an opening, or a call waiting for its turn on the workflow's shared tool session, when the script ends (RT-2,
         // VR-1..3, E1b).
@@ -3500,12 +3583,45 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actx.traceWarn(`[workflow] ${eventType} for ${executed.nodeExecutionId} was not recorded: ${workflowErrorMessage(error)}`);
             }
         };
+        // An identity-tree script's tool call is refused before any tool executor or child_workflows is reached: a
+        // credential request needs user auth, which does not exist yet (never the worker's identity); any other tool is not
+        // available to it yet (the identity tool executor cannot open Workflow bindings).
+        const identityToolRefusal = (name: string): Error => scriptToolError(looksLikeCredentialTool(name)
+            ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : identityToolDeniedMessage(name));
+        /** Defense in depth: classified again where a tool session or child_workflows would be opened. */
+        const recheckIdentity = async (name: string): Promise<void> => {
+            const now = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
+            if (now.kind === "refused") throw scriptToolError(now.message);
+            if (now.kind === "user") throw identityToolRefusal(name);
+        };
+        let identityCaller: ReturnType<typeof createIdentityScriptToolCaller> | null = null;
         const callTool = async (call: ScriptToolCall): Promise<unknown> => {
+            if (call.name === SCRIPT_CREDENTIAL_TOOL) {
+                throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
+            }
+            if (scrubbed) {
+                // identityToolRoute decides each call. A delegated tool runs host-side as the owner and a
+                // display-only canvas tool runs host-side through the canvas handlers (never in a test run); the token
+                // stays on the host and only the result reaches the script. Every other tool is refused with coded text.
+                if (testFixtures === null && deps.identityScriptTools) {
+                    if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
+                    identityCaller ??= createIdentityScriptToolCaller(deps.identityScriptTools, {
+                        catalog: deps.catalog,
+                        parentSessionIdOf: async () => (await store.readDefinition(run.workflowSessionId))?.parentSessionId ?? null,
+                        workflowSessionId: run.workflowSessionId, runId: run.runId, revision: run.revision, irSha256: run.irSha256,
+                        nodeExecutionId: executed.nodeExecutionId, step: executed.ordinal,
+                        signal: tools.stop.signal,
+                    });
+                    return identityCaller(call.name, call.arguments);
+                }
+                throw identityToolRefusal(call.name);
+            }
             // G3: a test run's call is answered by its fixture even where the grant lacks its tool (or there is no grant).
             if (testFixtures !== null) return interceptedToolCall(binding, call, testFixtures);
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);
             if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
             if (call.name === "child_workflows") {
+                await recheckIdentity(call.name);
                 const client = actx.getClient();
                 if (!client) throw new Error("child_workflows requires the durable client.");
                 const { childWorkflowsFromTool } = await import("./tools.js");
@@ -3522,6 +3638,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 return parsed;
             }
             if (!binding) throw new Error(NO_TOOL_GRANT_MESSAGE);
+            // No tool session is opened for an identity session tree.
+            if (!tools.opening) await recheckIdentity(call.name);
             tools.opening ??= deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, {
                 signal: tools.stop.signal,
                 invocation: { kind: "script", workflowSessionId: run.workflowSessionId, runId: run.runId,
@@ -3591,8 +3709,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => start(scriptContext(attempt)))).entered,
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
                 isCancelled: () => actx.isCancelled() || decidedElsewhere,
+                ...(scrubbed ? { credentialScrub: true } : {}),
             });
         } catch (error) {
+            // A scrubbed run that cannot be isolated is refused (this run only; the next is classified again).
+            if (error instanceof ScriptSandboxUnavailableError) return { kind: "result", result: runtimeError("unavailable", error.message) };
             return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
         } finally {
             scriptDone = true;
@@ -3608,6 +3729,32 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return { kind: "result", result: scriptResult(node, run, ir, ran) };
     });
 
+    /** A spawn's expected parent binding, from the stored run and the parent's persisted identity; a refusal when unreadable. */
+    const spawnBindingOf = async (run: WorkflowRunRow, owner: { provider?: string | null; subject?: string | null } | null)
+        : Promise<{ binding: WorkflowSpawnBinding } | { refused: NodeResultInput }> => {
+        const unavailable = (why: string) => ({ refused: runtimeError("unavailable",
+            `${IDENTITY_LOOKUP_UNAVAILABLE}: ${why} No child Workflow was started.`, { code: IDENTITY_LOOKUP_UNAVAILABLE }) });
+        let identity: SessionIdentity | null | undefined;
+        if (typeof deps.catalog.getSessionIdentity === "function") {
+            // A read that fails throws (the effect is retried); a Workflow with no identity row refuses for good.
+            identity = await deps.catalog.getSessionIdentity(run.workflowSessionId);
+            if (!identity) return unavailable(`the identity of Workflow ${run.workflowSessionId} could not be read.`);
+        }
+        const ownerBound = identity?.mode === "user";
+        const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
+        if (ownerBound && !principal) return unavailable(`the owner of Workflow ${run.workflowSessionId} could not be read.`);
+        const stored = run.identity !== undefined;
+        return { binding: {
+            runId: run.runId,
+            identity: stored ? run.identity ?? null : identity?.identity ?? null,
+            identityMode: identity?.mode ?? null,
+            identityProvider: stored ? run.identityProvider ?? null : identity?.provider ?? null,
+            identitySubject: stored ? run.identitySubject ?? null : identity?.subject ?? null,
+            rootSessionId: identity?.rootSessionId ?? run.workflowSessionId,
+            owner: principal,
+        } };
+    };
+
     register("spawnChild", async (actx, rawInput) => {
         const input = parseEffectInput(rawInput);
         const executed = await store.readNodeExecution(input.nodeExecutionId);
@@ -3617,6 +3764,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a spawn state.`);
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Spawn state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3653,7 +3804,22 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             return { ...baseBinding, parentSessionId: run.workflowSessionId };
         };
         const workspace = readWorkflowWorkspace(creation);
-        const owner = await resolveEffectiveSpawnOwner(id => deps.catalog.getSession(id), run.workflowSessionId);
+        // The owner from the lineage (item 2: a parent read that fails is retried; a parent that is not there refuses for good).
+        let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
+        try {
+            owner = await resolveEffectiveSpawnOwner(id => deps.catalog.getSession(id), run.workflowSessionId);
+        } catch (error) {
+            if (error instanceof IdentitySessionError && !error.retryable) {
+                return { kind: "result", result: runtimeError("unavailable", `${IDENTITY_LOOKUP_UNAVAILABLE}: ${error.message} No child Workflow was started.`,
+                    { code: IDENTITY_LOOKUP_UNAVAILABLE }) };
+            }
+            throw error;
+        }
+        // The child is created in its parent's identity tree: the parent's binding as its run recorded it, compared again
+        // with the live parent under the parent's lock before the child row exists (cms createWorkflowSession). Missing
+        // or unreadable parent data refuses the spawn; it never makes a root.
+        const spawnBinding = await spawnBindingOf(run, owner);
+        if ("refused" in spawnBinding) return { kind: "result", result: spawnBinding.refused };
         const spawnHost = deps.spawnChildHost ? await deps.spawnChildHost(client) : null;
         if (!spawnHost) {
             return { kind: "result", result: runtimeError("unavailable", "This Workflow worker has no spawn host configured.") };
@@ -3673,6 +3839,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actor: { kind: "system", name: "workflow-spawn" },
                 operationId: executed.nodeExecutionId,
                 ...(owner ? { owner } : {}),
+                spawnBinding: spawnBinding.binding,
                 binding: bindingProvider,
                 ...(workspace ? {
                     workspace: workspace.workspace,
@@ -3691,8 +3858,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             // Only definite WorkflowStoreError refusals become immediate terminal results; transient errors
             // (including controller dispatch failures after DB commit) rethrow so effect 1.2.0 retries via storeTagged.
             if (error instanceof WorkflowStoreError) {
-                const code = error.code === "INPUT_INVALID" || error.code === "WORKFLOW_INPUT_INVALID" || error.code === "WORKFLOW_COMMAND_INVALID" || error.code === "AGENT_MODELS_INVALID"
+                const code = error.code === "INPUT_INVALID" || error.code === "WORKFLOW_INPUT_INVALID" || error.code === "WORKFLOW_COMMAND_INVALID" || error.code === "AGENT_MODELS_INVALID" || error.code === "INVALID_REQUEST"
                     ? "invalid_input"
+                    : error.code === PARENT_DELETED ? "unavailable"
+                    : error.code === IDENTITY_STEP_MISMATCH ? "forbidden"
                     : error.code === "DEFINITION_NOT_FOUND" || error.code === "DEFINITION_DELETED" || error.code === "DEFINITION_INVALID" || error.code === "REVISION_NOT_FOUND" || error.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" || error.code === "WORKFLOW_TOOLS_UNAVAILABLE" || error.code === "WORKFLOW_PARENT_CONTEXT_UNAVAILABLE"
                         ? "unavailable"
                         : error.code === "CHILD_LIMIT"
@@ -3800,8 +3969,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // is on): an agent recipient whose live session orchestration was observed at 1.0.83 or later. Read before the
         // transaction, for a live session only: an observation, not a fence; the count decides the mode once, under the
         // outbox lock. A failed read fails this attempt before its count, with nothing enqueued.
+        // Round 6: the version is read for every live agent recipient, also without the durable intake: readable text is
+        // queued outside the intake only for a recipient that rechecks it at its release (releaseCheckedVersion).
+        const version = message.recipientKind === "agent" && !ended ? await queue.version?.(recipient) ?? null : null;
         const durable = message.recipientKind === "agent" && !ended && deps.workflowIntake?.() === true
-            && intakeCapableVersion(await queue.version?.(recipient) ?? null);
+            && intakeCapableVersion(version);
         const begun = await store.beginDelivery(input.nodeExecutionId, {
             refused: {
                 unavailable: atDelivery(recipientRefusalResult("unavailable", recipient)),
@@ -3816,6 +3988,16 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const clientMessageId = workflowSendClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
             // A durable exchange's every copy carries the intake envelope (its count made it durable); a legacy one's none.
             const workflowIntake = begun.durable === true ? workflowSendIntakeEnvelope(begun.message) : null;
+            // Outside the durable intake (which rechecks at its own release), the recipient must recheck the queued
+            // message at its release: an older or unknown one gets no queue event. TLA+: QueuedSessionMessage.tla WfSend
+            if (workflowIntake === null && !releaseCheckedVersion(version)) {
+                return fail(runtimeError("unsupported_contract", unsupportedSendRecipientMessage(recipient, version),
+                    { capability: "queued_message_recheck", sessionId: recipient }), "refused");
+            }
+            // Rechecked immediately before the payload is released to the recipient's queue: a policy or
+            // configuration change since the attempt began releases nothing.
+            const releaseRefusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+            if (releaseRefusal !== null) return fail(recipientRefusalResult(releaseRefusal, recipient), "refused");
             await queue.enqueue(recipient, {
                 prompt: workflowSendPrompt({ ...message, stateId: executed.nodeId }),
                 sender: workflowRuntimeSender("message"), clientMessageId,
@@ -3918,6 +4100,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             });
             return { wake: true };
         };
+        // The current step-kind policy is checked again before an agent session is created or prompted, on
+        // every attempt; a refusal fails the state (winner controller) and the controller's collection ends a child an
+        // earlier attempt created.
+        {
+            const kindRefusal = await stepKindRefusalOf(run, nodeOf(await irOf(run), begun.node.nodeId));
+            if (kindRefusal) return fail({ ...kindRefusal, winner: "controller" });
+        }
         let cycle: WorkflowAgentCycle | null = null;
         let rerunRecap: WorkflowAgentRerunRecap | null = null;
         // OF-S2-7 review OF7-R8: the model, effort and tier this visit's session runs on, as its session row says after the spawn.
@@ -4637,9 +4826,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
      * One delivery attempt of a request (design 4.4, 8.3): the responder's
      * session orchestration and version are read before the transaction (an
      * observation, not a fence); an ended responder, or one without the
-     * response capability (an agent session at the intake version or later,
-     * WORKFLOW_INTAKE_MIN_RECIPIENT_VERSION, and, when the worker can tell,
-     * with the response tool), fails the request in the attempt's transaction
+     * response capability (an agent session at the version that rechecks a
+     * queued Workflow message at its release or later,
+     * WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION, and, when the worker can
+     * tell, with the response tool), fails the request in the attempt's transaction
      * (store.beginRequestDelivery). Otherwise the request is queued for its
      * responder with its stable client message id, and the delivery is
      * recorded; the request then waits for its response.
@@ -4662,7 +4852,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const status = await queue.status(responder);
         const ended = ENDED_SESSION_STATUSES.includes(status);
         const version = ended ? null : await queue.version?.(responder) ?? null;
-        const capable = ended ? true : intakeCapableVersion(version)
+        // Round 6: a request's text is queued only for a responder that rechecks it at its release (1.0.89).
+        // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+        const capable = ended ? true : releaseCheckedVersion(version)
             && (deps.respondToolAvailable ? await deps.respondToolAvailable(responder) : true);
         const begun = await store.beginRequestDelivery(input.nodeExecutionId, {
             refused: refusals.refused,
@@ -4675,6 +4867,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const run = await runOf(message.runId);
         const ir = await irOf(run);
         const clientMessageId = workflowRequestClientMessageId(message.workflowSessionId, message.runId, message.nodeExecutionId);
+        // Rechecked immediately before the request is released to the responder's queue (as a send's delivery).
+        const releaseRefusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+        if (releaseRefusal !== null) {
+            const { result, projection } = refusals.refused[releaseRefusal];
+            const stored = await store.failRequestDelivery(input.nodeExecutionId, result, projection);
+            return { kind: "refused", outcome: stored.node.outcome };
+        }
         await queue.enqueue(responder, {
             prompt: workflowRequestPrompt({
                 ...message, stateId: executed.nodeId, deadlineAt: request.deadlineAt,

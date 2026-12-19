@@ -15,6 +15,8 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
+import { identityRefusesMcp } from "../helpers/identity-mode.mjs";
+import { declareTestMcpMethods, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import {
     WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT, WORKFLOW_DEFINITION_TOOLS_REFUSED, workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters,
 } from "../../dist/workflow/input-policy.js";
@@ -54,10 +56,14 @@ test("the permission gate refuses a definition tool named the way Copilot runtim
     assert.deepEqual(gate({ kind: "mcp", serverName: "github", toolName: "github-read_workflow", readOnly: true }, {}), { kind: "approve-once" });
 });
 
+// The base "pilotswarm" server's methods this file names, one row each; a server with no row is not offered.
+declareTestMcpMethods({ pilotswarm: Object.fromEntries(["read_workflow", "update_workflow", "spawn_workflow"].map((tool) => [tool, { runAs: "inherit" }])) });
+
 /** A SessionManager with one base MCP server whose Copilot transport is stubbed; each handle's config. */
 function managerFixture(t) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-wf-a1-registries-"));
     const configs = [];
+    publishTestMcpCatalog({ pilotswarm: { type: "http", url: "http://127.0.0.1:9/mcp", tools: ["*"] } });
     const manager = new SessionManager(undefined, null, { baseMcpServers: { pilotswarm: { type: "http", url: "http://127.0.0.1:9/mcp", tools: ["*"] } } }, home);
     manager.workflowScriptsEnabled = true;
     manager.setFactStore({
@@ -89,6 +95,11 @@ test("a session inside a Workflow is offered no MCP definition tool and is refus
 
     await manager.getOrCreate("node-owner", { toolNames: [], workflowInsideWorkflow: true }, { turnIndex: 0 });
     const inside = configs.at(-1);
+    if (await identityRefusesMcp(assert, inside, [mcpUpdate, mcpRead], { sessionId: "node-owner" })) {
+        await manager.getOrCreate("plain", { toolNames: [] }, { turnIndex: 0 });
+        assert.ok(await identityRefusesMcp(assert, configs.at(-1), [mcpUpdate, mcpRead], { sessionId: "plain" }));
+        return;
+    }
     assert.deepEqual(Object.keys(inside.mcpServers), ["pilotswarm"]);
     for (const filter of ["mcp:pilotswarm-update_workflow", "pilotswarm-update_workflow", "mcp:pilotswarm-spawn_workflow"]) {
         assert.ok(inside.excludedTools.includes(filter), filter);

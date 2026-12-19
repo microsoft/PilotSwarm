@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { declareTestMcpMethods, declareTestTools, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
 import * as routing from "../../dist/activity-routing.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -12,6 +13,10 @@ import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { projectSerializableSessionConfig } from "../../dist/client.js";
 import { workflowToolGrant, readWorkflowToolBinding } from "../../dist/workflow/tool-policy.js";
 import { handleSubAgentAction } from "../../dist/orchestration/agents.js";
+
+declareTestTools("pkg_tool", "fixture");
+// The package's "data" server: the one method the tests call, so the server is offered (a server with no row is not).
+declareTestMcpMethods({ data: { read: { runAs: "inherit" } } });
 
 const read = name => readFileSync(new URL(`../../src/${name}`, import.meta.url), "utf8");
 const spawn = options => ManagedSession.subAgentToolDefs(options).find(tool => tool.name === "spawn_agent").parameters.properties;
@@ -88,7 +93,7 @@ const root = {
 const managerForSpawn = () => {
     const manager = new SessionManager(undefined, null, { getCapabilitySources: () => [source] });
     manager.captureWorkflowToolBinding = async () => structuredClone(root);
-    manager.setSessionCatalog({ getSession: async id => ({ sessionId: id, owner, state: "idle" }) });
+    manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }), getSession: async id => ({ sessionId: id, owner, state: "idle" }) });
     return manager;
 };
 
@@ -122,7 +127,7 @@ test("spawn ceilings inherit, none is empty, and a startup requirement outside t
 test("ownerless and system spawns retain their baseline and ceiling, without inventing capability authority", async () => {
     for (const isSystem of [false, true]) {
         const manager = managerForSpawn();
-        manager.setSessionCatalog({ getSession: async id => ({ sessionId: id, owner: null, isSystem }) });
+        manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }), getSession: async id => ({ sessionId: id, owner: null, isSystem }) });
         manager.captureWorkflowToolBinding = async () => { throw new Error("Must not capture ownerless authority"); };
         for (const grant of [undefined, "all", "none"]) {
             assert.deepEqual(await manager.captureSpawnTools("parent", {}, grant, ["read_facts"], null), { toolCeiling: ["read_facts"] });
@@ -208,7 +213,7 @@ test("a spawned grant survives parent completion, but rejects recorded binding t
         child: { sessionId: "child", parentSessionId: "parent", owner } };
     let recorded = binding;
     const manager = managerForSpawn();
-    manager.setSessionCatalog({ getSession: async id => rows[id] ?? null, getSessionCreationConfig: async () => ({ toolGrant: recorded }) });
+    manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }), getSession: async id => rows[id] ?? null, getSessionCreationConfig: async () => ({ toolGrant: recorded }) });
     await manager.authorizeWorkflowTools("child", binding, "pkg_tool", false, true);
     recorded = { ...binding, tools: [] };
     // Warm handles compare input with their immutable record; cold handles authenticate the stored record again.
@@ -229,7 +234,7 @@ test("a child hands down its held pinned revision rather than a later active pac
             labels: { packagePins: {}, toolSources: captured.toolSources ?? { pkg_tool: "pkg" } },
         }),
     });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => ({ sessionId: id, owner, parentSessionId: id === "parent" ? "grandparent" : null }),
         getSessionCreationConfig: async id => id === "parent" ? { toolGrant: childGrant } : {},
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
@@ -267,7 +272,7 @@ test("an opened ordinary child executes its pinned foreign handler after republi
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }),
         storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => ({ sessionId: id, owner, parentSessionId: id === "child" ? "parent" : null }),
         getSessionCreationConfig: async () => ({ toolGrant: binding }),
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
@@ -284,9 +289,11 @@ test("an opened ordinary child executes its pinned foreign handler after republi
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(home, { recursive: true, force: true });
     });
+    // The worker's published catalog holds the server; the CLI gets a gate endpoint that stands for it.
+    publishTestMcpCatalog({ data: held.mcpServers.data });
     const session = await manager.getOrCreate("child", { toolGrant: binding }, { turnIndex: 0 });
     assert.ok(configs.at(-1).tools.some(tool => tool.name === "pkg_tool"));
-    assert.equal(configs.at(-1).mcpServers.data.url, "https://one.example.test");
+    assert.equal(manager.describeMcpLaunch(configs.at(-1).mcpServers.data)?.url, "https://one.example.test");
     const permission = configs.at(-1).onPermissionRequest;
     assert.deepEqual(await permission({ kind: "mcp", serverName: "data", toolName: "read" }), { kind: "approve-once" });
     const handler = session.config.tools.find(tool => tool.name === "pkg_tool")?.handler;
@@ -344,7 +351,7 @@ test("a Workflow step hands down only its scoped pinned capabilities and its own
     } } }) });
     manager.workflowParentConfigs.set("step", {});
     manager.sessionConfigs.set("step", { workflowToolLimit: ["pkg_tool"] });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => ({ sessionId: id, owner }),
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
     });

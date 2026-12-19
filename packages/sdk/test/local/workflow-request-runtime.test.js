@@ -312,7 +312,7 @@ function* requestInbox(ctx, input) {
  * A worker-equivalent registration with the request tag declared, and a responder observed at `version`.
  * `enabled` is the worker's scripts setting (PILOTSWARM_WORKFLOW_SCRIPTS), which only script states read (PRR-1).
  */
-async function harness(env, { version = "1.0.83", enabled = () => true } = {}) {
+async function harness(env, { version = "1.0.89", enabled = () => true } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -493,4 +493,24 @@ describe("workflow request runtime: the controller", () => {
             await h.stop();
         }
     });
+
+    // Identity model step A, Security round 6 (finding 2): a request's readable text is queued only for a responder that
+    // rechecks it at its release (1.0.89). A responder with the intake but not that recheck, or of unknown version, gets
+    // no queue event. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+    for (const [label, version] of [["1.0.88 (intake, no release recheck)", "1.0.88"], ["unknown", null]]) {
+        it(`R6-WFREQ fails a request unsupported_contract when its responder is ${label}: no queue event reaches it`, { timeout: REQUEST_TIMEOUT }, async () => {
+            const h = await harness(getEnv(), { version });
+            try {
+                const { parent, runId } = await requested(h, REQUEST_YAML());
+                expect(await finished(h.store, runId)).toMatchObject({ status: "failed", terminalOutcome: "failed" });
+                const ask = (await h.store.listNodeExecutions(runId)).find(node => node.nodeId === "ask");
+                expect(ask).toMatchObject({ outcome: "unsupported_contract", resultKind: "runtime_error", winner: "delivery" });
+                expect(await inbox(h, parent)).toEqual([]);
+                const [outbox] = await h.q("SELECT state, attempts FROM SCHEMA.workflow_outbox WHERE run_id = $1 AND mode = 'request'", [runId]);
+                expect(outbox).toMatchObject({ state: "failed" });
+            } finally {
+                await h.stop();
+            }
+        });
+    }
 });

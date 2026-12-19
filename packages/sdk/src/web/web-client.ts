@@ -73,8 +73,17 @@ export class WebPilotSwarmClient {
             contextTier: config?.contextTier,
             groupId: config?.groupId,
             ...(config?.workspace != null ? { workspace: config.workspace } : {}),
+            // The Web API binds the bearer's principal; an owner is never sent.
+            ...(config?.identityMode === "user" ? { identityMode: "user" } : {}),
+            // Sent as given: the server checks it (never stripped or retried without it).
+            ...(config?.identityId !== undefined ? { identityId: config.identityId } : {}),
         });
         return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest);
+    }
+
+    /** The identities the signed-in caller may bind a new session to (display only; create checks again). */
+    async listBindableIdentities(): Promise<{ identities: Array<Record<string, unknown>> }> {
+        return this._api.call("listBindableIdentities", {});
     }
 
     async createSessionForAgent(agentName: string, opts?: {
@@ -88,6 +97,10 @@ export class WebPilotSwarmClient {
         groupId?: string | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: { root: string; folder?: string } | null;
+        /** "user": a Run-as-me root bound to this agent, if the deployment finds it eligible. */
+        identityMode?: "default" | "user";
+        /** The registered identity to bind; the server checks it at create. */
+        identityId?: string;
         onUserInputRequest?: UserInputHandler;
     }): Promise<WebPilotSwarmSession> {
         const view = await this._api.call("createSessionForAgent", {
@@ -101,6 +114,8 @@ export class WebPilotSwarmClient {
             initialPrompt: opts?.initialPrompt,
             groupId: opts?.groupId,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(opts?.identityId !== undefined ? { identityId: opts.identityId } : {}),
         });
         return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest);
     }

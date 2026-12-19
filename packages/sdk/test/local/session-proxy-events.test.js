@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerActivities } from "../../src/session-proxy.ts";
 import { BoundAgentPackageUnavailableError, PackageToolBindingError } from "../../src/session-manager.ts";
 import { SESSION_STATE_MISSING_PREFIX } from "../../src/types.ts";
+import { IdentitySessionError } from "../../src/identity-sessions.ts";
 
 function makeHarness(options = {}) {
     const handlers = {};
@@ -105,6 +106,23 @@ describe("session-proxy CMS prompt classification", () => {
             type: "error",
             retryable: false,
             message: expect.stringContaining("no longer available"),
+        }));
+    });
+
+    it("returns a Run-as-me refusal as a non-retryable turn error, so the parent sees the message", async () => {
+        const { runTurn } = makeHarness({
+            getOrCreateError: new IdentitySessionError("Session c1 is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run."),
+        });
+
+        const result = await runTurn(
+            { traceInfo: () => {}, isCancelled: () => false },
+            { sessionId: "identity-child", prompt: "run", config: {}, turnIndex: 0 },
+        );
+
+        expect(result).toEqual(expect.objectContaining({
+            type: "error",
+            retryable: false,
+            message: expect.stringContaining("a Workflow cannot run in a Run-as-me session"),
         }));
     });
 

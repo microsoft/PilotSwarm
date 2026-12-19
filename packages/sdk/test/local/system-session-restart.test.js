@@ -82,6 +82,7 @@ function createRestartHarness() {
             claimSystemRestart: async () => "claimed",
             finishSystemRestart: async () => true,
         },
+        async getSessionIdentity() { return null; },
         async getSession(id) {
             const row = rows.get(id);
             return row && !row.deletedAt ? row : null;
@@ -623,7 +624,7 @@ describe("system session refusals", () => {
 
     it("PilotSwarmClient.deleteSession refuses with 409 SYSTEM_SESSION_PROTECTED", async () => {
         const client = Object.create(PilotSwarmClient.prototype);
-        client._catalog = { getSession: async (id) => makeRow(id) };
+        client._catalog = { getSession: async (id) => makeRow(id), getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
 
         const error = await expectCodedRefusal(client.deleteSession("system-1"), "SYSTEM_SESSION_PROTECTED", 409);
         assertIncludes(error.message, "Cannot delete system session", "message keeps its prefix");

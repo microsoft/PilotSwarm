@@ -235,6 +235,14 @@ export interface PilotSwarmToolInvocationContext {
     /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
     durableSessionId: string;
     /**
+     * Host-bound user identity for a delegated Run-as-me tool call. The SDK overwrites any caller value.
+     * Credential and target declarations stay on their separate tool surfaces.
+     */
+    readonly identity?: Readonly<{
+        mode: "user";
+        userFetch: import("./identity-user-fetch.js").IdentityUserFetch;
+    }>;
+    /**
      * Host-bound identity of this exact Workflow script call, never tool arguments.
      * Absent in agent steps, native tasks and test interceptions. Consumers must
      * still verify current run/node/owner/definition authority in the catalog.
@@ -948,6 +956,28 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     baseV2CapabilityIndex?: string;
     /** Worker-local native delegation policy; never a durable session setting. */
     nativeSubagents?: "off" | "sync";
+    /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
+    identityRestricted?: boolean;
+    /**
+     * Runtime-only: the trusted caller identity of this session's tool calls (its stored identity, resolved against the
+     * sealed registry), or null when it cannot be established. Every tool call is checked against it first
+     * (tool-identity-check.ts). Absent: the registry's default identity when that is the only registered identity.
+     */
+    resolveToolCallerIdentity?: () => Promise<string | null>;
+    /** Runtime-only: the tools a session bound to an agent with a tool ceiling is offered; every other handler refuses. */
+    agentToolCeilingAllowlist?: string[];
+    /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
+    identityPrincipal?: { displayName?: string | null; email?: string | null };
+    /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
+    identityTreeCanvas?: boolean;
+    /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
+    identityTreeWorkflows?: boolean;
+    /** @internal Run-as-me tree whose facts, graph and skill-search tools run (PILOTSWARM_USER_SESSION_FACTS=on). Unset: the configured setting (identityTreeSettingFlags). */
+    identityTreeFacts?: boolean;
+    /** @internal Run-as-me tree whose canvas_kv runs (PILOTSWARM_USER_SESSION_CANVAS_KV=true). Unset: the configured setting. */
+    identityTreeCanvasKv?: boolean;
+    /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (PILOTSWARM_USER_SESSION_CANVAS_APPS=true). Unset: the configured setting. */
+    identityTreeCanvasApps?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
@@ -1291,6 +1321,10 @@ export interface PilotSwarmSessionInfo {
     owner?: SessionOwnerInfo;
     /** Latest known context-window usage snapshot for this session. */
     contextUsage?: SessionContextUsage;
+    /** Root of this session's spawn tree (worker-side listings). */
+    rootSessionId?: string;
+    /** Identity sessions: "user" = bound to its owner's identity; reachable only from its own tree. */
+    identityMode?: "default" | "user";
 }
 
 export interface CronSchedule {
@@ -1485,7 +1519,16 @@ export interface OrchestrationInput {
      * epoch boundary. Each was durably recorded as a user.message at stash
      * time; the next turn that actually runs replays them. v1.0.70+.
      */
-    budgetStash?: Array<{ prompt: string; clientMessageIds?: string[]; requiredTool?: string; attachments?: PromptAttachmentRef[]; sender?: import("./message-sender.js").MessageSender }>;
+    budgetStash?: Array<{ prompt: string; clientMessageIds?: string[]; requiredTool?: string; attachments?: PromptAttachmentRef[]; sender?: import("./message-sender.js").MessageSender; olderCarry?: boolean }>;
+    /**
+     * 1.0.89 (identity model step A, Security round 6): written by every 1.0.89 continue-as-new. Its pending prompt and
+     * held prompts were carried with every follow-up kept apart from a queued session or Workflow message. An input
+     * without it comes from an older execution, which merged follow-ups into such a message: that message cannot be
+     * split, so it is quarantined (never released) and one generic wake runs in its place.
+     */
+    queuedMessagesSeparated?: boolean;
+    /** 1.0.89: the pending prompt is still an older execution's (not yet consumed); see queuedMessagesSeparated. */
+    pendingPromptOlderCarry?: boolean;
     /**
      * Session turn control (1.0.81+): steers accepted too late for their turn,
      * carried into the next turn that uses them. Already recorded; never
@@ -1671,6 +1714,39 @@ export interface PilotSwarmWorkerOptions {
     workflowScripts?: {
         enabled?: boolean;
     };
+    /**
+     * Which Workflow step kinds every session may run, whatever its identity,
+     * in the PILOTSWARM_WORKFLOW_STEP_KINDS format (`default=agent,script`;
+     * step-kind-policy.ts). Overrides that variable; null is no limit. Whether
+     * Run-as-me trees run Workflows at all follows userSessionSettings.workflows.
+     * A malformed value (or a retired mode name) stops the worker at start.
+     */
+    workflowStepKinds?: string | null;
+    /**
+     * Whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
+     * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
+     * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
+     */
+    identityToolAudit?: string | null;
+    /**
+     * What Run-as-me (user-mode) sessions may use: interaction across trees, Workflows and their step kinds, canvases and
+     * canvas scripts (user-session-settings.ts). Each key overrides its PILOTSWARM_USER_SESSION_* variable. An unknown key,
+     * an unknown PILOTSWARM_USER_SESSION_* variable or a bad value stops the worker at construction. Regular sessions are
+     * not affected.
+     */
+    userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
+    /**
+     * The visibleTo list of each built-in tool (PilotSwarm's own tools and the Copilot CLI built-ins in
+     * COPILOT_CLI_BUILTIN_TOOL_NAMES), by built-in name. A built-in always runs as the default identity; a present key
+     * replaces its whole visibleTo list with registered identity ids ([] admits nobody, the default identity included), an
+     * absent key keeps ["default"]. Example: `{ bash: ["default", "reader"], web_fetch: [] }`.
+     *
+     * Validated at construction, right after the identity registry is sealed: a key that is not a built-in (deployment
+     * tools and MCP servers use declareToolIdentity()), a value that is not an array, or an unregistered or repeated id
+     * stops the worker before it serves. Every PilotSwarm built-in counts, including the tools it defines only at start()
+     * or per session (PILOTSWARM_BUILTIN_TOOL_NAMES). Dispatch refuses a caller outside the list (TOOL_CALLER_DENIED).
+     */
+    toolScopeOverrides?: import("./identity-registry.js").ToolScopeOverrides;
     /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.
@@ -2379,6 +2455,8 @@ export interface SteerTurnOptions {
      */
     replacesClientMessageId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 export type SteerTurnResult =
@@ -2391,6 +2469,8 @@ export interface StopTurnOptions {
     /** Pass one to make retries after a transport failure safe. */
     requestId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 /** `user.steer` event data. */

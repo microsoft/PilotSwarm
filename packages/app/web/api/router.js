@@ -4,6 +4,8 @@ import { API_VERSION, OPERATIONS, coerceQueryValue } from "pilotswarm-sdk/api";
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
+import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
+import { identityBindErrorBody } from "../identity-bind-errors.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -48,6 +50,9 @@ const ERROR_STATUS_BY_CODE = {
     CONFLICT: 409,
     SYSTEM_SESSION_PROTECTED: 409,
     ORCHESTRATION_VERSION_RETIRED: 409,
+    // Identity sessions. IDENTITY_SESSION_DENIED carries its own status
+    // (403 refusal, 400 bad create request); creating with the gate off is 403.
+    IDENTITY_SESSIONS_DISABLED: 403,
 };
 
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive
@@ -61,12 +66,20 @@ function statusForError(error) {
     if (byCode) return byCode;
     if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return error.status;
     const message = String(error?.message || "");
+    // A 0112 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
+    if (/^IDENTITY_SESSION_(DENIED|IMMUTABLE):/.test(message)) return 403;
     if (/is not started|terminal orchestration|cannot accept new messages|already/i.test(message)) return 409;
     if (CLIENT_ERROR_MESSAGE.test(message)) return 400;
     return 500;
 }
 
 function sendError(res, error, fallbackStatus) {
+    // Identity selection failures answer one fixed body per code: { ok: false, code, error, fix? }, nothing else.
+    const bind = identityBindErrorBody(error);
+    if (bind) {
+        res.status(bind.status).json(bind.body);
+        return;
+    }
     const status = fallbackStatus || statusForError(error);
     const code = error?.code || (status === 404 ? "NOT_FOUND" : status === 400 ? "INVALID_REQUEST" : status === 413 ? "PAYLOAD_TOO_LARGE" : "INTERNAL_ERROR");
     // 5xx messages stay on the server unless exposed; 4xx keep their
@@ -103,7 +116,9 @@ function assertSafeIdParams(op, params) {
 // A caller is privileged (admin) when the validated token carries the admin
 // role, OR the deployment is no-auth (role "anonymous" — no-auth means a
 // trusted/private deployment with full access, consistent with the rest of
-// the API's binary admission model).
+// the API's binary admission model). Exception: the Run-as-me emergency stop
+// (getIdentityTokenStop / setIdentityTokenStop) needs a SIGNED-IN admin; that
+// is checked in the runtime handler both this router and /api/rpc reach.
 function isAdminAuth(auth) {
     const role = auth?.authorization?.role;
     return role === "admin" || role === "anonymous";
@@ -204,6 +219,24 @@ export function createApiRouter({ runtime, requireAuth }) {
     for (const op of OPERATIONS) {
         const expressPath = op.path.replace(/:([\w]+)/g, ":$1");
         router[op.method.toLowerCase()](expressPath, async (req, res) => {
+            if (IDENTITY_TOKEN_ROUTE_METHODS.has(op.name)) {
+                // A token route answers only its fixed allowlisted code and message, whatever failed.
+                try {
+                    if ((op.admin || op.access === "fleet:admin") && !isAdminAuth(req.auth)) {
+                        throw Object.assign(new Error("This operation requires the admin role."), { code: "FORBIDDEN" });
+                    }
+                    const params = collectParams(op, req);
+                    assertSafeIdParams(op, params);
+                    const result = await runtime.call(op.name, params, req.auth);
+                    res.json({ ok: true, result: result === undefined ? null : result });
+                } catch (error) {
+                    const mapped = identityTokenRouteError(error);
+                    res.status(mapped.status).json({ ok: false, error: { code: mapped.code, message: mapped.message } });
+                }
+                return;
+            }
+            // Identity discovery: no shared or browser cache may keep any answer, success or failure.
+            if (op.noStore) res.setHeader("Cache-Control", "private, no-store");
             try {
                 // Tier-2 operational ops require the admin role — a hard gate
                 // regardless of the ownership dark-launch flag. Finer-grained

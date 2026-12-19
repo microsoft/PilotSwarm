@@ -14,7 +14,9 @@
  * @internal
  */
 import type { ClientConfig, PoolConfig } from "pg";
-import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
+import type { TokenCredential } from "@azure/identity";
+import { assertNoStampCredentialInIdentityTree } from "./identity-stamp-guard.js";
+import { serviceCredential } from "./service-credential.js";
 import {
     resolveSessionCatalogUrl,
     resolveStorageConfig,
@@ -26,16 +28,19 @@ import {
  * across all Azure regions / clouds where the resource is offered.
  */
 const POSTGRES_AAD_SCOPE = "https://ossrdbms-aad.database.windows.net/.default";
+/** The Entra token scope for Azure Database for PostgreSQL (tests assert the exact audience). */
+export { POSTGRES_AAD_SCOPE };
 
 /**
- * Cache the AAD credential at module scope. `DefaultAzureCredential`
- * itself caches tokens (~5 min before expiry) and pg invokes the
+ * Cache the AAD credential at module scope: the service credential
+ * (`configureServiceCredential`), else `DefaultAzureCredential`, which
+ * itself caches tokens (~5 min before expiry). pg invokes the
  * `password` callback only when opening a new physical connection, so
  * the actual `getToken` rate stays low.
  */
 let cachedCredential: TokenCredential | null = null;
 function getCredential(): TokenCredential {
-    if (!cachedCredential) cachedCredential = new DefaultAzureCredential();
+    if (!cachedCredential) cachedCredential = serviceCredential("PostgreSQL AAD service credential");
     return cachedCredential;
 }
 
@@ -58,8 +63,9 @@ export interface PgPoolFactoryOptions {
     connectionString: string;
     /**
      * Opt into AAD token auth. When `true` the returned config has a
-     * `password` callback that mints AAD tokens via
-     * `DefaultAzureCredential` instead of using the URL password.
+     * `password` callback that mints AAD tokens via the service
+     * credential (`configureServiceCredential`, else
+     * `DefaultAzureCredential`) instead of using the URL password.
      *
      * Defaults to `false` (legacy connection-string behaviour).
      */
@@ -184,10 +190,14 @@ export function buildPgPoolConfig(opts: PgPoolFactoryOptions): PoolConfig {
         database: parsed.database,
         user,
         password: async () => {
+            // The user-tree guard runs before every token request. It throws only inside a Run-as-me tool call: the
+            // worker's own connections never run there, and a Run-as-me session cannot start on managed-identity
+            // database auth (identityPlatformRefusal), so no legitimate connection reaches this refusal.
+            assertNoStampCredentialInIdentityTree("PostgreSQL AAD service credential");
             const token = await credential.getToken(POSTGRES_AAD_SCOPE);
             if (!token?.token) {
                 throw new Error(
-                    "Failed to acquire AAD token for Postgres (DefaultAzureCredential.getToken returned no token). " +
+                    "Failed to acquire AAD token for Postgres (the service credential's getToken returned no token). " +
                     "Verify workload identity is configured for this pod and the UAMI is registered as a Postgres administrator.",
                 );
             }

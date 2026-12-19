@@ -1,5 +1,7 @@
 import * as jose from "jose";
 import { normalizeProxyPrincipal } from "../normalize/proxy.js";
+import { authErrorClass } from "../error-class.js";
+import { identitySessionsEnabled } from "pilotswarm-sdk";
 
 const JWKS_CACHE = new Map();
 
@@ -121,7 +123,9 @@ export function createProxyAuthProvider({ pluginAuthConfig, env = process.env } 
                 });
                 return normalizeProxyPrincipal(payload, config);
             } catch (error) {
-                console.error("[portal-auth:proxy] assertion validation failed:", error?.message || String(error));
+                // Only a fixed error class is logged, never the message (it can echo the token).
+                console.error("[portal-auth:proxy] assertion validation failed:",
+                    identitySessionsEnabled(process.env) ? authErrorClass(error) : (error?.message || String(error)));
                 return null;
             }
         },

@@ -10,6 +10,7 @@ import type {
 } from "../types.js";
 import { describeCronAt } from "../cron-at.js";
 import { normalizeMessageSender } from "../message-sender.js";
+import { sessionMessageCheckNeeded } from "../session-message-admission.js";
 import {
     COMMAND_VERSION_KEY,
     RESPONSE_LATEST_KEY,
@@ -578,7 +579,36 @@ export function queueFollowup(runtime: DurableSessionRuntime, nextPrompt: string
     if (trimmed.startsWith("[SYSTEM:") && trimmed.endsWith("]")) {
         text = trimmed.slice("[SYSTEM:".length, -1).trim();
     }
+    if (pendingPromptIsQueuedMessage(runtime)) {
+        // 1.0.89: never merged into a carried session or Workflow message, whose recheck can still refuse it; kept as the
+        // next turn's note, so a refusal drops only the message's own text (TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Carry, KeepWake).
+        runtime.state.pendingSystemPrompt = mergePrompt(runtime.state.pendingSystemPrompt, text);
+        return;
+    }
     runtime.state.pendingPrompt = mergePrompt(runtime.state.pendingPrompt, text);
+}
+
+/** 1.0.89: whether the carried pending prompt is a session or Workflow message (rechecked at its release). */
+export function pendingPromptIsQueuedMessage(runtime: DurableSessionRuntime): boolean {
+    const { state } = runtime;
+    return typeof state.pendingPrompt === "string" && sessionMessageCheckNeeded(
+        { prompt: state.pendingPrompt, sender: state.pendingSender, clientMessageIds: state.pendingClientMessageIds }, runtime.input.sessionId);
+}
+
+/**
+ * A runtime wake ("[SYSTEM: ...]") for the next turn. Merged into the pending prompt as before, unless that prompt is a
+ * session or Workflow message: then the wake is the next turn's note instead, and the message keeps its own flags.
+ */
+export function queueRuntimeWake(runtime: DurableSessionRuntime, wake: string): void {
+    const { state } = runtime;
+    if (pendingPromptIsQueuedMessage(runtime)) {
+        const trimmed = wake.trim();
+        const note = trimmed.startsWith("[SYSTEM:") && trimmed.endsWith("]") ? trimmed.slice("[SYSTEM:".length, -1).trim() : trimmed;
+        state.pendingSystemPrompt = mergePrompt(state.pendingSystemPrompt, note);
+        return;
+    }
+    state.pendingPrompt = mergePrompt(state.pendingPrompt, wake);
+    state.bootstrapPrompt = true;
 }
 
 // ─── Continue-as-new construction ───────────────────────────
@@ -642,6 +672,9 @@ export function buildContinueInput(
             ? { clientMessageIds: [...state.pendingClientMessageIds] }
             : {}),
         ...(promptForInput && state.pendingSender ? { sender: state.pendingSender } : {}),
+        // 1.0.89: every follow-up was kept apart from a queued message; an older execution's carry stays marked.
+        ...(promptForInput || (state.budgetStash && state.budgetStash.length > 0) ? { queuedMessagesSeparated: true } : {}),
+        ...(promptForInput && carriedPrompt === state.pendingPrompt && state.pendingPromptOlderCarry ? { pendingPromptOlderCarry: true } : {}),
         ...(carriedRequiredTool ? { requiredTool: carriedRequiredTool } : {}),
         ...(carriedCycleOrigin ? { cycleOrigin: carriedCycleOrigin } : {}),
         ...(promptForInput && bootstrapForInput !== undefined ? { bootstrapPrompt: bootstrapForInput } : {}),
@@ -1002,8 +1035,7 @@ export function* handleCommand(
             const waiting = runtime.state.activeTimer?.type === "workspace_retry";
             if (waiting) {
                 runtime.state.activeTimer = null;
-                runtime.state.pendingPrompt = mergePrompt(runtime.state.pendingPrompt, WORKSPACE_RETRY_WAKE_PROMPT);
-                runtime.state.bootstrapPrompt = true;
+                queueRuntimeWake(runtime, WORKSPACE_RETRY_WAKE_PROMPT);
             }
             yield* writeCommandResponse(runtime, {
                 id: cmdMsg.id,
@@ -1183,8 +1215,7 @@ function* handleSetWorkspaceCommand(runtime: DurableSessionRuntime, cmdMsg: Comm
     // no workspace at all after a clear.
     if (state.activeTimer?.type === "workspace_retry") {
         state.activeTimer = null;
-        state.pendingPrompt = mergePrompt(state.pendingPrompt, WORKSPACE_RETRY_WAKE_PROMPT);
-        state.bootstrapPrompt = true;
+        queueRuntimeWake(runtime, WORKSPACE_RETRY_WAKE_PROMPT);
     }
     ctx.traceInfo(`[orch-cmd] workspace ${next ? "set" : "cleared"}: revision ${revision}${path ? ` path=${path}` : ""}`);
     yield* reply({ result: { ok: true, changed: true, revision, workspace: next, path } });
@@ -1281,6 +1312,9 @@ function* runDeterministicDistill(
         ...((regen as any).distillerContextTier ? { distillerContextTier: (regen as any).distillerContextTier } : {}),
         ...(regen.archiveArtifactId ? { archiveArtifactId: regen.archiveArtifactId } : {}),
         ...((regen as any).archiveChunkIds?.length ? { archiveChunkIds: (regen as any).archiveChunkIds } : {}),
+        // The trusted mode of the request this handler accepted. Only "llm" may reach a model; an unmarked input (an older
+        // handler or execution) is deterministic in the activity. The deployment's disclosure policy still applies there.
+        requestedMode: regen.distillMode === "llm" ? "llm" : "deterministic",
     });
     const bootstrap = String(distill?.bootstrap ?? "");
     if (!bootstrap) throw new Error("distill produced no bootstrap");
@@ -1343,6 +1377,8 @@ export function* advanceRegenPipeline(
                 ...(regen.distillerModel ? { distillerModel: regen.distillerModel } : {}),
                 ...((regen as any).distillerReasoningEffort ? { distillerReasoningEffort: (regen as any).distillerReasoningEffort } : {}),
                 ...((regen as any).distillerContextTier ? { distillerContextTier: (regen as any).distillerContextTier } : {}),
+                // Reached only for an llm request (a deterministic one returned above).
+                requestedMode: "llm",
             });
             if (!spawn?.distillerSessionId) {
                 // No resolvable distiller model (or deterministic-only deployment

@@ -16,6 +16,7 @@
  * @module
  */
 
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import { defineTool } from "@github/copilot-sdk";
 import * as fs from "node:fs";
@@ -31,6 +32,8 @@ import { loadImportPolicy, type ImportPolicy } from "./agent-package-import-poli
 import { parseAgentFqn } from "./agent-fqn.js";
 import { listBundledAgentNames } from "./agent-loader.js";
 import { adminCanAccessResource, type AdminScope } from "../api/src/admin-scope.js";
+import { runAsMeRegistered } from "./identity-registry.js";
+import { identityRouteRefusal } from "./identity-tool-policy.js";
 
 /**
  * Staging lives in ONE session artifact rather than N.
@@ -268,7 +271,7 @@ export async function resolveReference(
 const principalOf = (viewer: AgentManagerViewer): AgentPrincipal | null =>
     viewer.provider && viewer.subject ? { provider: viewer.provider, subject: viewer.subject } : null;
 
-export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): Tool<any>[] {
+function createAgentManagerToolsUnscoped(opts: CreateAgentManagerToolsOptions): Tool<any>[] {
     const { catalog, artifactStore, resolveViewer } = opts;
     let cachedPolicy: ImportPolicy | null = opts.importPolicy ?? null;
     const policy = (): ImportPolicy => {
@@ -277,6 +280,32 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
         // nobody may be using.
         if (!cachedPolicy) cachedPolicy = loadImportPolicy({ configDir: process.cwd() });
         return cachedPolicy;
+    };
+
+    /**
+     * Run-as-me (M5-04): no package is staged, proposed, published, imported or changed from a Run-as-me session. Each
+     * such handler asks here first, before it reads or writes anything, and returns the deny-list refusal
+     * (IDENTITY_TOOL_NOT_SUPPORTED). The turn's identity guard refuses the same tools before their handlers; this is the
+     * handler's own check. A session's identity is fixed at create, so one answered lookup is kept. A failed lookup
+     * refuses while identity sessions are on (fail closed) and changes nothing while they are off.
+     */
+    let sessionModeLookup: Promise<string | null> | undefined;
+    const runAsMeRefusal = async (tool: string): Promise<{ error: string; code: string } | null> => {
+        const sessionId = opts.sessionId;
+        const lookup = catalog.getSessionIdentity;
+        if (!sessionId || typeof lookup !== "function") return null;
+        let mode: string | null;
+        try {
+            sessionModeLookup ??= lookup.call(catalog, sessionId).then((identity) => identity?.mode ?? null);
+            mode = await sessionModeLookup;
+        } catch {
+            sessionModeLookup = undefined;
+            if (!runAsMeRegistered()) return null;
+            mode = "user";
+        }
+        if (mode !== "user") return null;
+        const refusal = identityRouteRefusal(tool, "refuse-denied")!;
+        return { error: refusal.message, code: refusal.code };
     };
 
     /** Read a package's active (or named) version as tar entries. */
@@ -508,6 +537,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["package"],
         },
         handler: async (args: { package: string; from_semver?: string; to_semver?: string }) => {
+            const runAsMe = await runAsMeRefusal("propose_agent_patch");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             if (!opts.sessionId) return { error: "propose_agent_patch: no session to attach artifacts to." };
             if (!artifactStore) return { error: "propose_agent_patch: no artifact store is configured." };
@@ -666,6 +697,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["package"],
         },
         handler: async (args: { package: string; from_package?: string; from_semver?: string; files?: Record<string, string>; remove?: string[]; reset?: boolean }) => {
+            const runAsMe = await runAsMeRefusal("stage_agent_package_edit");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             if (!artifactStore || !opts.sessionId) return { error: "stage_agent_package_edit: no artifact store on this session." };
             const ref = await resolveReference(args.package, viewer, catalog);
@@ -734,6 +767,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["package", "semver", "approved_by"],
         },
         handler: async (args: { package: string; semver: string; scope?: "user" | "shared"; approved_by: string }) => {
+            const runAsMe = await runAsMeRefusal("publish_agent_package");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             if (!artifactStore || !opts.sessionId) return { error: "publish_agent_package: no artifact store on this session." };
             const staged = await loadStaging();
@@ -810,6 +845,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["package", "enabled"],
         },
         handler: async (args: { package: string; enabled: boolean }) => {
+            const runAsMe = await runAsMeRefusal("set_agent_package_enabled");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             const ref = await resolveReference(args.package, viewer, catalog);
             if (ref.error) return { error: `set_agent_package_enabled: ${ref.error}` };
@@ -832,6 +869,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["package", "semver"],
         },
         handler: async (args: { package: string; semver: string }) => {
+            const runAsMe = await runAsMeRefusal("pin_agent_package_version");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             const ref = await resolveReference(args.package, viewer, catalog);
             if (ref.error) return { error: `pin_agent_package_version: ${ref.error}` };
@@ -859,6 +898,8 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
             required: ["url"],
         },
         handler: async (args: { url: string; compare_to?: string; dry_run?: boolean }) => {
+            const runAsMe = await runAsMeRefusal("import_agent_package");
+            if (runAsMe) return runAsMe;
             const viewer = await resolveViewer();
             const dryRun = args.dry_run !== false;
             try {
@@ -1020,4 +1061,9 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
         messageAgentSessionTool,
         manageAgentSessionTool,
     ];
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createAgentManagerTools(...args: Parameters<typeof createAgentManagerToolsUnscoped>): ReturnType<typeof createAgentManagerToolsUnscoped> {
+    return declareBuiltinToolIdentities(createAgentManagerToolsUnscoped(...args));
 }

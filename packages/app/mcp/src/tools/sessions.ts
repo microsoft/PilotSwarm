@@ -4,17 +4,68 @@ import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
+import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identity-guard.js";
+import { identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
+
+/**
+ * An identity-selection failure as an MCP tool error: the fixed code, message and fix only, rebuilt from the code (in
+ * process or from the Web API), never the error's own text.
+ */
+export function identityBindResult(error: unknown) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code !== "string" || !Object.hasOwn(IDENTITY_ERROR_MESSAGES, code)) return null;
+    const fixed = identityBindError(code as keyof typeof IDENTITY_ERROR_MESSAGES);
+    return errorResult(fixed.message, { code: fixed.code, ...((fixed as any).fix ? { fix: (fixed as any).fix } : {}) });
+}
+
+/** MCP binds no owner-bound identity (a service connection asserts no signed-in person): such an id is not bindable here. */
+function mcpRefusesIdentity(id: string | undefined): boolean {
+    return id !== undefined && identityRegistry().get(id)?.ownerBound === true;
+}
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
 // is already running. Mirrors the host pattern of holding onto sess.
-const sessionCache = new Map<string, PilotSwarmSession>();
+// Handles carry their client's authority. Never reuse them across server contexts.
+const contextCaches = new WeakMap<ServerContext, Map<string, PilotSwarmSession>>();
 
-export function cacheSessionHandle(session: PilotSwarmSession): void {
-    sessionCache.set(session.sessionId, session);
+function cacheFor(ctx: ServerContext): Map<string, PilotSwarmSession> {
+    let cache = contextCaches.get(ctx);
+    if (!cache) {
+        cache = new Map<string, PilotSwarmSession>();
+        contextCaches.set(ctx, cache);
+    }
+    return cache;
+}
+
+export function cacheSessionHandle(ctx: ServerContext, session: PilotSwarmSession): void {
+    cacheFor(ctx).set(session.sessionId, session);
 }
 
 export function registerSessionTools(server: McpServer, ctx: ServerContext) {
+    const sessionCache = cacheFor(ctx);
+    // 0. list_bindable_identities — the identities a new session may bind to here (display only)
+    server.registerTool(
+        "list_bindable_identities",
+        {
+            title: "List Bindable Identities",
+            description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default, description? }] }, default first. "
+                + "Display only: create_session checks again. Owner-bound identities are not available over MCP.",
+            inputSchema: {},
+        },
+        async () => {
+            try {
+                const result: any = ctx.webMode
+                    ? await (ctx.client as any).listBindableIdentities()
+                    : identityRegistry().listBindable(null, { surface: "mcp", route: "discovery" });
+                const rows = Array.isArray(result?.identities) ? result.identities : [];
+                return jsonResult({ identities: rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
+            } catch (err: unknown) {
+                return identityBindResult(err) ?? identityBindResult(identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE"))!;
+            }
+        },
+    );
+
     // 1. create_session — Create a new PilotSwarm session
     server.registerTool(
         "create_session",
@@ -33,10 +84,22 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
+                identity_mode: z.enum([DEFAULT_IDENTITY_MODE, "user"]).optional().describe("MCP supports default-identity sessions only"),
+                identity_id: z.string().min(1).max(40).regex(IDENTITY_ID_PATTERN).optional()
+                    .describe("A registered identity to bind the new session to (list_bindable_identities); omitted: the default. Owner-bound identities are not available over MCP"),
             },
         },
-        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder }) => {
+        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, identity_mode, identity_id }) => {
             try {
+                // The old mode name (and any value outside the enum) refuses first, before any default, admission or lookup.
+                if (identity_mode !== undefined && identity_mode !== DEFAULT_IDENTITY_MODE && identity_mode !== "user") {
+                    return errorResult(IDENTITY_ERROR_MESSAGES[IDENTITY_SELECTOR_INVALID], { code: IDENTITY_SELECTOR_INVALID });
+                }
+                if (identity_mode === "user") return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
+                if (mcpRefusesIdentity(identity_id)) return identityBindResult(identityBindError(IDENTITY_NOT_BINDABLE))!;
+                const identity = identity_id !== undefined
+                    ? { identityId: identity_id, ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }) }
+                    : (ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } });
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
                 }
@@ -64,7 +127,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             model,
                             systemMessage: system_message,
                             ...(workspace ? { workspace } : {}),
-                        });
+                            ...identity,
+                        } as any);
                     } else {
                         session = await ctx.client.createSessionForAgent(agent, {
                             model,
@@ -74,6 +138,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             groupId: group_id,
                             splash,
                             ...(workspace ? { workspace } : {}),
+                            ...identity,
                         } as any);
                     }
                 } else {
@@ -84,6 +149,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                         contextTier: context_tier,
                         groupId: group_id,
                         ...(workspace ? { workspace } : {}),
+                        ...identity,
                     } as any);
                 }
 
@@ -139,6 +205,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     ],
                 };
             } catch (err: unknown) {
+                const bound = identityBindResult(err);
+                if (bound) return bound;
                 const message = err instanceof Error ? err.message : String(err);
                 return {
                     content: [{

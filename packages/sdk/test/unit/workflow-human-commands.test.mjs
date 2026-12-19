@@ -260,6 +260,7 @@ test("send_workflow_input is in WORKFLOW_DEFINITION_MCP_TOOLS and rejected for s
 test("PilotSwarmManagementClient.sendWorkflowInput refuses with 501 WORKFLOW_COMMANDS_UNAVAILABLE when workflowCommands is null", async () => {
     const client = Object.assign(Object.create(PilotSwarmManagementClient.prototype), {
         config: { workflowCommands: null },
+        _catalog: { getSessionIdentity: async () => null },
         _started: true,
         _ensureStarted() {},
     });

@@ -3,7 +3,7 @@
  * "Session delete reports 'Session deleted' even when the delete step fails"
  *
  * Verifies:
- *   1. In durableSessionOrchestration_1_0_88 (cancelSession with deleteAfterCancel=true):
+ *   1. In durableSessionOrchestration_1_0_90 (cancelSession with deleteAfterCancel=true):
  *      - When the session's own deleteSession activity fails, the command response carries
  *        an error (never ok: true / "Session deleted"), customStatus is "failed",
  *        updateCmsState is called with "failed", and orchestrationResult is "failed".
@@ -51,7 +51,7 @@ vi.mock("../../src/session-proxy.js", async (importOriginal) => {
 });
 
 import { registerActivities } from "../../src/session-proxy.ts";
-import { durableSessionOrchestration_1_0_88 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_90 } from "../../src/orchestration/index.ts";
 
 function createDeleteHarness({
     messages = [],
@@ -167,7 +167,7 @@ function createDeleteHarness({
     }
 
     function run() {
-        const gen = durableSessionOrchestration_1_0_88(ctx, {
+        const gen = durableSessionOrchestration_1_0_90(ctx, {
             sessionId: "session-193",
             config: { model: "gpt-4.1" },
             iteration: 1,
@@ -365,6 +365,9 @@ describe("issue #193: orchestration cancelSession delete failure reporting", () 
 });
 
 describe("issue #193: deleteSession proxy payload and activity behavior", () => {
+    // The deleteSession activity checks session identity access first; every built-in catalog has this lookup.
+    const managedIdentity = { getSessionIdentity: async (id) => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
+
     function captureDeleteSessionActivity() {
         const handlers = new Map();
         const fakeCatalog = {};
@@ -423,6 +426,7 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
 
         vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
             this._catalog = {
+                ...managedIdentity,
                 getSession: async (id) => ({ sessionId: id, isSystem: false, sessionKind: "chat" }),
                 getDescendantSessionIds: async (id) => (id === "self-1" ? ["desc-1"] : []),
                 softDeleteSession: async (id) => { softDeleted.push(id); },
@@ -450,6 +454,23 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
         expect(cancelledInstances.some((c) => c.orchId === "session-self-1")).toBe(false);
     });
 
+    it("both delete paths are refused when the session identity cannot be read, and nothing is deleted", async () => {
+        const handler = captureDeleteSessionActivity();
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
+            this._catalog = { getSessionIdentity: async () => { throw new Error("lookup down"); } };
+        });
+        vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
+        const deleteSpy = vi.spyOn(PilotSwarmClient.prototype, "_deleteSession").mockResolvedValue(undefined);
+
+        for (const skipOrchestrationCancel of [true, false]) {
+            await expect(handler(
+                { traceInfo: () => {}, instanceId: "session-caller-1" },
+                { sessionId: "target-2", reason: "Clean up", skipOrchestrationCancel },
+            )).rejects.toThrow("Delete session refused: the session identity lookup failed.");
+        }
+        expect(deleteSpy).not.toHaveBeenCalled();
+    });
+
     it("deleteSession without skipOrchestrationCancel still cancels the target orchestration", async () => {
         const handler = captureDeleteSessionActivity();
         const softDeleted = [];
@@ -457,6 +478,7 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
 
         vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
             this._catalog = {
+                ...managedIdentity,
                 getSession: async (id) => ({ sessionId: id, isSystem: false, sessionKind: "chat" }),
                 getDescendantSessionIds: async () => [],
                 softDeleteSession: async (id) => { softDeleted.push(id); },
@@ -486,7 +508,7 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
         vi.useFakeTimers();
         const handler = captureDeleteSessionActivity();
         const traces = [];
-        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockResolvedValue(undefined);
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () { this._catalog = managedIdentity; });
         const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
 
         let attempts = 0;
@@ -514,7 +536,7 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
     it("exhausts all 5 cmsRetryCritical attempts on persistent transient error and throws the original error", async () => {
         vi.useFakeTimers();
         const handler = captureDeleteSessionActivity();
-        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockResolvedValue(undefined);
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () { this._catalog = managedIdentity; });
         const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
 
         const persistentErr = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
@@ -535,7 +557,7 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
     it("fails immediately on attempt 1 for non-transient errors without retrying", async () => {
         vi.useFakeTimers();
         const handler = captureDeleteSessionActivity();
-        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockResolvedValue(undefined);
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () { this._catalog = managedIdentity; });
         const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
 
         const protectedErr = Object.assign(new Error("Cannot delete system session"), { code: "SYSTEM_SESSION_PROTECTED" });
@@ -552,11 +574,12 @@ describe("issue #193: deleteSession proxy payload and activity behavior", () => 
         vi.useFakeTimers();
         const handler = captureDeleteSessionActivity();
         let startAttempts = 0;
-        const startSpy = vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async () => {
+        const startSpy = vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
             startAttempts++;
             if (startAttempts === 1) {
                 throw Object.assign(new Error("the database system is starting up"), { code: "57P03" });
             }
+            this._catalog = managedIdentity;
         });
         const deleteSpy = vi.spyOn(PilotSwarmClient.prototype, "deleteSession").mockResolvedValue(undefined);
         const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);

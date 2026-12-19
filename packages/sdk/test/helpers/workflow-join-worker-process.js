@@ -42,7 +42,7 @@ async function start(message) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: Number.isSafeInteger(message.wakeBackstopMs) ? message.wakeBackstopMs : 500, 
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
     });
     await runtime.start();
     started = { catalog, store, client, runtime, createWorkflow };

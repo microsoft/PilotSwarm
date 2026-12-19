@@ -144,7 +144,11 @@ export function validateNativeTaskTools(value: unknown): asserts value is Native
 /** Per CLI handle. Child identities come from runtime events, never model arguments. */
 export class NativeTaskAccess {
     readonly tools: Record<NativeTaskName, string[]> = { "swarm-explore": [], "swarm-task": [] };
-    readonly mcpServers: Record<NativeTaskName, Record<string, any>> = { "swarm-explore": {}, "swarm-task": {} };
+    /**
+     * Each task's MCP selection: server name -> { tools } (the methods it may call). Never a server definition: a native
+     * task's servers reach the CLI only as the session's own dispatch of this selection (SessionManager withLiveRelays).
+     */
+    readonly mcpServers: Record<NativeTaskName, Record<string, { tools: string[] }>> = { "swarm-explore": {}, "swarm-task": {} };
     private children = new Map<string, NativeTaskName>();
     private calls = new Map<string, { owner?: string; tool: string }>();
     private results = new Map<string, Promise<unknown>>();
@@ -164,7 +168,7 @@ export class NativeTaskAccess {
             const [server, tool] = name.split("/");
             const config = Object.hasOwn(parentMcp, server) ? parentMcp[server] : undefined;
             if (!config || !Array.isArray(config.tools) || !(config.tools.includes("*") || config.tools.includes(tool))) continue;
-            const childConfig = this.mcpServers[task][server] ?? { ...config, tools: [] };
+            const childConfig = this.mcpServers[task][server] ?? { tools: [] };
             childConfig.tools.push(tool);
             this.mcpServers[task][server] = childConfig;
             this.tools[task].push(name);

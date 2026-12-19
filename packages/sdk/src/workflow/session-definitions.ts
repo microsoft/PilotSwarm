@@ -20,6 +20,7 @@
  * brings definitions is refused.
  */
 import { randomUUID } from "node:crypto";
+import { PARENT_DELETED, resolveEffectiveSpawnOwner, SPAWN_IDENTITY_MISMATCH, type WorkflowSpawnBinding } from "../cms.js";
 import { systemChildAgentUUID } from "../agent-loader.js";
 import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
@@ -46,6 +47,7 @@ import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisi
 import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, requireNoAgentBringsWorkflows, workflowCreateRequestSha256, workflowAgentOffers,
     type CreateWorkflowRequest, type RerunClaimPin, type WorkflowHost } from "./service.js";
 import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
+import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { compileWorkflow, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR } from "./compiler.js";
 import { workflowGraphJson } from "./tools.js";
 import { requireWorkflowToolRequirements, workflowToolDiagnostics } from "./tool-requirements.js";
@@ -386,6 +388,7 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
         throw new WorkflowStoreError("WORKFLOW_NAME_MISMATCH", `The YAML's metadata.name is ${compiled.name}, not ${name}. Nothing was saved.`);
     }
     requireWorkflowScripts(host, compiled.ir, "save");
+    await requireWorkflowStepKinds(host, compiled.ir, request.ownerSessionId, "save");
     // A2 (stage 2.3): an agent state may not use an agent that brings definitions.
     await requireNoAgentBringsWorkflows(host, compiled.ir, request.ownerSessionId, "Nothing was saved.");
     let binding: WorkflowToolBinding | null = null;
@@ -713,6 +716,7 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
                 + `${first ? ` (${first.path}): ${first.message}` : "."} Save it again with that change. Nothing was started.`, { revision: prior.revision });
         }
         requireWorkflowScripts(host, again.ir, "start");
+        await requireWorkflowStepKinds(host, again.ir, parentSessionId, "start");
         try {
             await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null, { claimedWorkflowSessionId: workflowSessionId });
         } catch (error) {
@@ -861,6 +865,8 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
     const modelRequest = decisionModelRequestDigest(request, decisionIr, requestedModels);
     const agentModels = admittedDecision ? null : requestedModels;
     const modelsFromRunAgain = Boolean(request.runAgainOf) && !hasExplicitModels;
+    // Read last, after every other refusal: the binding the claim compares under the parent's lock.
+    const spawnBinding = request.spawn ? request.spawnBinding ?? await spawnBindingOfVisit(host, parentSessionId, request.spawn.nodeExecutionId) : null;
     const createRequest: CreateWorkflowRequest = {
         workflowSessionId, parentSessionId, ...(request.owner ? { owner: request.owner } : {}), yaml: saved.yaml,
         actor: request.actor, operationId: createOpId, publish: true,
@@ -873,7 +879,8 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
         notifyParent: request.notifyParent !== false, ...(binding ? { binding } : {}),
         ...(workspace ? { workspace } : {}),
         sessionPin: { ownerSessionId: request.ownerSessionId, definitionId: prior.definitionId, revision: prior.revision },
-        ...(request.spawn ? { spawn: request.spawn } : {}),
+        // A replayed spawn (its child START failed, or the worker stopped, after the claim) is claimed again under the same binding.
+        ...(request.spawn ? { spawn: request.spawn, spawnBinding } : {}),
         ...(resumedClaim ? { childBudget: { max: WORKFLOW_START_MAX_RUNNING_CHILDREN } } : {}),
     };
     if (request.key !== undefined && admitted) {
@@ -1411,6 +1418,39 @@ export interface ResolvedStartWorkspace {
     workspaceInherited?: boolean;
 }
 
+/**
+ * A spawn that names no binding gets the one its spawning visit's run recorded: that run must be the parent's, and the
+ * parent's persisted identity and effective owner are read as the spawn effect reads them. The claim compares it again
+ * with the live parent under the parent's lock. Unreadable or another Workflow's visit: refused, never a root.
+ */
+async function spawnBindingOfVisit(host: WorkflowHost, parentSessionId: string, nodeExecutionId: string): Promise<WorkflowSpawnBinding> {
+    const executed = await host.store.readNodeExecution(nodeExecutionId);
+    const run = executed ? await host.store.readRun(executed.runId) : null;
+    const refused = (why: string) => new WorkflowStoreError(SPAWN_IDENTITY_MISMATCH,
+        `The spawning visit ${nodeExecutionId} ${why}; no child Workflow is created under ${parentSessionId}.`);
+    if (!run || run.workflowSessionId !== parentSessionId) throw refused("is not a visit of its parent's run");
+    // A deleted parent is refused as the claim refuses it: for good, never as a lookup failure.
+    if (await host.store.isSessionDeleted(parentSessionId)) {
+        throw new WorkflowStoreError(PARENT_DELETED, `The parent Workflow ${parentSessionId} was deleted; no child Workflow is created under it.`);
+    }
+    let identity: Awaited<ReturnType<NonNullable<WorkflowHost["catalog"]["getSessionIdentity"]>>> | null | undefined;
+    if (typeof host.catalog.getSessionIdentity === "function") {
+        identity = await host.catalog.getSessionIdentity(parentSessionId);
+        if (!identity) throw refused("has a parent whose identity could not be read");
+    }
+    const owner = await resolveEffectiveSpawnOwner(id => host.catalog.getSession(id), parentSessionId);
+    const stored = run.identity !== undefined;
+    return {
+        runId: run.runId,
+        identity: stored ? run.identity ?? null : identity?.identity ?? null,
+        identityMode: identity?.mode ?? null,
+        identityProvider: stored ? run.identityProvider ?? null : identity?.provider ?? null,
+        identitySubject: stored ? run.identitySubject ?? null : identity?.subject ?? null,
+        rootSessionId: identity?.rootSessionId ?? parentSessionId,
+        owner: owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null,
+    };
+}
+
 export async function startSessionWorkflowDefinition(host: WorkflowHost, request: {
     /** The session that owns the saved definition (nearest non-Workflow ancestor). */
     ownerSessionId: string;
@@ -1418,6 +1458,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     parentSessionId?: string | null;
     /** Internal spawn mode: selects the spawn key namespace and exact parent-run lock. */
     spawn?: { nodeExecutionId: string } | null;
+    /** Internal spawn mode: the parent's binding as its stored run recorded it, compared again under the parent's lock. */
+    spawnBinding?: WorkflowSpawnBinding | null;
     definition: { definitionId?: string | null; name?: string | null };
     revision?: number | null;
     runAgainOf?: string | null;
@@ -1475,6 +1517,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         if (host.scripts === false) {
             requireWorkflowScripts(host, prepared.targetIr, "start");
         }
+        await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
         await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
@@ -1577,6 +1620,10 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     if (host.scripts === false) {
         requireWorkflowScripts(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision), "start");
     }
+    if (host.stepKinds) {
+        await requireWorkflowStepKinds(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision),
+            request.parentSessionId ?? request.ownerSessionId, "start");
+    }
     // Stage 2.4: spawn_agent's depth limit and its shared budget of running children, after the scripts gate. A repeated
     // start (the same operation) was answered from its receipt above, so a retry is never refused by the Workflow it made.
     await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
@@ -1601,6 +1648,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     const modelsFromRunAgain = Boolean(request.runAgainOf) && request.agentModels == null && request.decisionModels == null;
     const modelRequest = decisionModelRequestDigest(request, again.ir, agentModels);
     const createOpId = request.spawn ? `spawn:${request.spawn.nodeExecutionId}` : `start:${request.operationId}`;
+    // Read last, after every other refusal: the binding the claim compares under the parent's lock.
+    const spawnBinding = request.spawn ? request.spawnBinding ?? await spawnBindingOfVisit(host, parentSessionId, request.spawn.nodeExecutionId) : null;
     let stored;
     try { stored = await createWorkflow(host, {
         workflowSessionId, parentSessionId, ...(request.owner ? { owner: request.owner } : {}), yaml: saved.yaml,
@@ -1610,7 +1659,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
             ...(modelRequest ? { modelRequest } : {}) },
         notifyParent: request.notifyParent !== false, ...(binding ? { binding } : {}), workspace,
         sessionPin: { ownerSessionId: request.ownerSessionId, definitionId: definition.definitionId, revision },
-        ...(request.spawn ? { spawn: request.spawn } : {}),
+        ...(request.spawn ? { spawn: request.spawn, spawnBinding } : {}),
         // S2RT-F3: the budget again, under the session's exclusive lock, in the claim's transaction.
         childBudget: { max: WORKFLOW_START_MAX_RUNNING_CHILDREN },
     }); } catch (error) {
