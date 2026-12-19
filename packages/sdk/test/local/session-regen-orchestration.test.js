@@ -587,7 +587,7 @@ describe("session regeneration orchestration", () => {
             getSessionEvents: async () => [], getSessionEventsBefore: async () => [], getDescendantSessionIds: async () => [],
             providers: { lookupUserId: async () => 4101, listProviders: async () => [{ name: "azure-openai", usableByMe: true }], allCredentials: async () => [] },
         };
-        async function realDistill(sends, outputs) {
+        async function realDistill(sends, outputs, opened) {
             const { runRegenDistill } = await import("../../src/regen-worker.ts");
             const files = new Map();
             return async (effect) => outputs[outputs.push(await runRegenDistill({
@@ -597,8 +597,8 @@ describe("session regeneration orchestration", () => {
                 resolveModelOptions: (ref) => (ref ? { model: ref.slice(ref.indexOf(":") + 1), providerId: ref.slice(0, ref.indexOf(":")), provider: { type: "openai", baseUrl: "https://x.invalid" } } : null),
                 resolveSdkVersion: () => "v1",
                 createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
-                    createSession: async (opts) => { sends.push(opts.model); const h = {};
-                        return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => { h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
+                    createSession: async (opts) => { opened.push(opts.model); const h = {};
+                        return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => { sends.push(opts.model); h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
                 trace() {},
             }, { sessionId: effect.sessionId, epoch: effect.epoch, attemptId: effect.attemptId, ...(effect.opts ?? {}) })) - 1];
         }
@@ -628,15 +628,17 @@ describe("session regeneration orchestration", () => {
                     const restore = withLlm();
                     try {
                         const sent = [];
+                        const opened = [];
                         const outputs = [];
-                        const h = createHarness({ inputOverrides: { sessionId, iteration: 8 }, onDistill: await realDistill(sent, outputs), ...extras,
+                        const h = createHarness({ inputOverrides: { sessionId, iteration: 8 }, onDistill: await realDistill(sent, outputs, opened), ...extras,
                             messages: [{ atMs: 0, payload: regenCmd({ args: { source: "operator", distillerModel: "azure-openai:distill-1", ...args } }) }] });
                         await h.run();
                         expect(h.state.spawnCalls, "spawned distillers").toHaveLength(spawns);
                         expect(h.state.distillCalls, "in-process distill runs").toHaveLength(1);
                         expect(h.state.distillCalls[0].opts?.requestedMode, "the mark the handler schedules").toBe(mark);
                         if (spawns) expect(h.state.spawnCalls[0].opts?.requestedMode, "the spawn's mark").toBe(mark);
-                        expect(sent, "provider sends").toHaveLength(sends);
+                        expect(opened, "provider sessions opened").toEqual(sends ? ["distill-1"] : []);
+                        expect(sent, "provider sends, counted at send()").toEqual(sends ? ["distill-1"] : []);
                         expect(outputs.map((o) => o.distillerModel), "the in-process outcome").toEqual([sends ? "azure-openai:distill-1" : "(deterministic)"]);
                         expect(h.state.continueAsNew, "the regeneration still flips").toBeTruthy();
                     } finally { restore(); }

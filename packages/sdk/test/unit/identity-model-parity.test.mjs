@@ -29,7 +29,7 @@ import {
 import { assertNoStampCredentialInIdentityTree, runInIdentityTree } from "../../dist/identity-stamp-guard.js";
 import { identityToolRoute } from "../../dist/identity-tool-policy.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
-import { CHOICE, fakeDecideHost, INSTANCE, QUALIFIED, SPARE, SPARE_INSTANCE } from "../helpers/decide-fixtures.mjs";
+import { BASE_URL, CHOICE, fakeDecideHost, INSTANCE, QUALIFIED, SPARE, SPARE_INSTANCE } from "../helpers/decide-fixtures.mjs";
 import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -304,35 +304,48 @@ test("RM-3b known limit: with no override (PilotSwarm's built-in rule) only the 
     for (const identity of ["user", "reader"]) await assertRefused(fake, tools[identity], identity, "no-override");
 });
 
-test("RM-4 real failures are the same for every identity: replaced instance, unknown model, catalog read error and provider errors give no call on another provider and nothing substituted", async (t) => {
+test("RM-4 real failures are the same for every identity: pre-send denials make exactly zero requests, provider 401/500 exactly the one intended request, and nothing goes to another provider or instance", async (t) => {
     withEnv(t, { [FLAG]: "1" });
     threeIdentities(t, ALL);
+    const REPLACEMENT = "00000000-0000-4000-8000-0000000000ff";
+    const intended = `${BASE_URL.replace(/\/openai\/v1$/, "")}`;
+    // [label, fake state, call args, expected reason (or null), expected requests, host change applied after the offer]
     const cases = [
-        ["unknown model", {}, { model: "ghost:model-1" }, "model_not_eligible"],
-        ["catalog read error", { readError: new Error("cms down") }, {}, "catalog_unavailable"],
-        ["budget paused", { verdict: "paused" }, {}, null],
-        ["no paying provider (instance removed)", { verdict: "no_provider" }, {}, null],
-        ["provider 401", { status: 401, body: { error: { message: "denied" } } }, {}, null],
-        ["provider 500", { status: 500, body: { error: { message: "upstream" } } }, {}, null],
+        ["unknown model", {}, { model: "ghost:model-1" }, "model_not_eligible", 0, null],
+        ["catalog read error", { readError: new Error("cms down") }, {}, "catalog_unavailable", 0, null],
+        ["budget paused", { verdict: "paused" }, {}, "budget_paused", 0, null],
+        ["no paying provider (instance removed)", { verdict: "no_provider" }, {}, "no_paying_provider", 0, null],
+        // Interactive replacement: the catalog read pinned INSTANCE; before admission an admin replaced the row (its
+        // key rotated, a new incarnation). Admission answers as the database does then, with the replacement instance.
+        ["provider replaced between the read and the call", {}, {}, "provider_replaced", 0, (fake) => {
+            const check = fake.host.providerStore.checkDecision;
+            fake.host.providerStore = { ...fake.host.providerStore, checkDecision: async (...args) => ({ ...(await check(...args)), providerInstanceId: REPLACEMENT }) };
+        }],
+        ["provider 401", { status: 401, body: { error: { message: "denied" } } }, {}, null, 1, null],
+        ["provider 500", { status: 500, body: { error: { message: "upstream" } } }, {}, null, 1, null],
     ];
-    for (const [label, state, args, reason] of cases) {
+    for (const [label, state, args, reason, requests, change] of cases) {
         const outcomes = {};
         for (const identity of IDENTITIES) {
             const fake = fakeDecideHost(state);
             const tools = await offers(t, fake);
             assert.ok(tools[identity], `${label} ${identity}: offered`);
+            change?.(fake);
             const result = await tools[identity].handler({ question: CHOICE, ...args }, { toolCallId: `rm4-${identity}` });
             assert.notEqual(result?.ok, true, `${label} ${identity}: ${JSON.stringify(result)}`);
-            if (reason) assert.equal(result?.error?.reason, reason, `${label} ${identity}`);
-            // Never another provider: every HTTP request (if any) went to the one resolved instance's endpoint, once.
-            assert.ok(fake.requests.length <= 1, `${label} ${identity}: at most the one call`);
-            assert.ok(fake.log.filter((e) => e[0] === "providerFor").every((e) => e[2] === INSTANCE), `${label} ${identity}: no other instance`);
+            if (reason) assert.equal(result?.error?.reason, reason, `${label} ${identity}: ${JSON.stringify(result)}`);
+            assert.equal(fake.requests.length, requests, `${label} ${identity}: exactly ${requests} request(s)`);
+            for (const request of fake.requests) assert.ok(String(request.url).startsWith(intended), `${label} ${identity}: the intended endpoint (${request.url})`);
+            const resolved = fake.log.filter((e) => e[0] === "providerFor");
+            assert.equal(resolved.length, requests, `${label} ${identity}: the provider is resolved only for the one intended call`);
+            assert.ok(resolved.every((e) => e[2] === INSTANCE), `${label} ${identity}: never another instance`);
             outcomes[identity] = { code: result?.error?.code, reason: result?.error?.reason };
         }
         assert.deepEqual(outcomes.user, outcomes.default, `${label}: As Me fails as default fails`);
         assert.deepEqual(outcomes.reader, outcomes.default, `${label}: reader fails as default fails`);
     }
 });
+
 
 test("RM-5 the model list, a switch and a durable child's model resolve the same for every identity with the same owner", async (t) => {
     withEnv(t, { [FLAG]: "1" });

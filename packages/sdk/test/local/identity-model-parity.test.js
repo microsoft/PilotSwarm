@@ -25,7 +25,10 @@ import { guardAgentCeilingToolHandlers } from "../../src/managed-session.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import { createDecisionProvider } from "../../src/decision-provider.ts";
 import { resolveRuntimeDecisionProvider } from "../../src/provider-catalog.ts";
-import { runRegenDistill } from "../../src/regen-worker.ts";
+import { runRegenDistill, distillInputName } from "../../src/regen-worker.ts";
+import { registerActivities } from "../../src/session-proxy.ts";
+import { FilesystemArtifactStore } from "../../src/session-store.ts";
+import { eligibleModelProviderIds } from "../../src/model-eligibility.ts";
 import { createDistillerTools, distillerSessionIdFor, REGEN_DISTILLER_SERVICE_KIND } from "../../src/distiller-tools.ts";
 import {
     ambientProvider, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations,
@@ -156,7 +159,7 @@ async function withParity(fn) {
         const ledger = async (sessionId) => (await db.query(
             `SELECT provider_name, model_qualified, capability, purpose, owner_user_id, charge_class, settled_at IS NOT NULL AS settled
                FROM "${env.cmsSchema}".provider_inference_operations WHERE session_id = $1 ORDER BY created_at`, [sessionId])).rows;
-        await fn({ catalog, store, host, provider, requests, sessions, offers, ledger });
+        await fn({ env, typesFile, catalog, store, host, provider, requests, sessions, offers, ledger, manager });
     } finally {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id).catch(() => {});
         await db.end();
@@ -220,6 +223,46 @@ describe("item 17: model and provider parity across logical identities on Postgr
         });
     });
 
+    it("models: the picker's eligible providers, the session's eligibility, a switch and a stored durable child's model are the same for every identity", { timeout: TIMEOUT }, async () => {
+        await withParity(async ({ catalog, store, provider, sessions, manager }) => {
+            // Another user's personal provider: a real row the owner may not use.
+            await catalog.createSession(randomUUID(), { owner: bob, model: "unused:chat" });
+            const bobId = await store.lookupUserId(bob);
+            const denied = `denied-${randomUUID().slice(0, 8)}`;
+            await store.createProvider({ name: denied, typeId: "foundry-type", class: "personal", ownerUserId: bobId, secretRef: { apiKey: "denied-key" } }, bobId, false);
+            // The portal picker offers what mgmt.listProviders(viewer) marks usableByMe (controller _buildProviderPickerGroups).
+            const actor = await store.lookupUserId(alice);
+            const picker = new Set((await store.listProviders(actor, false)).filter((row) => row.usableByMe !== false).map((row) => row.name));
+            expect(picker.has(provider)).toBe(true);
+            expect(picker.has(denied), "another user's personal provider is not in the owner's picker").toBe(false);
+            // The model registry is the worker's provider-type edge (a stand-in naming the runtime providers); eligibility,
+            // normalization and the switch resolver are the real SessionManager code over the real provider rows.
+            manager.workerDefaults.modelProviders = { allProviders: [{ id: provider }, { id: denied }], defaultModel: `${provider}:chat-model`,
+                getModelSummaryForLLM: (allowed) => [...(allowed ?? [])].sort().join(","), getDescriptor: () => ({ supportedReasoningEfforts: [], supportedContextTiers: [] }) };
+            manager.normalizeModelRef = (ref) => (ref === `${provider}:chat-model` || ref === `${denied}:chat-model` ? ref : undefined);
+            const seen = {};
+            for (const identity of IDENTITIES) {
+                const sid = sessions[identity];
+                const eligible = await eligibleModelProviderIds(catalog, sid);
+                expect([...eligible].sort(), `${identity}: the session's eligibility is the picker's`).toEqual([...picker].sort());
+                const switched = await manager.resolveModelSwitchConfigForSession(sid, `${provider}:chat-model`);
+                // spawn_agent's bridge (session-proxy.ts, the child config) normalizes the child's model for the parent
+                // session, then resolves it, then creates the child with it; the child row stores that model.
+                const childModel = await manager.normalizeModelRefForSession(sid, `${provider}:chat-model`, { requireQualified: true });
+                const child = randomUUID();
+                await catalog.createSession(child, { parentSessionId: sid, owner: alice, model: childModel, agentId: "child-agent" });
+                const stored = await catalog.getSession(child);
+                expect(stored.model, identity).toBe(`${provider}:chat-model`);
+                expect((await catalog.getSessionIdentity(child))?.rootSessionId, `${identity}: the child is in the parent's tree`).toBe(sid);
+                const refused = await manager.normalizeModelRefForSession(sid, `${denied}:chat-model`, { requireQualified: true }).then(() => null, (e) => e);
+                expect(String(refused?.message), `${identity}: a provider the owner cannot use`).toMatch(/Unknown model/);
+                seen[identity] = { switched: switched.model, child: stored.model, eligible: [...eligible].sort() };
+            }
+            expect(seen.user).toEqual(seen.default);
+            expect(seen.reader).toEqual(seen.default);
+        });
+    });
+
     it("regeneration: the in-process distiller admits and sends to the same model and provider for every identity", { timeout: TIMEOUT }, async () => {
         await withParity(async ({ catalog, provider, sessions }) => {
             const previous = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
@@ -228,6 +271,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
                 const sent = {};
                 for (const identity of IDENTITIES) {
                     const opened = [];
+                    const sends = [];
                     const files = new Map();
                     const deps = {
                         catalog,
@@ -245,6 +289,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
                                 opened.push(opts.model);
                                 const h = {};
                                 return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => {
+                                    sends.push(opts.model);
                                     h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } });
                                     h["session.idle"]?.();
                                 } };
@@ -254,9 +299,9 @@ describe("item 17: model and provider parity across logical identities on Postgr
                     };
                     const out = await runRegenDistill(deps, { sessionId: sessions[identity], epoch: 0, attemptId: `p-${identity}`,
                         distillerModel: "not-a-provider:distill-1", sessionModel: `${provider}:chat-model`, requestedMode: "llm" });
-                    sent[identity] = { model: out.distillerModel, opened };
+                    sent[identity] = { model: out.distillerModel, opened, sends };
                 }
-                expect(sent.default).toEqual({ model: `${provider}:chat-model`, opened: ["chat-model"] });
+                expect(sent.default).toEqual({ model: `${provider}:chat-model`, opened: ["chat-model"], sends: ["chat-model"] });
                 expect(sent.user).toEqual(sent.default);
                 expect(sent.reader).toEqual(sent.default);
             } finally {
@@ -305,6 +350,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
                 for (const identity of IDENTITIES) {
                     for (const requestedMode of ["deterministic", undefined, "llm"]) {
                         const opened = [];
+                        const sends = [];
                         const files = new Map();
                         const out = await runRegenDistill({
                             catalog,
@@ -316,12 +362,14 @@ describe("item 17: model and provider parity across logical identities on Postgr
                             createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
                                 createSession: async (opts) => { opened.push(opts.model); const h = {};
                                     return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => {
+                                        sends.push(opts.model);
                                         h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
                             trace() {},
                         }, { sessionId: sessions[identity], epoch: 0, attemptId: `rq-${identity}-${requestedMode ?? "unmarked"}`, sessionModel: `${provider}:chat-model`,
                             ...(requestedMode ? { requestedMode } : {}) });
                         const llm = requestedMode === "llm";
-                        expect(opened, `${identity} ${requestedMode ?? "unmarked"}`).toEqual(llm ? ["chat-model"] : []);
+                        expect(opened, `${identity} ${requestedMode ?? "unmarked"}: sessions opened`).toEqual(llm ? ["chat-model"] : []);
+                        expect(sends, `${identity} ${requestedMode ?? "unmarked"}: sends`).toEqual(llm ? ["chat-model"] : []);
                         expect(out.distillerModel, identity).toBe(llm ? `${provider}:chat-model` : "(deterministic)");
                     }
                 }
@@ -330,6 +378,42 @@ describe("item 17: model and provider parity across logical identities on Postgr
                     if (v === undefined) delete process.env[k]; else process.env[k] = v;
                 }
             }
+        });
+    });
+
+    it("regeneration: a fresh authorized distiller spawn is created and seeded in the served tree, on the admitted model, for every identity", { timeout: TIMEOUT }, async () => {
+        await withParity(async ({ env, typesFile, catalog, provider, sessions }) => {
+            const artifacts = new FilesystemArtifactStore(fs.mkdtempSync(path.join(root, "artifacts-")));
+            const handlers = new Map();
+            // The model-options resolver is the worker's provider registry edge; admission (eligibility) is the real code.
+            const manager = { resolveModelSessionOptions: (ref) => (ref && ref.startsWith(`${provider}:`)
+                ? { model: ref.slice(ref.indexOf(":") + 1), providerId: provider, provider: { type: "openai", baseUrl: "https://foundry-decision.example.invalid/openai/v1" } }
+                : null) };
+            const args = [{ registerActivity: (name, f) => handlers.set(name, f) }, manager, null, undefined, catalog, undefined, env.store, env.cmsSchema,
+                { duroxideSchema: env.duroxideSchema, factsSchema: env.factsSchema, modelProvidersPath: typesFile }];
+            args[15] = artifacts;
+            registerActivities(...args);
+            const spawn = handlers.get("runRegenSpawnDistiller");
+            const rows = {};
+            for (const identity of IDENTITIES) {
+                const sid = sessions[identity];
+                const attemptId = `fresh-${identity}`;
+                const result = await spawn({ traceInfo() {}, traceWarn() {} }, { sessionId: sid, epoch: 0, attemptId, requestedMode: "llm",
+                    distillerModel: `${provider}:chat-model` });
+                expect(result.reused, identity).toBeUndefined();
+                expect(result.distillerModel, identity).toBe(`${provider}:chat-model`);
+                const row = await catalog.getSession(result.distillerSessionId);
+                expect(row, identity).toMatchObject({ parentSessionId: sid, serviceKind: "regen-distiller", serviceOf: sid, model: `${provider}:chat-model` });
+                expect(row.owner?.subject, identity).toBe(alice.subject);
+                // The seed: the exact distiller input is stored on the served session before it is sent.
+                const seed = (await artifacts.downloadArtifact(sid, distillInputName(0, attemptId))).body.toString("utf8");
+                expect(seed, identity).toContain(attemptId);
+                rows[identity] = { model: row.model, visibility: identity === "user" ? row.visibility : "n/a" };
+                expect((await catalog.getSessionIdentity(result.distillerSessionId))?.rootSessionId, identity).toBe(sid);
+            }
+            expect(rows.user.visibility).toBe("private");
+            expect(rows.default.model).toBe(rows.user.model);
+            expect(rows.reader.model).toBe(rows.user.model);
         });
     });
 

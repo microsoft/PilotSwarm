@@ -159,9 +159,10 @@ const eligibleCatalog = (extra = {}) => catalog({
     ...extra,
 });
 const options = (ref) => (ref ? { model: ref.slice(ref.indexOf(":") + 1), providerId: ref.slice(0, ref.indexOf(":")), provider: { type: "openai", baseUrl: "https://x.invalid" } } : null);
-/** The provider edge: records each client and session it would open; the send answers a valid package. */
+/** The provider edge: records each session it would open (opened) and, separately, each prompt sent (sends). */
 function edge() {
     const opened = [];
+    const sends = [];
     const createCopilotClient = (_options, provider) => ({
         start: async () => {},
         stop: async () => {},
@@ -169,13 +170,14 @@ function edge() {
         createSession: async (sessionOpts) => {
             opened.push({ provider: provider ?? null, model: sessionOpts.model ?? null, sessionProvider: sessionOpts.provider ?? null });
             const handlers = {};
-            return { id: "eph", on: (name, fn) => { handlers[name] = fn; }, send: async () => {
+            return { id: "eph", on: (name, fn) => { handlers[name] = fn; }, send: async (message) => {
+                sends.push({ model: sessionOpts.model ?? null, prompt: String(message?.prompt ?? "") });
                 handlers["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m", tail: "t" }) } });
                 handlers["session.idle"]?.();
             } };
         },
     });
-    return { opened, createCopilotClient };
+    return { opened, sends, createCopilotClient };
 }
 const distillDeps = (cat, e, traces) => ({ catalog: cat, artifactStore: memoryStore(), resolveModelOptions: options, resolveSdkVersion: () => "v1",
     createCopilotClient: e.createCopilotClient, trace: (m) => traces.push(m) });
@@ -194,10 +196,10 @@ test("REGEN-ID-5 in-process distill: every identity sends to the same admitted m
         const e = edge();
         const out = await runRegenDistill(distillDeps(eligibleCatalog(), e, traces),
             { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a5-${sessionId}`, distillerModel: "stampy:distill-1", sessionModel: "azure-openai:chat-model" });
-        sent[ITEM17[sessionId]] = { model: out.distillerModel, edge: e.opened.map((o) => `${o.provider?.baseUrl ?? "-"} ${o.model}`) };
+        sent[ITEM17[sessionId]] = { model: out.distillerModel, edge: e.opened.map((o) => `${o.provider?.baseUrl ?? "-"} ${o.model}`), sends: e.sends.map((m) => m.model) };
         assert.ok(traces.some((m) => m.includes("distiller model admitted: azure-openai:chat-model (provider azure-openai)")), `${sessionId}: ${traces.join(" | ")}`);
     }
-    assert.deepEqual(sent.default, { model: "azure-openai:chat-model", edge: ["https://x.invalid chat-model"] }, JSON.stringify(sent));
+    assert.deepEqual(sent.default, { model: "azure-openai:chat-model", edge: ["https://x.invalid chat-model"], sends: ["chat-model"] }, JSON.stringify(sent));
     assert.deepEqual(sent.user, sent.default);
     assert.deepEqual(sent.reader, sent.default);
 });
@@ -216,7 +218,8 @@ test("REGEN-ID-6 in-process distill: no eligible provider, no owner, or a failed
             const e = edge();
             const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a6-${sessionId}`, ...models });
             assert.equal(out.distillerModel, "(fallback:not-admitted)", `${label} ${sessionId}: ${traces.join(" | ")}`);
-            assert.equal(e.opened.length, 0, `${label} ${sessionId}: nothing sent`);
+            assert.equal(e.opened.length, 0, `${label} ${sessionId}: no session opened`);
+            assert.equal(e.sends.length, 0, `${label} ${sessionId}: nothing sent`);
             assert.doesNotMatch(JSON.stringify(out), /cms down|provider store down/, `${label}: no internal error in the package`);
         }
     }
@@ -286,7 +289,7 @@ test("REGEN-ID-8 deterministic-only: neither path sends any transcript, for ever
         const e = edge();
         const traces = [];
         const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a8-${sessionId}`, distillerModel: "azure-openai:distill-1" });
-        assert.equal(e.opened.length, 0, `${sessionId}: in-process sent nothing (${traces.join(" | ")})`);
+        assert.equal(e.opened.length + e.sends.length, 0, `${sessionId}: in-process opened and sent nothing (${traces.join(" | ")})`);
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
         assert.equal(reads.listProviders, 0, `${sessionId}: no eligibility read`);
         // Spawned path: no distiller session, no seed.
@@ -308,7 +311,7 @@ test("REGEN-ID-9 the in-process LLM distiller is opt-in: off, it sends nothing f
         const { cat, reads } = countingCatalog();
         const e = edge();
         const out = await runRegenDistill(distillDeps(cat, e, []), { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a9-${sessionId}`, distillerModel: "azure-openai:distill-1" });
-        assert.equal(e.opened.length, 0, sessionId);
+        assert.equal(e.opened.length + e.sends.length, 0, sessionId);
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
         assert.equal(reads.listProviders, 0, sessionId);
     }
@@ -326,14 +329,16 @@ test("REGEN-ID-10 a request for the deterministic package sends nothing in proce
         const out = await runRegenDistill(distillDeps(det.cat, e, []),
             { sessionId, epoch: 0, attemptId: `a10-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedMode: "deterministic" });
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
-        assert.equal(e.opened.length, 0, `${sessionId}: zero provider sends`);
+        assert.equal(e.opened.length, 0, `${sessionId}: no session opened`);
+        assert.equal(e.sends.length, 0, `${sessionId}: zero provider sends`);
         assert.equal(det.reads.listProviders, 0, `${sessionId}: no model admission was even read`);
         const ctl = countingCatalog();
         const control = edge();
         const sent = await runRegenDistill(distillDeps(ctl.cat, control, []),
             { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a10c-${sessionId}`, distillerModel: "azure-openai:distill-1" });
         assert.equal(sent.distillerModel, "azure-openai:distill-1", sessionId);
-        assert.deepEqual(control.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one send`);
+        assert.deepEqual(control.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one session on the eligible provider`);
+        assert.deepEqual(control.sends.map((m) => m.model), ["distill-1"], `${sessionId}: exactly one send`);
     }
 });
 
@@ -351,7 +356,8 @@ test("REGEN-ID-11 an old (unmarked) request sends nothing and spawns nothing, fo
         const out = await runRegenDistill(distillDeps(old.cat, e, []),
             { sessionId, epoch: 0, attemptId: `a11-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
         assert.equal(out.distillerModel, "(deterministic)", sessionId);
-        assert.equal(e.opened.length, 0, `${sessionId}: zero provider sends`);
+        assert.equal(e.opened.length, 0, `${sessionId}: no session opened`);
+        assert.equal(e.sends.length, 0, `${sessionId}: zero provider sends`);
         assert.equal(old.reads.listProviders, 0, `${sessionId}: no eligibility read`);
         // The spawn, as such a handler schedules it (no mode field): no distiller, nothing read or created.
         const spawn = countingCatalog();
@@ -369,6 +375,7 @@ test("REGEN-ID-11 an old (unmarked) request sends nothing and spawns nothing, fo
         const sent = await runRegenDistill(distillDeps(cur.cat, c, []),
             { sessionId, epoch: 0, attemptId: `a11c-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedMode: "llm" });
         assert.equal(sent.distillerModel, "azure-openai:distill-1", sessionId);
-        assert.deepEqual(c.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one send`);
+        assert.deepEqual(c.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one session on the eligible provider`);
+        assert.deepEqual(c.sends.map((m) => m.model), ["distill-1"], `${sessionId}: exactly one send`);
     }
 });
