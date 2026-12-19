@@ -68,6 +68,8 @@ import {
     deterministicPackage,
     DISTILLER_SYSTEM_MESSAGE,
     admitDistillerModel,
+    regenRequestAllowsModel,
+    type RegenRequestedMode,
     regenTranscriptDisclosure,
     sessionIdentityMode,
     distillInputName,
@@ -1875,7 +1877,7 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("runRegenArchive", { sessionId, epoch, attemptId });
         },
         /** DISTILL (deterministic): closure package in-activity → ResumePackage artifact + bootstrap. */
-        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedDeterministic?: boolean }) {
+        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedMode?: RegenRequestedMode }) {
             return ctx.scheduleActivity("runRegenDistill", { sessionId, epoch, attemptId, ...(opts ?? {}) });
         },
         /** Post-flip boundary: epoch_committed event + transcript_epoch + regen_count, one CMS transaction. */
@@ -1888,7 +1890,7 @@ export function createSessionManagerProxy(
         },
         // ── Service-session distiller (1.0.68) ─────────────────
         /** Spawn the regen-distiller service session under the tree root (idempotent per attempt). */
-        runRegenSpawnDistiller(sessionId: string, epoch: number, attemptId: string, opts?: { archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string }) {
+        runRegenSpawnDistiller(sessionId: string, epoch: number, attemptId: string, opts?: { archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; requestedMode?: RegenRequestedMode }) {
             return ctx.scheduleActivity("runRegenSpawnDistiller", { sessionId, epoch, attemptId, ...(opts ?? {}) });
         },
         /** Poll the distiller service session: running | completed (with response) | failed. */
@@ -8488,7 +8490,7 @@ export function registerActivities(
 
     runtime.registerActivity("runRegenDistill", async (
         activityCtx: any,
-        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedDeterministic?: boolean },
+        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedMode?: RegenRequestedMode },
     ) => {
         activityCtx.traceInfo(`[runRegenDistill] session=${input.sessionId} epoch=${input.epoch} attempt=${input.attemptId}`);
         return runRegenDistill(regenDeps(activityCtx), input);
@@ -8542,9 +8544,15 @@ export function registerActivities(
 
     runtime.registerActivity("runRegenSpawnDistiller", async (
         activityCtx: any,
-        input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string },
+        input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; requestedMode?: RegenRequestedMode },
     ) => {
         if (!catalog) throw new Error("distiller spawn requires the CMS catalog");
+        // Only the current handler's explicit llm mark spawns a distiller. An unmarked request (an older handler or
+        // execution) reads nothing and creates nothing; the caller falls back to the deterministic package.
+        if (!regenRequestAllowsModel(input)) {
+            activityCtx.traceInfo(`[runRegenSpawnDistiller] session=${input.sessionId} unmarked request — deterministic`);
+            return { fallback: "unmarked" };
+        }
         // Every identity takes the same distiller path. The identity is still read: an unknown or unreadable one throws.
         await sessionIdentityMode(catalog, input.sessionId);
         if (!artifactStore) throw new Error("distiller spawn requires an artifact store");

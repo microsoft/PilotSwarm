@@ -72,11 +72,20 @@ export interface RegenDistillInput {
     distillerModel?: string;
     archiveArtifactId?: string;
     /**
-     * The request asked for the deterministic package (regenerate `distill_mode: "deterministic"`). Set by the
-     * orchestration only for such a request, on its in-process distill; absent (an llm request, its fallbacks, or an
-     * execution recorded before this field) behaves as before. When true, no model is resolved and nothing is sent.
+     * The regeneration's mode, set only by the current session orchestration handler from the request it accepted:
+     * "llm" for an llm request (its in-process fallbacks), "deterministic" for a deterministic one. Anything else,
+     * absence included (a frozen 1.0.82–1.0.88 handler, or a 1.0.89 execution recorded before this field), is
+     * deterministic: no model is resolved and nothing is sent. Never read from caller-supplied or session data.
      */
-    requestedDeterministic?: boolean;
+    requestedMode?: RegenRequestedMode;
+}
+
+/** The trusted mode of a regeneration activity's input; see RegenDistillInput.requestedMode. */
+export type RegenRequestedMode = "llm" | "deterministic";
+
+/** True only for the current handler's explicit llm mark: absence or any other value is deterministic. */
+export function regenRequestAllowsModel(input: { requestedMode?: unknown } | null | undefined): boolean {
+    return input?.requestedMode === "llm";
 }
 
 export interface RegenDistillResult {
@@ -111,7 +120,7 @@ export interface RegenWorkerDeps {
  * for every identity:
  *   PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1  nothing is sent by either path (the deterministic package only);
  *   PILOTSWARM_REGEN_LLM_DISTILLER="1"     opts the in-process distiller in (off by default).
- * A request for the deterministic package (RegenDistillInput.requestedDeterministic) is honoured before this policy.
+ * The request's own mode (RegenDistillInput.requestedMode: only an explicit "llm" may use a model) is honoured first.
  * When a path may send, admitDistillerModel then limits it to a provider the session's owner may use.
  */
 export function regenTranscriptDisclosure(env: NodeJS.ProcessEnv = process.env): { inProcess: boolean; spawned: boolean; reason: "deterministic-only" | "llm-distiller-off" | null } {
@@ -805,9 +814,11 @@ export async function runRegenDistill(
     // builds on — is opt-in via PILOTSWARM_REGEN_LLM_DISTILLER, and even then
     // any failure or an overall-deadline breach falls back deterministically
     // rather than blocking the flip.
-    // The request's own choice comes first: a deterministic request never reaches a model, whatever the deployment allows.
-    if (input.requestedDeterministic === true) {
-        deps.trace(`distill ${sessionId}: the request asked for the deterministic package — no model`);
+    // The request's own mode comes first: only the current handler's explicit llm mark may reach a model. A deterministic
+    // request, or an unmarked one (an older handler or execution), gets the deterministic package, whatever the
+    // deployment allows.
+    if (!regenRequestAllowsModel(input)) {
+        deps.trace(`distill ${sessionId}: request mode ${input.requestedMode === "deterministic" ? "deterministic" : "unmarked"} — no model`);
         return finish(fallbackPackage(), "(deterministic)");
     }
     const disclosure = regenTranscriptDisclosure();

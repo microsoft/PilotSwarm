@@ -14,10 +14,12 @@ owner may use; a refused candidate is skipped, never swapped; none admitted send
 reads only the archive the worker assigned to the calling distiller, in the same tree.
 `PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` now stops the in-process distiller too: with it set, no regeneration path sends
 a transcript to any model (before, a deployment that also set `PILOTSWARM_REGEN_LLM_DISTILLER=1` still distilled in
-process). A regeneration requested as deterministic (`distillMode: "deterministic"`) now reaches the in-process
-distiller as such and sends nothing to any model; an llm request and its fallbacks are unchanged. The session
-orchestration passes the request's mode on the in-process distill (`requestedDeterministic`, only for a deterministic
-request); an execution on an older handler does not pass it and behaves as before.
+process). Each regeneration activity now carries the mode of the request the session orchestration accepted
+(`requestedMode`), and only an explicit `"llm"` may use a model: a regeneration requested as deterministic
+(`distillMode: "deterministic"`) sends nothing to any model, and so does unmarked input (a session still on an
+orchestration handler from before this release, 1.0.82–1.0.88, or a 1.0.89 regeneration recorded before this change):
+its spawn is refused (`fallback: "unmarked"`) and its in-process distill returns the deterministic package. Such a
+session distills with a model again after its next continue-as-new onto the current handler.
 
 ### Workflow steps run under the tree's one identity
 

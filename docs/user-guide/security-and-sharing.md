@@ -316,7 +316,9 @@ deployment's choice, the same for every identity:
 `PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` sends nothing by either distiller path
 (the deterministic package only), and the in-process distiller sends only with
 `PILOTSWARM_REGEN_LLM_DISTILLER=1`. A regeneration you request as deterministic
-(`distillMode: "deterministic"`) sends nothing to any model, by either path.
+(`distillMode: "deterministic"`) sends nothing to any model, by either path, and
+so does a regeneration started before this release: only a regeneration the
+current runtime accepted as an llm request may use a model.
 When a path may send, it sends only to a provider your session may use.
 
 **Resources.** The deployment names every service a tool may ask your token

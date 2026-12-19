@@ -1312,8 +1312,9 @@ function* runDeterministicDistill(
         ...((regen as any).distillerContextTier ? { distillerContextTier: (regen as any).distillerContextTier } : {}),
         ...(regen.archiveArtifactId ? { archiveArtifactId: regen.archiveArtifactId } : {}),
         ...((regen as any).archiveChunkIds?.length ? { archiveChunkIds: (regen as any).archiveChunkIds } : {}),
-        // Only a deterministic request carries it, so an llm request and its fallbacks schedule exactly what they did.
-        ...(regen.distillMode === "deterministic" ? { requestedDeterministic: true } : {}),
+        // The trusted mode of the request this handler accepted. Only "llm" may reach a model; an unmarked input (an older
+        // handler or execution) is deterministic in the activity. The deployment's disclosure policy still applies there.
+        requestedMode: regen.distillMode === "llm" ? "llm" : "deterministic",
     });
     const bootstrap = String(distill?.bootstrap ?? "");
     if (!bootstrap) throw new Error("distill produced no bootstrap");
@@ -1376,6 +1377,8 @@ export function* advanceRegenPipeline(
                 ...(regen.distillerModel ? { distillerModel: regen.distillerModel } : {}),
                 ...((regen as any).distillerReasoningEffort ? { distillerReasoningEffort: (regen as any).distillerReasoningEffort } : {}),
                 ...((regen as any).distillerContextTier ? { distillerContextTier: (regen as any).distillerContextTier } : {}),
+                // Reached only for an llm request (a deterministic one returned above).
+                requestedMode: "llm",
             });
             if (!spawn?.distillerSessionId) {
                 // No resolvable distiller model (or deterministic-only deployment
