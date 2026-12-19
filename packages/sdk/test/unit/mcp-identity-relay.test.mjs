@@ -20,6 +20,7 @@ import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
 import { declareRunAsMeToolAccess, useRunAsMeRegistry, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { cliMcpView } from "../helpers/mcp-launch.mjs";
+import { withGrant } from "../helpers/mcp-grants.mjs";
 
 useRunAsMeRegistry();
 
@@ -122,11 +123,11 @@ async function connect(socketPath) {
     };
 }
 
-const request = (id, url = MCP_URL) => ({
+const request = (id, url = MCP_URL, binding = { sessionId: "s1", server: "icm-ro" }) => withGrant({
     id, method: "POST", url,
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer injected" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-});
+}, binding);
 
 test("a credential target names its hosts; a bad host list is refused", () => {
     const parsed = resources.resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources() });
@@ -272,7 +273,7 @@ test("the relay gives each request a sign-in deadline counted from its arrival",
         const { socketPath, ticket } = await relay.open({ sessionId: session, server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY, approvalWaitMs: wait });
         const c = await connect(socketPath);
         await c.send({ ticket });
-        assert.equal((await c.send(request(1))).status, 200);
+        assert.equal((await c.send(request(1, MCP_URL, { sessionId: session, server: "icm-ro" }))).status, 200);
         c.close();
     }
     assert.deepEqual(got, [1_000_000 + 45_000, undefined]);
@@ -463,7 +464,7 @@ test("the relay marks a session whose request answered sign-in pending, once", {
             let i;
             while ((i = buf.indexOf("\n")) >= 0) {
                 const frame = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
-                if (!admitted) { admitted = true; socket.write(`${JSON.stringify({ id: 1, method: "POST", url: MCP_URL, headers: {}, body: "{}" })}\n`); continue; }
+                if (!admitted) { admitted = true; socket.write(`${JSON.stringify(withGrant({ id: 1, method: "POST", url: MCP_URL, headers: {}, body: "{}" }, { sessionId: "s-pending", server: "wiq" }))}\n`); continue; }
                 socket.end(); resolve(frame);
             }
         });

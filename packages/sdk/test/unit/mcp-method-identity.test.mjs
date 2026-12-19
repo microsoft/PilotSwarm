@@ -3,9 +3,9 @@
  *
  * Each method's row decides every call of that method: the session's pre-tool hooks check each MCP tool call on its
  * exact (server, method) row, and the identity relay checks each HTTP request of a credentialed server before it asks
- * for a credential (interim rule: it sends only when some method row of the server admits the caller and runs as the
- * caller). An admitted request carries the executor's credential (runAs inherit: the caller's own), a server that runs
- * as another identity is never given the caller's, and a refused call asks for no credential and sends nothing. The service end
+ * for a credential: under its call's live grant, on the call's own row for the caller, with the grant's Y. An admitted
+ * request carries Y's credential (runAs inherit: the caller's own), a server that runs as an identity with no relay
+ * route is never given the caller's, and a refused call asks for no credential and sends nothing. The service end
  * is a loopback HTTP MCP server that checks the Authorization header of every protected method itself.
  * Only the external edges are fakes: the token store (the credential provider), the network hop to the loopback server.
  *
@@ -26,6 +26,7 @@ import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from ".
 import { resolveSessionIdentityId } from "../../dist/identity-sessions.js";
 import { withToolIdentityDeny } from "../../dist/session-manager.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { withGrant } from "../helpers/mcp-grants.mjs";
 
 const relayModule = await import("../../dist/identity-mcp-relay.js");
 const audit = await import("../../dist/identity-tool-audit.js");
@@ -189,6 +190,9 @@ async function session(t, wired, server) {
     const { socketPath, ticket } = await wired.relay.open({ sessionId: "s1", server, credentialTarget: FIXTURE_RESOURCE_KEY });
     const client = await connect(socketPath, t);
     assert.deepEqual(await client.send({ ticket }), { ok: true });
+    // Each request carries its call's grant, as the session's STDIO host gives it to the process.
+    const send = client.send;
+    client.send = (frame) => send(withGrant(frame, { sessionId: "s1", server }));
     return client;
 }
 
@@ -226,12 +230,12 @@ test("a credential the server does not accept is rejected by the server, and the
     assert.equal(wired.loopback.received.at(-1).verdict, "missing");
 });
 
-test("runAs another identity: the relay sends only as the caller; nothing is asked for or sent", { skip: SOCKET_SKIP }, async (t) => {
+test("runAs an identity with no relay route (the ambient default): never the caller's credential; nothing is asked for or sent", { skip: SOCKET_SKIP }, async (t) => {
     const wired = await wire(t);
     const client = await session(t, wired, "notes");
     for (const [id, name] of [[1, "search"], [2, "fetch"]]) {
         const answer = await client.send(call(id, name));
-        assert.equal(answer.error?.code, "TOOL_RUN_AS_DENIED", JSON.stringify(answer));
+        assert.equal(answer.error?.code, "IDENTITY_RELAY_EXECUTOR_UNAVAILABLE", JSON.stringify(answer));
     }
     assert.deepEqual(wired.tokens.lookups, [], "no credential lookup");
     assert.deepEqual(wired.loopback.received, [], "no request");

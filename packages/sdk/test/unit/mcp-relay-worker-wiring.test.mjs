@@ -25,6 +25,7 @@ import * as registry from "../../dist/identity-registry.js";
 import { runtimeStorageProviders } from "../../dist/storage-providers.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { withGrant } from "../helpers/mcp-grants.mjs";
 
 const audit = await import("../../dist/identity-tool-audit.js");
 
@@ -191,7 +192,9 @@ async function connect(t, relay, sessionId, server) {
         while ((i = buffer.indexOf("\n")) >= 0) { frames.push(JSON.parse(buffer.slice(0, i))); buffer = buffer.slice(i + 1); }
         while (waiting.length && frames.length) waiting.shift()(frames.shift());
     });
-    const send = (frame) => new Promise((resolve) => {
+    const send = (raw) => new Promise((resolve) => {
+        // Each request carries its call's grant, as the session's STDIO host gives it to the process.
+        const frame = withGrant(raw, { sessionId, server });
         socket.write(`${JSON.stringify(frame)}\n`);
         if (frames.length) resolve(frames.shift()); else waiting.push(resolve);
     });

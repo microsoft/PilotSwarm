@@ -3513,14 +3513,20 @@ export class SessionManager {
         if (!this.stdioHosts) {
             this.stdioHosts = createStdioHostRegistry({
                 callerIdentity: (sessionId) => this._toolCallerIdentityId(sessionId),
-                sessionOwner: async (sessionId) => {
-                    if (!this.sessionCatalog) return null;
-                    const owner = (await this._readTurnLineage(sessionId)).owner;
-                    return owner ? `${owner.provider}\u0001${owner.subject}` : null;
-                },
+                sessionOwner: (sessionId) => this.mcpSessionOwner(sessionId),
             });
         }
         return this.stdioHosts;
+    }
+
+    /**
+     * A session's verified owner as the MCP host and the identity relay bind and compare it ("provider\u0001subject"),
+     * or null when the session has none (or no catalog).
+     */
+    async mcpSessionOwner(sessionId: string): Promise<string | null> {
+        if (!this.sessionCatalog) return null;
+        const owner = (await this._readTurnLineage(sessionId)).owner;
+        return owner ? `${owner.provider}\u0001${owner.subject}` : null;
     }
 
     /**

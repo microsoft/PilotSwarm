@@ -26,6 +26,7 @@ import { declareMcpToolIdentities, validateMcpToolIdentities, validateToolIdenti
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { resolveSessionIdentityId } from "../../dist/identity-sessions.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { withGrant } from "../helpers/mcp-grants.mjs";
 
 const relayModule = await import("../../dist/identity-mcp-relay.js");
 const audit = await import("../../dist/identity-tool-audit.js");
@@ -185,6 +186,9 @@ async function session(t, wired, server) {
     const { socketPath, ticket } = await wired.relay.open({ sessionId: "s1", server, credentialTarget: FIXTURE_RESOURCE_KEY });
     const client = await connect(socketPath, t);
     assert.deepEqual(await client.send({ ticket }), { ok: true });
+    // Each request carries its call's grant, as the session's STDIO host gives it to the process.
+    const send = client.send;
+    client.send = (frame) => send(withGrant(frame, { sessionId: "s1", server }));
     return client;
 }
 

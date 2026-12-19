@@ -219,6 +219,7 @@ export {
     mcpToolPolicyGeneration,
 } from "./identity-registry.js";
 export { MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
+export { MCP_CALL_GRANT_META_KEY, IDENTITY_RELAY_GRANT_INVALID } from "./mcp-call-grants.js";
 export { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 export { evaluateToolIdentity, mcpToolIdentityDecision, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, TOOL_UNDECLARED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
 export type {

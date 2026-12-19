@@ -114,7 +114,9 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
             const id = ++upstreamId;
             try {
                 const send = await relayClient();
+                // A relay-aware server echoes its call's grant and method on each relay request.
                 const answer = await send({ id, method: "POST", url: "https://" + process.env.FIXTURE_UPSTREAM_HOST + "/mcp",
+                    grant: message.params._meta?.["pilotswarm/grant"], tool: name,
                     headers: { "content-type": "application/json", accept: "application/json" },
                     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { caller, pid: process.pid } } }) });
                 entry.upstream = answer.status ?? answer.error?.code ?? "no-answer";
@@ -293,7 +295,8 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const registry = new ModelProviderRegistry({ providers: [{ id: "fixture", type: "openai", baseUrl: provider.baseUrl, apiKey: "synthetic", models: [MODEL] }] });
         let manager;
         // Wired as the worker wires it: the relay checks each request for the session's trusted caller.
-        const relay = createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity: (sessionId) => manager.toolCallerIdentityId(sessionId) });
+        const relay = createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity: (sessionId) => manager.toolCallerIdentityId(sessionId),
+            sessionOwner: (sessionId) => manager.mcpSessionOwner(sessionId) });
         t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
         manager = new SessionManager(undefined, null, {
             nativeSubagents: "off", modelProviders: registry, turnTimeoutMs: 60_000,

@@ -23,6 +23,10 @@
  * - Fencing: tickets carry the session's epoch; teardown bumps it and marks the session's hosts closing before it kills
  *   anything; a stale ticket starts nothing; a start that resolves after teardown or a rebind is reaped, never published.
  * - Teardown terminates and reaps each process tree exactly once and leaves other sessions' hosts alone.
+ * - Grants (Security F1): when the server's binding has a credential target, each written tools/call carries a grant for
+ *   exactly that call (mcp-call-grants.ts) in params._meta["pilotswarm/grant"]; the identity relay honors credential
+ *   requests only under a live grant. The grant ends with the call's response or error, its cancellation, the host's
+ *   rebind or teardown, and every policy publication. A public server's calls get none.
  * - Scrubbed: PATH, LANG, LC_ALL, TZ, its own HOME and temp folder, and the server's declared env minus anything that
  *   could carry a worker or caller credential; never the CLI's environment. Only a host that runs as the default identity
  *   keeps the worker's four workload identity variables.
@@ -40,6 +44,7 @@ import {
 } from "./identity-registry.js";
 import { mcpToolIdentityDecision, TOOL_CALLER_DENIED } from "./tool-identity-check.js";
 import { classifyMcpMessage, mcpProtocolAdmission, MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
+import { endMcpCallGrant, endMcpCallGrants, issueMcpCallGrant, MCP_CALL_GRANT_META_KEY } from "./mcp-call-grants.js";
 
 export const STDIO_HOST_SOCKET_ENV = "PILOTSWARM_STDIO_HOST_SOCKET";
 export const STDIO_HOST_TICKET_ENV = "PILOTSWARM_STDIO_HOST_TICKET";
@@ -190,6 +195,8 @@ interface Client {
 interface Route {
     client: Client | null;
     id: unknown;
+    /** The call's grant, ended when the route ends. */
+    grantId?: string;
     internal?: "initialize" | "tools/list";
     /** tools/list from a client: the methods the caller may see. */
     narrow?: ReadonlySet<string>;
@@ -292,6 +299,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const failPending = (proc: Proc, code: string, message: string) => {
         for (const [hostId, route] of [...proc.pending]) {
             proc.pending.delete(hostId);
+            endMcpCallGrant(route.grantId, "host-ended");
             if (route.client) write(route.client.socket, rpcError(route.id, code, message));
         }
     };
@@ -306,6 +314,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             const route = typeof message.id === "number" ? proc.pending.get(message.id) : undefined;
             if (!route) return;
             proc.pending.delete(message.id);
+            endMcpCallGrant(route.grantId, "completed");
             if (route.internal === "initialize") { proc.onInitialized?.(Object.hasOwn(message, "result") ? message.result : undefined); return; }
             if (route.internal === "tools/list") {
                 if (Array.isArray(message.result?.tools)) toolListings.set(host.request.canonicalId, message.result.tools);
@@ -471,6 +480,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         if (sameBound(host.bound, next)) return;
         host.bound = next;
         host.hostGeneration += 1;
+        endMcpCallGrants((grant) => grant.sessionId === host.request.sessionId && grant.server === host.request.canonicalId, "host-rebound");
         const old = host.current;
         host.current = null;
         if (old) {
@@ -570,9 +580,20 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
                 : !now.ok ? `${now.code}: ${now.message}`
                 : now.runAsIdentityId !== decision.runAsIdentityId ? "its executor changed" : null;
             if (stale) { refuse(host, client, message, MCP_DISPATCH_STALE, `MCP server "${host.request.server}": ${stale} while the call waited; nothing was sent.`); return; }
+            // A credentialed server's call carries a grant for exactly this call; a public server's carries none. A grant
+            // field the client supplied is never passed on.
+            const params = { ...(message.params ?? {}) };
+            const meta = { ...(params._meta && typeof params._meta === "object" ? params._meta : {}) };
+            delete meta[MCP_CALL_GRANT_META_KEY];
+            const target = host.bound!.binding.credentialTarget;
+            const grantId = target ? issueMcpCallGrant({ sessionId: host.request.sessionId, server: host.request.canonicalId,
+                hostGeneration, policyGeneration: generation, method: frame.tool, executor: decision.runAsIdentityId,
+                owner: host.owner, target }) : undefined;
+            if (grantId) meta[MCP_CALL_GRANT_META_KEY] = grantId;
+            if (Object.keys(meta).length) params._meta = meta; else delete params._meta;
             const hostId = proc.nextId++;
-            proc.pending.set(hostId, { client, id: message.id });
-            rawWrite(proc, { ...message, id: hostId });
+            proc.pending.set(hostId, { client, id: message.id, ...(grantId ? { grantId } : {}) });
+            rawWrite(proc, { ...message, id: hostId, params });
             return;
         }
         const method = frame.kind === "protocol" ? frame.method : "";
@@ -606,7 +627,11 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         }
         if (method === "notifications/cancelled" && message.params && Object.hasOwn(message.params, "requestId")) {
             const entry = [...proc.pending].find(([, route]) => route.client === client && route.id === message.params.requestId);
-            if (entry) rawWrite(proc, { ...message, params: { ...message.params, requestId: entry[0] } });
+            if (entry) {
+                // A cancelled call's authority ends now; the process is told to stop it.
+                endMcpCallGrant(entry[1].grantId, "cancelled");
+                rawWrite(proc, { ...message, params: { ...message.params, requestId: entry[0] } });
+            }
             return;
         }
         rawWrite(proc, message);
@@ -624,7 +649,13 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             if (host && client) {
                 host.clients.delete(client.id);
                 const proc = host.current;
-                if (proc) for (const [hostId, route] of [...proc.pending]) if (route.client === client) proc.pending.delete(hostId);
+                if (proc) {
+                    for (const [hostId, route] of [...proc.pending]) {
+                        if (route.client !== client) continue;
+                        proc.pending.delete(hostId);
+                        endMcpCallGrant(route.grantId, "client-closed");
+                    }
+                }
             }
         });
         socket.on("data", (chunk: Buffer) => {
@@ -696,6 +727,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         epochs.set(sessionId, epochOf(sessionId) + 1);
         for (let i = tickets.length - 1; i >= 0; i--) if (tickets[i]!.request.sessionId === sessionId) tickets.splice(i, 1);
         const own = [...hosts.values()].filter((host) => host.request.sessionId === sessionId);
+        endMcpCallGrants((grant) => grant.sessionId === sessionId, "teardown");
         const reaps: Promise<void>[] = [];
         for (const host of own) {
             host.state = "closing";

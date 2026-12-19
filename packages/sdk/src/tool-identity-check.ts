@@ -19,7 +19,7 @@
  * (mcpToolIdentityDecision), with this same evaluator; a method without a row is MCP_TOOL_UNDECLARED for every caller.
  */
 import {
-    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpDeclaredToolNames as mcpDeclaredNames, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
+    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
     type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
@@ -248,28 +248,6 @@ export function mcpPreCallDecision(input: { serverName: unknown; toolName: unkno
         return mcpToolUndeclared(serverName, toolName, input?.callerIdentityId, declared.length > 1 ? "ambiguous tool name" : undefined);
     }
     return mcpToolIdentityDecision({ server: canonical, tool: declared[0]!, callerIdentityId: input?.callerIdentityId });
-}
-
-/**
- * INTERIM (until the per-call relay grant, IDENT-MANIFEST step 5): the identity relay of a credentialed server sees HTTP
- * requests, not MCP methods; each method call was already decided on its own row by the session's hooks before the CLI
- * sent it. The relay sends a request only when some method row of the server admits the caller and runs as the caller
- * itself (inherit, or an exact id equal to it); otherwise it refuses with the first refusal it finds. Never throws.
- */
-export function mcpRelayInterimDecision(server: string, callerIdentityId: string | null | undefined): ToolIdentityCheckResult {
-    let names: readonly string[] = [];
-    try { names = mcpDeclaredNames(server); } catch { names = []; }
-    let first: ToolIdentityCheckResult | null = null;
-    for (const tool of names) {
-        const decision = mcpToolIdentityDecision({ server, tool, callerIdentityId });
-        if (decision.ok && decision.runAsIdentityId === decision.callerIdentityId) return decision;
-        if (decision.ok) {
-            first ??= Object.freeze({ ok: false, code: TOOL_RUN_AS_DENIED, tool, callerIdentityId: decision.callerIdentityId,
-                runAsIdentityId: decision.runAsIdentityId,
-                message: `server ${server}, tool ${tool} runs as '${decision.runAsIdentityId}'; the relay sends only as the caller '${decision.callerIdentityId}'.` });
-        } else first ??= decision;
-    }
-    return first ?? mcpToolUndeclared(server, "*", callerIdentityId, "the server declares no method");
 }
 
 /** The failed tool result of a refusal: its code and message only (no arguments, no provider detail). */

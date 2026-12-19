@@ -5,12 +5,16 @@
  * session as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
  * per (session, server) in a directory only the worker user can enter (0700), and gives the process the socket path and
  * a single-use ticket in its environment. The process connects, presents the ticket as its first line, then sends
- * newline-delimited JSON request frames. The worker sends each request through the session's identity user fetch: the
- * owner's token from the broker, the consent prompt, the audit row, the size cap and the error codes all apply. The
- * relay itself refuses any host the credential target does not list.
+ * newline-delimited JSON request frames. Each request frame names the call it serves: its grant id (from the tools/call
+ * frame's params._meta["pilotswarm/grant"]) and its method. The relay honors it only under that call's live grant (same
+ * session, server, method, credential target, owner and policy generation; mcp-call-grants.ts), with the caller's current
+ * row still admitting it and resolving the same Y, and then sends it itself with Y's credential only: an owner-bound Y
+ * through the session's identity user fetch (the owner's token from the broker, the consent prompt, the audit row, the
+ * size cap and the error codes all apply), a custom Y through its own registered provider. No token reaches the process.
+ * The relay refuses any host the credential target does not list.
  *
  * Frames (one JSON object per line):
- *   client → relay: {"ticket":"..."}                      then {"id":1,"method":"POST","url":"https://...","headers":{...},"body":"..."}
+ *   client → relay: {"ticket":"..."}                      then {"id":1,"method":"POST","url":"https://...","headers":{...},"body":"...","grant":"...","tool":"..."}
  *   relay → client: {"ok":true}                            then {"id":1,"status":200,"headers":{...},"body":"..."} or {"id":1,"error":{"code","message"}}
  */
 import fs from "node:fs";
@@ -21,7 +25,9 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { getIdentityTokenResource, resolveIdentityTokenResources, type IdentityTokenResource } from "./identity-token-resources.js";
 import { currentIdentityUserFetch, type IdentityUserDelegation } from "./identity-user-fetch.js";
 import { identityTokenMaskedPath, IDENTITY_SIGNIN_PENDING } from "./identity-token-broker.js";
-import { mcpRelayInterimDecision } from "./tool-identity-check.js";
+import { mcpToolIdentityDecision } from "./tool-identity-check.js";
+import { identityRegistry } from "./identity-registry.js";
+import { IDENTITY_RELAY_GRANT_INVALID, liveMcpCallGrant } from "./mcp-call-grants.js";
 
 export const IDENTITY_MCP_RELAY_SOCKET_ENV = "PILOTSWARM_IDENTITY_RELAY_SOCKET";
 export const IDENTITY_MCP_RELAY_TICKET_ENV = "PILOTSWARM_IDENTITY_RELAY_TICKET";
@@ -30,6 +36,9 @@ export const IDENTITY_RELAY_TICKET_REFUSED = "IDENTITY_RELAY_TICKET_REFUSED";
 export const IDENTITY_RELAY_HOST_REFUSED = "IDENTITY_RELAY_HOST_REFUSED";
 export const IDENTITY_RELAY_FRAME_INVALID = "IDENTITY_RELAY_FRAME_INVALID";
 export const IDENTITY_RELAY_TARGET_INVALID = "IDENTITY_RELAY_TARGET_INVALID";
+/** The grant's executor has no route through the relay (not owner-bound, no provider of its own, or its provider failed). */
+export const IDENTITY_RELAY_EXECUTOR_UNAVAILABLE = "IDENTITY_RELAY_EXECUTOR_UNAVAILABLE";
+export { IDENTITY_RELAY_GRANT_INVALID };
 
 const TICKET_TTL_MS = 10 * 60_000;
 const MAX_PENDING_TICKETS = 8;
@@ -71,7 +80,7 @@ export type IdentityMcpRelaySend = (request: {
     body: string | undefined;
     /** Until when (epoch ms) the request may wait for the owner's sign-in before it answers IDENTITY_SIGNIN_PENDING. */
     approvalUntil?: number;
-    /** Run by the user fetch as its last step before the send (a throw sends nothing). */
+    /** Run by the user fetch as its last step before the send (a throw sends nothing). The relay always sets it. */
     assertBeforeSend?: () => void;
 }) => Promise<Response>;
 
@@ -95,16 +104,19 @@ export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): Ide
 }
 
 /**
- * The relay host. `send` defaults to the delegation's user fetch; `env` supplies the credential targets and their
- * `hosts`. A target with no `hosts` refuses to open: the relay never sends to a host the deployment did not name.
- * With `callerIdentity` (the session's trusted caller, as the session manager resolves it) every request is checked on
- * its server's one "mcp:<server>" declaration before any credential is asked for: a refused caller and an executor
- * other than the caller (the relay holds only the caller's own credential) send nothing. The frame cannot name an identity.
+ * The relay host. `send` (the owner-bound executor's route) defaults to the delegation's user fetch; `fetch` is the
+ * network for a custom executor's provider token; `env` supplies the credential targets and their `hosts`. A target
+ * with no `hosts` refuses to open: the relay never sends to a host the deployment did not name. Every request needs its
+ * call's live grant; with `callerIdentity` the call's (server, method) row is decided again for the session's trusted
+ * caller and must resolve the grant's Y; with `sessionOwner` the session's owner must be the grant's. A refusal sends
+ * nothing and asks no provider. The frame cannot name an identity.
  */
 export function createIdentityMcpRelayHost(options: {
     delegation?: IdentityUserDelegation | null;
     send?: IdentityMcpRelaySend;
+    fetch?: typeof fetch;
     callerIdentity?: (sessionId: string) => Promise<string | null | undefined>;
+    sessionOwner?: (sessionId: string) => Promise<string | null | undefined>;
     env?: Record<string, string | undefined>;
     dir?: string;
     log?: (message: string) => void;
@@ -145,13 +157,31 @@ export function createIdentityMcpRelayHost(options: {
     };
 
     const callerIdentity = options.callerIdentity;
-    /** The server's method rows decide each request, before the credential: only the caller's own (interim, see mcpRelayInterimDecision). */
-    const checkCall = async (relay: Relay): Promise<void> => {
-        if (!callerIdentity) return;
-        let caller: string | null = null;
-        try { caller = (await callerIdentity(relay.sessionId)) ?? null; } catch { caller = null; }
-        const decision = mcpRelayInterimDecision(relay.server, caller);
-        if (!decision.ok) throw new RelayError(decision.code, `${decision.message} Nothing was sent.`);
+    const fetchImpl = options.fetch ?? ((input: any, init: any) => fetch(input, init));
+    const grantRefused = (why: string) => new RelayError(IDENTITY_RELAY_GRANT_INVALID, `The request names no live grant of a call of this session (${why}); nothing was sent.`);
+    /**
+     * The call's authority, before any credential: its live grant (session, server, method, target), the session's owner,
+     * and the caller's current row resolving the grant's Y. Answers the grant.
+     */
+    const checkCall = async (relay: Relay, frame: any) => {
+        const tool = typeof frame?.tool === "string" ? frame.tool : null;
+        const grant = liveMcpCallGrant(frame?.grant);
+        if (!grant) throw grantRefused("missing, unknown or ended");
+        if (grant.sessionId !== relay.sessionId || grant.server !== relay.server || grant.target !== relay.resource.key) throw grantRefused("another binding");
+        if (tool === null || grant.method !== tool) throw grantRefused("another method");
+        if (options.sessionOwner) {
+            let owner: string | null = null;
+            try { owner = (await options.sessionOwner(relay.sessionId)) ?? null; } catch { owner = null; }
+            if (owner !== grant.owner) throw grantRefused("another owner");
+        }
+        if (callerIdentity) {
+            let caller: string | null = null;
+            try { caller = (await callerIdentity(relay.sessionId)) ?? null; } catch { caller = null; }
+            const decision = mcpToolIdentityDecision({ server: relay.server, tool, callerIdentityId: caller });
+            if (!decision.ok) throw new RelayError(decision.code, `${decision.message} Nothing was sent.`);
+            if (decision.runAsIdentityId !== grant.executor) throw grantRefused("another executor");
+        }
+        return grant;
     };
 
     const handleFrame = async (relay: Relay, frame: any): Promise<Record<string, unknown>> => {
@@ -166,14 +196,32 @@ export function createIdentityMcpRelayHost(options: {
         if (url.protocol !== "https:" || !relay.hosts.has(url.hostname.toLowerCase())) {
             throw new RelayError(IDENTITY_RELAY_HOST_REFUSED, `The host is not allowed for ${relay.resource.displayName}; nothing was sent.`);
         }
-        await checkCall(relay);
+        const grant = await checkCall(relay, frame);
         const headers: Record<string, string> = {};
         for (const [name, value] of Object.entries(frame.headers && typeof frame.headers === "object" ? frame.headers : {})) {
             if (REQUEST_HEADERS.has(name.toLowerCase()) && typeof value === "string") headers[name.toLowerCase()] = value;
         }
         const body = typeof frame.body === "string" ? frame.body : undefined;
-        const res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body,
-            ...(approvalUntil !== undefined ? { approvalUntil } : {}) });
+        // Right before the send, after every await (owner, caller, token, approval): the grant is still live.
+        const assertBeforeSend = () => { if (liveMcpCallGrant(frame.grant) !== grant) throw grantRefused("ended while the request waited"); };
+        let identity: ReturnType<ReturnType<typeof identityRegistry>["get"]> | undefined;
+        try { identity = identityRegistry().get(grant.executor); } catch { identity = undefined; }
+        let res: Response;
+        if (identity && (identity.ownerBound || identity.providerKind === "owner-token-broker")) {
+            res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body,
+                ...(approvalUntil !== undefined ? { approvalUntil } : {}), assertBeforeSend });
+        } else if (identity?.providerKind === "custom") {
+            let token: unknown;
+            try { token = await identity.provider.getToken(relay.resource.resource, { sessionId: relay.sessionId, server: relay.server, tool: grant.method, executor: grant.executor }); }
+            catch { token = undefined; }
+            if (typeof token !== "string" || token === "") {
+                throw new RelayError(IDENTITY_RELAY_EXECUTOR_UNAVAILABLE, `'${grant.executor}''s provider issued no token; nothing was sent.`);
+            }
+            assertBeforeSend();
+            res = await fetchImpl(url, { method, headers: { ...headers, authorization: `Bearer ${token}` }, ...(body !== undefined ? { body } : {}), redirect: "error" });
+        } else {
+            throw new RelayError(IDENTITY_RELAY_EXECUTOR_UNAVAILABLE, `MCP server "${relay.server}" runs as '${grant.executor}', which has no credential route through the relay; nothing was sent.`);
+        }
         const out: Record<string, string> = {};
         for (const name of RESPONSE_HEADERS) { const v = res.headers.get(name); if (v !== null) out[name] = v; }
         return { id, status: res.status, headers: out, body: await res.text() };

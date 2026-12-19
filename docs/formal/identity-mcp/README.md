@@ -32,9 +32,19 @@ session's MCP calls:
 | `HttpFetch` | the provider `getToken` await, or the owner route's broker token and approval wait inside the user fetch |
 | `HttpSend` recheck | `assertBeforeSend` (gate) — run right before `fetch`, and by the user fetch as its last step before the send (`identity-user-fetch.ts`, `init.assertBeforeSend`) |
 | `Publish` | `publishMcpToolPolicy` and `validateToolIdentityDeclarations` (both move the generation); a changed binding closes the gate's endpoints |
-| STDIO actions (`StartHost`, `JoinStart`, `Forward`, grants, `RelayFrame`, `Teardown`) | the design for IDENT-MANIFEST step 5 (bites B7, B8); bound to code when it lands |
+| `Authorize`, `StartHost`, `JoinStart`, `HostUp` | `stdio-host.ts` `fromClient` (one decision per tools/call), `ensureStarted` / `startProc` (one start per key, joined while starting) |
+| `Forward` recheck and grant | `stdio-host.ts` the frame write: host and policy generations, decision and executor read again (`MCP_DISPATCH_STALE`); `issueMcpCallGrant` only when the binding has a credential target (`mcp-call-grants.ts`) |
+| `RelayFrame` (`Matches`) | `identity-mcp-relay.ts` `checkCall`: `liveMcpCallGrant` (session, server, method, target, policy generation), the owner, the caller's current row resolving the grant's Y; `assertBeforeSend` right before the send |
+| `Finish`, `Cancel` | `endMcpCallGrant` on the call's response or error and on `notifications/cancelled` |
+| `Teardown` | `closeSession` and `rebind` (`endMcpCallGrants`, epoch or host generation moved, process reaped once) |
+| `Publish` ending grants | `mcp-call-grants.ts` publication listener (grants of an earlier generation end) |
+
+Per the Developer's T5.10 ruling, a credential target is per server binding, so all methods of one STDIO host share one
+runAs and one credential class; the model's mixed case (a credentialed `cA` and a public `cB` on one host) is the
+abstract check, and `mcp-stdio-executor.test.mjs` covers the credentialed host and the public server's host separately.
 
 ## Results
 
 2026-12-19, bound to `a71753d96` (HTTP) and the step-5 design (STDIO): 15 of 15 as expected; `main` PASS with
-232,547 distinct states (`MaxGen = 2`, two calls on one host plus one HTTP call).
+232,547 distinct states (`MaxGen = 2`, two calls on one host plus one HTTP call). The STDIO actions are bound to the
+step-5 code (bites B7, B8) by the table above; the model is unchanged.

@@ -1563,8 +1563,10 @@ export class PilotSwarmWorker {
             this._identityMcpRelayWhenReady = afterIdentityTokenStopBaseline(() =>
                 (this._identityMcpRelay = createIdentityMcpRelayHost({
                     delegation,
-                    // Row 15: every relayed request is checked on its server's declaration for the session's trusted caller.
+                    // Every relayed request needs its call's live grant; the call's row is decided again for the session's
+                    // trusted caller, and the session's owner must be the grant's.
                     callerIdentity: (sessionId) => this.sessionManager.toolCallerIdentityId(sessionId),
+                    sessionOwner: (sessionId) => this.sessionManager.mcpSessionOwner(sessionId),
                 })));
         }
         // The registered tools are final here: bind the tool identity rows to them before anything is served.
