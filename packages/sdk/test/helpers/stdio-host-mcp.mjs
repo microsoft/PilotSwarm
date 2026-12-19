@@ -18,6 +18,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const reply = (result) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`);
     if (message.method === "initialize") {
         initialized += 1;
+        // NOTES_INIT_DELAY_MS: a slow start (the host's start waits on this answer).
+        const delay = Number(process.env.NOTES_INIT_DELAY_MS ?? 0);
+        if (delay > 0) {
+            setTimeout(() => reply({ protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "notes", version: String(initialized) } }), delay);
+            return;
+        }
         reply({ protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "notes", version: String(initialized) } });
     } else if (message.method === "tools/list") {
         reply({ tools: names.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })) });

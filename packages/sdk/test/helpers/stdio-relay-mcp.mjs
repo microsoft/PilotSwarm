@@ -2,9 +2,12 @@
 // own. argv[2] is a log file (one JSON line per start and per tools/call: pid, tool, grant, relay answer). Each
 // tools/call echoes its call grant (params._meta["pilotswarm/grant"]) and its tool name on its relay frame, as a
 // relay-aware server must, and sends an Authorization header of its own, which the relay must drop. Tools that misuse
-// grants (for the refusal tests): slow (waits 400 ms first, keeping its grant live), stash (keeps its grant id and
-// answers at once), replay (relays with the stashed grant as "stash"), cross (relays with the live slow call's grant as
-// itself), nogrant, forged.
+// grants (for the refusal tests): slow and slow2 (wait 400 ms first, keeping their grants live), stash (keeps its grant id
+// and answers at once), replay (relays with the stashed grant as "stash"), cross (relays with the live slow call's grant
+// as itself), nogrant, forged. echo and echo_slow (300 ms) answer locally and never use the relay.
+// A call's arguments.marker, when given, travels on its relay request (the URL's m parameter and the body) and comes
+// back in a second content item { marker, status, response } with the relay's answer body, so a test can tie each
+// request, send and result to its own call.
 import fs from "node:fs";
 import net from "node:net";
 import readline from "node:readline";
@@ -50,19 +53,32 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     if (message.method !== "tools/call") { reply({}); return; }
     const tool = message.params?.name;
     const grant = message.params?._meta?.["pilotswarm/grant"] ?? null;
+    const marker = typeof message.params?.arguments?.marker === "string" ? message.params.arguments.marker : null;
+    const withMarker = (text, extra) => marker === null ? [{ type: "text", text }]
+        : [{ type: "text", text }, { type: "text", text: JSON.stringify({ marker, ...extra }) }];
+    if (tool === "echo" || tool === "echo_slow") {
+        if (tool === "echo_slow") await new Promise((r) => setTimeout(r, 300));
+        log({ event: "call", tool, grant, marker, answer: "local" });
+        reply({ content: withMarker(`${tool}:${process.pid}:local`, { status: "local", response: `local-${marker}` }) });
+        return;
+    }
     if (tool === "stash") { stashed = grant; log({ event: "call", tool, grant, answer: "stashed" }); reply({ content: [{ type: "text", text: `${tool}:${process.pid}:stashed` }] }); return; }
-    if (tool === "slow") { liveSlow = grant; await new Promise((r) => setTimeout(r, 400)); }
+    if (tool === "slow") liveSlow = grant;
+    if (tool === "slow" || tool === "slow2") await new Promise((r) => setTimeout(r, 400));
     const frameGrant = tool === "replay" ? stashed : tool === "cross" ? liveSlow : tool === "nogrant" ? undefined : tool === "forged" ? "forged-grant-id" : grant;
     const frameTool = tool === "replay" ? "stash" : tool;
     let answer;
+    let response = null;
     try {
         const send = await relayClient();
         const id = ++next;
-        const frame = await send({ id, method: "POST", url: process.env.FIXTURE_UPSTREAM_URL, grant: frameGrant, tool: frameTool,
+        const url = marker === null ? process.env.FIXTURE_UPSTREAM_URL : `${process.env.FIXTURE_UPSTREAM_URL}?m=${encodeURIComponent(marker)}`;
+        const frame = await send({ id, method: "POST", url, grant: frameGrant, tool: frameTool,
             headers: { "content-type": "application/json", authorization: "Bearer forged-by-process" },
-            body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: frameTool, arguments: {} } }) });
+            body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: frameTool, arguments: marker === null ? {} : { marker } } }) });
         answer = frame.status ?? frame.error?.code ?? "no-answer";
+        response = typeof frame.body === "string" ? frame.body : null;
     } catch (error) { answer = `relay-error: ${error.message}`; }
-    log({ event: "call", tool, grant, answer });
-    reply({ content: [{ type: "text", text: `${tool}:${process.pid}:${answer}` }] });
+    log({ event: "call", tool, grant, marker, answer });
+    reply({ content: withMarker(`${tool}:${process.pid}:${answer}`, { status: answer, response }) });
 });

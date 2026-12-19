@@ -26,10 +26,10 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as registry from "../../dist/identity-registry.js";
 import * as hostModule from "../../dist/stdio-host.js";
+import { shimClient } from "../helpers/stdio-shim-client.mjs";
 
 const createStdioHostRegistry = hostModule.createStdioHostRegistry ?? (() => assert.fail("stdio-host does not export createStdioHostRegistry"));
 // Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
@@ -89,49 +89,7 @@ function fixture(t, callers = {}) {
 }
 
 /** The launcher shim exactly as the CLI would start it (command, args and env from issue()), as a JSON-RPC client. */
-function shim(t, launch) {
-    const proc = spawn(launch.command, launch.args, { env: { ...process.env, ...launch.env, GITHUB_TOKEN: "cli-env-token" }, stdio: ["pipe", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    const waiting = new Map();
-    proc.stdout.on("data", (chunk) => {
-        out += chunk;
-        let nl;
-        while ((nl = out.indexOf("\n")) >= 0) {
-            const line = out.slice(0, nl); out = out.slice(nl + 1);
-            const message = JSON.parse(line);
-            waiting.get(message.id)?.(message);
-            waiting.delete(message.id);
-        }
-    });
-    proc.stderr.on("data", (chunk) => { err += chunk; });
-    const exit = new Promise((resolve) => proc.once("exit", (code) => resolve(code)));
-    // A shim that exits (a host it cannot reach) answers every waiting and every later request, and its stdio pipes are
-    // closed: a broken host fails the test at once and leaves no handle open.
-    let exited = null;
-    const shimExited = (id) => ({ jsonrpc: "2.0", id, error: { code: -32000, message: `SHIM_EXITED: the launcher shim exited (${exited})` } });
-    const closePipes = () => { for (const pipe of [proc.stdin, proc.stdout, proc.stderr]) { try { pipe.destroy(); } catch {} } };
-    proc.once("exit", (code) => {
-        exited = code;
-        for (const [id, resolve] of waiting) resolve(shimExited(id));
-        waiting.clear();
-        closePipes();
-    });
-    proc.stdin.on("error", () => {});
-    t.after(() => { try { proc.kill(); } catch {} closePipes(); });
-    let nextId = 1;
-    return {
-        proc, exit, stderr: () => err,
-        request(method, params = {}) {
-            const id = nextId++;
-            if (exited !== null) return Promise.resolve(shimExited(id));
-            const reply = new Promise((resolve) => waiting.set(id, resolve));
-            proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-            return reply;
-        },
-        notify(method, params = {}) { if (exited === null) proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); },
-    };
-}
+const shim = (t, launch) => shimClient(t, launch, { env: { GITHUB_TOKEN: "cli-env-token" } });
 
 const INIT = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } };
 async function open(t, f, sessionId, server = "notes") {
@@ -266,6 +224,34 @@ test("T5.14: disabling the last enabled method leaves no host; the next call is 
     assert.equal(f.reg.hosts().filter((h) => h.sessionId === "s1" && h.pid !== null && alive(h.pid)).length, 0);
 });
 
+// Security review of 20a304c4a, finding 2: a call waiting on its host's start across a policy change. The host writes a
+// frame only after its final recheck and never retries a refused call: nothing reaches any process, under the old or the
+// new executor, even once the old rows return; no further process starts for it.
+test("T5.13 pending startup wait across a policy change: the waiting call is refused, written to no process, never retried", BOUNDED, async (t) => {
+    const changes = [
+        ["executor changed", () => rows({ runAs: "user", locked: { runAs: "user", visibleTo: [] } })],
+        ["caller removed", () => ({ ...rows(), notes: { tools: { ...rows().notes.tools, read_note: { runAs: "inherit", visibleTo: ["reader"] } } } })],
+    ];
+    for (const [label, changed] of changes) {
+        const f = fixture(t);
+        const slowStart = catalog(f.logFile);
+        slowStart.notes = { ...slowStart.notes, env: { ...slowStart.notes.env, NOTES_INIT_DELAY_MS: "600" } };
+        registry.publishMcpToolPolicy({ rows: rows(), catalog: slowStart });
+        const { client } = await open(t, f, "s1");
+        const pending = call(client, "read_note");
+        await until(() => f.serverLog().some((e) => e.method === "initialize"), `${label}: the host is starting`);
+        assert.equal(f.spawned.length, 0, `${label}: the start has not finished`);
+        registry.publishMcpToolPolicy({ rows: changed() });
+        const reply = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve({ unanswered: true }), 5_000))]);
+        assert.notDeepEqual(reply, { unanswered: true }, `${label}: the waiting call is answered (not left waiting on a start that was reaped)`);
+        assert.match(code(reply), /^(MCP_DISPATCH_STALE|STDIO_HOST_CLOSED|STDIO_HOST_START_FAILED|TOOL_CALLER_DENIED)$/, `${label}: ${JSON.stringify(reply)}`);
+        registry.publishMcpToolPolicy({ rows: rows() });
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        assert.equal(f.serverLog().filter((e) => e.method === "tools/call").length, 0, `${label}: the call reached no process`);
+        assert.equal(f.serverLog().filter((e) => e.event === "start").length, 1, `${label}: no process started for it after the change`);
+    }
+});
+
 function refusedEquals(reply, expected) {
     assert.equal(code(reply), expected, JSON.stringify(reply));
 }
@@ -306,4 +292,22 @@ test("closeAll closes the host's listening server and reaps its processes: 0 pip
     await f.reg.closeAll();
     assert.equal(listeningPipes(), before, "no listening host server is left");
     assert.equal(alive(pid), false, "the host process is reaped");
+});
+
+// The test shim helper (shared with mcp-stdio-executor): a signal exit reports code null, which must not read as "still
+// running". The exit is tracked on its own; requests waiting at the exit and every later request settle with SHIM_EXITED.
+test("a shim killed by a signal settles its waiting and later requests (exit tracked apart from its code)", BOUNDED, async (t) => {
+    const f = fixture(t);
+    const { client } = await open(t, f, "s1");
+    const settled = (reply) => Promise.race([reply, new Promise((resolve) => setTimeout(() => resolve("not settled"), 2_000))]);
+    const waiting = call(client, "slow");
+    await until(() => f.serverLog().some((e) => e.tool === "slow"), "the slow call reached the process");
+    client.proc.kill("SIGKILL");
+    await client.exit;
+    assert.deepEqual(client.exitStatus(), { code: null, signal: "SIGKILL" });
+    assert.equal(client.exited(), true);
+    const pending = await settled(waiting);
+    assert.match(pending?.error?.message ?? String(pending), /^SHIM_EXITED: .*SIGKILL/, "the waiting request settled");
+    const later = await settled(call(client, "read_note"));
+    assert.match(later?.error?.message ?? String(later), /^SHIM_EXITED: .*SIGKILL/, "a later request settles at once");
 });

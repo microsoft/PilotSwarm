@@ -111,13 +111,15 @@ async function fixture(t, { rows = ROWS, callers = { s1: "default", s2: "user" }
     install(rows, catalogFor(up.url));
     provider.asked = [];
     provider.hold = null;
-    const counters = { userSends: 0, sends: [] };
+    const counters = { userSends: 0, sends: [], userLookups: 0 };
     const hop = (url) => String(url).replace(/^https:\/\/docs\.example\.test/, up.url.replace(/\/mcp$/, ""));
     const gate = createMcpHttpGate({
         callerIdentity: async (sessionId) => callers[sessionId] ?? null,
         // The owner's route: the real one (identityMcpRelaySendFor through the user fetch) runs assertBeforeSend as its
         // last step after the broker token and the approval wait, then sends once with the owner's token.
         userSend: () => async ({ url, headers, body, assertBeforeSend }) => {
+            // The owner's credential lookup, then the approval wait.
+            counters.userLookups++;
             if (userHold) await userHold.promise;
             assertBeforeSend?.();
             counters.userSends++;
@@ -314,6 +316,70 @@ test("T4.8: a reload while the owner's send waits on approval refuses before the
     refusedWith(await pending, "MCP_DISPATCH_STALE");
     assert.equal(f.counters.userSends, 0);
     assert.equal(f.up.seen.length, 0);
+});
+
+// Security review of 20a304c4a, finding 2. The gate forwards each request at most once and never retries one; neither does
+// the owner's route (the user fetch sends exactly one request). A request refused at its forward is never sent later,
+// under the old or the new executor, even once the old rows return and a send would be admitted again. A fresh request
+// is a new decision (the next test), not a retry of the refused one.
+const T48_CHANGES = [
+    ["caller removed", { ...ROWS, docs: { tools: { ...ROWS.docs.tools, bot: { runAs: "robot", visibleTo: ["default"] } } } }],
+    ["Y changed", { ...ROWS, docs: { tools: { ...ROWS.docs.tools, bot: { runAs: "robot2", visibleTo: ["user"] } } } }],
+];
+
+test("T4.8 pending work across a policy change, token wait and approval wait: never sent later, no identity switch (no internal retry)", async (t) => {
+    const f = await fixture(t);
+    const { url } = await f.open("s2");
+    for (const [label, rows] of T48_CHANGES) {
+        publish({ rows: ROWS });
+        provider.asked = [];
+        let release;
+        provider.hold = new Promise((resolve) => { release = resolve; });
+        const pending = rpc(url, callTool("bot", 7));
+        await until(() => provider.asked.length > 0, `${label}: the token fetch`);
+        publish({ rows });
+        release();
+        refusedWith(await pending, "MCP_DISPATCH_STALE");
+        provider.hold = null;
+        publish({ rows: ROWS });
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(f.up.seen.length, 0, `${label}: 0 stale sends, also after the old rows returned`);
+        assert.deepEqual(f.counters.sends, [], `${label}: no forward recorded`);
+        assert.deepEqual(provider.asked, [["robot", "api://docs"]], `${label}: one token fetch, never repeated, never another executor's`);
+    }
+    // The owner's approval wait (a pending credential use).
+    let release;
+    const userHold = { promise: new Promise((resolve) => { release = resolve; }) };
+    const g = await fixture(t, { userHold });
+    const owner = await g.open("s2");
+    const pending = rpc(owner.url, callTool("mine", 8));
+    await until(() => g.counters.userLookups === 1, "the owner's route holds the request at its approval wait");
+    publish({ rows: { ...ROWS, docs: { tools: { ...ROWS.docs.tools, mine: { runAs: "inherit", visibleTo: ["default"] } } } } });
+    release();
+    refusedWith(await pending, "MCP_DISPATCH_STALE");
+    publish({ rows: ROWS });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual([g.counters.userLookups, g.counters.userSends, g.up.seen.length, g.counters.sends.length], [1, 0, 0, 0],
+        "one credential lookup, 0 sends, also after the old rows returned");
+    assert.deepEqual(provider.asked, [], "no other executor's credential");
+});
+
+test("T4.8 a fresh request after the change is a new decision on the current rows (not a retry)", async (t) => {
+    const f = await fixture(t);
+    const { url } = await f.open("s2");
+    for (const [label, rows] of T48_CHANGES) {
+        publish({ rows });
+        provider.asked = [];
+        const fresh = await rpc(url, callTool("bot", 9));
+        if (label === "caller removed") {
+            refusedWith(fresh, "TOOL_CALLER_DENIED");
+            assert.deepEqual(provider.asked, [], `${label}: no token fetch`);
+        } else {
+            assert.match(text(fresh), /UPSTREAM/);
+            assert.deepEqual(provider.asked, [["robot2", "api://docs"]], `${label}: the current executor's credential`);
+        }
+    }
+    assert.deepEqual(f.up.seen.map((s) => s.headers.authorization), ["Bearer token-of-robot2"], "only the fresh request under the new Y was sent");
 });
 
 test("T4.9: an invalid reload publishes nothing: old rows decide, the old endpoint keeps serving, generation unchanged", async (t) => {
