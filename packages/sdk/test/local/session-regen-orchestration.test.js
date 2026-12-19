@@ -13,7 +13,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 let mockSession;
 let mockManager;
 
-vi.mock("../../src/session-proxy.js", () => ({
+// Only the two proxy factories are mocked; the rest of the module (registerActivities, the real activities the replay
+// cases run) is the real one.
+vi.mock("../../src/session-proxy.js", async (importOriginal) => ({
+    ...(await importOriginal()),
     createSessionProxy: (_ctx, _sessionId, _affinityKey, config) => {
         mockSession._currentConfig = config;
         return mockSession;
@@ -23,7 +26,7 @@ vi.mock("../../src/session-proxy.js", () => ({
 
 const STOP = Symbol("stop");
 
-function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0, onDistill = null, spawnResult = null, frozenHandler = null } = {}) {
+function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0, onDistill = null, spawnResult = null, onSpawn = null, frozenHandler = null, handlerFn = null, record = null, stopAt = null, replay = null } = {}) {
     const values = new Map();
     const scheduledMessages = [...messages]
         .map((entry) => ({ atMs: entry.atMs ?? 0, payload: entry.payload }))
@@ -43,6 +46,7 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
         cancelCalls: [],
         boundaryCommits: [],
         regeneratedRecords: [],
+        replayed: 0,
     };
 
     mockSession = {
@@ -148,6 +152,7 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
                 return { packageArtifactId: `package-e${effect.epoch}-${effect.attemptId}.json`, bootstrap: "[CONTEXT REGENERATED] mission…", distillMs: 34, distillerModel: "m", packageBytes: 512 };
             case "runRegenSpawnDistiller":
                 state.spawnCalls.push(effect);
+                if (onSpawn) return onSpawn(effect);
                 return spawnResult ?? { distillerSessionId: "distiller-svc-1", distillerModel: "cluster-default" };
             case "runRegenCheckDistiller": {
                 const plan = distillerPlan;
@@ -186,6 +191,9 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
     }
 
     async function makeGenerator() {
+        if (handlerFn) {
+            return handlerFn(ctx, { sessionId: "regen-session", config: { model: "prov:model-x" }, iteration: 8, isSystem: false, blobEnabled: false, ...inputOverrides });
+        }
         if (frozenHandler) {
             // A frozen handler (as an older execution replays it): loaded from its own hash-pinned tree.
             const frozen = await import(`../../src/orchestration_${frozenHandler.replace(/\./g, "_")}/index.ts`);
@@ -227,6 +235,24 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
                 pendingThrow = null;
             }
             if (next.done) return { done: true, value: next.value, state };
+            // Recorded history (Duroxide's replay rule): each durable call must equal the recorded call (its kind and
+            // input) at the same position, and gets the recorded completion. A recorded call without a completion was
+            // scheduled but not completed when the history was recorded: it must still match, and then runs live.
+            const call = JSON.parse(JSON.stringify(next.value ?? null));
+            if (replay && state.replayed < replay.length) {
+                const recorded = replay[state.replayed];
+                state.replayed += 1;
+                if (JSON.stringify(recorded.call) !== JSON.stringify(call)) {
+                    throw new Error(`nondeterministic: schedule mismatch at event ${state.replayed - 1}: recorded ${JSON.stringify(recorded.call)}, replayed ${JSON.stringify(call)}`);
+                }
+                if ("reply" in recorded) { input = recorded.reply; continue; }
+                if (recorded.void) { input = undefined; continue; }
+                if ("throw" in recorded) { pendingThrow = new Error(recorded.throw); input = undefined; continue; }
+            }
+            if (record && stopAt?.(call)) {
+                record.push({ call });
+                return { done: false, stoppedAt: call, state };
+            }
             let resolved;
             try {
                 resolved = await resolve(next.value);
@@ -245,10 +271,12 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
                 return { done: false, runTurnCall: state.runTurnCall, state };
             }
             if (resolved && typeof resolved === "object" && "__throw" in resolved) {
+                record?.push({ call, throw: String(resolved.__throw?.message ?? resolved.__throw) });
                 pendingThrow = resolved.__throw;
                 input = undefined;
                 continue;
             }
+            if (record) record.push(resolved === undefined ? { call, void: true } : { call, reply: JSON.parse(JSON.stringify(resolved)) });
             input = resolved;
         }
         throw new Error("Exceeded step limit.");
@@ -646,4 +674,127 @@ describe("session regeneration orchestration", () => {
             }
         }
     });
+
+    // ── Recorded 1.0.89 regeneration histories (item 17, row17-replay) ────────────────────────────────────────────
+    // test/fixtures/session-1-0-89-regen-history.json was recorded by this harness from the 1.0.89 generator as
+    // deployed (packages/sdk/src/orchestration at 9ea21a35b1a94d2e7a71ec9eaa3c1a981cb8de36): each durable call and its
+    // completion, up to a regeneration activity that was scheduled and not yet completed — the state of an in-flight
+    // 1.0.89 session when a new worker takes it over. Record again with:
+    //   RECORD_SESSION_REGEN_HISTORY=<file> RECORD_COMMIT=<sha> npx vitest run test/local/session-regen-orchestration.test.js -t "records"
+    const RECORDED = new URL("../fixtures/session-1-0-89-regen-history.json", import.meta.url);
+    const SCENARIOS = [
+        { name: "deterministic-request", args: { source: "operator", distill_mode: "deterministic" }, stopAt: "runRegenDistill" },
+        { name: "llm-request", args: { source: "operator" }, stopAt: "runRegenSpawnDistiller" },
+    ];
+
+    it.skipIf(!process.env.RECORD_SESSION_REGEN_HISTORY)("records the live generator's regeneration histories", async () => {
+        const { readFileSync, writeFileSync } = await import("node:fs");
+        const { createHash } = await import("node:crypto");
+        const { CURRENT_ORCHESTRATION_VERSION } = await import("../../src/orchestration.ts");
+        const histories = [];
+        for (const scenario of SCENARIOS) {
+            const events = [];
+            const h = createHarness({ inputOverrides: { iteration: 8 }, record: events, stopAt: (call) => call?.effect === scenario.stopAt,
+                messages: [{ atMs: 0, payload: regenCmd({ args: scenario.args }) }] });
+            const out = await h.run();
+            expect(out.stoppedAt?.effect, scenario.name).toBe(scenario.stopAt);
+            histories.push({ scenario: scenario.name, version: CURRENT_ORCHESTRATION_VERSION, events });
+        }
+        const lifecycle = readFileSync(new URL("../../src/orchestration/lifecycle.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+        writeFileSync(process.env.RECORD_SESSION_REGEN_HISTORY, JSON.stringify({
+            sources: [{ commit: process.env.RECORD_COMMIT ?? "unknown", version: CURRENT_ORCHESTRATION_VERSION,
+                lifecycleSha256: createHash("sha256").update(lifecycle).digest("hex") }],
+            histories,
+        }, null, 2) + "\n");
+    });
+
+    describe("item 17: a recorded 1.0.89 regeneration replays on the new worker and completes without a model", () => {
+        const ALICE = { provider: "test", subject: "alice" };
+        const IDS = { "ida-child": { identity: "user", mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
+            "m-alice": { identity: "default", mode: "default", provider: null, subject: null, rootSessionId: "m-alice" },
+            "rd-root": { identity: "reader", mode: "default", provider: null, subject: null, rootSessionId: "rd-root" } };
+        /** The recorded session ("regen-session") as each identity, with an eligible provider; every provider read is counted. */
+        const catalogAs = (who, reads) => ({
+            getSessionIdentity: async () => IDS[who],
+            getSession: async () => { reads.getSession += 1; return { sessionId: "regen-session", owner: ALICE, isSystem: false }; },
+            getSessionEvents: async () => [], getSessionEventsBefore: async () => [], getDescendantSessionIds: async () => [],
+            createSession: async () => { reads.createSession += 1; throw new Error("no distiller may be created"); },
+            providers: { lookupUserId: async () => { reads.providers += 1; return 4101; },
+                listProviders: async () => { reads.providers += 1; return [{ name: "azure-openai", usableByMe: true }]; }, allCredentials: async () => [] },
+        });
+
+        it("the recording is the deployed 1.0.89 generator's", async () => {
+            const { readFileSync } = await import("node:fs");
+            const data = JSON.parse(readFileSync(RECORDED, "utf8"));
+            expect(data.sources).toEqual([{ commit: "9ea21a35b1a94d2e7a71ec9eaa3c1a981cb8de36", version: "1.0.89",
+                lifecycleSha256: "6555a168ee8e3bd6ff0d93d7f40da50e761eb6ac2cbe82b34672109e71956751" }]);
+            expect(data.histories.map((h) => [h.scenario, h.version, h.events.at(-1).call.effect, "reply" in h.events.at(-1)]))
+                .toEqual([["deterministic-request", "1.0.89", "runRegenDistill", false], ["llm-request", "1.0.89", "runRegenSpawnDistiller", false]]);
+            for (const h of data.histories) expect(JSON.stringify(h.events.at(-1).call), h.scenario).not.toContain("requestedMode");
+        });
+
+        for (const scenario of SCENARIOS) {
+            for (const who of Object.keys(IDS)) {
+                it(`${who}: the recorded ${scenario.name} replays on 1.0.89 with an identical schedule, then distills deterministically with zero model sends`, async () => {
+                    const { readFileSync } = await import("node:fs");
+                    const history = JSON.parse(readFileSync(RECORDED, "utf8")).histories.find((h) => h.scenario === scenario.name);
+                    const { DURABLE_SESSION_ORCHESTRATION_REGISTRY, DURABLE_SESSION_LATEST_VERSION } = await import("../../src/orchestration-registry.ts");
+                    const { handler } = DURABLE_SESSION_ORCHESTRATION_REGISTRY.find((entry) => entry.version === history.version);
+                    const { runRegenDistill } = await import("../../src/regen-worker.ts");
+                    const { registerActivities } = await import("../../src/session-proxy.ts");
+                    const saved = { l: process.env.PILOTSWARM_REGEN_LLM_DISTILLER, d: process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY };
+                    process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+                    delete process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY;
+                    try {
+                        const reads = { getSession: 0, providers: 0, createSession: 0 };
+                        const opened = [];
+                        const sends = [];
+                        const outputs = [];
+                        const files = new Map();
+                        const artifactStore = { listArtifacts: async () => [], uploadArtifact: async (sid, name, body) => { files.set(`${sid}/${name}`, body); },
+                            downloadArtifact: async (sid, name) => ({ body: files.get(`${sid}/${name}`) }) };
+                        const catalog = catalogAs(who, reads);
+                        const options = (ref) => ({ model: (ref ?? "azure-openai:distill-1").split(":")[1], providerId: "azure-openai", provider: { type: "openai", baseUrl: "https://x.invalid" } });
+                        // The new worker's activities: the in-process distill and the spawn, each the real function.
+                        const onDistill = async (effect) => {
+                            const out = await runRegenDistill({ catalog, artifactStore, resolveModelOptions: options, resolveSdkVersion: () => "v1",
+                                createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
+                                    createSession: async (o) => { opened.push(o.model); const hs = {};
+                                        return { id: "eph", on: (n, f) => { hs[n] = f; }, send: async () => { sends.push(o.model); hs["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); hs["session.idle"]?.(); } }; } }),
+                                trace() {} }, { sessionId: effect.sessionId, epoch: effect.epoch, attemptId: effect.attemptId, ...(effect.opts ?? {}) });
+                            outputs.push(out);
+                            return out;
+                        };
+                        const handlers = new Map();
+                        const args = [{ registerActivity: (name, f) => handlers.set(name, f) }, { resolveModelSessionOptions: options }, null, undefined, catalog, undefined, "postgres://unused"];
+                        args[15] = artifactStore;
+                        registerActivities(...args);
+                        const spawned = [];
+                        const onSpawn = async (effect) => {
+                            const out = await handlers.get("runRegenSpawnDistiller")({ traceInfo() {}, traceWarn() {} },
+                                { sessionId: effect.sessionId, epoch: effect.epoch, attemptId: effect.attemptId, ...(effect.opts ?? {}) });
+                            spawned.push(out);
+                            return out;
+                        };
+                        const h = createHarness({ handlerFn: handler, replay: history.events, onDistill, onSpawn, inputOverrides: { iteration: 8 } });
+                        await h.run();
+                        expect(h.state.replayed, "every recorded event replayed").toBe(history.events.length);
+                        if (scenario.stopAt === "runRegenSpawnDistiller") {
+                            expect(spawned, "the unmarked spawn is refused before any read").toEqual([{ fallback: "unmarked" }]);
+                        }
+                        expect(outputs.map((o) => o.distillerModel), "the deterministic package").toEqual(["(deterministic)"]);
+                        expect(opened, "no model session").toEqual([]);
+                        expect(sends, "zero model sends").toEqual([]);
+                        expect(reads.providers + reads.createSession, "no eligibility read, no distiller created").toBe(0);
+                        expect(h.state.continueAsNew?.version, "the flip moves the session to the latest handler").toBe(DURABLE_SESSION_LATEST_VERSION);
+                    } finally {
+                        for (const [k, v] of [["PILOTSWARM_REGEN_LLM_DISTILLER", saved.l], ["PILOTSWARM_REGEN_DETERMINISTIC_ONLY", saved.d]]) {
+                            if (v === undefined) delete process.env[k]; else process.env[k] = v;
+                        }
+                    }
+                });
+            }
+        }
+    });
 });
+

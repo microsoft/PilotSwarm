@@ -1,6 +1,6 @@
 /**
  * End-to-end multi-version compatibility and upgrade tests for every retained
- * older session orchestration version: 1.0.82, 1.0.83, 1.0.84, 1.0.85, 1.0.86, 1.0.87 and 1.0.88.
+ * older session orchestration version: 1.0.82, 1.0.83, 1.0.84, 1.0.85, 1.0.86, 1.0.87, 1.0.88 and 1.0.89.
  *
  * For each version v in [1.0.82, 1.0.83, 1.0.84, 1.0.85, 1.0.86, 1.0.87, 1.0.88], this suite runs a
  * real PilotSwarmWorker + PilotSwarmClient + PilotSwarmManagementClient against
@@ -10,7 +10,7 @@
  *      a durable wait on v with zero Nondeterminism errors.
  *   3. Turn 2 replays cleanly on v with conversation history preserved.
  *   4. A setSessionModel command triggers versionedContinueAsNew from v onto
- *      DURABLE_SESSION_LATEST_VERSION (1.0.89) and Turn 3 runs on 1.0.89 while
+ *      DURABLE_SESSION_LATEST_VERSION (1.0.90) and Turn 3 runs on 1.0.90 while
  *      preserving conversation history, facts, and CMS state.
  *
  * Run: npx vitest run test/local/orchestration-older-versions-compat.test.js
@@ -28,7 +28,7 @@ const TIMEOUT = testTime.ms(300_000);
 const TURN_TIMEOUT = testTime.ms(120_000);
 const SWITCH_TIMEOUT = testTime.ms(90_000);
 const getEnv = useSuiteEnv(import.meta.url);
-const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88"];
+const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89"];
 const UPGRADED_MODEL_NAME = "fixture-model-v2";
 const UPGRADED_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${UPGRADED_MODEL_NAME}`;
 
@@ -69,8 +69,8 @@ async function readPublishedStatus(duroxideClient, orchId) {
     return { status: customStatus?.status ?? null, responseVersion: Number(customStatus?.responseVersion) || 0 };
 }
 
-describe("retained older orchestration versions (1.0.82..1.0.88 -> 1.0.89)", () => {
-    it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.89", { timeout: TIMEOUT }, async () => {
+describe("retained older orchestration versions (1.0.82..1.0.89 -> 1.0.90)", () => {
+    it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.90", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const markerCalls = [];
         const markerTool = defineTool("record_compat_marker", {
