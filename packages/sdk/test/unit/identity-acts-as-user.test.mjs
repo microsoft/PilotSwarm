@@ -23,7 +23,7 @@ import {
 } from "../../dist/identity-sessions.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { SessionManager } from "../../dist/session-manager.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice-subject-0001", email: "alice@example.test", displayName: "Alice Example" };
@@ -53,6 +53,7 @@ const catalog = () => ({
 
 function withFlag(t, value) {
     identityRegistryFor(t, value === "1" || value === "true");
+    declareTestTools(...IDENTITY_OWNER_TOKEN_TOOLS);
 }
 
 function ownerTokenTool(name) {

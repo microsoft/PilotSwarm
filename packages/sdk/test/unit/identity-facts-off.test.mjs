@@ -97,21 +97,22 @@ test("OFF-03 the per-turn guard refuses every facts-off tool with IDENTITY_FACTS
     const ran = [];
     const names = ["store_fact", "read_facts", "delete_fact", "bulk_store_facts", "facts_search", "facts_similar", "search_skills",
         "graph_search_nodes", "graph_upsert_edge", "bash", "load_skill"];
+    // load_skill and bash are not facts tools: they run (bash is a shell tool, no identity-only shell exclusion).
     const guarded = identitySessions.guardIdentitySessionToolHandlers(names.map((name) => ({ name, handler: async () => { ran.push(name); return "ok"; } })));
     // a refusal is a failure tool result carrying the code, not a throw the SDK would hide.
     const settle = async (promise) => { try { return await promise; } catch (err) { return { thrown: String(err?.code || err) }; } };
     for (const tool of guarded) {
-        if (tool.name === "load_skill") {
+        if (tool.name === "load_skill" || tool.name === "bash") {
             assert.equal(await tool.handler({}), "ok");
             continue;
         }
-        const code = tool.name === "bash" ? "IDENTITY_USER_AUTH_UNAVAILABLE" : CODE;
+        const code = CODE;
         const result = await settle(tool.handler({}));
         assert.equal(result?.resultType, "failure", `${tool.name} returns a failure result: ${JSON.stringify(result)}`);
         assert.equal(result.code, code, `${tool.name} carries ${code}`);
         assert.ok(String(result.textResultForLlm).startsWith(`${code}:`), `${tool.name} shows ${code} to the model`);
     }
-    assert.deepEqual(ran, ["load_skill"], "no facts-off handler ran");
+    assert.deepEqual(ran, ["bash", "load_skill"], "no facts-off handler ran");
 });
 
 test("OFF-04 createFactTools({factsDisabled}) refuses every tool and never touches the store", async () => {

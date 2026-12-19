@@ -5,6 +5,11 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { createWorkflowToolExecutor } from "../../dist/workflow/tool-executor.js";
 import { captureWorkflowTools } from "../../dist/workflow/tool-policy.js";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
+import { declareToolIdentity } from "../../dist/identity-registry.js";
+
+// The deployment declares its tool (a tool without a declaration is refused for every caller): visible to every
+// configured identity, run as the caller.
+declareToolIdentity("tool:observe", { runAs: "inherit" });
 
 const provenance = (node = "node-1") => ({
     kind: "script", workflowSessionId: "workflow", runId: "run-1", nodeExecutionId: node, stateId: "publish",

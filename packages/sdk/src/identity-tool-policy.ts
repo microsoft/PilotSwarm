@@ -25,7 +25,7 @@
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
-export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "stamp";
+export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "shell" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
 export const IDENTITY_TOOL_CONTEXTS: readonly IdentityToolPolicyContext[] = Object.freeze(["root", "sub-agent", "workflow-agent-step", "script-step"]);
 
@@ -144,6 +144,20 @@ const SETTING_TOOL_FLAG: ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"
 ]);
 
 /**
+ * The Copilot CLI shell and file tools: ordinary built-ins in every session, Run-as-me included (no identity-only shell
+ * exclusion; sandboxes will contain them). Their row's visibleTo still decides who sees and calls them. Being offered a
+ * shell grants no credential: the service-credential refusal below still covers every other tool.
+ */
+const SHELL_TOOLS: ReadonlySet<string> = new Set([
+    "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "view", "create", "edit", "grep", "rg", "glob", "apply_patch",
+]);
+
+/** True for a Copilot CLI shell or file tool (SHELL_TOOLS). */
+export function isShellTool(name: unknown): boolean {
+    return SHELL_TOOLS.has(bareName(name));
+}
+
+/**
  * Model calls made through the provider-owned inference boundary (decision-call.ts). They hold no stamp credential in the
  * tree: the provider adapter resolves and sends at the boundary, after admission and the ledger claim in the tree.
  */
@@ -169,9 +183,8 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
     "read_session_info", "read_user_stats",
-    // CLI built-ins
-    "grep", "write_bash",
-    ...COPILOT_NATIVE_TOOL_NAMES,
+    // CLI built-ins other than the shell and file tools
+    ...COPILOT_NATIVE_TOOL_NAMES.filter(name => !SHELL_TOOLS.has(name)),
     // the rest of the platform namespace (facts and fleet stats, read_session_*, providers, features, motd, packages)
     ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !SETTING_TOOL_FLAG.has(name) && !INFERENCE_TOOLS.has(name)),
 ]);
@@ -188,17 +201,9 @@ export function explicitToolCredentialClass(name: unknown): IdentityToolCredenti
     if (TREE_LOCAL_TOOLS.has(tool)) return "tree-local";
     if (SETTING_TOOL_FLAG.has(tool)) return "setting";
     if (INFERENCE_TOOLS.has(tool)) return "inference";
+    if (SHELL_TOOLS.has(tool)) return "shell";
     if (STAMP_TOOLS.has(tool) || registeredStampTools.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
     return null;
-}
-
-/**
- * Identity-free: a tool of class "tree-local" uses no credential and acts only inside the caller's own tree, so its
- * built-in definition is callable from every registered identity and runs as none (tool-identity-check.ts). Every other
- * gate (identity routes, settings, handlers) still applies.
- */
-export function isIdentityFreeTool(name: unknown): boolean {
-    return TREE_LOCAL_TOOLS.has(bareName(name));
 }
 
 /** How a call to this tool runs in a Run-as-me session. A tool with no explicit class is stamp (fail closed). */
@@ -286,7 +291,7 @@ export function identityToolRoute(name: unknown, context: IdentityToolPolicyCont
     }
     if (canvas && !flags.canvas) return "refuse-flag-canvas";
     if ((WORKFLOW_TOOLS as readonly string[]).includes(tool) && !flags.workflows) return "refuse-flag-workflows";
-    // cls is tree-local, setting or inference here; a setting tool's flag was checked above.
+    // cls is tree-local, setting, inference or shell here; a setting tool's flag was checked above.
     return "run";
 }
 

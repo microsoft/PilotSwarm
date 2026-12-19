@@ -30,7 +30,7 @@ const exported = (name) => {
 const decide = (toolName, callerIdentityId, mcpServerNames = ["docs", "notes"]) =>
     exported("toolIdentityHookDecision")({ toolName, mcpServerNames, callerIdentityId });
 
-/** { default, reader }; mcp:docs callable from both, run as the caller; notes undeclared; bash overridden for both. */
+/** { default, reader }; mcp:docs visible to both, run as the caller; notes undeclared; bash replaced by both, view by default only. */
 function setup() {
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
@@ -42,7 +42,7 @@ function setup() {
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
         tools: [],
         mcpServers: ["docs", "notes"],
-        toolScopeOverrides: { bash: ["default", "reader"] },
+        toolScopeOverrides: { bash: ["default", "reader"], view: ["default"] },
     });
 }
 
@@ -50,15 +50,16 @@ const brief = (decision) => decision === null ? null : decision.ok
     ? { ok: true, binding: decision.binding, callerIdentityId: decision.callerIdentityId, runAsIdentityId: decision.runAsIdentityId }
     : { ok: false, code: decision.code };
 
-test("CLI built-ins: an override admits its callers, who run as default; without one only the default identity calls", (t) => {
+test("CLI built-ins: an override replaces the list and its callers run as default; without one every configured identity calls", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
     assert.deepEqual(brief(decide("bash", "reader")), { ok: true, binding: "builtin:bash", callerIdentityId: "reader", runAsIdentityId: "default" });
-    assert.deepEqual(brief(decide("view", "reader")), { ok: false, code: "TOOL_CALLER_DENIED" });
+    assert.deepEqual(brief(decide("view", "reader")), { ok: false, code: "TOOL_CALLER_DENIED" }, "the [default] replacement");
     assert.deepEqual(brief(decide("view", "default")), { ok: true, binding: "builtin:view", callerIdentityId: "default", runAsIdentityId: "default" });
-    for (const name of COPILOT_CLI_BUILTIN_TOOL_NAMES.filter((n) => n !== "bash")) {
-        assert.deepEqual(brief(decide(name, "reader")), { ok: false, code: "TOOL_CALLER_DENIED" }, name);
-        assert.equal(decide(name, "default").ok, true, name);
+    for (const name of COPILOT_CLI_BUILTIN_TOOL_NAMES.filter((n) => n !== "bash" && n !== "view")) {
+        for (const caller of ["default", "reader"]) {
+            assert.deepEqual(brief(decide(name, caller)), { ok: true, binding: `builtin:${name}`, callerIdentityId: caller, runAsIdentityId: "default" }, name);
+        }
     }
 });
 
@@ -98,7 +99,7 @@ test("no caller: CLI built-ins and MCP tools fail closed with the lookup error",
     }
 });
 
-test("bindings: a CLI built-in or server row is the effective declaration, else a default-only omitted row", (t) => {
+test("bindings: a CLI built-in or server row is the effective declaration; an undeclared server is a default-only omitted row (until per-method rows)", (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
     const cli = exported("cliBuiltinIdentityBinding");
@@ -118,7 +119,8 @@ test("bindings: a CLI built-in or server row is the effective declaration, else 
     assert.deepEqual([...omitted.visibleTo], ["default"]);
     assert.deepEqual({ ...omitted.runAs }, { kind: "exact", id: "default" });
 
-    // Before any validation (a standalone manager): CLI built-ins still resolve to a default-only row.
+    // Before any validation (a standalone manager): a CLI built-in still resolves to its built-in row, visible to every
+    // configured identity and run as default.
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
@@ -127,10 +129,10 @@ test("bindings: a CLI built-in or server row is the effective declaration, else 
     const unvalidated = cli("view");
     assert.equal(unvalidated.binding, "builtin:view");
     assert.equal(unvalidated.origin, "builtin");
-    assert.equal(unvalidated.source, "omitted");
-    assert.deepEqual([...unvalidated.visibleTo], ["default"]);
+    assert.equal(unvalidated.source, "builtin");
+    assert.deepEqual([...unvalidated.visibleTo], ["default", "reader"]);
     assert.deepEqual({ ...unvalidated.runAs }, { kind: "exact", id: "default" });
-    assert.deepEqual(brief(decide("view", "reader")), { ok: false, code: "TOOL_CALLER_DENIED" });
+    assert.deepEqual(brief(decide("view", "reader")), { ok: true, binding: "builtin:view", callerIdentityId: "reader", runAsIdentityId: "default" });
 });
 
 // ── Through the real SessionManager ─────────────────────────────────

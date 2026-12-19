@@ -295,13 +295,14 @@ test("RM-3a an override that leaves an identity out, or is empty, refuses decide
     }
 });
 
-test("RM-3b known limit: with no override (PilotSwarm's built-in rule) only the default identity may call decide", async (t) => {
+test("RM-3b model parity: with no override (PilotSwarm's built-in rule) every configured identity may call decide", async (t) => {
     withEnv(t, { [FLAG]: "1" });
     threeIdentities(t, undefined);
     const fake = fakeDecideHost();
     const tools = await offers(t, fake);
-    assert.equal((await tools.default.handler({ question: CHOICE }, { toolCallId: "rm3b-default" }))?.ok, true);
-    for (const identity of ["user", "reader"]) await assertRefused(fake, tools[identity], identity, "no-override");
+    for (const identity of ["default", "user", "reader"]) {
+        assert.equal((await tools[identity].handler({ question: CHOICE }, { toolCallId: `rm3b-${identity}` }))?.ok, true, identity);
+    }
 });
 
 test("RM-4 real failures are the same for every identity: pre-send denials make exactly zero requests, provider 401/500 exactly the one intended request, and nothing goes to another provider or instance", async (t) => {

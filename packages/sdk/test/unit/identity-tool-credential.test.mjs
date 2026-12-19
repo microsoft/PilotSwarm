@@ -33,7 +33,7 @@ import { foundryBearerTokenProvider } from "../../dist/foundry-credentials.js";
 import { AnthropicWifCredentials } from "../../dist/wif-credentials.js";
 import { runInIdentityTree, IDENTITY_STAMP_CREDENTIAL_REFUSED } from "../../dist/identity-stamp-guard.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
-import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
 
@@ -54,6 +54,8 @@ const CONTEXT_KEY = Symbol.for("pilotswarm.identityToolContext");
 const USER_TOOL = "example_rest";
 const STAMP_TOOL = "example_stamp_tool";
 const PLAIN_TOOL = "example_undeclared_tool";
+// The deployment's rows: the user tool runs as its caller, the stamp tool as default; the plain tool has none.
+declareRunAsMeToolAccess({ tools: [USER_TOOL], stampTools: [STAMP_TOOL] });
 const URL_WITH_QUERY = `https://${FIXTURE_RESOURCE_HOST}/v1/items/42?filter=secret-query-text`;
 const BASE_URL = `https://${FIXTURE_RESOURCE_HOST}/v1/items/42`;
 const BODY_TEXT = "secret-body-text";

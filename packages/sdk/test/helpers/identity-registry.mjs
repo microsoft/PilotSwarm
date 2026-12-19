@@ -148,3 +148,11 @@ function admittedUserRoot(sessionId, opts) {
     }
     return { ...opts, identityId: bound.id, identityAdmission: admitIdentityRoot(sessionId, bound.id) };
 }
+
+/**
+ * The deployment rows of ordinary test tools: each "tool:<name>" visible to every configured identity (visibleTo
+ * omitted) and run as its caller. Without a row a deployment or package tool is neither offered nor run (TOOL_UNDECLARED).
+ */
+export function declareTestTools(...names) {
+    for (const name of names) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+}

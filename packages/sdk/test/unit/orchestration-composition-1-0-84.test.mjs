@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
 import * as routing from "../../dist/activity-routing.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -12,6 +13,8 @@ import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { projectSerializableSessionConfig } from "../../dist/client.js";
 import { workflowToolGrant, readWorkflowToolBinding } from "../../dist/workflow/tool-policy.js";
 import { handleSubAgentAction } from "../../dist/orchestration/agents.js";
+
+declareTestTools("pkg_tool", "fixture");
 
 const read = name => readFileSync(new URL(`../../src/${name}`, import.meta.url), "utf8");
 const spawn = options => ManagedSession.subAgentToolDefs(options).find(tool => tool.name === "spawn_agent").parameters.properties;

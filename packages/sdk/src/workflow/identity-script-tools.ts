@@ -28,7 +28,8 @@ import { userSessionSettings } from "../user-session-settings.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, sessionIsOwnerBound, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, sessionIsOwnerBound, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { evaluateToolIdentity, toolIdentityBinding } from "../tool-identity-check.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-user-fetch.js";
 import {
     IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN, identityToolOutcome, type IdentityToolAudit,
@@ -169,6 +170,11 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             }
             const owned = deps.ownerTool(name);
             if (!owned || typeof owned.handler !== "function") throw mismatch("this worker has no owner-token path for the tool");
+            // The tool's current row decides the Workflow's caller, before any consent, credential or send.
+            const binding = toolIdentityBinding(owned);
+            const decision = evaluateToolIdentity({ binding, callerIdentityId: resolveSessionIdentityId(wf.identity ?? null, wf.mode ?? null),
+                tool: name, undeclared: binding === null });
+            if (!decision.ok) throw new Refusal(decision.code, `${decision.code}: ${decision.message}`);
             tool = owned;
         } catch (error) {
             const code = error instanceof Refusal ? error.code : IDENTITY_TREE_MISMATCH;

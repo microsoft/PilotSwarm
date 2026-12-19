@@ -1,21 +1,14 @@
 /**
- * The Copilot CLI built-in tools a deployment may name in the worker's toolScopeOverrides. They are built-ins like
- * PilotSwarm's own tools: they run as the default identity, callable from it unless toolScopeOverrides replaces the
- * caller list (identity-registry.ts). This is the policy catalog for those overrides, not a collision list
- * (reserved-tool-names.ts).
+ * The Copilot CLI built-in tools a deployment may name in the worker's toolScopeOverrides, the background-agent tools
+ * included (read_agent and list_agents always, write_agent when native tasks are off; Copilot CLI 1.0.112). They are
+ * built-ins like PilotSwarm's own tools: they run as the default identity and are visible to every configured identity
+ * unless toolScopeOverrides replaces the list (identity-registry.ts). This is the policy catalog for those overrides,
+ * not a collision list (reserved-tool-names.ts).
  */
 export const COPILOT_CLI_BUILTIN_TOOL_NAMES: readonly string[] = Object.freeze([
     "bash", "read_bash", "write_bash", "stop_bash", "list_bash",
     "view", "create", "edit", "grep", "rg", "glob", "apply_patch",
     "web_fetch", "task", "sql", "skill",
-]);
-
-/**
- * Copilot CLI built-ins the runtime offers a session that toolScopeOverrides cannot name: its background-agent tools
- * (read_agent and list_agents always, write_agent when native tasks are off; Copilot CLI 1.0.112). The pre-tool hook
- * decides them like the other CLI built-ins, on a "builtin:<name>" row that admits the default identity only.
- */
-export const COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES: readonly string[] = Object.freeze([
     "read_agent", "list_agents", "write_agent",
 ]);
 

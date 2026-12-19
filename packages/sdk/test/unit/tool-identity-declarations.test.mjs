@@ -78,6 +78,8 @@ const view = (binding) => {
     return d && plain({ visibleTo: d.visibleTo, runAs: d.runAs });
 };
 const DEFAULT_EXACT = { kind: "exact", id: "default" };
+/** registerBase's identities, in registration order: an omitted built-in list is all of them. */
+const ALL_IDS = ["default", "reader", "writer", "owner"];
 
 test.after(() => {
     resetIdentityRegistryForTests();
@@ -98,8 +100,8 @@ test("the old identityScope API is gone and the typed declaration API is exporte
         assert.equal(sdk[name], registry[name], `the package exports ${name}`);
     }
     assert.equal(typeof registry.builtinToolIdentity, "function", "the shared fixed-default built-in helper exists");
-    assert.deepEqual([...sdk.COPILOT_CLI_BUILTIN_TOOL_NAMES].sort(), ["apply_patch", "bash", "create", "edit", "glob", "grep", "list_bash",
-        "read_bash", "rg", "skill", "sql", "stop_bash", "task", "view", "web_fetch", "write_bash"]);
+    assert.deepEqual([...sdk.COPILOT_CLI_BUILTIN_TOOL_NAMES].sort(), ["apply_patch", "bash", "create", "edit", "glob", "grep", "list_agents",
+        "list_bash", "read_agent", "read_bash", "rg", "skill", "sql", "stop_bash", "task", "view", "web_fetch", "write_agent", "write_bash"]);
 });
 
 test("default-only startup passes: built-ins run as default for default; a binding without a declaration has no row", () => {
@@ -236,11 +238,11 @@ test("validation needs the sealed registry and acquires no token", () => {
 
 // ── Built-in replacement (toolScopeOverrides) ──────────────────────
 
-test("built-in overrides: omitted keeps default, [reader] replaces, both admits both, [] admits nobody; the executor is always default", () => {
+test("built-in overrides: omitted is every configured identity, [reader] replaces, both admits both, [] admits nobody; the executor is always default", () => {
     sealBase();
     declareBuiltins();
     registry.validateToolIdentityDeclarations(inventory({ toolScopeOverrides: { wait: ["reader"], ask_user: ["default", "reader"], bash: [] } }));
-    assert.deepEqual(view("builtin:view"), { visibleTo: ["default"], runAs: DEFAULT_EXACT }, "omitted: default only");
+    assert.deepEqual(view("builtin:view"), { visibleTo: ALL_IDS, runAs: DEFAULT_EXACT }, "omitted: every configured identity");
     assert.deepEqual(view("builtin:wait"), { visibleTo: ["reader"], runAs: DEFAULT_EXACT }, "[reader] replaces default");
     assert.deepEqual(view("builtin:ask_user"), { visibleTo: ["default", "reader"], runAs: DEFAULT_EXACT }, "both run as default");
     assert.deepEqual(view("builtin:bash"), { visibleTo: [], runAs: DEFAULT_EXACT }, "[] admits nobody, default included");
@@ -273,9 +275,9 @@ test("built-in overrides: non-built-in keys, non-arrays, unknown or duplicate id
     for (const overrides of [[], "wait", 3]) {
         assertInvalid(() => registry.validateToolIdentityDeclarations(inventory({ toolScopeOverrides: overrides })), "toolScopeOverrides");
     }
-    // A failed validation installed nothing: wait is still default-only.
+    // A failed validation installed nothing: wait still has no override (every configured identity).
     registry.validateToolIdentityDeclarations(inventory());
-    assert.deepEqual(view("builtin:wait").visibleTo, ["default"]);
+    assert.deepEqual(view("builtin:wait").visibleTo, ALL_IDS);
 });
 
 test("PilotSwarm's own tool modules declare fixed-default built-ins, including the tools that used to be ambient-direct", async () => {
@@ -287,7 +289,7 @@ test("PilotSwarm's own tool modules declare fixed-default built-ins, including t
     createDecideTool({ sessionId: "s", agentId: null, host: {}, readCatalog: async () => ({}), warn() {} });
     ManagedSession.systemToolDefs();
     for (const name of ["get_infrastructure_stats", "scale_workers", "decide", "wait"]) {
-        assert.deepEqual(view(`builtin:${name}`), { visibleTo: ["default"], runAs: DEFAULT_EXACT }, name);
+        assert.deepEqual(view(`builtin:${name}`), { visibleTo: ALL_IDS, runAs: DEFAULT_EXACT }, name);
     }
 });
 
@@ -308,5 +310,5 @@ test("the worker validates toolScopeOverrides right after sealing: a bad value s
     make({ bash: ["default", "reader"], wait: [] });
     assert.deepEqual(view("builtin:bash"), { visibleTo: ["default", "reader"], runAs: DEFAULT_EXACT });
     assert.deepEqual(view("builtin:wait").visibleTo, [], "PilotSwarm's session built-ins are known at construction");
-    assert.deepEqual(view("builtin:grep").visibleTo, ["default"], "an omitted CLI built-in stays default-only");
+    assert.deepEqual(view("builtin:grep").visibleTo, ALL_IDS, "an omitted CLI built-in is visible to every configured identity");
 });

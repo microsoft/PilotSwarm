@@ -13,6 +13,9 @@ import { SessionManager, agentOwnerKey, packageAgentKey } from "../../dist/sessi
 import { resolveTopLevelAgentConfig } from "../../dist/orchestration/runtime.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { assertOfferedMcp, MCP_OFFERED, openWorkflowToolSession } from "../helpers/identity-mode.mjs";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
+
+declareTestTools("app_tool", "application_tool", "catalog", "deployment_catalog", "framework_tool", "ordinary_tool", "search_catalog");
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };

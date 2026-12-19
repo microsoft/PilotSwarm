@@ -3,9 +3,9 @@
 // tool-identity-hooks.test.mjs calls the composed hooks itself; here the real SessionManager opens a real CLI session
 // whose model is a local scripted endpoint (the only fake, with the session catalog), and a spy that wraps the composed
 // hooks counts what the runtime actually invokes.
-// - A reader session calls every CLI built-in the runtime offers it (two model catalogs), one of them twice, a declared
-//   MCP tool and an undeclared one: every built-in call reaches the hook once and is refused with TOOL_CALLER_DENIED
-//   and leaves no trace; the declared MCP tool runs.
+// - A reader session whose rows hide every CLI built-in (two model catalogs) is offered none of them; it names them
+//   anyway (one of them twice), a declared MCP tool and an undeclared one: every built-in call is refused (by the hook
+//   with TOOL_CALLER_DENIED, or by the runtime for a tool it did not offer) and leaves no trace; the declared MCP tool runs.
 // - A default session (control) runs the same kinds of calls, and they take effect.
 // - A cached approve-for-session does not skip the hook: after the CLI approved bash for the session, the session's
 //   caller changes and the next bash and MCP calls are refused by the hook.
@@ -30,7 +30,7 @@ const MODELS = ["fixture-model", "gpt-5.6-terra"];
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
-/** { default, reader }; mcp:docs callable from both; mcp:notes undeclared; no toolScopeOverrides: built-ins are default-only. */
+/** { default, reader }; mcp:docs visible to both; mcp:notes undeclared; every CLI built-in overridden to [default]. */
 function registerIdentities() {
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
@@ -40,7 +40,8 @@ function registerIdentities() {
     sealIdentityRegistry({ env: {} });
     validateToolIdentityDeclarations({
         builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-        tools: [], mcpServers: ["docs", "notes"], toolScopeOverrides: {},
+        tools: [], mcpServers: ["docs", "notes"],
+        toolScopeOverrides: Object.fromEntries(COPILOT_CLI_BUILTIN_TOOL_NAMES.map(name => [name, ["default"]])),
     });
     cleanup.push(async () => resetIdentityRegistryForTests());
 }
@@ -180,7 +181,7 @@ const denied = (record) => record?.output?.permissionDecision === "deny";
 describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 4 and 5)", () => {
     // Native tasks on (the default) and off: the runtime offers a different set of its own tools in each.
     const READER_CASES = [["fixture-model", "sync"], ["gpt-5.6-terra", "sync"], ["fixture-model", "off"]];
-    it.each(READER_CASES)("a reader's every CLI built-in call is refused by the hook and never runs; a declared MCP tool runs (%s, native tasks %s)", { timeout: 180_000 }, async (model, native) => {
+    it.each(READER_CASES)("a reader is offered no CLI built-in its rows hide; each call named anyway is refused and never runs; a declared MCP tool runs (%s, native tasks %s)", { timeout: 180_000 }, async (model, native) => {
         registerIdentities();
         const home = mkdtempSync(join(tmpdir(), "ps-f3-reader-"));
         cleanup.push(async () => rmSync(home, { recursive: true, force: true }));
@@ -198,10 +199,12 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
         const cliBuiltins = offered.filter(name => !pilotswarm.has(name) && !mcpTool(name));
         console.log(`[f3] ${model}/${native} CLI tools offered to the reader: ${cliBuiltins.join(", ")}; MCP: ${offered.filter(mcpTool).join(", ")}`);
         expect(offered.some(n => n.startsWith("notes-")), "the undeclared server is not offered to the reader").toBe(false);
-        expect(cliBuiltins).toEqual(expect.arrayContaining(["bash", "view", "glob"]));
+        const cli = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
+        expect(cliBuiltins.filter(name => cli.has(name)), "no CLI built-in hidden from the reader is offered").toEqual([]);
 
+        const named = ["bash", "view", "glob", "create", "edit"];
         const plan = [
-            ...cliBuiltins.map(name => ({ tool: name, args: builtinArgs(name, work) })),
+            ...named.map(name => ({ tool: name, args: builtinArgs(name, work) })),
             { tool: "view", args: builtinArgs("view", work) },
             { tool: isMcp("docs", "read_note"), label: "docs read_note", args: {} },
             // Named anyway: the server was not offered to this session.
@@ -212,15 +215,20 @@ describe("the real Copilot CLI calls the tool-identity hooks (WO-TOOL-DECL gaps 
         expect((await session.runTurn("RUN calls")).type).toBe("completed");
         const turn = provider.requests.slice(before);
         const calls = toolCallsAndResults(turn);
-        expect(calls.map(c => c.name)).toEqual([...cliBuiltins, "view", "docs-read_note", "notes-read_note"]);
+        expect(calls.map(c => c.name)).toEqual([...named, "view", "docs-read_note", "notes-read_note"]);
 
-        // Every built-in call, the repeated view included, reached the hook once and was refused with its code.
+        // Every built-in call, the repeated view included, is refused: when the runtime passes it to the hook (at most
+        // once), the hook refuses it with its code; otherwise the runtime refuses a tool it did not offer.
         for (const call of calls.filter(c => c.name !== "docs-read_note")) {
             const hooked = spy.pre.filter(p => p.toolCallId === call.id);
-            expect(hooked.length, `${call.name}: the hook ran once`).toBe(1);
-            expect(denied(hooked[0]), `${call.name}: the hook refused`).toBe(true);
-            expect(hooked[0].output.permissionDecisionReason, call.name).toMatch(/^TOOL_CALLER_DENIED: /);
-            expect(call.result, `${call.name}: the model is told why`).toMatch(/TOOL_CALLER_DENIED/);
+            expect(hooked.length, `${call.name}: the hook ran at most once`).toBeLessThanOrEqual(1);
+            if (hooked.length === 1) {
+                expect(denied(hooked[0]), `${call.name}: the hook refused`).toBe(true);
+                expect(hooked[0].output.permissionDecisionReason, call.name).toMatch(/^TOOL_CALLER_DENIED: /);
+                expect(call.result, `${call.name}: the model is told why`).toMatch(/TOOL_CALLER_DENIED/);
+            } else {
+                expect(call.result ?? "", `${call.name}: the runtime refused a tool it did not offer`).not.toBe("");
+            }
         }
         // Nothing a refused call names happened: no file change, no shell, no permission request, no native task.
         expect(readFileSync(join(work, "target.txt"), "utf8")).toBe("ORIGINAL\n");

@@ -1,7 +1,8 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry } from "./identity-registry.js";
+import { identityRegistry, isBuiltinToolDefinition } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { defaultOnlyCallerIdentity, mcpServerIdentityBinding, evaluateToolIdentity, toolIdentityHookDecision } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, mcpServerIdentityBinding, evaluateToolIdentity, toolIdentityBinding, toolIdentityHookDecision } from "./tool-identity-check.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -109,7 +110,7 @@ import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DEN
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
-import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, isShellTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -4725,8 +4726,21 @@ export class SessionManager {
         // Handler changes use updateConfig; declaration, MCP and authored prompt
         // changes need a fresh CLI handle at this turn boundary. Do not include
         // per-turn runtime context or newly allocated handler function identity.
+        // IDENT-MANIFEST: a tool whose current row does not admit the session's caller is not offered (a deployment tool
+        // without a declaration admits nobody). Every call is still decided again on the current row (hooks and handler
+        // guards), so a stale offer or a direct call is refused too.
+        const identityHiddenTools = [
+            ...allTools.filter((tool: any) => {
+                const binding = toolIdentityBinding(tool);
+                return !evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool.name,
+                    undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok;
+            }).map((tool: any) => tool.name),
+            ...COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name =>
+                !evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok),
+        ];
         const excludedTools = [...new Set([
             ...(nativeEnabled ? NATIVE_EXCLUDED_TOOLS : ["task", ...UNADOPTED_RUNTIME_TOOLS]),
+            ...identityHiddenTools,
             ...(config.excludedTools ?? []),
             // A1 for every registry (review SF-2): inside a Workflow, no MCP server's spawn_workflow or update_workflow.
             ...(config.workflowInsideWorkflow === true ? workflowDefinitionMcpToolFilters(Object.keys(effectiveMcpServers)) : []),
@@ -4786,17 +4800,24 @@ export class SessionManager {
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
         // A Run-as-me session is offered what a regular session in the same context is offered, minus the identity deny
-        // list (identityToolPolicy). Its PilotSwarm tools only: a CLI built-in runs outside the handler guard, so it is
-        // never declared (it is a stamp tool; the permission check below refuses it too).
+        // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell and file tools its identity sees (no
+        // identity-only shell exclusion). The other CLI built-ins are stamp tools and are not offered.
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
-        const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name).filter((name: any) => typeof name === "string"));
+        const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name)
+            .filter((name: any) => typeof name === "string" && !identityHiddenTools.includes(name)));
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
         // A setting flag left unset on the config is the configured setting (identityTreeSettingFlags), never off.
         const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
+        const identityShellTools = identityRestricted
+            ? COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name => isShellTool(name)
+                && (!workflowToolAllowlist || workflowToolAllowlist.includes(name))
+                && evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok)
+            : [];
         const sessionToolAllowlist = identityRestricted
             ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
                 pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
+            ...identityShellTools,
             ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
             : workflowToolAllowlist;
         // An agent's tool ceiling cuts what the session would otherwise be offered; it never adds a tool.
@@ -4867,10 +4888,13 @@ export class SessionManager {
 
         const subagentOnlySet = computedSubagentOnlyTools.size > 0 ? computedSubagentOnlyTools : undefined;
         // A Run-as-me session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
+        // IDENT-MANIFEST: a hidden tool is not declared either (the CLI's availableTools does not cut SDK tools, FU-17).
+        const identityHiddenSet = new Set(identityHiddenTools);
         const rawSessionTools = pinToolsNeverDefer((() => {
+            const visibleTools = allTools.filter((tool: any) => !identityHiddenSet.has(tool?.name));
             const declared = nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(allTools, agentToolAllowlist);
+                ? guardNativeExternalTools(workflowLimitedSdkTools(visibleTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+                : workflowLimitedSdkTools(visibleTools, agentToolAllowlist);
             return identityRestricted ? identitySessionToolDeclarations(declared as any[]) : declared;
         })());
         const preparedSessionTools = prepareToolsForSdkVersion(rawSessionTools, sdkVersion, {
@@ -5080,6 +5104,11 @@ export class SessionManager {
                 // (IDENTITY_DENIED_TOOLS) is never offered; one that is listed anyway is refused below by its route.
                 if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName)
                     && identityToolRoute(request.toolName, identityContext, identityFlags) !== "refuse-denied") {
+                    return identityInner(request, invocation);
+                }
+                // The CLI shell and file tools (offered above when the identity sees them; the pre-tool hook decides each
+                // call on the tool's own row) ask as shell, read or write: no identity-only shell exclusion.
+                if ((request?.kind === "shell" || request?.kind === "read" || request?.kind === "write") && identityShellTools.length > 0) {
                     return identityInner(request, invocation);
                 }
                 if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,

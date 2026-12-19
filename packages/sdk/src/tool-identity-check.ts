@@ -20,13 +20,14 @@ import {
     identityRegistry, isBuiltinToolDefinition, toolIdentityDeclaration, type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
-import { COPILOT_CLI_BUILTIN_TOOL_NAMES, COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES } from "./builtin-tool-names.js";
-import { isIdentityFreeTool } from "./identity-tool-policy.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 
 export const TOOL_CALLER_DENIED = "TOOL_CALLER_DENIED";
 export const TOOL_RUN_AS_DENIED = "TOOL_RUN_AS_DENIED";
+/** A deployment or MCP binding without a declaration: no grant for any caller, the default identity included. */
+export const TOOL_UNDECLARED = "TOOL_UNDECLARED";
 
-export type ToolIdentityCheckCode = typeof TOOL_CALLER_DENIED | typeof TOOL_RUN_AS_DENIED | typeof IDENTITY_LOOKUP_UNAVAILABLE;
+export type ToolIdentityCheckCode = typeof TOOL_CALLER_DENIED | typeof TOOL_RUN_AS_DENIED | typeof TOOL_UNDECLARED | typeof IDENTITY_LOOKUP_UNAVAILABLE;
 
 export type ToolIdentityCheckResult =
     | { readonly ok: true; readonly tool: string; readonly binding: string; readonly callerIdentityId: string; readonly runAsIdentityId: string }
@@ -38,6 +39,8 @@ export type ToolIdentityCheckResult =
 export interface ToolIdentityCheckInput {
     /** The call's effective declaration (toolIdentityDeclaration / toolIdentityBinding); null when it cannot be resolved. */
     readonly binding: EffectiveToolIdentityDeclaration | null | undefined;
+    /** True when the binding is null because the tool has no declaration (TOOL_UNDECLARED), not because it cannot be read. */
+    readonly undeclared?: boolean;
     /** The trusted caller X from persisted session state; null when it cannot be established. */
     readonly callerIdentityId: string | null | undefined;
     /** The tool name for messages when the binding is unresolved. */
@@ -59,6 +62,10 @@ export function evaluateToolIdentity(input: ToolIdentityCheckInput): ToolIdentit
     let registered = false;
     try { registered = caller !== null && Boolean(identityRegistry().get(caller)); } catch { registered = false; }
     if (!caller || !registered) return lookupFailure(tool, caller, SESSION_IDENTITY_UNKNOWN);
+    if (!binding && input?.undeclared === true) {
+        return Object.freeze({ ok: false, code: TOOL_UNDECLARED, tool, callerIdentityId: caller,
+            message: `Tool '${tool}' has no identity declaration; nothing was called.` });
+    }
     if (!binding) return lookupFailure(tool, caller, `Tool '${tool}' has no resolvable identity declaration.`);
     if (!binding.visibleTo.includes(caller)) {
         return Object.freeze({ ok: false, code: TOOL_CALLER_DENIED, tool, callerIdentityId: caller,
@@ -74,56 +81,40 @@ export function evaluateToolIdentity(input: ToolIdentityCheckInput): ToolIdentit
 
 /**
  * The effective declaration of a tool registered on a session, by its actual origin: a PilotSwarm-defined tool object is
- * "builtin:<name>", any other handler is a deployment tool "tool:<name>". A deployment tool registered on the session
- * without a declaration is a known binding with the declaration omitted: callable from and run as the default identity.
- * null when the name cannot form a binding.
+ * "builtin:<name>" (visible to every configured identity unless overridden), any other handler is a deployment tool
+ * "tool:<name>". A deployment tool without a declaration has none: null, and the guard refuses it (TOOL_UNDECLARED).
+ * null too when the name cannot form a binding or the registry cannot be read.
  */
 export function toolIdentityBinding(tool: { name?: unknown } | null | undefined): EffectiveToolIdentityDeclaration | null {
     const name = typeof tool?.name === "string" ? tool.name : "";
     if (!name) return null;
     try {
-        if (isBuiltinToolDefinition(tool)) {
-            const builtin = toolIdentityDeclaration(`builtin:${name}`);
-            // An identity-free built-in (no credential, tree-local) without a toolScopeOverrides entry: every registered
-            // identity sees it; it runs as the default identity like every built-in. An override still replaces its list.
-            if (builtin && builtin.source === "builtin" && isIdentityFreeTool(name)) {
-                return Object.freeze({ ...builtin, visibleTo: Object.freeze([...identityRegistry().ids()]) }) as EffectiveToolIdentityDeclaration;
-            }
-            return builtin;
-        }
-        const declared = toolIdentityDeclaration(`tool:${name}`);
-        if (declared) return declared;
-        const defaultId = identityRegistry().defaultIdentity().id;
-        return Object.freeze({
-            binding: `tool:${name}`, origin: "tool", name, visibleTo: Object.freeze([defaultId]),
-            runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
-        }) as EffectiveToolIdentityDeclaration;
+        return toolIdentityDeclaration(`${isBuiltinToolDefinition(tool) ? "builtin" : "tool"}:${name}`);
     } catch {
         return null;
     }
 }
 
-const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set([...COPILOT_CLI_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_DEFAULT_ONLY_TOOL_NAMES]);
-
-/** A known binding with its declaration omitted: callable from and run as the default identity only. */
-function defaultOnlyBinding(origin: "builtin" | "mcp", name: string): EffectiveToolIdentityDeclaration {
-    const defaultId = identityRegistry().defaultIdentity().id;
-    return Object.freeze({
-        binding: `${origin}:${name}`, origin, name, visibleTo: Object.freeze([defaultId]),
-        runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
-    }) as EffectiveToolIdentityDeclaration;
-}
+const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
 
 /**
- * The effective declaration of a Copilot CLI built-in ("builtin:<name>"): its caller override, else callable from and
- * run as the default identity (also before the worker validated the inventory). null for any other name, and when the
- * registry cannot be read (the hook decision then fails closed).
+ * The effective declaration of a Copilot CLI built-in ("builtin:<name>"): its row (its override, else visible to every
+ * configured identity), also before the worker validated the inventory. null for any other name, and when the registry
+ * cannot be read (the hook decision then fails closed).
  */
 export function cliBuiltinIdentityBinding(name: string): EffectiveToolIdentityDeclaration | null {
     if (typeof name !== "string" || !CLI_BUILTIN_NAMES.has(name)) return null;
-    let declared: EffectiveToolIdentityDeclaration | null = null;
-    try { declared = toolIdentityDeclaration(`builtin:${name}`); } catch { declared = null; }
-    try { return declared ?? defaultOnlyBinding("builtin", name); } catch { return null; }
+    try {
+        const declared = toolIdentityDeclaration(`builtin:${name}`);
+        if (declared) return declared;
+        const registry = identityRegistry();
+        return Object.freeze({
+            binding: `builtin:${name}`, origin: "builtin", name, visibleTo: Object.freeze([...registry.ids()]),
+            runAs: Object.freeze({ kind: "exact", id: registry.defaultIdentity().id }), source: "builtin",
+        }) as EffectiveToolIdentityDeclaration;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -135,7 +126,15 @@ export function mcpServerIdentityBinding(server: string): EffectiveToolIdentityD
     if (typeof server !== "string" || server === "") return null;
     let declared: EffectiveToolIdentityDeclaration | null = null;
     try { declared = toolIdentityDeclaration(`mcp:${server}`); } catch { declared = null; }
-    try { return declared ?? defaultOnlyBinding("mcp", server); } catch { return null; }
+    if (declared) return declared;
+    // Until per-method MCP rows replace server rows (step 4): an undeclared server admits the default identity only.
+    try {
+        const defaultId = identityRegistry().defaultIdentity().id;
+        return Object.freeze({
+            binding: `mcp:${server}`, origin: "mcp", name: server, visibleTo: Object.freeze([defaultId]),
+            runAs: Object.freeze({ kind: "exact", id: defaultId }), source: "omitted",
+        }) as EffectiveToolIdentityDeclaration;
+    } catch { return null; }
 }
 
 /** An MCP server's offered tool names; null, absent or containing "*" means it may offer any name. */
@@ -220,15 +219,21 @@ export function guardToolIdentityHandlers<T extends { name: string; handler?: (.
             handler: async (args: unknown, invocation?: Record<string, unknown>) => {
                 let caller: string | null = null;
                 try { caller = await opts.resolveCaller(); } catch { caller = null; }
-                // Every session alike: an omitted built-in override or deployment declaration admits the default caller
-                // only, and an unresolved binding fails closed. A deployment declares any other access explicitly.
+                // Every session alike: a built-in is visible to every configured identity unless overridden; a deployment
+                // tool without a declaration is refused for everyone (TOOL_UNDECLARED); a registry that cannot be read
+                // fails closed.
                 const binding = toolIdentityBinding(tool);
-                const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name });
+                const undeclared = binding === null && !isBuiltinToolDefinition(tool) && registryReadable();
+                const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name, undeclared });
                 if (!decision.ok) return toolIdentityRefusal(decision);
                 return handler(args, { ...(invocation ?? {}), callerIdentityId: decision.callerIdentityId, runAsIdentityId: decision.runAsIdentityId });
             },
         };
     });
+}
+
+function registryReadable(): boolean {
+    try { identityRegistry(); return true; } catch { return false; }
 }
 
 /** X when no session state can be read: the default identity when it is the only registered identity, else null. */

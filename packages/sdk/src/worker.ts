@@ -1,5 +1,5 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { declaredToolIdentities, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, validateToolIdentityDeclarations } from "./identity-registry.js";
+import { declaredToolIdentities, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
@@ -777,6 +777,29 @@ export class PilotSwarmWorker {
             byPackage: this._agentPackageToolsByPackage,
             staticNames: new Set(this.toolRegistry.keys()),
         });
+        this._logToolIdentityInventory(merged);
+    }
+
+    private _toolIdentityInventoryLogged = new Set<string>();
+
+    /**
+     * IDENT-MANIFEST (OSS break, risk R2): a registered deployment or package tool without a row is offered to nobody and
+     * refused for every caller, the default identity included. Logged once per name, at registration and at every
+     * package refresh; after start, a "tool:" row that names no registered tool is logged too (it grants nothing).
+     */
+    private _logToolIdentityInventory(merged: Map<string, Tool<any>>): void {
+        let report: { undeclared: string[]; unknownRows: string[] };
+        try { report = toolIdentityInventoryReport(merged.values()); } catch { return; }
+        const fresh = (key: string) => !this._toolIdentityInventoryLogged.has(key) && !!this._toolIdentityInventoryLogged.add(key);
+        const undeclared = report.undeclared.filter((name) => fresh(`undeclared:${name}`));
+        if (undeclared.length) {
+            console.warn(`[PilotSwarmWorker] TOOL_UNDECLARED: these registered tools have no tool identity row and are offered to nobody (declare them with declareToolIdentity): ${undeclared.join(", ")}`);
+        }
+        if (!this._started) return;
+        const unknownRows = report.unknownRows.filter((binding) => fresh(`row:${binding}`));
+        if (unknownRows.length) {
+            console.warn(`[PilotSwarmWorker] these tool identity rows name no registered tool and grant nothing: ${unknownRows.join(", ")}`);
+        }
     }
 
     /**
@@ -1500,6 +1523,7 @@ export class PilotSwarmWorker {
         }
         if (this._stopRequested) return;
         this._started = true;
+        this._logToolIdentityInventory(new Map([...this._agentPackageTools, ...this.toolRegistry]));
         this._startProviderPolling();
 
         // Autonomous eviction clock (lifecycle protocol §3.4): local session

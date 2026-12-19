@@ -829,7 +829,7 @@ export interface EffectiveToolIdentityDeclaration {
 /**
  * Sparse replacement of built-in visibleTo lists, keyed by built-in name. A present key must be an array of registered
  * identity ids and replaces the whole list ([] admits nobody, the default identity included); an absent key keeps
- * ["default"]. A built-in always runs as the default identity: an override cannot change the executor.
+ * every configured identity. A built-in always runs as the default identity: an override cannot change the executor.
  */
 export type ToolScopeOverrides = Readonly<Partial<Record<string, readonly string[]>>>;
 
@@ -959,7 +959,7 @@ export function declareToolIdentity(binding: string, declaration: ToolIdentityDe
 
 /**
  * @internal PilotSwarm's own tool modules: mark a built-in. A built-in always runs as the default identity and is
- * callable from the default identity unless toolScopeOverrides replaces its callers. Returns its binding key.
+ * visible to every configured identity unless toolScopeOverrides replaces its list. Returns its binding key.
  */
 export function builtinToolIdentity(name: string): string {
     const binding = `builtin:${parseBindingName("builtin", String(name ?? ""), `built-in ${JSON.stringify(name)}`)}`;
@@ -1000,9 +1000,10 @@ function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: 
     const defaultId = registry.defaultIdentity().id;
     if (origin === "builtin") {
         if (!builtinToolNames.has(name) && !validatedToolIdentities?.builtins.has(name)) return null;
+        // A built-in is visible to every configured identity unless the deployment replaces its whole list.
         const override = validatedToolIdentities?.overrides.get(name);
         return Object.freeze({
-            binding, origin, name, visibleTo: override ?? Object.freeze([defaultId]), runAs: Object.freeze({ kind: "exact", id: defaultId }),
+            binding, origin, name, visibleTo: override ?? Object.freeze([...registry.ids()]), runAs: Object.freeze({ kind: "exact", id: defaultId }),
             source: override ? "override" : "builtin",
         });
     }
@@ -1021,6 +1022,26 @@ function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: 
 export function toolIdentityDeclaration(binding: string): EffectiveToolIdentityDeclaration | null {
     const { origin, name } = parseBinding(binding);
     return effectiveDeclaration(binding, origin, name, identityRegistry());
+}
+
+/**
+ * The worker's real inventory against the declared rows: `undeclared` lists the registered deployment and package tools
+ * that have no row (each is offered to nobody and every call is refused, TOOL_UNDECLARED); `unknownRows` lists the
+ * "tool:" rows that name no registered tool (they grant nothing). PilotSwarm built-ins are not listed (they are
+ * synthesized). Both are sorted, for the worker's startup and reload log.
+ */
+export function toolIdentityInventoryReport(registered: Iterable<{ name?: unknown } | null | undefined>): { undeclared: string[]; unknownRows: string[] } {
+    const names = new Set<string>();
+    const undeclared = new Set<string>();
+    for (const tool of registered) {
+        const name = typeof tool?.name === "string" ? tool.name : "";
+        if (!name || isBuiltinToolDefinition(tool)) continue;
+        names.add(name);
+        if (!toolIdentityRows.has(`tool:${name}`)) undeclared.add(name);
+    }
+    const unknownRows = [...toolIdentityRows.keys()]
+        .filter((binding) => binding.startsWith("tool:") && !names.has(binding.slice("tool:".length)));
+    return { undeclared: [...undeclared].sort(), unknownRows: unknownRows.sort() };
 }
 
 /** Every effective declaration (declared rows and built-ins), for listings. */

@@ -14,7 +14,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
 const { IdentitySessionError } = identitySessions;
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -30,6 +30,7 @@ const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running
 
 function withFlag(t) {
     identityRegistryFor(t, true);
+    declareTestTools(USER_TOOL);
 }
 
 function managerFixture(t) {
@@ -107,7 +108,8 @@ test("SPAWN-03 a child stored with the old spawn binding loads; its tools follow
     await manager.getOrCreate("ida-child", { toolNames: [], toolGrant: spawnBinding() }, { turnIndex: 0 });
     const offered = configs.at(-1).availableTools;
     assert.ok(offered.includes(USER_TOOL));
-    assert.ok(!offered.includes("bash"), "CLI built-ins are not declared, so they are not offered");
+    assert.ok(offered.includes("bash"), "the CLI shell tools are ordinary built-ins (no identity-only shell exclusion)");
+    assert.ok(!offered.includes("task") && !offered.includes("web_fetch"), "the other CLI built-ins are stamp tools, not offered");
     assert.ok(offered.every(name => !toolPolicy.isIdentityDeniedTool(name)), "no denied tool");
 });
 

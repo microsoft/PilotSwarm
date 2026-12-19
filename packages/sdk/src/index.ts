@@ -208,7 +208,7 @@ export {
     validateToolIdentityDeclarations,
 } from "./identity-registry.js";
 export { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
-export { evaluateToolIdentity, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
+export { evaluateToolIdentity, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, TOOL_UNDECLARED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
 export type {
     ToolIdentityDeclaration,
     EffectiveToolIdentityDeclaration,

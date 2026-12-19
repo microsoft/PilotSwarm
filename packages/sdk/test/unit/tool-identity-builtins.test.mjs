@@ -86,3 +86,12 @@ test("T2.5 (Q1): the CLI shell and file tools run normally as you; the service-c
         assert.equal(policy.identityToolRoute(name, "root", flags), "refuse-stamp", `${name} stays refused as you`);
     }
 });
+
+test("T2.9: the worker's inventory report lists registered tools without a row and rows that name no registered tool; built-ins are not listed", () => {
+    setup();
+    registry.declareToolIdentity("tool:example", { runAs: "inherit" });
+    registry.declareToolIdentity("tool:example_gone", { runAs: "default", visibleTo: ["default"] });
+    const builtin = registry.declareBuiltinToolIdentities({ name: "store_fact" });
+    const report = registry.toolIdentityInventoryReport([{ name: "example" }, { name: "example_plain" }, { name: "zz_other" }, builtin, null, { name: 3 }]);
+    assert.deepEqual(report, { undeclared: ["example_plain", "zz_other"], unknownRows: ["tool:example_gone"] });
+});

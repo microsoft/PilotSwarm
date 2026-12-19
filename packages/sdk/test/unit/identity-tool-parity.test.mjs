@@ -268,9 +268,14 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                 const decision = await permission({ kind: "custom-tool", toolName: name }, {});
                 assert.notEqual(decision?.kind, "reject", `${name}: the permission check passes an offered tool`);
             }
-            for (const name of [...Object.keys(policy.IDENTITY_DENIED_TOOLS), "bash", "zz_unclassified_tool"]) {
+            for (const name of [...Object.keys(policy.IDENTITY_DENIED_TOOLS), "task", "web_fetch", "zz_unclassified_tool"]) {
                 const decision = await permission({ kind: "custom-tool", toolName: name }, {});
                 assert.equal(decision?.kind, "reject", `${name}: refused by the permission check`);
+            }
+            // No identity-only shell exclusion (Q1): the CLI shell and file tools pass like a regular session's.
+            for (const request of [{ kind: "shell", fullCommandText: "true" }, { kind: "write", fileName: "/tmp/x" }, { kind: "custom-tool", toolName: "bash" }]) {
+                const decision = await permission(request, {});
+                assert.notEqual(decision?.kind, "reject", `${request.kind}/${request.toolName ?? ""}: the shell and file tools run as you`);
             }
 
             // Every offered tool, called through the turn's real handlers.

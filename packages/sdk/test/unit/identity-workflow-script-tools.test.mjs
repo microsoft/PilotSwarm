@@ -31,12 +31,13 @@ import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetchModule from "../../dist/identity-user-fetch.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
+import { declareToolIdentity } from "../../dist/identity-registry.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -52,6 +53,9 @@ const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId:
 const IR = "ir-sha-1";
 
 useRunAsMeRegistry();
+// The deployment row of the brokered tool: visible to default and user, run as the caller.
+const declareUserTool = () => declareRunAsMeToolAccess({ tools: [USER_TOOL] });
+declareUserTool();
 // The refusal cases below run with canvas KV, canvas apps and facts set off; the unconfigured defaults are on.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
@@ -333,7 +337,7 @@ test("SCRIPT-TOOL-CONSENT static: no per-step or per-tool grant remains in the S
     assert.deepEqual(hits, []);
 });
 
-test("SCRIPT-TOOL-ALLOW a brokered tool needs no declaration; a non-brokered tool is refused with coded text and nothing is sent", async () => {
+test("SCRIPT-TOOL-ALLOW a declared brokered tool runs; a non-brokered tool is refused with coded text and nothing is sent", async () => {
     const { call, calls, store } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
     assert.equal(out.status, 200);
@@ -346,6 +350,28 @@ test("SCRIPT-TOOL-ALLOW a brokered tool needs no declaration; a non-brokered too
         assert.equal(other.calls.broker.length + other.calls.fetch.length, 0, `${tool}: nothing sent`);
     }
     assert.equal(calls.broker.length > 0, true);
+});
+
+test("SCRIPT-TOOL-VISIBLE the tool's current row decides the Workflow's identity before any consent, token read or send", async () => {
+    try {
+        for (const [label, row, code] of [
+            ["no row", null, "TOOL_UNDECLARED"],
+            ["a row that does not list user", { visibleTo: ["default"], runAs: "inherit" }, "TOOL_CALLER_DENIED"],
+        ]) {
+            useRunAsMeRegistry();
+            if (row) declareToolIdentity(`tool:${USER_TOOL}`, row);
+            const { call, calls, store } = callerFixture();
+            const refused = await codeOf(call(USER_TOOL, { path: ME_PATH }));
+            assert.equal(refused?.code, code, label);
+            assert.match(refused.message, new RegExp(`^${code}: `), label);
+            assert.equal(calls.broker.length + calls.fetch.length + calls.mi.length, 0, `${label}: no token read, nothing sent`);
+            assert.deepEqual(calls.seen, [], `${label}: the handler never ran`);
+            assert.deepEqual(store.calls.map((c) => c.outcome), [code], `${label}: audited as refused, no call`);
+        }
+    } finally {
+        useRunAsMeRegistry();
+        declareUserTool();
+    }
 });
 
 test("SCRIPT-TOOL-ALLOW the definition spec has no scriptTools key", () => {
@@ -631,6 +657,7 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
             for (const catalog of [noLookup, schemaOnly]) {
                 // The fixture's owner delegate needs Run-as-me registered; the run reads the registry of this pass.
                 useRunAsMeRegistry(true);
+                declareUserTool();
                 const { runScript, reached, calls } = scriptActivity({ source: "await setResult('done', {});", identities: {}, catalog });
                 useRunAsMeRegistry(runAsMe);
                 const answer = await runScript();
@@ -642,6 +669,7 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
         }
     } finally {
         useRunAsMeRegistry();
+        declareUserTool();
     }
 });
 

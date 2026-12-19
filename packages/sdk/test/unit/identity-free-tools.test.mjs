@@ -61,17 +61,18 @@ test("every non-default logical identity can call each identity-free built-in; i
     }
 });
 
-test("built-ins that are not identity-free keep the default-only rule; an unregistered caller is still refused", async (t) => {
+test("every other built-in is visible to every configured identity too (no default-only rule); an unregistered caller is still refused", async (t) => {
     setup();
     t.after(() => resetIdentityRegistryForTests());
     const free = new Set(identityFree());
     const others = PILOTSWARM_BUILTIN_TOOL_NAMES.filter((name) => !free.has(name));
     assert.ok(others.includes("write_artifact") && others.includes("list_sessions"), "stamp tools are not identity-free");
     for (const name of others) {
-        const { out, seen } = await callAs(name, "reader");
-        assert.equal(seen.length, 0, `${name}: no handler`);
-        assert.match(String(out?.textResultForLlm ?? JSON.stringify(out)), /TOOL_CALLER_DENIED/, name);
-        assert.equal((await callAs(name, "default")).out, "ran", `${name}: default keeps it`);
+        for (const caller of ["default", "reader"]) {
+            const { out, seen } = await callAs(name, caller);
+            assert.equal(out, "ran", `${caller} -> ${name}: ${JSON.stringify(out)}`);
+            assert.equal(seen[0]?.runAsIdentityId, "default", `${caller} -> ${name} runs as default`);
+        }
     }
     for (const name of DISCOVERY) {
         const { out, seen } = await callAs(name, "stranger");

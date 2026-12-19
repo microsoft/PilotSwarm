@@ -120,11 +120,14 @@ test("unknown or absent caller and an unresolved binding fail closed with the lo
     assert.equal(unresolved.code, "IDENTITY_LOOKUP_UNAVAILABLE");
 });
 
-test("built-in replacement: omitted admits only default, [reader] admits only reader as default, both-list admits both", () => {
+test("built-in replacement: omitted admits every configured identity, [reader] admits only reader as default, both-list admits both", () => {
     setup({ overrides: { bash: ["reader"], write_artifact: ["default", "reader"] } });
     assert.deepEqual(strip(evaluate({ binding: row("builtin:wait"), callerIdentityId: "default" })),
         { ok: true, callerIdentityId: "default", runAsIdentityId: "default" });
-    assert.deepEqual(strip(evaluate({ binding: row("builtin:wait"), callerIdentityId: "reader" })), callerDenied("reader", "wait"));
+    for (const caller of ["reader", "writer"]) {
+        assert.deepEqual(strip(evaluate({ binding: row("builtin:wait"), callerIdentityId: caller })),
+            { ok: true, callerIdentityId: caller, runAsIdentityId: "default" }, `${caller}: no override, every configured identity`);
+    }
     assert.deepEqual(strip(evaluate({ binding: row("builtin:bash"), callerIdentityId: "reader" })),
         { ok: true, callerIdentityId: "reader", runAsIdentityId: "default" }, "a listed caller runs as default");
     assert.deepEqual(strip(evaluate({ binding: row("builtin:bash"), callerIdentityId: "default" })), callerDenied("default", "bash"),
@@ -139,11 +142,14 @@ test("built-in replacement: omitted admits only default, [reader] admits only re
         "[] admits nobody");
 });
 
-test("a deployment tool with no declaration has no registry row; the dispatch binding grants no non-default caller", () => {
+test("a deployment tool with no declaration has no row and no binding: refused for every caller, default included", () => {
     setup();
     assert.equal(row("tool:example"), null, "a missing declaration is not an omitted visibleTo list");
-    const binding = check.toolIdentityBinding({ name: "example" });
-    assert.deepEqual(strip(evaluate({ binding, callerIdentityId: "reader" })), callerDenied("reader", "example"));
+    assert.equal(check.toolIdentityBinding({ name: "example" }), null);
+    for (const caller of ["default", "reader"]) {
+        const result = evaluate({ binding: null, callerIdentityId: caller, tool: "example", undeclared: true });
+        assert.equal(result.code, "TOOL_UNDECLARED", caller);
+    }
 });
 
 // Built-ins PilotSwarm defines only at start() (artifact tools) or per session (facts, graph, inspect) and the CLI
@@ -329,7 +335,7 @@ test("per-call coverage: a session whose stored identity cannot be resolved runs
     assert.equal(fx.results[0]?.result?.resultType, "failure");
 });
 
-test("restricted session wrapper: an omitted built-in override and an undeclared deployment tool admit only the default caller; others are refused with no handler call", async () => {
+test("restricted session wrapper: an omitted built-in override admits every configured identity; an undeclared deployment tool admits nobody; a replacement decides alone", async () => {
     const calls = [];
     const tools = () => [
         registry.declareBuiltinToolIdentities({ name: "write_artifact", handler: async (_args, inv) => { calls.push(["write_artifact", inv]); return "ran"; } }),
@@ -338,22 +344,23 @@ test("restricted session wrapper: an omitted built-in override and an undeclared
     ];
     const guarded = (caller) => Object.fromEntries(check.guardToolIdentityHandlers(tools(), { resolveCaller: async () => caller, identityRestricted: true })
         .map((tool) => [tool.name, tool.handler]));
-    // Both omissions: the built-in "write_artifact" (not identity-free) has no override and "example" has no declaration.
     setup({ overrides: { bash: ["reader"] } });
-    for (const name of ["write_artifact", "example"]) {
+    // "example" has no declaration: refused for every caller, the default identity included, with no handler call.
+    for (const caller of ["default", "reader"]) {
         calls.length = 0;
-        const out = await guarded("reader")[name]({}, {});
-        assert.equal(out.code, "TOOL_CALLER_DENIED", name);
-        assert.equal(out.resultType, "failure", name);
-        assert.deepEqual(calls, [], `${name}: no handler call`);
+        const out = await guarded(caller).example({}, {});
+        assert.equal(out.code, "TOOL_UNDECLARED", caller);
+        assert.equal(out.resultType, "failure", caller);
+        assert.deepEqual(calls, [], `${caller}: no handler call`);
     }
-    // Controls: the default caller on both omissions; an explicit override admits its listed caller.
+    // "write_artifact" has no override: every configured identity; "bash" is replaced by [reader]: reader only.
     calls.length = 0;
     assert.equal(await guarded("default").write_artifact({}, {}), "ran");
-    assert.equal(await guarded("default").example({}, {}), "ran");
+    assert.equal(await guarded("reader").write_artifact({}, {}), "ran");
     assert.equal(await guarded("reader").bash({}, {}), "ran");
+    assert.equal((await guarded("default").bash({}, {})).code, "TOOL_CALLER_DENIED");
     assert.deepEqual(calls.map(([name, inv]) => [name, inv.callerIdentityId, inv.runAsIdentityId]),
-        [["write_artifact", "default", "default"], ["example", "default", "default"], ["bash", "reader", "default"]]);
+        [["write_artifact", "default", "default"], ["write_artifact", "reader", "default"], ["bash", "reader", "default"]]);
     // An empty override denies everyone, the default caller included.
     setup({ overrides: { bash: [] } });
     calls.length = 0;

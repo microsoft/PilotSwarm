@@ -14,6 +14,13 @@ installed. A binding without a declaration no longer gets a default-only row fro
 names its executor (`runAsIdentityId` is never null). The identity MCP relay no longer has
 `IDENTITY_RELAY_CREDENTIAL_FREE`. Identity-free built-ins now run as the default identity.
 
+**Breaking:** every PilotSwarm and Copilot CLI built-in is visible to every configured identity unless
+`toolScopeOverrides` replaces its list; `read_agent`, `list_agents` and `write_agent` are ordinary overridable built-ins.
+A deployment or package tool without a row is no longer default-only: it is offered to nobody and refused for every
+caller (`TOOL_UNDECLARED`), and the worker logs it. A tool whose row does not admit a session's caller is not offered to
+that session. Workflow script owner-token tool calls are checked on the tool's row before consent. The Copilot CLI shell
+and file tools run in Run-as-me sessions when their rows admit it.
+
 ### A logical identity does not change model or provider choice
 
 Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which

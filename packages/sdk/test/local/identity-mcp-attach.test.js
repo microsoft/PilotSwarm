@@ -82,6 +82,9 @@ function publishedSource() {
 async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
     useRunAsMeRegistry();
     declareRunAsMeMcpAccess(["public_me", "user_me"]);
+    // The deployment's stamp tool has a row (visible to both, runs as default); the Run-as-me service-credential refusal,
+    // not the row, keeps it from the user session.
+    declareToolIdentity("tool:deploy_lookup", { visibleTo: ["default", "user"], runAs: "default" });
     const dir = mkdtempSync(join(tmpdir(), "ps-identity-attach-"));
     const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
