@@ -8,7 +8,7 @@ The facts table keeps embedding and graph-crawl state intentionally small:
 
 | Column | Owner | Meaning |
 |---|---|---|
-| `last_crawled_at` | Generic crawler bookkeeping | `NULL` means the fact is pending consumption by an external crawler. Crawler paths modify it: the write trigger resets it on content change, and `facts_mark_crawled` stamps it. |
+| `last_crawled_at` | Generic crawler bookkeeping | `NULL` means the fact is pending consumption by an external crawler. The write trigger resets it on content change, and `setFactsCrawled` marks processed facts. |
 | `embedding` | Embedder | Stored vector. `NULL` means no current vector is available. |
 | `embedding_model` | Embedder | Model/deployment that produced `embedding`. Rows with another model are pending for the configured model. |
 | `last_embed_error` | Embedder | `NULL` = eligible/healthy, `-1` = internal single-row retry marker, `> 0` = terminal row failure. |
@@ -36,18 +36,19 @@ This is enough to requeue the fact for both crawling and embedding. Metadata-onl
 Allowed writers:
 
 - The write trigger resets `last_crawled_at = NULL` on fact content changes.
-- `facts_mark_crawled` stamps `last_crawled_at = now()` after a crawler consumes the fact.
+- `facts_set_crawled_by_keys` sets `last_crawled_at` after a crawler consumes the fact.
 
 The embedder never reads or writes `last_crawled_at`. Embedding failures must not mark facts crawled. A crawler can decide whether and how to handle facts whose embedding failed, but that is crawler policy, not embedder policy.
 
-The crawl API uses scope-key receipts only:
+After processing a non-empty batch from `readUncrawledFacts`, pass the original `scopeKey` and `etag` for each processed fact:
 
 ```ts
-readUncrawledFacts(opts): Promise<{ count: number; facts: FactRecord[] }>
-markFactsCrawled(stamps: { scopeKey: string }[]): Promise<{ marked: number; skipped: number }>
+const { affected, skipped } = await store.setFactsCrawled({
+    scopeKeys: processedFacts.map(({ scopeKey, etag }) => ({ scopeKey, etag })),
+});
 ```
 
-A skipped mark means the fact is already marked or no longer exists.
+`affected` counts newly marked facts. `skipped` counts facts already marked or whose `etag` changed after the read. Passing the original `etag` keeps a newer version available for the next crawl. Missing keys count toward neither total.
 
 ## Embedding State
 

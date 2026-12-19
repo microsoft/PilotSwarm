@@ -97,9 +97,10 @@ harmlessly ignored).
 > `graphSchema` MUST differ from the facts schema — the worker fails fast on a
 > collision. The defaults (`horizon_facts` vs `horizon_graph`) are already distinct.
 
-> **Lexical-only fallback.** Omit the `HORIZON_EMBED_*` vars to run search in
-> lexical-only mode. Semantic returns nothing for un-embedded facts and hybrid
-> degrades to lexical — never an error. Add the embedder later without code changes.
+> **Search without an embedder.** If you omit `HORIZON_EMBED_*` and no embedder
+> is configured, hybrid search falls back to lexical search. An explicit
+> `mode: "semantic"` request fails with `semantic search requires a configured embedding endpoint`.
+> Add the embedder later without code changes.
 
 ## Three Roles
 
