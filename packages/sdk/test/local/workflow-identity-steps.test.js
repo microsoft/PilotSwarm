@@ -511,6 +511,46 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
         } finally { await h.stop(); }
     });
 
+    it("L5 (f) the post-create check: a child row the insert stored under another parent than the claim's is refused, and nothing of it stays", { timeout: TIMEOUT }, async () => {
+        const h = await harness(getEnv());
+        try {
+            const root = await rootWithDefinitions(h, "user", USER_MODEL, { pauseSeconds: 60 });
+            const started = await startParent(h, root, USER_MODEL);
+            const parent = started.workflowId;
+            await until(async () => (await h.q(`SELECT 1 FROM SCHEMA.workflow_node_executions WHERE run_id = $1 AND node_id = 'pause'`, [started.runId])).length > 0,
+                "the parent reached its pause", 60_000);
+            const identity = await h.catalog.getSessionIdentity(parent);
+            const binding = { runId: started.runId, identity: "user", identityMode: "user", identityProvider: ALICE.provider, identitySubject: ALICE.subject,
+                rootSessionId: identity.rootSessionId ?? parent, owner: { provider: ALICE.provider, subject: ALICE.subject } };
+            const child = randomUUID();
+            // The fault, in the database: a BEFORE INSERT trigger that runs after the catalog's own (trigger names fire in
+            // order) stores this one child row under the root instead of the parent the claim locked and checked.
+            await h.q(`CREATE FUNCTION SCHEMA.w6_fault_reparent() RETURNS trigger AS $f$ BEGIN
+                IF NEW.session_id = '${child}' THEN NEW.parent_session_id := '${root}'; END IF; RETURN NEW; END $f$ LANGUAGE plpgsql`);
+            await h.q(`CREATE TRIGGER zz_w6_fault_reparent BEFORE INSERT ON SCHEMA.sessions FOR EACH ROW EXECUTE FUNCTION SCHEMA.w6_fault_reparent()`);
+            const counts = async () => ({
+                sessions: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.sessions`))[0].n),
+                owners: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.session_owners`))[0].n),
+                definitions: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.workflow_definitions`))[0].n),
+                runs: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.workflow_runs`))[0].n),
+                outbox: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.workflow_outbox`))[0].n),
+                starts: h.starts.length,
+            });
+            try {
+                const before = await counts();
+                const refused = await caught(() => createWorkflow(h.host, { workflowSessionId: child, parentSessionId: parent, yaml: GRANDCHILD_YAML,
+                    actor: { kind: "system", name: "w6-test" }, operationId: `spawn:${randomUUID()}`, publish: true, start: { inputs: {} },
+                    spawn: { nodeExecutionId: randomUUID() }, spawnBinding: binding, owner: ALICE }));
+                expect(refused?.code, refused?.message).toBe("IDENTITY_STEP_MISMATCH");
+                expect(await counts(), "no session row, owner, definition, run, queued work or start").toEqual(before);
+                expect(await h.q(`SELECT 1 FROM SCHEMA.sessions WHERE session_id = $1`, [child])).toEqual([]);
+            } finally {
+                await h.q(`DROP TRIGGER zz_w6_fault_reparent ON SCHEMA.sessions`);
+                await h.q(`DROP FUNCTION SCHEMA.w6_fault_reparent()`);
+            }
+        } finally { await h.stop(); }
+    });
+
     it("L4 at the activity: the parent deleted between the spawn effect's reads and its claim refuses the spawn for good: one claim, no retry, no child", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
         try {
