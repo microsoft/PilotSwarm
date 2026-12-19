@@ -338,9 +338,10 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
             canvas: true, facts: true, workflows: true, delegatedApp: true,
         }), "refuse-stamp", context);
     }
-    // Regeneration acts on the caller's own session or its own direct child; the distiller pager stays stamp.
-    for (const t of ["regenerate_context", "regenerate_agent"]) assert.equal(toolCredentialClass(t), "tree-local", t);
-    assert.equal(toolCredentialClass("read_transcript_page"), "stamp");
+    // Regeneration acts on the caller's own session or its own direct child. Item 17: the distiller pager reads only its
+    // served session in its own tree (its handler checks both), so it is tree-local; decide is inference (provider-owned).
+    for (const t of ["regenerate_context", "regenerate_agent", "read_transcript_page"]) assert.equal(toolCredentialClass(t), "tree-local", t);
+    assert.equal(toolCredentialClass("decide"), "inference");
     assert.equal(toolCredentialClass("set_session_workspace"), "stamp");
     assert.equal(toolCredentialClass("list_sessions"), "stamp");
     assert.equal(toolCredentialClass(STAMP_TOOL), "stamp");

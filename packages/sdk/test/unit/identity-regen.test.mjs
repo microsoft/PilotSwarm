@@ -1,5 +1,6 @@
-// A Run-as-me session regenerates with the deterministic closure package only: no LLM distiller session is spawned
-// (it would hold the tree's "me" MCP servers), and the legacy in-activity LLM distill is not used either.
+// Item 17: a Run-as-me session regenerates on the same configured distillation path as any other session (the identity
+// alone never forces the deterministic package). The distiller session is created in the session's own tree, private,
+// for its owner; an unreadable identity still refuses (fail closed); the global deterministic switch still applies.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerActivities } from "../../dist/session-proxy.js";
@@ -33,14 +34,25 @@ function spawnActivity(cat) {
 }
 const ctx = { traceInfo() {}, traceWarn() {} };
 
-test("REGEN-ID-1 a Run-as-me session never spawns the LLM distiller session", async () => {
-    let created = 0;
-    const run = spawnActivity(catalog({ createSession: async () => { created++; } }));
-    for (const sessionId of ["ida-root", "ida-child"]) {
-        const out = await run(ctx, { sessionId, epoch: 0, attemptId: "a1" });
-        assert.deepEqual(out, { fallback: "identity-session" }, sessionId);
+test("REGEN-ID-1 a Run-as-me session goes on to the distiller spawn like a regular one (no identity fallback)", async () => {
+    const run = spawnActivity(catalog());
+    for (const sessionId of ["ida-root", "ida-child", "m-alice"]) {
+        // No artifact store in this harness: reaching that check proves nothing before it fell back on the identity.
+        await assert.rejects(run(ctx, { sessionId, epoch: 0, attemptId: "a1" }), /artifact store/, sessionId);
     }
-    assert.equal(created, 0);
+});
+
+test("REGEN-ID-1a the global deterministic switch still forces the deterministic package for every identity", async (t) => {
+    const prev = process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY;
+    process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY = "1";
+    t.after(() => { if (prev === undefined) delete process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY; else process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY = prev; });
+    const run = spawnActivity(catalog());
+    const shapes = [];
+    for (const sessionId of ["ida-root", "m-alice"]) {
+        try { shapes.push(JSON.stringify(await run(ctx, { sessionId, epoch: 0, attemptId: "a1" }))); }
+        catch (error) { shapes.push(String(error.message)); }
+    }
+    assert.equal(shapes[0], shapes[1], `the same answer for both identities: ${shapes.join(" | ")}`);
 });
 
 test("REGEN-ID-2 a regular session still goes on to the distiller spawn", async () => {
@@ -84,17 +96,20 @@ function memoryStore() {
     };
 }
 
-test("REGEN-ID-4 the in-activity distill stays deterministic for a Run-as-me session even with the LLM distiller on", async (t) => {
+test("REGEN-ID-4 with the LLM distiller on, a Run-as-me session resolves the same distiller models as a regular one; no model falls back deterministically", async (t) => {
     const prev = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
     process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
     t.after(() => { if (prev === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER; else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prev; });
-    let modelLookups = 0;
-    const deps = { catalog: catalog(), artifactStore: memoryStore(), resolveModelOptions: () => { modelLookups++; return null; }, trace() {} };
-    const out = await runRegenDistill(deps, { sessionId: "ida-child", epoch: 0, attemptId: "a1" });
-    assert.equal(out.distillerModel, "(deterministic)");
-    assert.equal(modelLookups, 0, "no model is resolved for a Run-as-me session");
-    await runRegenDistill(deps, { sessionId: "m-alice", epoch: 0, attemptId: "a2" });
-    assert.ok(modelLookups > 0, "a regular session still tries the LLM distiller");
+    const lookups = { "ida-child": [], "m-alice": [] };
+    let current = null;
+    const deps = { catalog: catalog(), artifactStore: memoryStore(), resolveModelOptions: (ref) => { lookups[current].push(ref ?? null); return null; }, trace() {} };
+    for (const sessionId of ["ida-child", "m-alice"]) {
+        current = sessionId;
+        const out = await runRegenDistill(deps, { sessionId, epoch: 0, attemptId: `a-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
+        assert.equal(out.distillerModel, "(fallback:no-model)", `${sessionId}: no model resolved, so the deterministic fallback (no other model)`);
+    }
+    assert.ok(lookups["ida-child"].length > 0, "a Run-as-me session tries the configured distiller models");
+    assert.deepEqual(lookups["ida-child"], lookups["m-alice"], "the same candidates, in the same order, for both identities");
 });
 
 test("REGEN-ID-4a the in-activity distiller refuses an unknown session before model lookup", async (t) => {
@@ -122,4 +137,116 @@ test("REGEN-ID-4b a custom catalog without identity support retains the managed 
     };
     await runRegenDistill(deps, { sessionId: "legacy-managed", epoch: 0, attemptId: "a1" });
     assert.ok(modelLookups > 0);
+});
+
+// ── Item 17 (plan rev 3 §3): every identity, the same distiller admission before any data leaves ──────────────────
+// Three identities with the same owner: As Me ("ida-child"), default ("m-alice") and a third registered identity
+// ("rd-root"). Before either path sends the transcript, the distiller model must be admitted for that session: a readable
+// session row and a provider its owner may use (the set the session's own model list uses). A refused candidate is
+// skipped, never swapped for a credential the owner does not have; when none is admitted nothing is sent. The only fake
+// is the Copilot client at the provider edge, which records what would be sent and to which provider and model.
+const ITEM17 = { "ida-child": "user", "m-alice": "default", "rd-root": "reader" };
+const ownerRow = (id) => (id in ITEM17 || id === "ida-root" ? { sessionId: id, owner: ALICE, isSystem: false,
+    ...(id === "ida-child" ? { parentSessionId: "ida-root" } : {}) } : null);
+const eligibleCatalog = (extra = {}) => catalog({
+    getSession: async (id) => ownerRow(id),
+    getSessionIdentity: async (id) => (id === "rd-root" ? { identity: "reader", mode: "default", provider: null, subject: null, rootSessionId: "rd-root" } : identityOf(id)),
+    providers: {
+        lookupUserId: async (owner) => (owner?.subject === ALICE.subject ? 4101 : null),
+        listProviders: async (actor) => (actor === 4101 ? [{ name: "azure-openai", usableByMe: true }, { name: "stampy", usableByMe: false }] : []),
+        allCredentials: async () => [],
+    },
+    ...extra,
+});
+const options = (ref) => (ref ? { model: ref.slice(ref.indexOf(":") + 1), providerId: ref.slice(0, ref.indexOf(":")), provider: { type: "openai", baseUrl: "https://x.invalid" } } : null);
+/** The provider edge: records each client and session it would open; the send answers a valid package. */
+function edge() {
+    const opened = [];
+    const createCopilotClient = (_options, provider) => ({
+        start: async () => {},
+        stop: async () => {},
+        deleteSession: async () => {},
+        createSession: async (sessionOpts) => {
+            opened.push({ provider: provider ?? null, model: sessionOpts.model ?? null, sessionProvider: sessionOpts.provider ?? null });
+            const handlers = {};
+            return { id: "eph", on: (name, fn) => { handlers[name] = fn; }, send: async () => {
+                handlers["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m", tail: "t" }) } });
+                handlers["session.idle"]?.();
+            } };
+        },
+    });
+    return { opened, createCopilotClient };
+}
+const distillDeps = (cat, e, traces) => ({ catalog: cat, artifactStore: memoryStore(), resolveModelOptions: options, resolveSdkVersion: () => "v1",
+    createCopilotClient: e.createCopilotClient, trace: (m) => traces.push(m) });
+
+function withLlmDistiller(t) {
+    const prev = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
+    process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+    t.after(() => { if (prev === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER; else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prev; });
+}
+
+test("REGEN-ID-5 in-process distill: every identity sends to the same admitted model and provider (a refused candidate skipped, not swapped)", async (t) => {
+    withLlmDistiller(t);
+    const sent = {};
+    for (const sessionId of Object.keys(ITEM17)) {
+        const traces = [];
+        const e = edge();
+        const out = await runRegenDistill(distillDeps(eligibleCatalog(), e, traces),
+            { sessionId, epoch: 0, attemptId: `a5-${sessionId}`, distillerModel: "stampy:distill-1", sessionModel: "azure-openai:chat-model" });
+        sent[ITEM17[sessionId]] = { model: out.distillerModel, edge: e.opened.map((o) => `${o.provider?.baseUrl ?? "-"} ${o.model}`) };
+        assert.ok(traces.some((m) => m.includes("distiller model admitted: azure-openai:chat-model (provider azure-openai)")), `${sessionId}: ${traces.join(" | ")}`);
+    }
+    assert.deepEqual(sent.default, { model: "azure-openai:chat-model", edge: ["https://x.invalid chat-model"] }, JSON.stringify(sent));
+    assert.deepEqual(sent.user, sent.default);
+    assert.deepEqual(sent.reader, sent.default);
+});
+
+test("REGEN-ID-6 in-process distill: no eligible provider, no owner, or a failed lookup sends nothing, for every identity", async (t) => {
+    withLlmDistiller(t);
+    const cases = [
+        ["no eligible provider", eligibleCatalog(), { distillerModel: "stampy:distill-1", sessionModel: "stampy:chat-model" }],
+        ["no owner", eligibleCatalog({ getSession: async (id) => (ownerRow(id) ? { ...ownerRow(id), owner: null } : null) }), { distillerModel: "azure-openai:chat-model" }],
+        ["failed session lookup", eligibleCatalog({ getSession: async () => { throw new Error("cms down"); } }), { distillerModel: "azure-openai:chat-model" }],
+        ["failed provider lookup", eligibleCatalog({ providers: { lookupUserId: async () => 4101, listProviders: async () => { throw new Error("provider store down"); }, allCredentials: async () => [] } }), { distillerModel: "azure-openai:chat-model" }],
+    ];
+    for (const [label, cat, models] of cases) {
+        for (const sessionId of Object.keys(ITEM17)) {
+            const traces = [];
+            const e = edge();
+            const out = await runRegenDistill(distillDeps(cat, e, traces), { sessionId, epoch: 0, attemptId: `a6-${sessionId}`, ...models });
+            assert.equal(out.distillerModel, "(fallback:not-admitted)", `${label} ${sessionId}: ${traces.join(" | ")}`);
+            assert.equal(e.opened.length, 0, `${label} ${sessionId}: nothing sent`);
+            assert.doesNotMatch(JSON.stringify(out), /cms down|provider store down/, `${label}: no internal error in the package`);
+        }
+    }
+});
+
+test("REGEN-ID-7 spawned distiller: no admitted model spawns nothing, for every identity; an admitted one goes on with its provider", async () => {
+    const { REGEN_DISTILLER_SERVICE_KIND, distillerSessionIdFor } = await import("../../dist/distiller-tools.js");
+    for (const sessionId of Object.keys(ITEM17)) {
+        const spawned = [];
+        // An existing seeded distiller row for the admitted attempt: the activity reuses it (no new session, no send).
+        const reusedId = typeof distillerSessionIdFor === "function" ? distillerSessionIdFor(sessionId, 0, "a7b") : "missing-export";
+        const cat = eligibleCatalog({
+            getSession: async (id) => (id === reusedId ? { sessionId: id, serviceKind: REGEN_DISTILLER_SERVICE_KIND, serviceOf: sessionId, model: "azure-openai:distill-1" } : ownerRow(id)),
+            getSessionEventsBefore: async (id) => (id === reusedId ? [{ eventType: "user.message" }] : []),
+            createSession: async () => { spawned.push(sessionId); throw new Error("createSession must not be reached"); },
+        });
+        const handlers = new Map();
+        const manager = { resolveModelSessionOptions: (ref) => options(ref ?? "stampy:cluster-default") };
+        // registerActivities(runtime, manager, sessionStore, githubToken, catalog, provider, storeUrl, ..., artifactStore (16th)).
+        const args = [{ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, cat, undefined, "postgres://unused"];
+        args[15] = memoryStore();
+        registerActivities(...args);
+        const run = handlers.get("runRegenSpawnDistiller");
+        const traces = [];
+        const tctx = { traceInfo: (m) => traces.push(m), traceWarn() {} };
+        const refused = await run(tctx, { sessionId, epoch: 0, attemptId: "a7", distillerModel: "stampy:distill-1" });
+        assert.deepEqual(refused, { fallback: "not-admitted" }, `${sessionId}: ${traces.join(" | ")}`);
+        const reached = await run(tctx, { sessionId, epoch: 0, attemptId: "a7b", distillerModel: "azure-openai:distill-1" });
+        assert.equal(reached?.reused, true, `${sessionId}: ${JSON.stringify(reached)} ${traces.join(" | ")}`);
+        assert.ok(traces.some((m) => m.includes("distiller model admitted: azure-openai:distill-1 (provider azure-openai)")), `${sessionId}: ${traces.join(" | ")}`);
+        assert.deepEqual(spawned, [], `${sessionId}: no session was created`);
+    }
 });
