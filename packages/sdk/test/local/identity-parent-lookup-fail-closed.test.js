@@ -80,6 +80,7 @@ function faultyCatalog(real, throwing, missing, calls, identityThrowing, identit
                 return async principal => {
                     calls.copilotKey.push(principal);
                     if (keyFault === "throw") throw new Error("connection terminated unexpectedly");
+                    if (keyFault === "NULL") return null;
                     if (typeof keyFault === "string") return keyFault;
                     return target.getUserGitHubCopilotKey(principal);
                 };
@@ -320,6 +321,50 @@ describe("an As Me child never runs model inference on the worker's default Copi
 
     it("when neither its row nor its lineage has an owner", { timeout: TIMEOUT }, async () => {
         await expectNoDefaultToken(await asMeTree(), t => ({ keyFault: "USER_KEY", ownerless: new Set([t.child, t.root]) }), null);
+    });
+
+    it("when its owner has no stored Copilot key (R1-TOKEN L1)", { timeout: TIMEOUT }, async () => {
+        const t = await asMeTree();
+        const { worker, error } = await run(t, () => ({ keyFault: "NULL" }));
+        expect(error, `the turn ran on ${JSON.stringify(worker.calls.tokens)}`).not.toBe(null);
+        expect(error.code, String(error.message)).toBe("GHCP_KEY_MISSING");
+        expect(error.status).toBe(400);
+        expect(error.retryable).toBe(false);
+        expect(worker.calls.copilotKey.length, "the owner's key was read").toBeGreaterThan(0);
+        expect(worker.calls.ensureClient, "no model provider client, so no provider call").toBe(0);
+        expect(worker.calls.tokens).not.toContain(WORKER_DEFAULT_TOKEN);
+        expect(worker.opened).toEqual([]);
+    });
+
+    it("when its owner's stored key is empty, for an As Me root (R1-TOKEN L2, a real CMS write)", { timeout: TIMEOUT }, async () => {
+        const t = await asMeTree();
+        const worker = await workerProcess(t.env, t.stateDir, cleanup, { githubModels: true });
+        await worker.real.setUserGitHubCopilotKey(ALICE, "");
+        expect(await worker.real.getUserGitHubCopilotKey(ALICE)).toBe(null);
+        const before = await eventCount(worker.real, t.root);
+        const error = await caught(() => worker.manager.getOrCreate(t.root, { model: t.model }, { turnIndex: 0 }));
+        expect(error, `the turn ran on ${JSON.stringify(worker.calls.tokens)}`).not.toBe(null);
+        expect(error.code, String(error.message)).toBe("GHCP_KEY_MISSING");
+        expect(error.status).toBe(400);
+        expect(error.retryable).toBe(false);
+        expect(worker.calls.ensureClient, "no model provider client, so no provider call").toBe(0);
+        expect(worker.calls.tokens).not.toContain(WORKER_DEFAULT_TOKEN);
+        expect(worker.opened).toEqual([]);
+        expect(await eventCount(worker.real, t.root)).toBe(before);
+    });
+
+    it("control: a default root with no stored key still runs on the worker's token (R1-TOKEN L3)", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const stateDir = mkdtempSync(join(tmpdir(), "ps-parent-lookup-token-default-"));
+        stateDirs.push(stateDir);
+        sealRegistry(true);
+        const setup = await workerProcess(env, stateDir, cleanup);
+        const root = randomUUID();
+        await setup.real.createSession(root, { model: `github-copilot:${GITHUB_MODEL}`, owner: ALICE });
+        const worker = await workerProcess(env, stateDir, cleanup, { githubModels: true, keyFault: "NULL" });
+        const error = await caught(() => worker.manager.getOrCreate(root, { model: `github-copilot:${GITHUB_MODEL}` }, { turnIndex: 0 }));
+        expect(error, String(error?.message)).toBe(null);
+        expect(worker.calls.tokens).toEqual([WORKER_DEFAULT_TOKEN]);
     });
 
     it("control: with its owner's key it runs on that key, never the default", { timeout: TIMEOUT }, async () => {
