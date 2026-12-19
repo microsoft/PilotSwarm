@@ -142,7 +142,8 @@ export function loadSkillsSync(skillsDir: string): Skill[] {
         return [];
     }
 
-    const entries = fs.readdirSync(absDir, { withFileTypes: true });
+    const entries = fs.readdirSync(absDir, { withFileTypes: true })
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const skills: Skill[] = [];
 
     for (const entry of entries) {
@@ -183,6 +184,53 @@ export function loadSkillsSync(skillsDir: string): Skill[] {
     return skills;
 }
 
+export const WORKER_DISK_READ_TOOLS = [
+    "view",
+    "bash",
+    "powershell",
+    "grep",
+    "rg",
+    "glob",
+    "str_replace_editor",
+] as const;
+
+export const SKILL_FOLDER_CAPABILITY_NOTICE =
+    "Relative paths in this skill start at dir. "
+    + "The folder can change when the package is updated or the session moves to another worker. "
+    + "Call load_skill again for the current path; do not store it.";
+
+export function formatSkillFolderNote(dir: string): string {
+    return `(Skill folder: ${dir}. Relative paths in this skill start there. `
+        + "The folder can change when the package is updated or the session moves to another worker. "
+        + "Call load_skill again for the current path; do not store it.)";
+}
+
+export function formatLoadSkillResult(
+    skill: { name: string; description?: string; prompt: string; dir?: string },
+    options?: { includeSkillDir?: boolean },
+): string {
+    const base = `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
+    if (options?.includeSkillDir !== false && typeof skill.dir === "string" && skill.dir.trim()) {
+        return `${base}\n\n${formatSkillFolderNote(skill.dir)}`;
+    }
+    return base;
+}
+
+export function sessionCanReadWorkerDisk(config?: {
+    excludedTools?: readonly string[];
+    availableTools?: readonly string[] | null;
+    workflowToolLimit?: readonly string[] | null;
+}): boolean {
+    const excluded = config?.excludedTools;
+    const allowlist = config?.availableTools !== undefined ? config.availableTools : config?.workflowToolLimit;
+    const isExcluded = (tool: string): boolean => Boolean(
+        excluded?.some((entry) => entry === "*" || entry === "builtin:*" || entry === tool || entry === `builtin:${tool}`),
+    );
+    const isAllowed = (tool: string): boolean => !Array.isArray(allowlist)
+        || allowlist.some((entry) => entry === "*" || entry === "builtin:*" || entry === tool || entry === `builtin:${tool}`);
+    return WORKER_DISK_READ_TOOLS.some((tool) => isAllowed(tool) && !isExcluded(tool));
+}
+
 export async function loadSkills(skillsDir: string): Promise<Skill[]> {
     return loadSkillsSync(skillsDir);
 }
@@ -191,17 +239,23 @@ export function composeDeclaredSkillsPrompt(
     agentPrompt: string,
     declaredSkillNames: string[] | undefined,
     skills: Skill[],
+    options?: { includeSkillDir?: boolean },
 ): { prompt: string; missing: string[] } {
     const byName = new Map(skills.map((skill) => [skill.name, skill]));
     const sections = [agentPrompt];
     const missing: string[] = [];
+    const includeSkillDir = options?.includeSkillDir !== false;
     for (const name of [...new Set(declaredSkillNames ?? [])]) {
         const skill = byName.get(name);
         if (!skill) {
             missing.push(name);
             continue;
         }
-        sections.push(`[PRELOADED SKILL: ${name}]\n${skill.prompt}`);
+        const dir = includeSkillDir && typeof skill.dir === "string" && skill.dir.trim()
+            ? path.resolve(skill.dir)
+            : null;
+        const body = dir ? `${skill.prompt}\n\n${formatSkillFolderNote(dir)}` : skill.prompt;
+        sections.push(`[PRELOADED SKILL: ${name}]\n${body}`);
     }
     return { prompt: sections.filter(Boolean).join("\n\n"), missing };
 }
