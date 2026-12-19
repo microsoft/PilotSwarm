@@ -9,8 +9,9 @@ import { identityBindError, IDENTITY_BINDING_IMMUTABLE, IDENTITY_SELECTOR_INVALI
 export const IDENTITY_SELECTOR_KEYS = Object.freeze(["identity", "identityId", "identityMode", "identityLabel", "logicalIdentity", "runAs"]);
 export const SESSION_OWNER_KEYS = Object.freeze(["owner", "ownerKind", "provider", "subject"]);
 export const IDENTITY_REBIND_KEYS = Object.freeze([...IDENTITY_SELECTOR_KEYS, ...SESSION_OWNER_KEYS]);
-/** The nested request objects of an update op that are checked as well. */
-const NESTED_KEYS = Object.freeze(["options", "patch", "input"]);
+/** The nested request objects of an update op that are checked as well (the router keeps their selector keys). */
+export const IDENTITY_REBIND_CONTAINERS = Object.freeze(["options", "patch", "input"]);
+const NESTED_KEYS = IDENTITY_REBIND_CONTAINERS;
 
 /** The protocol op when `method` updates an existing session (a non-GET op that names sessionId or sessionIds). */
 export function sessionUpdateOperation(method) {

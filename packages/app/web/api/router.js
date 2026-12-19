@@ -6,7 +6,7 @@ import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
 import { identityBindErrorBody, sharingDisabledErrorBody } from "../identity-bind-errors.js";
-import { IDENTITY_REBIND_KEYS, sessionUpdateOperation } from "../identity-rebind-guard.js";
+import { IDENTITY_REBIND_CONTAINERS, IDENTITY_REBIND_KEYS, sessionUpdateOperation } from "../identity-rebind-guard.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -147,10 +147,20 @@ function collectParams(op, req) {
         }
     }
     // Row 8: on a session update, identity selectors and owner keys are forwarded by raw presence (only those keys), so
-    // the runtime's one check refuses them instead of this allowlist dropping them silently.
+    // the runtime's one check refuses them instead of this allowlist dropping them silently. The same holds inside a
+    // container the op does not declare (options, patch, input): only those keys are kept, never the container's other
+    // data, so a mixed request is refused as a whole and an ordinary container is still dropped.
     if (sessionUpdateOperation(op.name) && req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
         for (const key of IDENTITY_REBIND_KEYS) {
             if (!Object.hasOwn(params, key) && Object.hasOwn(req.body, key)) params[key] = req.body[key];
+        }
+        for (const container of IDENTITY_REBIND_CONTAINERS) {
+            if (Object.hasOwn(params, container) || !Object.hasOwn(req.body, container)) continue;
+            const inner = req.body[container];
+            if (!inner || typeof inner !== "object" || Array.isArray(inner)) continue;
+            const kept = {};
+            for (const key of IDENTITY_REBIND_KEYS) if (Object.hasOwn(inner, key)) kept[key] = inner[key];
+            if (Object.keys(kept).length > 0) params[container] = kept;
         }
     }
     return params;
