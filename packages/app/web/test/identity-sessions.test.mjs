@@ -818,8 +818,8 @@ async function row8Http(t, runtime) {
 }
 
 /** The binding as the owner reads it: identity mode and identity owner of the session row. */
-async function bindingOf(runtime, sessionId) {
-    const row = await runtime.call("getSession", { sessionId }, alice);
+async function bindingOf(runtime, sessionId, reader = alice) {
+    const row = await runtime.call("getSession", { sessionId }, reader);
     return { identityMode: row?.identityMode, identity: row?.identity ?? null };
 }
 
@@ -948,9 +948,13 @@ test("R8-8 control: sendMessage and steerSessionTurn with their ordinary options
     assert.equal(steered.status, 200, JSON.stringify(steered.body));
     await runtime.call("sendMessage", { sessionId: "ida", prompt: "again", options: { enqueueOnly: true, clientMessageIds: ["c-2"] } }, alice);
     await runtime.call("steerSessionTurn", { sessionId: "ida", options: { text: "go right", requestId: "r-2", replacesClientMessageId: "c-2" } }, alice);
-    assert.equal(calls.filter(([n]) => n === "sendMessage").length, 2);
-    assert.deepEqual(calls.filter(([n]) => n === "steerSessionTurn").map(([, id, opts]) => [id, opts.text, opts.requestId]),
-        [["ida", "go left", "r-1"], ["ida", "go right", "r-2"]]);
+    const sends = calls.filter(([n]) => n === "sendMessage");
+    assert.equal(sends.length, 2);
+    // The ordinary options reach the transport unchanged (the server adds its own sender).
+    assert.deepEqual(sends.map(([, id, prompt, opts]) => [id, prompt, opts.enqueueOnly, opts.clientMessageIds]),
+        [["ida", "hello", true, ["c-1"]], ["ida", "again", true, ["c-2"]]]);
+    assert.deepEqual(calls.filter(([n]) => n === "steerSessionTurn").map(([, id, opts]) => [id, opts.text, opts.requestId, opts.replacesClientMessageId]),
+        [["ida", "go left", "r-1", undefined], ["ida", "go right", "r-2", "c-2"]]);
 });
 
 test("R8-9 free-form user data is not a selector: Workflow inputs and an input payload with fields named subject and owner are not refused", async (t) => {
@@ -966,13 +970,92 @@ test("R8-9 free-form user data is not a selector: Workflow inputs and an input p
         { contract: "review", payload: { ...userData }, operationId: "op-2" });
     assert.equal(input.status, 200, JSON.stringify(input.body));
     await runtime.call("sendWorkflowInput", { sessionId: "m1", contract: "review", payload: { ...userData }, operationId: "op-3" }, bob);
-    const [[, startedId, startOpts]] = calls.filter(([n]) => n === "startSessionWorkflowDefinition");
-    assert.equal(startedId, "m1");
-    assert.deepEqual(startOpts.inputs, userData, "the user's inputs reach the Workflow unchanged");
+    // A direct start (the /api/rpc dispatch, runtime.call) with the same user fields.
+    await runtime.call("startSessionWorkflowDefinition",
+        { sessionId: "m1", definitionId: "def-1", inputs: { ...userData }, vars: { ...userData }, operationId: "op-4" }, bob);
+    const starts = calls.filter(([n]) => n === "startSessionWorkflowDefinition");
+    assert.equal(starts.length, 2, "the HTTP start and the direct start both reach the transport");
+    for (const [, startedId, startOpts] of starts) {
+        assert.equal(startedId, "m1");
+        assert.deepEqual(startOpts.inputs, userData, "the user's inputs reach the Workflow unchanged");
+        assert.deepEqual(startOpts.vars, userData, "the user's vars reach the Workflow unchanged");
+    }
     const inputs = calls.filter(([n]) => n === "sendWorkflowInput");
     assert.equal(inputs.length, 2);
     for (const [, id, sentInput] of inputs) {
         assert.equal(id, "m1");
         assert.deepEqual(sentInput.payload, userData, "the payload reaches the Workflow unchanged");
     }
+});
+
+// ── ROW8-NESTED: a selector or owner key nested in a container the op does not declare (Tester return of 8f31a1652) ──
+//
+// PATCH /management/sessions/:id declares only sessionId and title. A selector inside options, patch or input is refused
+// as a whole (409, or 400 for an owner key), in both directions, with no write; title and binding unchanged. The router
+// keeps only the presence of those keys from such a container (their values only, never the container's other data):
+// observed at the runtime boundary (runtime.call, call-through).
+const NESTED_CONTAINERS = ["options", "patch", "input"];
+
+function recordRuntimeParams(runtime) {
+    const seen = [];
+    const call = runtime.call.bind(runtime);
+    runtime.call = async (method, params, auth) => {
+        seen.push([method, JSON.parse(JSON.stringify(params ?? {}))]);
+        return call(method, params, auth);
+    };
+    return seen;
+}
+
+test("R8-10 PATCH rename with a selector nested in options, patch or input (user->default and default->user) is refused 409; no write; title and binding unchanged", async (t) => {
+    const { runtime, titles, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    const cases = [
+        { user: "alice", reader: alice, sessionId: "ida", to: "default" }, // user -> default
+        { user: "bob", reader: bob, sessionId: "m1", to: "user" }, // default -> user
+    ];
+    for (const { user, reader, sessionId, to } of cases) {
+        const before = await bindingOf(runtime, sessionId, reader);
+        for (const container of NESTED_CONTAINERS) {
+            const res = await call(user, "PATCH", `/management/sessions/${sessionId}`, { title: "renamed", [container]: { identityMode: to } });
+            assert.deepEqual(res, { status: 409, body: IMMUTABLE_BODY }, `${sessionId} ${container}.identityMode=${to}`);
+        }
+        assert.equal(titles.get(sessionId), `title-${sessionId}`, `${sessionId}: title unchanged`);
+        assert.deepEqual(await bindingOf(runtime, sessionId, reader), before, `${sessionId}: binding unchanged`);
+    }
+    assert.deepEqual(writes(), [], "zero writes");
+});
+
+test("R8-11 PATCH rename with an owner key nested in patch is refused 400; a nested selector of any value is refused; no write", async (t) => {
+    const { runtime, titles, writes } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    for (const container of NESTED_CONTAINERS) {
+        const owner = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", [container]: { owner: { provider: "dev", subject: "mallory" } } });
+        assert.deepEqual(owner, { status: 400, body: OWNER_BODY }, `${container}.owner`);
+        for (const value of [null, "", "user"]) {
+            const res = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", [container]: { identity: value } });
+            assert.deepEqual(res, { status: 409, body: IMMUTABLE_BODY }, `${container}.identity=${JSON.stringify(value)}`);
+        }
+    }
+    assert.deepEqual(writes(), []);
+    assert.equal(titles.get("ida"), "title-ida");
+});
+
+test("R8-12 the router passes only the presence of nested selectors, never the container's other data; a plain container is dropped as before", async (t) => {
+    const { runtime, titles, calls } = row8Fixture();
+    const seen = recordRuntimeParams(runtime);
+    const call = await row8Http(t, runtime);
+    // A container with ordinary data only: dropped (renameSession does not declare it); the rename applies once.
+    const plain = await call("alice", "PATCH", "/management/sessions/ida", { title: "renamed", patch: { note: "private note", color: "blue" } });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal(titles.get("ida"), "renamed");
+    assert.equal(calls.filter(([n]) => n === "renameSession").length, 1);
+    // A container mixing a selector and other data: only the selector reaches the runtime (and is refused).
+    const mixed = await call("alice", "PATCH", "/management/sessions/ida", { title: "again", patch: { identityMode: "default", note: "private note" } });
+    assert.equal(mixed.status, 409);
+    assert.equal(titles.get("ida"), "renamed");
+    const renames = seen.filter(([m]) => m === "renameSession").map(([, p]) => p);
+    assert.deepEqual(renames, [
+        { sessionId: "ida", title: "renamed" },
+        { sessionId: "ida", title: "again", patch: { identityMode: "default" } },
+    ]);
 });
