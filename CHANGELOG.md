@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Run-as-me capability discovery and `use_package` follow the tool's identity row
+
+A Run-as-me session's `search_capabilities` and `list_session_capabilities` no longer return a deployment or package
+tool whose identity row does not admit the session's caller (before, a default-only tool such as a deployment's
+infrastructure reader was listed, though it was never offered). `use_package` in a Run-as-me session decides each named
+tool by the same row and the tool's Run-as-me route: a tool the caller cannot see or cannot run as itself is refused with
+`TOOL_CALLER_DENIED` ("Identity 'user' cannot call '<tool>'."), nothing is attached and the selection revision does not
+change, in the parent and in a Run-as-me child. Before, any tool was refused with `IDENTITY_USER_AUTH_UNAVAILABLE`,
+which read as a sign-in failure. A tool the caller may run (a delegated tool, for example) now attaches as in any
+session. MCP server admission and regular sessions are unchanged.
+
 ### A session's identity and owner cannot change after creation
 
 **Breaking for Web API callers:** an update of an existing session (any non-GET session operation, through `/api/v1`

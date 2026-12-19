@@ -18,7 +18,7 @@ import {
     identityRegistry, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
 } from "./identity-registry.js";
-import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export * from "./identity-base.js";
 import { DEFAULT_IDENTITY_MODE, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IdentitySessionError, identityPlatformRefusal, type SessionIdentityMode } from "./identity-base.js";
@@ -857,13 +857,8 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
         const route = identityToolRoute(tool?.name, context, flags);
-        if (route === "run" && tool?.name === "use_package" && typeof tool.handler === "function") {
-            const handler = tool.handler;
-            return inTree({ ...tool, handler: async (...args: any[]) => {
-                const narrowed = identityUsePackageRefusal(args[0]);
-                return narrowed ? { ...identityToolRefusal(narrowed.code, narrowed.message) } : handler(...args);
-            } });
-        }
+        // use_package runs in the tree like any tree-local tool: the session manager decides each named tool by the
+        // manifest rule for the caller (ASME-ATTACH) and each MCP server by its Run-as-me admission.
         if (route === "run") return inTree(tool);
         if (route === "delegated") return inTree(openIdentityOwnerTokenTool(tool, opts?.durableSessionId));
         const refused = identityRouteRefusal(tool?.name, route)!;

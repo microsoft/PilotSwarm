@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -110,7 +110,7 @@ import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DEN
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
-import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, isShellTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { identityDiscoverySources, identityRouteRefusal, identityToolOffered, identityToolPolicy, identityToolRoute, identityToolRunnable, identityUsePackageRefusal, identityVisibleSelections, isIdentityFactsOffTool, isShellTool, type IdentityCapabilityToolDecision, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1418,15 +1418,18 @@ export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId:
 }
 
 /**
- * The selections a Run-as-me session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows;
- * no tools. A selection left with no server is dropped.
+ * The selections a Run-as-me session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows and
+ * the tools `toolAdmitted` admits (the manifest rule for the caller, ASME-ATTACH; none without it). A selection left
+ * with neither is dropped.
  */
 export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
-    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): CapabilitySelection[] {
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+    toolAdmitted?: (sourceId: string, name: string) => boolean): CapabilitySelection[] {
     const out: CapabilitySelection[] = [];
     for (const selection of selections) {
         const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts));
-        if (mcpServers.length > 0) out.push({ ...selection, tools: [], mcpServers });
+        const tools = toolAdmitted ? selection.tools.filter(name => toolAdmitted(selection.sourceId, name)) : [];
+        if (mcpServers.length > 0 || tools.length > 0) out.push({ ...selection, tools, mcpServers });
     }
     return out;
 }
@@ -4586,7 +4589,8 @@ export class SessionManager {
         const workflowSelections = (binding: WorkflowToolBinding) => binding.capabilities.selections.map(selection =>
             getSources().find(source => source.id === selection.sourceId)?.source === "static"
                 ? { ...selection, sourceRef: undefined } : selection);
-        const capabilityCatalog = new CapabilityCatalog(getSources, this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
+        // ASME-ATTACH: discovery reads the sources as the session's caller sees them (capabilityDiscoverySources, below).
+        const capabilityCatalog = new CapabilityCatalog(() => capabilityDiscoverySources(), this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
         const capabilityAgent: McpAllowlistAgent | null = boundAgentCopy?.descriptor ? {
             name: boundAgentCopy.descriptor.name,
             namespace: boundAgentCopy.namespace,
@@ -4632,6 +4636,27 @@ export class SessionManager {
         // a server left with none is not offered at all. A STDIO server whose methods declare more than one runAs is not
         // offered. The hooks check every call again (withToolIdentityDeny).
         const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
+        // A setting flag left unset on the config is the configured setting (identityTreeSettingFlags), never off.
+        const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
+            workflows: config.identityTreeWorkflows === true, delegatedApp: true };
+        // ASME-ATTACH: a capability tool (deployment or package) is decided for a Run-as-me session by the same manifest
+        // rule as its offers and calls. Discovery shows a tool only when the caller's row admits it and it is not denied;
+        // use_package and the binding of stored selections also need a route that runs it as the caller. Anything else
+        // (no such tool included, so a hidden tool cannot be told from a missing one) is TOOL_CALLER_DENIED.
+        const capabilityToolVisible = (tool: any): boolean => {
+            const binding = toolIdentityBinding(tool);
+            return evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool?.name,
+                undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok && identityToolOffered(tool?.name);
+        };
+        const capabilityToolDecision: IdentityCapabilityToolDecision = (name, tool: any) => {
+            if (!mcpCallerIdentityId) return { ok: false, code: IDENTITY_LOOKUP_UNAVAILABLE, message: "The session identity could not be established." };
+            if (tool && tool.name === name && capabilityToolVisible(tool) && identityToolRunnable(name, identityContext, identityFlags)) return { ok: true };
+            const shown = String(name).replace(/[^A-Za-z0-9_.:/-]/g, "").slice(0, 120);
+            return { ok: false, code: TOOL_CALLER_DENIED, message: `Identity '${mcpCallerIdentityId}' cannot call '${shown}'.` };
+        };
+        const capabilityDiscoverySources = (): CapabilitySource[] => identityRestricted
+            ? identityDiscoverySources(getSources(), capabilityToolVisible) : getSources();
         const identityDroppedMcpServers = new Set<string>();
         const mcpCanonicalIds = new Map<string, string | null>();
         const canonicalMcpServerId = (server: string): string | null => {
@@ -4712,12 +4737,14 @@ export class SessionManager {
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
         // A Run-as-me session binds only its own selections' MCP servers that a static (deployment) source serves to the
-        // "user" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
-        // bindings attach nothing, as before.
+        // "user" context (never a cluster-only server or a published package's server), and the selected tools the manifest
+        // lets its caller run (ASME-ATTACH). Its Workflow and agent-step bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
         const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner,
-                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts) : selections,
+                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts,
+                    (sourceId, name) => capabilityToolDecision(name, getSources().find(source => source.id === sourceId)?.tools.get(name)).ok)
+                    : selections,
                 originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
@@ -4829,7 +4856,8 @@ export class SessionManager {
             list: async () => {
                 const state = await readState();
                 const result = bindCapabilities(getSources(), await getOwner(), state.selections, originalTools, originalMcp, capabilityAgent);
-                return { revision: state.revision, selections: state.selections, unavailable: result.unavailable,
+                const listed = identityRestricted ? identityVisibleSelections(state.selections, getSources(), capabilityToolVisible) : state.selections;
+                return { revision: state.revision, selections: listed, unavailable: result.unavailable,
                     ...(state.loads?.length ? { loaded: state.loads } : {}),
                     note: "Selections are for this durable session only. Original agent/base tools are unchanged." };
             },
@@ -4853,6 +4881,9 @@ export class SessionManager {
             },
             use: async args => {
                 if (isServiceSession || isTunerSession) throw new Error("Package activation is unavailable in this restricted session");
+                // ASME-ATTACH: in a Run-as-me session (a child included) each named tool is decided first, by the manifest rule.
+                const toolRefusal = identityRestricted ? identityUsePackageRefusal(args, getSources(), capabilityToolDecision) : null;
+                if (toolRefusal) throw new Error(`${toolRefusal.code}: ${toolRefusal.message}`);
                 if (catalogRow?.parentSessionId) throw new Error("Package activation is available only to the parent session"
                     + (config.workflowAgentChild ? "; in a Workflow step, activate the package in the session that starts the Workflow." : ""));
                 if (!this.sessionCatalog?.saveSessionCapabilities) throw new Error("Durable capability storage is unavailable");
@@ -4862,8 +4893,6 @@ export class SessionManager {
                 const parsed = parseCapabilityRef(args.source_ref);
                 if (parsed.k !== "source") throw new Error("use_package requires a source_ref from search_capabilities");
                 if (identityRestricted && args.action !== "remove") {
-                    const narrowed = identityUsePackageRefusal(args);
-                    if (narrowed) throw new Error(`${narrowed.code}: ${narrowed.message}`);
                     const sources = getSources();
                     const refusedServer = (args.mcp_servers ?? []).find((server: string) =>
                         !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts));
@@ -5042,10 +5071,6 @@ export class SessionManager {
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
         const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name)
             .filter((name: any) => typeof name === "string" && !identityHiddenTools.includes(name)));
-        const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
-        // A setting flag left unset on the config is the configured setting (identityTreeSettingFlags), never off.
-        const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
-            workflows: config.identityTreeWorkflows === true, delegatedApp: true };
         const identityShellTools = identityRestricted
             ? COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name => isShellTool(name)
                 && (!workflowToolAllowlist || workflowToolAllowlist.includes(name))

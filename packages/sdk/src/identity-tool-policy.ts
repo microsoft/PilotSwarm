@@ -22,6 +22,7 @@
  * Every assembly path (root, sub-agent and Workflow agent-step tool lists, the permission check, the handler guard and
  * the script-step router) reads identityToolPolicy / identityToolRoute. No other module may filter tools by identity.
  */
+import { parseCapabilityRef, type CapabilitySource } from "./capability-catalog.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
@@ -112,8 +113,9 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "context_health", "list_available_models", "set_session_model",
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
-    // Selection of this session's own capabilities, narrowed by identityUsePackageRefusal (MCP servers only) and by the
-    // session manager (only deployment servers whose identityContexts include "user"). It never attaches a tool.
+    // Selection of this session's own capabilities: each tool is decided by the manifest rule for the caller
+    // (identityUsePackageRefusal) and each server by the session manager (only deployment servers whose identityContexts
+    // include "user").
     "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",
@@ -241,16 +243,85 @@ export function delegatedToolNames(): string[] {
 }
 
 /**
- * The argument check of use_package in a Run-as-me session: a selection names MCP servers only, so any tool is refused
- * with IDENTITY_USER_AUTH_UNAVAILABLE. Which servers may be attached (deployment servers that serve the "user" context) is
- * decided where the deployment's server contexts are known, in the session manager.
+ * The manifest decision for one capability tool in a Run-as-me session (ASME-ATTACH): the tool object a source exports
+ * under `name` (undefined when it exports none) is admitted, or refused with its code and standard text. The session
+ * manager supplies it from the same evaluator as offers and calls, plus identityToolRunnable for attaching.
  */
-export function identityUsePackageRefusal(args: unknown): { code: string; message: string } | null {
-    const tools = (args && typeof args === "object" ? (args as { tools?: unknown }).tools : undefined);
-    if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) return null;
-    return { code: IDENTITY_POLICY_CODES.userAuthUnavailable, message: "use_package cannot attach that as you: a Run-as-me session "
-        + "attaches only MCP servers that this deployment serves to Run-as-me sessions, never a tool. Nothing was done. "
-        + "Next: name only such servers in mcp_servers, or use a regular session (it runs as the cluster identity, not as you)." };
+export type IdentityCapabilityToolDecision = (name: string, tool: unknown) => { ok: true } | { ok: false; code: string; message: string };
+
+/**
+ * Whether a tool the caller's row admits also runs in this Run-as-me context: its route runs it as the caller (tree-local,
+ * setting or inference handler, or the delegated owner token). A stamp tool, a denied tool or a tool whose setting is
+ * off is not runnable, so it is never attached.
+ */
+export function identityToolRunnable(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags): boolean {
+    const route = identityToolRoute(name, context, flags);
+    return route === "run" || route === "delegated";
+}
+
+/** Whether a tool the caller's row admits is offered (and so discoverable) in a Run-as-me session: not on the deny list. */
+export function identityToolOffered(name: unknown): boolean {
+    return !isIdentityDeniedTool(name);
+}
+
+/**
+ * The tool check of use_package in a Run-as-me session (ASME-ATTACH): each named tool of the request's source is decided
+ * by `decide`; the first refusal is returned and nothing is attached. A request without tools, a removal, or a malformed
+ * request (refused later by the request validation) passes here. Which servers may be attached (deployment servers that
+ * serve the "user" context) is decided where the deployment's server contexts are known, in the session manager.
+ */
+export function identityUsePackageRefusal(args: unknown, sources: readonly CapabilitySource[], decide: IdentityCapabilityToolDecision):
+    { code: string; message: string } | null {
+    const request = args && typeof args === "object" ? args as { action?: unknown; source_ref?: unknown; tools?: unknown } : {};
+    if (request.action === "remove" || !Array.isArray(request.tools)) return null;
+    let sourceId: string | null = null;
+    try {
+        const parsed = parseCapabilityRef(request.source_ref);
+        if (parsed.k === "source") sourceId = parsed.s;
+    } catch { sourceId = null; }
+    const source = sources.find(candidate => candidate.id === sourceId);
+    for (const name of request.tools) {
+        if (typeof name !== "string") return null;
+        const decision = decide(name, source?.tools.get(name));
+        if (!decision.ok) return { code: decision.code, message: decision.message };
+    }
+    return null;
+}
+
+/**
+ * A Run-as-me session's view of the capability sources (ASME-ATTACH): each source keeps only the tools `visible` admits
+ * (the same manifest decision as offers), its tool artifacts follow, and an agent artifact's tool list drops every tool a
+ * source hides. Ids and revisions are unchanged, so a source_ref from discovery still resolves.
+ */
+export function identityDiscoverySources(sources: readonly CapabilitySource[], visible: (tool: unknown) => boolean): CapabilitySource[] {
+    const hidden = new Set<string>();
+    const shown = sources.map(source => {
+        const kept = new Map([...source.tools].filter(([name, tool]) => {
+            const ok = visible(tool);
+            if (!ok) hidden.add(name);
+            return ok;
+        }));
+        return { source, kept };
+    });
+    return shown.map(({ source, kept }) => ({
+        ...source,
+        tools: kept,
+        artifacts: source.artifacts
+            .filter(artifact => artifact.kind !== "tool" || kept.has(artifact.name))
+            .map(artifact => Array.isArray(artifact.tools) ? { ...artifact, tools: artifact.tools.filter(name => !hidden.has(name)) } : artifact),
+    }));
+}
+
+/** A Run-as-me session's list of its own selections: a selected tool the caller may not see is not named. */
+export function identityVisibleSelections<T extends { sourceId: string; tools: string[] }>(selections: readonly T[],
+    sources: readonly CapabilitySource[], visible: (tool: unknown) => boolean): T[] {
+    return selections.map(selection => {
+        const source = sources.find(candidate => candidate.id === selection.sourceId);
+        return { ...selection, tools: selection.tools.filter(name => {
+            const tool = source?.tools.get(name);
+            return tool !== undefined && visible(tool);
+        }) };
+    });
 }
 
 export function isIdentityDeniedTool(name: unknown): boolean {
