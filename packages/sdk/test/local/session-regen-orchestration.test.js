@@ -23,7 +23,7 @@ vi.mock("../../src/session-proxy.js", () => ({
 
 const STOP = Symbol("stop");
 
-function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0 } = {}) {
+function createHarness({ messages = [], inputOverrides = {}, failDistill = false, distillerPlan = ["completed"], startNowMs = 0, onDistill = null, spawnResult = null } = {}) {
     const values = new Map();
     const scheduledMessages = [...messages]
         .map((entry) => ({ atMs: entry.atMs ?? 0, payload: entry.payload }))
@@ -144,10 +144,11 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
             case "runRegenDistill":
                 state.distillCalls.push(effect);
                 if (failDistill) return { __throw: new Error("distiller exploded") };
+                if (onDistill) return onDistill(effect);
                 return { packageArtifactId: `package-e${effect.epoch}-${effect.attemptId}.json`, bootstrap: "[CONTEXT REGENERATED] mission…", distillMs: 34, distillerModel: "m", packageBytes: 512 };
             case "runRegenSpawnDistiller":
                 state.spawnCalls.push(effect);
-                return { distillerSessionId: "distiller-svc-1", distillerModel: "cluster-default" };
+                return spawnResult ?? { distillerSessionId: "distiller-svc-1", distillerModel: "cluster-default" };
             case "runRegenCheckDistiller": {
                 const plan = distillerPlan;
                 const status = plan[Math.min(state.checkCalls.length, plan.length - 1)];
@@ -221,7 +222,7 @@ function createHarness({ messages = [], inputOverrides = {}, failDistill = false
             if (next.done) return { done: true, value: next.value, state };
             let resolved;
             try {
-                resolved = resolve(next.value);
+                resolved = await resolve(next.value);
             } catch (err) {
                 if (String(err?.message).includes("BLOCKING_DEQUEUE_WITH_NO_MESSAGES")) {
                     return { done: false, blocked: true, state };
@@ -562,5 +563,72 @@ describe("session regeneration orchestration", () => {
         expect(h.state.regeneratedRecords[0].payload.epoch).toBe(1);
         expect(h.state.regeneratedRecords[0].payload.attemptId).toBe("regen-attempt-1");
         expect(h.state.continueAsNew?.input?.epochStartPending ?? undefined).not.toBe(true);
+    });
+
+    // Item 17 (plan rev 5 §3b): the request's deterministic choice reaches the in-process distiller, for every identity.
+    // The orchestration generator is the real one; its runRegenDistill effect runs the real activity function
+    // (regen-worker runRegenDistill) with the LLM distiller on, the deployment-wide restriction off and an eligible
+    // provider. Only the Copilot client the in-process distiller opens is a stand-in (it records each send).
+    describe("item 17: a deterministic request never reaches a model in process, for every identity", () => {
+        const ALICE = { provider: "test", subject: "alice" };
+        const IDS = { "ida-child": { identity: "user", mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
+            "m-alice": { identity: "default", mode: "default", provider: null, subject: null, rootSessionId: "m-alice" },
+            "rd-root": { identity: "reader", mode: "default", provider: null, subject: null, rootSessionId: "rd-root" } };
+        const catalog = {
+            getSessionIdentity: async (id) => IDS[id] ?? null,
+            getSession: async (id) => (IDS[id] ? { sessionId: id, owner: ALICE, isSystem: false } : null),
+            getSessionEvents: async () => [], getSessionEventsBefore: async () => [], getDescendantSessionIds: async () => [],
+            providers: { lookupUserId: async () => 4101, listProviders: async () => [{ name: "azure-openai", usableByMe: true }], allCredentials: async () => [] },
+        };
+        async function realDistill(sends, outputs) {
+            const { runRegenDistill } = await import("../../src/regen-worker.ts");
+            const files = new Map();
+            return async (effect) => outputs[outputs.push(await runRegenDistill({
+                catalog,
+                artifactStore: { listArtifacts: async () => [], uploadArtifact: async (sid, name, body) => { files.set(`${sid}/${name}`, body); },
+                    downloadArtifact: async (sid, name) => ({ body: files.get(`${sid}/${name}`) }) },
+                resolveModelOptions: (ref) => (ref ? { model: ref.slice(ref.indexOf(":") + 1), providerId: ref.slice(0, ref.indexOf(":")), provider: { type: "openai", baseUrl: "https://x.invalid" } } : null),
+                resolveSdkVersion: () => "v1",
+                createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
+                    createSession: async (opts) => { sends.push(opts.model); const h = {};
+                        return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => { h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
+                trace() {},
+            }, { sessionId: effect.sessionId, epoch: effect.epoch, attemptId: effect.attemptId, ...(effect.opts ?? {}) })) - 1];
+        }
+        const withLlm = () => {
+            const saved = { l: process.env.PILOTSWARM_REGEN_LLM_DISTILLER, d: process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY };
+            process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+            delete process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY;
+            return () => {
+                if (saved.l === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER; else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = saved.l;
+                if (saved.d !== undefined) process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY = saved.d;
+            };
+        };
+        const cases = [
+            // [label, request args, harness extras, expected spawns, expected in-process sends]
+            ["deterministic request", { distill_mode: "deterministic" }, {}, 0, 0],
+            ["llm request, spawn found no model (fallback)", {}, { spawnResult: { fallback: "no-model" } }, 1, 1],
+            ["llm request, spawned distiller failed (fallback)", {}, { distillerPlan: ["failed"] }, 1, 1],
+        ];
+        for (const sessionId of Object.keys(IDS)) {
+            for (const [label, args, extras, spawns, sends] of cases) {
+                it(`${sessionId}: ${label}`, async () => {
+                    const restore = withLlm();
+                    try {
+                        const sent = [];
+                        const outputs = [];
+                        const h = createHarness({ inputOverrides: { sessionId, iteration: 8 }, onDistill: await realDistill(sent, outputs), ...extras,
+                            messages: [{ atMs: 0, payload: regenCmd({ args: { source: "operator", distillerModel: "azure-openai:distill-1", ...args } }) }] });
+                        await h.run();
+                        expect(h.state.spawnCalls, "spawned distillers").toHaveLength(spawns);
+                        expect(h.state.distillCalls, "in-process distill runs").toHaveLength(1);
+                        expect(Boolean(h.state.distillCalls[0].opts?.requestedDeterministic), "the request's mode reaches the activity").toBe(spawns === 0);
+                        expect(sent, "provider sends").toHaveLength(sends);
+                        expect(outputs.map((o) => o.distillerModel), "the in-process outcome").toEqual([sends ? "azure-openai:distill-1" : "(deterministic)"]);
+                        expect(h.state.continueAsNew, "the regeneration still flips").toBeTruthy();
+                    } finally { restore(); }
+                });
+            }
+        }
     });
 });

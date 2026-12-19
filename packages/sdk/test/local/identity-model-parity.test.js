@@ -296,6 +296,42 @@ describe("item 17: model and provider parity across logical identities on Postgr
         });
     });
 
+    it("regeneration: a request for the deterministic package sends nothing in process for every identity; the llm control sends once", { timeout: TIMEOUT }, async () => {
+        await withParity(async ({ catalog, provider, sessions }) => {
+            const saved = { d: process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY, l: process.env.PILOTSWARM_REGEN_LLM_DISTILLER };
+            delete process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY;
+            process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+            try {
+                for (const identity of IDENTITIES) {
+                    for (const requestedDeterministic of [true, false]) {
+                        const opened = [];
+                        const files = new Map();
+                        const out = await runRegenDistill({
+                            catalog,
+                            artifactStore: { listArtifacts: async () => [], uploadArtifact: async (sid, name, body) => { files.set(`${sid}/${name}`, body); },
+                                downloadArtifact: async (sid, name) => ({ body: files.get(`${sid}/${name}`) }) },
+                            resolveModelOptions: (ref) => (ref ? { model: ref.slice(ref.indexOf(":") + 1), providerId: ref.slice(0, ref.indexOf(":")),
+                                provider: { type: "openai", baseUrl: "https://foundry-decision.example.invalid/openai/v1" } } : null),
+                            resolveSdkVersion: () => "v1",
+                            createCopilotClient: () => ({ start: async () => {}, stop: async () => {}, deleteSession: async () => {},
+                                createSession: async (opts) => { opened.push(opts.model); const h = {};
+                                    return { id: "eph", on: (n, f) => { h[n] = f; }, send: async () => {
+                                        h["assistant.message"]?.({ data: { content: JSON.stringify({ mission: "m" }) } }); h["session.idle"]?.(); } }; } }),
+                            trace() {},
+                        }, { sessionId: sessions[identity], epoch: 0, attemptId: `rq-${identity}-${requestedDeterministic}`, sessionModel: `${provider}:chat-model`,
+                            ...(requestedDeterministic ? { requestedDeterministic: true } : {}) });
+                        expect(opened, `${identity} ${requestedDeterministic}`).toEqual(requestedDeterministic ? [] : ["chat-model"]);
+                        expect(out.distillerModel, identity).toBe(requestedDeterministic ? "(deterministic)" : `${provider}:chat-model`);
+                    }
+                }
+            } finally {
+                for (const [k, v] of [["PILOTSWARM_REGEN_DETERMINISTIC_ONLY", saved.d], ["PILOTSWARM_REGEN_LLM_DISTILLER", saved.l]]) {
+                    if (v === undefined) delete process.env[k]; else process.env[k] = v;
+                }
+            }
+        });
+    });
+
     it("regeneration in an identity tree: the distiller is private to the tree owner, and its pager never reads another tree's transcript", { timeout: TIMEOUT }, async () => {
         await withParity(async ({ catalog, sessions }) => {
             // A second Run-as-me tree of the same owner, and a regular session of the same owner: both are other trees.

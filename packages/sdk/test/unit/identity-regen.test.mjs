@@ -313,3 +313,26 @@ test("REGEN-ID-9 the in-process LLM distiller is opt-in: off, it sends nothing f
         assert.equal(reads.listProviders, 0, sessionId);
     }
 });
+
+// ── Item 17 (plan rev 5 §3b): the request's own deterministic choice, in process, for every identity ─────────────────
+// A regeneration requested with distill_mode "deterministic" reaches the in-process activity as requestedDeterministic.
+// With the deployment-wide restriction off and the in-process LLM distiller on, it must still send nothing; the same
+// request without it (an llm request, or its fallback after a failed spawn) sends once to the eligible provider.
+test("REGEN-ID-10 a request for the deterministic package sends nothing in process, for every identity; the llm control sends once", async (t) => {
+    withRegenEnv(t, { PILOTSWARM_REGEN_LLM_DISTILLER: "1" });
+    for (const sessionId of Object.keys(ITEM17)) {
+        const det = countingCatalog();
+        const e = edge();
+        const out = await runRegenDistill(distillDeps(det.cat, e, []),
+            { sessionId, epoch: 0, attemptId: `a10-${sessionId}`, distillerModel: "azure-openai:distill-1", requestedDeterministic: true });
+        assert.equal(out.distillerModel, "(deterministic)", sessionId);
+        assert.equal(e.opened.length, 0, `${sessionId}: zero provider sends`);
+        assert.equal(det.reads.listProviders, 0, `${sessionId}: no model admission was even read`);
+        const ctl = countingCatalog();
+        const control = edge();
+        const sent = await runRegenDistill(distillDeps(ctl.cat, control, []),
+            { sessionId, epoch: 0, attemptId: `a10c-${sessionId}`, distillerModel: "azure-openai:distill-1" });
+        assert.equal(sent.distillerModel, "azure-openai:distill-1", sessionId);
+        assert.deepEqual(control.opened.map((o) => `${o.provider?.baseUrl} ${o.model}`), ["https://x.invalid distill-1"], `${sessionId}: one send`);
+    }
+});
