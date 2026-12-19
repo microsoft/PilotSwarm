@@ -106,7 +106,7 @@ async function upstream(t) {
 }
 
 /** A gate over a fresh install whose catalog points plain and wiki (and, through the network hop, docs) at upstream. */
-async function fixture(t, { rows = ROWS, callers = { s1: "default", s2: "user" }, userHold = null } = {}) {
+async function fixture(t, { rows = ROWS, callers = { s1: "default", s2: "user" }, userHold = null, callerDelayMs = 0 } = {}) {
     const up = await upstream(t);
     install(rows, catalogFor(up.url));
     provider.asked = [];
@@ -114,7 +114,11 @@ async function fixture(t, { rows = ROWS, callers = { s1: "default", s2: "user" }
     const counters = { userSends: 0, sends: [], userLookups: 0 };
     const hop = (url) => String(url).replace(/^https:\/\/docs\.example\.test/, up.url.replace(/\/mcp$/, ""));
     const gate = createMcpHttpGate({
-        callerIdentity: async (sessionId) => callers[sessionId] ?? null,
+        // callerDelayMs: a slow caller lookup (a loaded worker), so a test cannot depend on how fast the gate decides.
+        callerIdentity: async (sessionId) => {
+            if (callerDelayMs) await new Promise((resolve) => setTimeout(resolve, callerDelayMs));
+            return callers[sessionId] ?? null;
+        },
         // The owner's route: the real one (identityMcpRelaySendFor through the user fetch) runs assertBeforeSend as its
         // last step after the broker token and the approval wait, then sends once with the owner's token.
         userSend: () => async ({ url, headers, body, assertBeforeSend }) => {
@@ -307,10 +311,13 @@ test("T4.8: a reload while the call waits on a token fetch refuses at the forwar
 test("T4.8: a reload while the owner's send waits on approval refuses before the send", async (t) => {
     let release;
     const userHold = { promise: new Promise((resolve) => { release = resolve; }) };
-    const f = await fixture(t, { userHold });
+    // The reload must land while the request waits in the owner's route, after the gate decided it: wait for that event,
+    // not a fixed delay (a 50 ms sleep raced the decision on a loaded worker, and the reload then refused the call at
+    // the decision with TOOL_CALLER_DENIED). The slow caller lookup keeps the decision later than any fixed delay would.
+    const f = await fixture(t, { userHold, callerDelayMs: 100 });
     const { url } = await f.open("s2");
     const pending = rpc(url, callTool("mine"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until(() => f.counters.userLookups === 1, "the request waits at the owner's approval");
     publish({ rows: { ...ROWS, docs: { tools: { ...ROWS.docs.tools, mine: { runAs: "inherit", visibleTo: ["default"] } } } } });
     release();
     refusedWith(await pending, "MCP_DISPATCH_STALE");
