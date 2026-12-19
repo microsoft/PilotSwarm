@@ -19,7 +19,7 @@
  * (mcpToolIdentityDecision), with this same evaluator; a method without a row is MCP_TOOL_UNDECLARED for every caller.
  */
 import {
-    identityRegistry, isBuiltinToolDefinition, mcpDeclaredToolNames as mcpDeclaredNames, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
+    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpDeclaredToolNames as mcpDeclaredNames, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
     type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
@@ -95,7 +95,10 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined)
     const name = typeof tool?.name === "string" ? tool.name : "";
     if (!name) return null;
     try {
-        return toolIdentityDeclaration(`${isBuiltinToolDefinition(tool) ? "builtin" : "tool"}:${name}`);
+        if (isBuiltinToolDefinition(tool)) return toolIdentityDeclaration(`builtin:${name}`);
+        // A package's tool is bound by its own origin: it never takes a deployment row by its name.
+        const pkg = packageToolOrigin(tool);
+        return toolIdentityDeclaration(pkg ? `package:${pkg}/${name}` : `tool:${name}`);
     } catch {
         return null;
     }

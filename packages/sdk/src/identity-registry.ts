@@ -806,12 +806,18 @@ export interface ToolIdentityDeclaration {
 /** The executor of a binding: the caller's own identity, or one registered identity. */
 export type ToolRunAs = { readonly kind: "inherit" } | { readonly kind: "exact"; readonly id: string };
 
-/** builtin: PilotSwarm and Copilot CLI built-ins; tool: deployment tools; mcp: one MCP method of one server. */
-export type ToolBindingOrigin = "builtin" | "tool" | "mcp";
+/**
+ * builtin: PilotSwarm and Copilot CLI built-ins; tool: deployment (statically registered) tools; package: one agent
+ * package's tool, "package:<packageId>/<name>"; mcp: one MCP method of one server.
+ */
+export type ToolBindingOrigin = "builtin" | "tool" | "package" | "mcp";
 
 /** The effective, normalized declaration of one canonical binding. */
 export interface EffectiveToolIdentityDeclaration {
-    /** The canonical binding key: "builtin:<name>", "tool:<name>" or "mcp:<canonical server>/<exact tool name>". */
+    /**
+     * The canonical binding key: "builtin:<name>", "tool:<name>", "package:<packageId>/<name>" or
+     * "mcp:<canonical server>/<exact tool name>".
+     */
     readonly binding: string;
     readonly origin: ToolBindingOrigin;
     readonly name: string;
@@ -837,8 +843,10 @@ export type ToolScopeOverrides = Readonly<Partial<Record<string, readonly string
 export interface ToolIdentityInventory {
     /** Built-in names (PilotSwarm and Copilot CLI built-ins), without the "builtin:" prefix. */
     readonly builtins: readonly string[];
-    /** Deployment tool names, without the "tool:" prefix. */
+    /** The registered deployment tool names, without the "tool:" prefix. */
     readonly tools: readonly string[];
+    /** The loaded agent package tools: package id → its tool names. A "package:" row binds only to these. */
+    readonly packageTools?: Readonly<Record<string, readonly string[]>> | null;
     /** Retired: MCP methods are validated against the loaded catalog by validateMcpToolIdentities. Ignored when present. */
     readonly mcpServers?: readonly string[];
     readonly toolScopeOverrides?: ToolScopeOverrides | null;
@@ -863,13 +871,32 @@ interface StoredToolIdentityRow {
 const toolIdentityRows = new Map<string, StoredToolIdentityRow>();
 /** Built-in names PilotSwarm code declared (builtinToolIdentity). */
 const builtinToolNames = new Set<string>();
-/** The inventory and overrides of the last successful validation; null before one. */
+/**
+ * The inventory and overrides of the last successful validation; null before one (no worker validated yet). A
+ * "tool:" or "package:" row binds only to an (origin, exact name) this inventory lists. A tool registered later, or one
+ * of another origin with the same name, is not bound by it.
+ */
 let validatedToolIdentities: {
     builtins: ReadonlySet<string>;
     tools: ReadonlySet<string>;
+    packageTools: ReadonlyMap<string, ReadonlySet<string>>;
     mcpServers: ReadonlySet<string>;
     overrides: ReadonlyMap<string, readonly string[]>;
 } | null = null;
+
+/** True when the last validated inventory lists this deployment or package tool binding (true before any validation). */
+function inventoryBinds(origin: ToolBindingOrigin, name: string): boolean {
+    const inventory = validatedToolIdentities;
+    if (!inventory) return true;
+    if (origin === "tool") return inventory.tools.has(name);
+    if (origin === "package") {
+        const slash = name.indexOf("/");
+        return inventory.packageTools.get(name.slice(0, slash))?.has(name.slice(slash + 1)) === true;
+    }
+    return true;
+}
+
+const PACKAGE_ID_PATTERN = /^[A-Za-z0-9@][A-Za-z0-9_.@-]{0,127}$/;
 
 function parseBindingName(origin: string, name: string, where: string): string {
     if (!BINDING_NAME_PATTERN.test(name)) throw invalid(`${where}: the name must be 1-128 characters of [A-Za-z0-9_.-].`);
@@ -883,8 +910,17 @@ function parseBinding(binding: unknown): { origin: ToolBindingOrigin; name: stri
     if (origin === "mcp") {
         throw invalid(`binding ${JSON.stringify(binding)}: an MCP server has no server-level row; declare one row per method with declareMcpToolIdentities({ <server>: { tools: { <exact tool name>: { runAs, visibleTo? } } } }).`);
     }
+    if (origin === "package") {
+        const rest = text.slice(at + 1);
+        const slash = rest.indexOf("/");
+        if (slash <= 0 || !PACKAGE_ID_PATTERN.test(rest.slice(0, slash))) {
+            throw invalid(`binding ${JSON.stringify(binding)}: a package tool is "package:<packageId>/<name>".`);
+        }
+        parseBindingName(origin, rest.slice(slash + 1), `binding ${text}`);
+        return { origin, name: rest };
+    }
     if (origin !== "builtin" && origin !== "tool") {
-        throw invalid(`binding ${JSON.stringify(binding)} must be "builtin:<name>" or "tool:<name>" (MCP methods: declareMcpToolIdentities).`);
+        throw invalid(`binding ${JSON.stringify(binding)} must be "builtin:<name>", "tool:<name>" or "package:<packageId>/<name>" (MCP methods: declareMcpToolIdentities).`);
     }
     return { origin, name: parseBindingName(origin, text.slice(at + 1), `binding ${text}`) };
 }
@@ -991,6 +1027,26 @@ export function declareBuiltinToolIdentities<T extends { name: string } | readon
     return tools;
 }
 
+/** The origin mark of an agent package's tool: its package id. Module-private, like the built-in mark. */
+const PACKAGE_TOOL_ORIGIN = Symbol("pilotswarm.packageToolOrigin");
+
+/**
+ * @internal The worker, when it loads an agent package's tools: a copy of the tool carrying the package origin mark, so
+ * its binding is "package:<packageId>/<name>" and it never takes a deployment "tool:<name>" row by its name.
+ */
+export function markPackageTool<T extends object>(tool: T, packageId: string): T {
+    if (!PACKAGE_ID_PATTERN.test(String(packageId ?? ""))) throw invalid(`package tool origin ${JSON.stringify(packageId)} is not a package id.`);
+    const copy = { ...tool } as T;
+    Object.defineProperty(copy, PACKAGE_TOOL_ORIGIN, { value: packageId, enumerable: true, configurable: false, writable: false });
+    return copy;
+}
+
+/** @internal The package id of a tool markPackageTool marked, else null. */
+export function packageToolOrigin(tool: unknown): string | null {
+    const value = tool && typeof tool === "object" ? (tool as Record<symbol, unknown>)[PACKAGE_TOOL_ORIGIN] : undefined;
+    return typeof value === "string" ? value : null;
+}
+
 /** @internal True when a tool object was defined by PilotSwarm (declareBuiltinToolIdentities): its binding is "builtin:<name>". */
 export function isBuiltinToolDefinition(tool: unknown): boolean {
     return Boolean(tool && typeof tool === "object" && (tool as Record<symbol, unknown>)[BUILTIN_TOOL_ORIGIN] === true);
@@ -1009,6 +1065,8 @@ function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: 
     }
     const row = toolIdentityRows.get(binding);
     if (!row) return null;
+    // Once a worker validated its inventory, a row binds only to an (origin, exact name) that inventory listed.
+    if (!inventoryBinds(origin, name)) return null;
     // An omitted visibleTo is every configured identity of the sealed registry, explicitly.
     const visibleTo = row.visibleTo ?? Object.freeze([...registry.ids()]);
     return Object.freeze({ binding, origin, name, visibleTo, runAs: row.runAs, source: "declared" });
@@ -1031,17 +1089,25 @@ export function toolIdentityDeclaration(binding: string): EffectiveToolIdentityD
  * synthesized). Both are sorted, for the worker's startup and reload log.
  */
 export function toolIdentityInventoryReport(registered: Iterable<{ name?: unknown } | null | undefined>): { undeclared: string[]; unknownRows: string[] } {
-    const names = new Set<string>();
+    const bindings = new Set<string>();
     const undeclared = new Set<string>();
     for (const tool of registered) {
         const name = typeof tool?.name === "string" ? tool.name : "";
         if (!name || isBuiltinToolDefinition(tool)) continue;
-        names.add(name);
-        if (!toolIdentityRows.has(`tool:${name}`)) undeclared.add(name);
+        const pkg = packageToolOrigin(tool);
+        const binding = pkg ? `package:${pkg}/${name}` : `tool:${name}`;
+        bindings.add(binding);
+        // A row that the last validated inventory does not bind (a tool registered after it) admits nobody either.
+        if (!toolIdentityRows.has(binding) || !inventoryBinds(pkg ? "package" : "tool", pkg ? `${pkg}/${name}` : name)) undeclared.add(pkg ? binding : name);
     }
-    const unknownRows = [...toolIdentityRows.keys()]
-        .filter((binding) => binding.startsWith("tool:") && !names.has(binding.slice("tool:".length)));
+    const unknownRows = [...toolIdentityRows.keys()].filter((binding) => (binding.startsWith("tool:") || binding.startsWith("package:"))
+        && !bindings.has(binding));
     return { undeclared: [...undeclared].sort(), unknownRows: unknownRows.sort() };
+}
+
+/** @internal Every declared "tool:" and "package:" row's binding, bound or not (a worker builds its inventory with it). */
+export function declaredToolIdentityBindings(): string[] {
+    return [...toolIdentityRows.keys()].sort();
 }
 
 /** Every effective declaration (declared rows and built-ins), for listings. */
@@ -1095,12 +1161,23 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
     const input = (inventory && typeof inventory === "object" ? inventory : {}) as Partial<ToolIdentityInventory>;
     const builtins = inventoryNames(input.builtins, "builtin", "builtins", errors);
     const tools = inventoryNames(input.tools, "tool", "tools", errors);
+    const packageTools = new Map<string, ReadonlySet<string>>();
+    const rawPackages = input.packageTools;
+    if (rawPackages !== undefined && rawPackages !== null) {
+        if (typeof rawPackages !== "object" || Array.isArray(rawPackages)) errors.push("packageTools must map package ids to arrays of tool names.");
+        else {
+            for (const [packageId, names] of Object.entries(rawPackages)) {
+                if (!PACKAGE_ID_PATTERN.test(packageId)) { errors.push(`packageTools: ${JSON.stringify(packageId)} is not a package id.`); continue; }
+                packageTools.set(packageId, inventoryNames(names, "tool", `packageTools.${packageId}`, errors));
+            }
+        }
+    }
     const mcpServers = new Set<string>();
 
     for (const name of builtinToolNames) if (!builtins.has(name)) errors.push(`builtin:${name}: unknown built-in (not in the inventory).`);
+    // A row binds to its (origin, exact name) while the inventory lists it; a row naming an absent tool is not an error
+    // (it grants nothing, and a tool registered under that name later is not bound by it until a validation lists it).
     for (const [binding, row] of toolIdentityRows) {
-        const { origin, name } = parseBinding(binding);
-        if (origin === "tool" && !tools.has(name)) errors.push(`${binding}: unknown binding (not in the inventory).`);
         const unknown = unregisteredIds(row, registry);
         if (unknown.length) errors.push(`${binding}: names unregistered identities: ${unknown.join(", ")}.`);
     }
@@ -1137,7 +1214,12 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
         }
     }
     if (errors.length) throw invalid(`tool identity declarations are invalid: ${errors.join(" ")}`);
-    validatedToolIdentities = { builtins, tools, mcpServers, overrides };
+    const inventoryKey = (inventory: { tools: ReadonlySet<string>; packageTools: ReadonlyMap<string, ReadonlySet<string>> } | null) => inventory
+        ? JSON.stringify([[...inventory.tools].sort(), [...inventory.packageTools].map(([id, names]) => [id, [...names].sort()]).sort()]) : null;
+    const previous = inventoryKey(validatedToolIdentities);
+    validatedToolIdentities = { builtins, tools, packageTools, mcpServers, overrides };
+    // The bound inventory is part of the published policy: a change moves the generation (in-flight dispatches recheck).
+    if (previous !== inventoryKey(validatedToolIdentities)) bumpMcpPolicy();
     return declaredToolIdentities();
 }
 
@@ -1165,6 +1247,30 @@ export interface McpToolIdentityCatalogEntry {
     readonly transport: "stdio" | "http";
 }
 
+/**
+ * One catalog server's transport binding as the worker publishes it: the trusted definition every dispatch of the
+ * server uses. HTTP: the upstream URL, the deployment's configured headers (the default identity's credential for it)
+ * and the credential target of its other executors. STDIO: the launch definition.
+ */
+export interface McpTransportBinding extends McpToolIdentityCatalogEntry {
+    readonly url?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly credentialTarget?: string;
+    readonly command?: string;
+    readonly args?: readonly string[];
+    readonly env?: Readonly<Record<string, string>>;
+    readonly cwd?: string;
+}
+
+/** A published binding and its fingerprint (a hash of the whole definition; equal fingerprints, equal binding). */
+export interface PublishedMcpBinding {
+    readonly binding: McpTransportBinding;
+    readonly fingerprint: string;
+}
+
+/** A dispatch authorized under one policy generation reached its forward under another: refused, nothing sent. */
+export const MCP_DISPATCH_STALE = "MCP_DISPATCH_STALE";
+
 const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MCP_PACKAGE_ID_PATTERN = /^[A-Za-z0-9@][A-Za-z0-9_.@-]{0,127}$/;
 const MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
@@ -1172,6 +1278,18 @@ const MCP_SERVER_FIELDS = new Set(["tools"]);
 
 /** Trusted per-method rows, by canonical server id, then exact wire method name. */
 const mcpToolRows = new Map<string, ReadonlyMap<string, StoredToolIdentityRow>>();
+/** The published transport bindings, by canonical server id; replaced only as a whole by publishMcpToolPolicy. */
+let mcpPublishedBindings: ReadonlyMap<string, PublishedMcpBinding> = new Map();
+/** Moves on every change of the MCP rows or the published bindings; never moves back. */
+let mcpPolicyGeneration = 0;
+const mcpPolicyListeners = new Set<(generation: number) => void>();
+
+function bumpMcpPolicy(): void {
+    mcpPolicyGeneration += 1;
+    for (const listener of [...mcpPolicyListeners]) {
+        try { listener(mcpPolicyGeneration); } catch { /* a listener never blocks a publication */ }
+    }
+}
 
 function parseMcpServerId(id: string, where: string): string {
     if (MCP_SERVER_NAME_PATTERN.test(id)) return id;
@@ -1239,7 +1357,12 @@ export function declareMcpToolIdentities(first: McpToolIdentityManifest | string
         if (existing && !sameServerRows(existing, rows)) throw invalid(`mcpServers.${server} is declared twice with different tools or rows (no merge).`);
         staged.set(server, rows);
     }
-    for (const [server, rows] of staged) mcpToolRows.set(server, rows);
+    let changed = false;
+    for (const [server, rows] of staged) {
+        if (!mcpToolRows.has(server)) changed = true;
+        mcpToolRows.set(server, rows);
+    }
+    if (changed) bumpMcpPolicy();
 }
 
 /**
@@ -1311,12 +1434,13 @@ export function checkMcpStdioRunAs(server: string, tools: Readonly<Record<string
  * IDENTITY_REGISTRY_INVALID; a STDIO server whose methods do not share one runAs starts with MCP_STDIO_RUN_AS_CONFLICT.
  * A "pkg:" server that is not loaded is skipped (its package may not be installed here).
  */
-export function mcpToolIdentityFailures(catalog: Readonly<Record<string, McpToolIdentityCatalogEntry>>): ReadonlyMap<string, string> {
+export function mcpToolIdentityFailures(catalog: Readonly<Record<string, McpToolIdentityCatalogEntry>>,
+    candidateRows: ReadonlyMap<string, ReadonlyMap<string, StoredToolIdentityRow>> = mcpToolRows): ReadonlyMap<string, string> {
     if (!sealed) throw invalid("MCP tool identity declarations are validated after sealIdentityRegistry().");
     const registry = sealed;
     const out = new Map<string, string>();
     const known = catalog && typeof catalog === "object" ? catalog : {};
-    for (const [server, rows] of mcpToolRows) {
+    for (const [server, rows] of candidateRows) {
         const reasons: string[] = [];
         for (const [tool, row] of rows) {
             const unknown = unregisteredIds(row, registry);
@@ -1337,12 +1461,150 @@ export function mcpToolIdentityFailures(catalog: Readonly<Record<string, McpTool
  * MCP_STDIO_RUN_AS_CONFLICT. A catalog server without rows is valid: none of its methods is offered.
  */
 export function validateMcpToolIdentities(catalog: Readonly<Record<string, McpToolIdentityCatalogEntry>>): void {
-    const failures = [...mcpToolIdentityFailures(catalog).values()];
+    throwMcpFailures(mcpToolIdentityFailures(catalog));
+}
+
+function throwMcpFailures(failures: ReadonlyMap<string, string>): void {
+    const all = [...failures.values()];
     const prefix = `${MCP_STDIO_RUN_AS_CONFLICT}: `;
-    const errors = failures.filter((reason) => !reason.startsWith(prefix));
+    const errors = all.filter((reason) => !reason.startsWith(prefix));
     if (errors.length) throw invalid(`MCP tool identity declarations are invalid: ${errors.join(" ")}`);
-    const conflicts = failures.filter((reason) => reason.startsWith(prefix)).map((reason) => reason.slice(prefix.length));
+    const conflicts = all.filter((reason) => reason.startsWith(prefix)).map((reason) => reason.slice(prefix.length));
     if (conflicts.length) throw stdioConflictError(conflicts.join(" | "));
+}
+
+function stringRecord(value: unknown, where: string): Record<string, string> | undefined {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(`${where} must be an object of strings.`);
+    const out: Record<string, string> = {};
+    for (const key of Object.keys(value).sort()) {
+        const item = (value as Record<string, unknown>)[key];
+        if (typeof item !== "string") throw invalid(`${where}.${key} must be a string.`);
+        out[key] = item;
+    }
+    return out;
+}
+
+function normalizeMcpBinding(id: string, entry: unknown): McpTransportBinding {
+    const where = `MCP catalog ${id}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw invalid(`${where} must be an object.`);
+    const raw = entry as Record<string, unknown>;
+    if (raw.transport !== "http" && raw.transport !== "stdio") throw invalid(`${where}: transport must be "http" or "stdio".`);
+    const optionalString = (field: string) => {
+        if (raw[field] === undefined) return undefined;
+        if (typeof raw[field] !== "string" || raw[field] === "") throw invalid(`${where}: ${field} must be a non-empty string.`);
+        return raw[field] as string;
+    };
+    const args = raw.args === undefined ? undefined : Array.isArray(raw.args) && raw.args.every((a) => typeof a === "string")
+        ? Object.freeze([...raw.args as string[]]) : (() => { throw invalid(`${where}: args must be an array of strings.`); })();
+    const headers = stringRecord(raw.headers, `${where}.headers`);
+    const env = stringRecord(raw.env, `${where}.env`);
+    const binding: Record<string, unknown> = { transport: raw.transport };
+    for (const [field, value] of [["url", optionalString("url")], ["credentialTarget", optionalString("credentialTarget")],
+        ["command", optionalString("command")], ["cwd", optionalString("cwd")]] as const) if (value !== undefined) binding[field] = value;
+    if (headers) binding.headers = Object.freeze(headers);
+    if (args) binding.args = args;
+    if (env) binding.env = Object.freeze(env);
+    return Object.freeze(binding) as unknown as McpTransportBinding;
+}
+
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+    if (value && typeof value === "object") {
+        return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+    }
+    return JSON.stringify(value);
+}
+
+function mcpBindingFingerprint(binding: McpTransportBinding): string {
+    return createHash("sha256").update(canonicalJson(binding)).digest("hex");
+}
+
+/**
+ * The transport binding of one MCP catalog definition as the CLI would be given it (type, url, headers, command, args,
+ * env, cwd; non-string values dropped), with the credential target the deployment gave it. "http" and "sse" are HTTP.
+ */
+export function mcpTransportBindingOf(definition: unknown, credentialTarget?: string | null): McpTransportBinding {
+    const cfg = (definition && typeof definition === "object" ? definition : {}) as Record<string, unknown>;
+    const strings = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>
+        : undefined;
+    const remote = cfg.type === "http" || cfg.type === "sse" || (typeof cfg.url === "string" && typeof cfg.command !== "string");
+    const raw: Record<string, unknown> = remote
+        ? { transport: "http", url: typeof cfg.url === "string" && cfg.url ? cfg.url : undefined, headers: strings(cfg.headers),
+            credentialTarget: typeof credentialTarget === "string" && credentialTarget ? credentialTarget : undefined }
+        : { transport: "stdio", command: typeof cfg.command === "string" && cfg.command ? cfg.command : undefined,
+            args: Array.isArray(cfg.args) ? cfg.args.filter((a) => typeof a === "string") : undefined, env: strings(cfg.env),
+            cwd: typeof cfg.cwd === "string" && cfg.cwd ? cfg.cwd : undefined,
+            credentialTarget: typeof credentialTarget === "string" && credentialTarget ? credentialTarget : undefined };
+    for (const key of Object.keys(raw)) if (raw[key] === undefined) delete raw[key];
+    return normalizeMcpBinding("definition", raw);
+}
+
+/** The fingerprint publishMcpToolPolicy gives a binding (equal fingerprints, equal binding). */
+export function mcpTransportBindingFingerprint(binding: McpTransportBinding): string {
+    return mcpBindingFingerprint(normalizeMcpBinding("binding", binding));
+}
+
+/** The current MCP policy generation: it moves on every change of the rows or the published bindings. */
+export function mcpToolPolicyGeneration(): number {
+    return mcpPolicyGeneration;
+}
+
+/** The published transport binding of a canonical server id, or null when none is published. */
+export function mcpPublishedBinding(server: string): PublishedMcpBinding | null {
+    return typeof server === "string" ? mcpPublishedBindings.get(server) ?? null : null;
+}
+
+/** Called synchronously after each publication (and each row change) with the new generation. Answers the unsubscribe. */
+export function onMcpToolPolicyPublished(listener: (generation: number) => void): () => void {
+    mcpPolicyListeners.add(listener);
+    return () => { mcpPolicyListeners.delete(listener); };
+}
+
+/**
+ * Publish one MCP policy snapshot: the catalog's transport bindings and, when given, a complete replacement of the
+ * per-method rows. Both are built and validated together against the sealed registry (malformed or retired rows,
+ * unregistered ids, a deployment server missing from the catalog, a malformed binding: IDENTITY_REGISTRY_INVALID; a
+ * STDIO server whose methods do not share one runAs: MCP_STDIO_RUN_AS_CONFLICT) and then installed at once under a new
+ * generation. A rejected publication changes nothing: the last valid rows, bindings and generation stay in force.
+ * Omitted parts keep their current value. Answers the new generation.
+ */
+export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, McpTransportBinding>>; rows?: McpToolIdentityManifest }): number {
+    // The first read seals the registry, as every other read does.
+    identityRegistry();
+    if (!sealed) throw invalid("an MCP policy is published after sealIdentityRegistry().");
+    if (!input || typeof input !== "object" || (input.catalog === undefined && input.rows === undefined)) {
+        throw invalid("publishMcpToolPolicy needs a catalog, rows or both.");
+    }
+    let rows: ReadonlyMap<string, ReadonlyMap<string, StoredToolIdentityRow>> = mcpToolRows;
+    if (input.rows !== undefined) {
+        if (input.rows === null || typeof input.rows !== "object" || Array.isArray(input.rows)) throw invalid("mcpServers must be an object keyed by MCP server id.");
+        const staged = new Map<string, ReadonlyMap<string, StoredToolIdentityRow>>();
+        for (const [server, entry] of Object.entries(input.rows)) staged.set(server, normalizeMcpServer(server, entry));
+        rows = staged;
+    }
+    let bindings: ReadonlyMap<string, PublishedMcpBinding> = mcpPublishedBindings;
+    if (input.catalog !== undefined) {
+        if (input.catalog === null || typeof input.catalog !== "object" || Array.isArray(input.catalog)) throw invalid("the MCP catalog must be an object keyed by canonical server id.");
+        const staged = new Map<string, PublishedMcpBinding>();
+        for (const [id, entry] of Object.entries(input.catalog)) {
+            parseMcpServerId(id, `MCP catalog ${id}`);
+            const binding = normalizeMcpBinding(id, entry);
+            staged.set(id, Object.freeze({ binding, fingerprint: mcpBindingFingerprint(binding) }));
+        }
+        bindings = staged;
+    }
+    const catalog: Record<string, McpToolIdentityCatalogEntry> = {};
+    for (const [id, published] of bindings) catalog[id] = { transport: published.binding.transport };
+    throwMcpFailures(mcpToolIdentityFailures(catalog, rows));
+    if (rows !== mcpToolRows) {
+        mcpToolRows.clear();
+        for (const [server, serverRows] of rows) mcpToolRows.set(server, serverRows);
+    }
+    mcpPublishedBindings = bindings;
+    bumpMcpPolicy();
+    return mcpPolicyGeneration;
 }
 
 // ── Root admissions ────────────────────────────────────────────────
@@ -1381,6 +1643,8 @@ export function resetIdentityRegistryForTests(): void {
     registrationFailure = null;
     toolIdentityRows.clear();
     mcpToolRows.clear();
+    mcpPublishedBindings = new Map();
+    bumpMcpPolicy();
     builtinToolNames.clear();
     validatedToolIdentities = null;
 }

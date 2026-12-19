@@ -16,7 +16,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
 import { IDENTITY_MCP_RELAY_SOCKET_ENV, IDENTITY_MCP_RELAY_TICKET_ENV } from "../../dist/identity-mcp-relay.js";
-import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -61,6 +61,7 @@ function managerFixture(t, { relay } = {}) {
     declareTestMcpMethods({ cluster: { read: { visibleTo: ["default"], runAs: "inherit" } } });
     const home = tmp("ps-useronly-home-");
     const configs = [];
+    publishTestMcpCatalog({ wiq: USER_ONLY, cluster: CLUSTER });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { wiq: USER_ONLY, cluster: CLUSTER },
         mcpIdentityContexts: new Map([["wiq", new Set(["user"])]]),

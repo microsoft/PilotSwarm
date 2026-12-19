@@ -9,7 +9,8 @@
 import {
     registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider,
     resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity, declareMcpToolIdentities,
-    declaredToolIdentities, validateToolIdentityDeclarations, admitIdentityRoot,
+    declaredToolIdentities, declaredToolIdentityBindings, validateToolIdentityDeclarations, admitIdentityRoot,
+    publishMcpToolPolicy, mcpTransportBindingOf,
 } from "../../dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../dist/identity-base.js";
 import { legacyIdentityPins } from "../../dist/identity-sessions.js";
@@ -118,7 +119,8 @@ export function declareRunAsMeToolAccess({ tools = [], stampTools = [], mcpServe
             tools: Object.fromEntries(methods.map((method) => [method, { visibleTo: ["default", "user"], runAs: "inherit" }])),
         }])));
     }
-    const known = [...declaredToolIdentities().keys()];
+    // The inventory a worker would register: every declared tool row's name (bound or not yet), and the built-ins.
+    const known = [...new Set([...declaredToolIdentities().keys(), ...declaredToolIdentityBindings()])];
     const named = (origin) => known.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
     validateToolIdentityDeclarations({
@@ -167,4 +169,14 @@ export function declareTestTools(...names) {
 /** Per-method MCP rows for test servers: { <server>: { <method>: row } }, declared as the deployment form. */
 export function declareTestMcpMethods(servers) {
     declareMcpToolIdentities(Object.fromEntries(Object.entries(servers).map(([server, tools]) => [server, { tools }])));
+}
+
+/**
+ * Publish an MCP catalog as a worker does at startup: { <canonical server id>: <definition as in .mcp.json> }, with
+ * optional credential targets. The HTTP dispatch gate serves only published bindings, so a test that runs sessions on
+ * a SessionManager without a worker publishes its servers here.
+ */
+export function publishTestMcpCatalog(servers, credentialTargets = {}) {
+    publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(servers).map(([id, definition]) =>
+        [id, mcpTransportBindingOf(definition, credentialTargets[id])])) });
 }

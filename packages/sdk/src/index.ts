@@ -214,7 +214,11 @@ export {
     mcpCanonicalServerId,
     MCP_TOOL_UNDECLARED,
     MCP_STDIO_RUN_AS_CONFLICT,
+    MCP_DISPATCH_STALE,
+    publishMcpToolPolicy,
+    mcpToolPolicyGeneration,
 } from "./identity-registry.js";
+export { MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
 export { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 export { evaluateToolIdentity, mcpToolIdentityDecision, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED, TOOL_UNDECLARED, type ToolIdentityCheckResult, type ToolIdentityCheckInput } from "./tool-identity-check.js";
 export type {
@@ -222,6 +226,7 @@ export type {
     EffectiveToolIdentityDeclaration,
     McpServerToolIdentities,
     McpToolIdentityManifest,
+    McpTransportBinding,
     ToolRunAs,
     ToolBindingOrigin,
     ToolScopeOverrides,

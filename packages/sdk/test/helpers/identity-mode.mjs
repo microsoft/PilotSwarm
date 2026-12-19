@@ -139,12 +139,14 @@ export async function withoutIdentitySessions(fn) {
 export const MCP_OFFERED = !IDENTITY_MODE;
 
 /** Normal mode: each named server has the url (undefined: not offered). Identity mode: no MCP server at all. */
-export function assertOfferedMcp(assert, sdkConfig, expected) {
+export function assertOfferedMcp(assert, sdkConfig, expected, manager) {
     if (IDENTITY_MODE) {
         assert.equal(sdkConfig.mcpServers, undefined, "identity mode: no MCP server is offered (stamp class)");
         return;
     }
-    for (const [name, url] of Object.entries(expected)) assert.equal(sdkConfig.mcpServers?.[name]?.url, url, `MCP server ${name}`);
+    // An HTTP server reaches the CLI as a gate endpoint; the manager tells which upstream binding it stands for.
+    const upstream = (cfg) => (cfg ? manager?.describeMcpLaunch?.(cfg)?.url ?? cfg.url : undefined);
+    for (const [name, url] of Object.entries(expected)) assert.equal(upstream(sdkConfig.mcpServers?.[name]), url, `MCP server ${name}`);
 }
 
 /**

@@ -78,7 +78,12 @@ test("local portal and native-enabled worker agree on named agents and preserve 
         }
         assert.equal(configs[0].mcpServers?.deepwiki, undefined, "generic sessions do not inherit named MCP grants");
         assert.deepEqual(Object.keys(configs[1].mcpServers), ["deepwiki"]);
-        assert.equal(configs[1].mcpServers.deepwiki.url, "https://mcp.deepwiki.com/mcp");
+        // The CLI gets the session's local gate endpoint; it stands for the published DeepWiki upstream (no header).
+        assert.match(configs[1].mcpServers.deepwiki.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//);
+        assert.equal(configs[1].mcpServers.deepwiki.headers, undefined);
+        const launch = worker.sessionManager.describeMcpLaunch(configs[1].mcpServers.deepwiki);
+        assert.equal(launch?.url, "https://mcp.deepwiki.com/mcp");
+        assert.equal(launch?.headers, undefined, "a public server carries no configured header");
         // T4.7: the named session is offered exactly the app's three declared DeepWiki methods (no "*", no other method).
         assert.deepEqual([...configs[1].mcpServers.deepwiki.tools].sort(), ["ask_question", "read_wiki_contents", "read_wiki_structure"]);
         assert.ok(worker.allowedAgentNames.includes("deepwiki"), "SDK local task profiles must not replace durable blueprints");

@@ -136,6 +136,12 @@ export interface IdentityUserFetchInit {
     deferApproval?: boolean;
     /** With deferApproval: first wait until this time (epoch ms; capped by the broker) for the owner's answer. */
     deferApprovalUntil?: number;
+    /**
+     * The caller's last check, run synchronously after every other check and right before the send, with nothing awaited
+     * in between. A throw sends nothing and is rethrown unchanged (a dispatch gate refuses a call whose authorization
+     * went stale while the token was read or the owner's approval was awaited).
+     */
+    assertBeforeSend?: () => void;
 }
 
 export type IdentityUserFetch = (
@@ -597,6 +603,9 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         if (expiresAt <= Date.now()) {
             release();
             throw expired(label);
+        }
+        if (typeof init.assertBeforeSend === "function") {
+            try { init.assertBeforeSend(); } catch (err) { release(); throw err; }
         }
         let res: Response;
         if (gate) gate.state = "dispatched";

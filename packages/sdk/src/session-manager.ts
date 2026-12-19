@@ -1,5 +1,5 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict } from "./identity-registry.js";
+import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
@@ -115,6 +115,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { createMcpHttpGate, type McpHttpGateHost, type McpHttpGateUserSend } from "./mcp-http-gate.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEHYDRATE_STORE_MAX_RETRIES = 1;
@@ -547,6 +548,8 @@ export interface WorkerDefaults {
     mcpCredentialTargets?: Map<string, string>;
     /** The worker's identity MCP relay, or null when user-token delegation is off. */
     identityMcpRelay?: () => IdentityMcpRelayHost | null;
+    /** The owner's route for an owner-bound executor of an HTTP MCP call (the user fetch), or null when it is off. */
+    mcpUserSend?: () => McpHttpGateUserSend | null;
     /**
      * Whether a named agent copy may run as you, computed by the worker now (null: the worker does not have it).
      * Without it, no named agent starts in a Run-as-me tree.
@@ -1681,6 +1684,8 @@ export class SessionManager {
     private sessionIdentityModes = new Map<string, SessionIdentityMode>();
     /** The resolved trusted tool caller identity of each session (WO-TOOL-DECL); a session's identity never changes. */
     private toolCallerIdentities = new Map<string, string>();
+    /** The session-bound HTTP MCP gate, created on first use. */
+    private mcpHttpGate: McpHttpGateHost | null = null;
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
@@ -3487,6 +3492,62 @@ export class SessionManager {
      * identity schema or no identity lookup, or a row carrying no identity at all, X is the default identity only when
      * that is the only registered identity. Anything else that cannot be resolved is null: the call is refused.
      */
+    /** The HTTP MCP gate, created on first use. */
+    private _mcpGate(): McpHttpGateHost {
+        if (!this.mcpHttpGate) {
+            this.mcpHttpGate = createMcpHttpGate({
+                callerIdentity: (sessionId) => this._toolCallerIdentityId(sessionId),
+                userSend: () => this.workerDefaults.mcpUserSend?.() ?? null,
+            });
+        }
+        return this.mcpHttpGate;
+    }
+
+    /**
+     * Audit and tests: what an HTTP server of a session's CLI configuration stands for (its gate endpoint's published
+     * upstream URL, configured headers and credential target), or null for anything else.
+     */
+    describeMcpLaunch(cfg: { url?: unknown } | null | undefined): Record<string, unknown> | null {
+        if (typeof cfg?.url !== "string") return null;
+        const described = this.mcpHttpGate?.describe(cfg.url);
+        return described ? { ...described.binding, type: "http", canonicalId: described.canonicalId } : null;
+    }
+
+    /** End a session's MCP dispatch: its gate endpoints stop answering at once. Other sessions are untouched. */
+    private _closeMcpDispatch(sessionId: string): void {
+        this.mcpHttpGate?.closeSession(sessionId);
+    }
+
+    /**
+     * The CLI's copy of a session's MCP servers, right before a create or resume: every HTTP server becomes a local
+     * endpoint of the dispatch gate bound to its published binding (the CLI holds no upstream URL and no header). A
+     * server without a trusted canonical id or a published HTTP binding, and a transport the gate cannot front (legacy
+     * SSE), is dropped (fail closed). STDIO servers pass unchanged.
+     */
+    private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
+        canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
+        const out: Record<string, any> = {};
+        for (const [name, cfg] of Object.entries(servers)) {
+            if (!cfg || typeof cfg !== "object") continue;
+            const remote = cfg.type === "http" || cfg.type === "sse" || (typeof cfg.url === "string" && typeof cfg.command !== "string");
+            if (!remote) { out[name] = cfg; continue; }
+            const canonicalId = canonicalOf(name);
+            if (!canonicalId || cfg.type !== "http") {
+                console.warn(`[SessionManager] MCP server "${name}" ${canonicalId ? "uses a transport the dispatch gate cannot front" : "has no trusted binding"}; not offered.`);
+                continue;
+            }
+            try {
+                const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
+                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
+                out[name] = { type: "http", url, ...(Array.isArray(cfg.tools) ? { tools: [...cfg.tools] } : {}),
+                    ...(typeof cfg.timeout === "number" ? { timeout: cfg.timeout } : {}) };
+            } catch (error) {
+                console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
+            }
+        }
+        return out;
+    }
+
     /** The trusted caller identity of a session's tool calls (_toolCallerIdentityId), for the identity MCP relay's per-request check. */
     toolCallerIdentityId(sessionId: string): Promise<string | null> {
         return this._toolCallerIdentityId(sessionId);
@@ -4906,25 +4967,30 @@ export class SessionManager {
             ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => admittedMcpTargets.has(name) && admittedMcpTargets.get(name) === undefined))
             : effectiveMcpServers;
         const withLiveRelays = async () => {
-            if (!meRelay) return;
-            // A server keeps its admission only if the worker's catalog still gives it the same credential target and
-            // definition and still serves it to the me context. Otherwise it is omitted: a relayed server never starts
-            // as a plain one.
-            const admitted: Record<string, any> = {};
-            const targets = new Map<string, string>();
-            for (const [name, cfg] of Object.entries(effectiveMcpServers)) {
-                if (!admittedMcpTargets.has(name)) continue;
-                const target = admittedMcpTargets.get(name);
-                const current = this.workerDefaults.mcpCredentialTargets?.get(name);
-                if (current !== target || catalogMcpDefinition(name) !== admittedMcpDefinitions.get(name)
-                    || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, name, mcpContext)) {
-                    console.warn(`[SessionManager] MCP server "${name}" changed in the worker's catalog before its relay opened; omitted.`);
-                    continue;
+            let servers: Record<string, any>;
+            if (!meRelay) servers = { ...cliMcpServers };
+            else {
+                // A server keeps its admission only if the worker's catalog still gives it the same credential target and
+                // definition and still serves it to the me context. Otherwise it is omitted: a relayed server never starts
+                // as a plain one.
+                const admitted: Record<string, any> = {};
+                const targets = new Map<string, string>();
+                for (const [name, cfg] of Object.entries(effectiveMcpServers)) {
+                    if (!admittedMcpTargets.has(name)) continue;
+                    const target = admittedMcpTargets.get(name);
+                    const current = this.workerDefaults.mcpCredentialTargets?.get(name);
+                    if (current !== target || catalogMcpDefinition(name) !== admittedMcpDefinitions.get(name)
+                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, name, mcpContext)) {
+                        console.warn(`[SessionManager] MCP server "${name}" changed in the worker's catalog before its relay opened; omitted.`);
+                        continue;
+                    }
+                    admitted[name] = cfg;
+                    // An HTTP server's credential goes through the dispatch gate; a STDIO server's through the relay.
+                    if (target !== undefined && (cfg as { type?: unknown }).type !== "http") targets.set(name, target);
                 }
-                admitted[name] = cfg;
-                if (target !== undefined) targets.set(name, target);
+                servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
-            const servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
+            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
             if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
             else delete sessionConfig.mcpServers;
         };
@@ -5461,6 +5527,7 @@ export class SessionManager {
     /** Release snapshots with their SDK handle; application tools survive ordinary hydration. */
     private _forgetWarmSession(sessionId: string): void {
         this.workerDefaults.identityMcpRelay?.()?.closeSession(sessionId);
+        this._closeMcpDispatch(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.sessions.delete(sessionId);
         // Releases the session's client: when it was the client's last user
@@ -6451,6 +6518,9 @@ export class SessionManager {
         }
         this.workflowToolGeneration += 1;
         this.workflowToolShares.clear();
+        // The HTTP MCP gate stops answering.
+        const gate = this.mcpHttpGate; this.mcpHttpGate = null;
+        await gate?.closeAll().catch(() => undefined);
         // An earlier generation's teardowns never hold back a later generation's shares.
         this.workflowToolTeardowns.clear();
         this.unsubscribeFeatureFlags?.();

@@ -1,5 +1,5 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { declaredToolIdentities, mcpCanonicalServerId, mcpToolIdentityFailures, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateMcpToolIdentities, validateToolIdentityDeclarations, type McpToolIdentityCatalogEntry } from "./identity-registry.js";
+import { declaredToolIdentities, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
@@ -47,7 +47,7 @@ import { DEFAULT_IDENTITY_MODE, recordIdentityPlatformRefusal } from "./identity
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
 import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
-import { createIdentityMcpRelayHost, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { createIdentityMcpRelayHost, identityMcpRelaySendFor, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
 import {
     afterIdentityTokenStopBaseline, identityDelegationStopSupport, startIdentityTokenStopWatcher, type IdentityTokenStopWatcher,
 } from "./identity-token-stop.js";
@@ -484,7 +484,8 @@ export class PilotSwarmWorker {
     /** Loaded server name → its canonical id ("<name>" for a deployment server, "pkg:<packageId>/<name>" for a package's). */
     private _mcpCanonicalIds = new Map<string, string>();
     /** Canonical ids whose rows failed validation after a catalog change: offered no methods until they validate again. */
-    private _mcpRejectedServers = new Set<string>();
+    /** Loaded servers whose definition differs from the published MCP policy (a refresh was rejected): offered nothing. */
+    private _mcpUnpublishedServers = new Set<string>();
     /** Last install report — carried in the registry heartbeat's state. */
     private _agentPackagesInstalled: Record<string, { semver: string; sha256: string; status: string; error?: string }> = {};
     /** Worker-registry lifecycle phase (docs/proposals/worker-registry.md). */
@@ -518,11 +519,10 @@ export class PilotSwarmWorker {
         ManagedSession._childManagementToolDefs();
         const knownBindings = [...declaredToolIdentities().keys()];
         const bindingNames = (origin: string) => knownBindings.filter((key) => key.startsWith(`${origin}:`)).map((key) => key.slice(origin.length + 1));
-        validateToolIdentityDeclarations({
-            builtins: [...new Set([...bindingNames("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-            tools: bindingNames("tool"),
-            toolScopeOverrides: options.toolScopeOverrides,
-        });
+        this._builtinToolInventory = [...new Set([...bindingNames("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+        // The registered tools bind their rows at start() and at each package refresh (_validateToolIdentities); here
+        // nothing is registered yet, so no "tool:" or "package:" row is bound (each names an absent tool, a warning).
+        validateToolIdentityDeclarations({ builtins: this._builtinToolInventory, tools: [], toolScopeOverrides: options.toolScopeOverrides });
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
@@ -577,9 +577,9 @@ export class PilotSwarmWorker {
 
         // Load plugins and merge with direct config — must happen before SessionManager init
         this._loadPlugins();
-        // The per-method MCP rows against the loaded catalog: an unknown deployment server or a STDIO server whose methods
-        // declare more than one runAs stops the worker here, before it serves.
-        this._validateMcpToolIdentities("startup");
+        // The per-method MCP rows and the loaded catalog's transport bindings, published together: an unknown deployment
+        // server or a STDIO server whose methods declare more than one runAs stops the worker here, before it serves.
+        this._publishMcpPolicy("startup");
 
         // Load model providers: explicit file path > auto-discover > env vars
         // fallback. The reloader mtime-watches the resolved file so a
@@ -627,6 +627,10 @@ export class PilotSwarmWorker {
                 mcpIdentityContexts: this._mcpIdentityContexts,
                 mcpCredentialTargets: this._mcpCredentialTargets,
                 identityMcpRelay: () => this._identityMcpRelayWhenReady(),
+                // An owner-bound executor's HTTP MCP calls through the dispatch gate use the same user fetch as the relay,
+                // and only once the relay is ready (after the token-stop baseline).
+                mcpUserSend: () => this._identityUserDelegation && this._identityMcpRelayWhenReady()
+                    ? identityMcpRelaySendFor(this._identityUserDelegation) : null,
                 runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null }) => this.runAsMeAgentEligibility(agent),
                 deploymentMcpNames: this._deploymentMcpNames,
                 mcpCanonicalServerId: (name: string, sources?: readonly CapabilitySource[]) => this.mcpCanonicalServerId(name, sources),
@@ -788,6 +792,54 @@ export class PilotSwarmWorker {
     }
 
     private _toolIdentityInventoryLogged = new Set<string>();
+    private _builtinToolInventory: string[] = [];
+
+    /**
+     * The real inventory the tool identity rows bind to: the registered deployment tools (by name, origin "tool") and
+     * each loaded agent package's tools (origin "package", by package id and name), with the built-ins and overrides.
+     */
+    private _toolIdentityInventory(): ToolIdentityInventory {
+        const packageTools: Record<string, Set<string>> = {};
+        for (const tools of this._agentPackageToolsByPackage.values()) {
+            for (const [name, tool] of tools) {
+                const origin = packageToolOrigin(tool);
+                if (origin) (packageTools[origin] ??= new Set()).add(name);
+            }
+        }
+        return {
+            builtins: this._builtinToolInventory,
+            tools: [...this.toolRegistry.values()].filter((tool) => !isBuiltinToolDefinition(tool)).map((tool) => String((tool as any).name)),
+            packageTools: Object.fromEntries(Object.entries(packageTools).map(([id, names]) => [id, [...names]])),
+            toolScopeOverrides: this.config.toolScopeOverrides,
+        };
+    }
+
+    /**
+     * Bind the tool identity rows to the real registered inventory (ruling on rows that bind later): at start() and at
+     * each package refresh, before the new tools are offered. A tool registered after that, or a package tool whose
+     * name matches a deployment row, is bound by no row until a validation lists its own (origin, name): it is offered
+     * to nobody and refused (TOOL_UNDECLARED). At start a failure stops the worker; on a refresh the last valid binding
+     * stays in force.
+     */
+    private _validateToolIdentities(phase: "start" | "refresh"): void {
+        try {
+            validateToolIdentityDeclarations(this._toolIdentityInventory());
+        } catch (error) {
+            if (phase === "start") throw error;
+            console.error(`[PilotSwarmWorker] tool identity rows not rebound after a package refresh; the last valid binding keeps serving: ${(error as Error).message}`);
+        }
+        // A package tool named like a deployment row stays undeclared: logged once.
+        for (const [packageId, tools] of this._agentPackageToolsByPackage) {
+            for (const name of tools.keys()) {
+                const key = `shadow:${packageId}/${name}`;
+                if (declaredToolIdentities().has(`tool:${name}`) && !declaredToolIdentities().has(`package:${packageToolOrigin(tools.get(name)) ?? packageId}/${name}`)
+                    && !this._toolIdentityInventoryLogged.has(key)) {
+                    this._toolIdentityInventoryLogged.add(key);
+                    console.warn(`[PilotSwarmWorker] TOOL_UNDECLARED: package ${packageId} tool "${name}" has the name of a deployment tool row; a package tool takes only its own "package:" row, so it is offered to nobody.`);
+                }
+            }
+        }
+    }
 
     /**
      * IDENT-MANIFEST (OSS break, risk R2): a registered deployment or package tool without a row is offered to nobody and
@@ -1515,6 +1567,8 @@ export class PilotSwarmWorker {
                     callerIdentity: (sessionId) => this.sessionManager.toolCallerIdentityId(sessionId),
                 })));
         }
+        // The registered tools are final here: bind the tool identity rows to them before anything is served.
+        this._validateToolIdentities("start");
         // Tool classes and the MCP catalog are final here: publish which named agents may run as you.
         await this._publishRunAsMeEligibility();
 
@@ -1948,7 +2002,8 @@ export class PilotSwarmWorker {
             for (const pkg of result.packages) {
                 if (pkg.status !== "ok" || !pkg.workerModulePath) continue;
                 try {
-                    const tools = await loadAgentPackageTools(pkg, { workerNodeId: this.config.workerNodeId });
+                    const tools = (await loadAgentPackageTools(pkg, { workerNodeId: this.config.workerNodeId }))
+                        .map((tool: any) => markPackageTool(tool, (pkg as { pinnedOf?: string }).pinnedOf ?? pkg.packageId));
                     const collision = findReservedPackageToolName(
                         tools.map((tool: any) => String(tool?.name || "")),
                         [
@@ -1977,7 +2032,8 @@ export class PilotSwarmWorker {
             for (const pkg of pinnedRevisions) {
                 if (pkg.status !== "ok" || !pkg.workerModulePath) continue;
                 try {
-                    const tools = await loadAgentPackageTools(pkg, { workerNodeId: this.config.workerNodeId });
+                    const tools = (await loadAgentPackageTools(pkg, { workerNodeId: this.config.workerNodeId }))
+                        .map((tool: any) => markPackageTool(tool, (pkg as { pinnedOf?: string }).pinnedOf ?? pkg.packageId));
                     const collision = findReservedPackageToolName(
                         tools.map((tool: any) => String(tool?.name || "")),
                         [
@@ -2044,9 +2100,11 @@ export class PilotSwarmWorker {
             this._resetLoadedPluginState();
             this.config.pluginDirs = [...this._basePluginDirs, ...okDirs];
             this._loadPlugins();
-            this._validateMcpToolIdentities("refresh");
+            this._publishMcpPolicy("refresh");
             this._agentPackageTools = packageTools;
             this._agentPackageToolsByPackage = packageToolsByPackage;
+            // The new package tools bind to their own rows before they are offered (no await in between).
+            this._validateToolIdentities("refresh");
             this._pushMergedToolRegistry();
             // A package was enabled, published or pinned (the registry epoch moved): recompute the published eligibility.
             await this._publishRunAsMeEligibility();
@@ -2545,28 +2603,39 @@ export class PilotSwarmWorker {
                 && Object.hasOwn(candidate.mcpServers ?? {}, name));
             id = source?.packageId ? mcpCanonicalServerId(name, source.packageId) : null;
         }
-        return id !== null && !this._mcpRejectedServers.has(id) ? id : null;
+        return id !== null && !this._mcpUnpublishedServers.has(id) ? id : null;
     }
 
     /**
-     * The per-method MCP rows against the loaded catalog (canonical id → transport). At startup a failure stops the worker.
-     * After a reload or package merge each server whose own rows fail (an unknown deployment server, a STDIO runAs
-     * conflict) is logged and offered no methods until its rows validate again; the others keep theirs.
+     * Publish the MCP policy: the per-method rows with the loaded catalog's transport bindings (canonical id → transport,
+     * URL, configured headers, credential target or launch definition), validated together. At startup a failure stops
+     * the worker. After a reload or package merge a failure publishes nothing: the last valid rows and bindings keep
+     * serving, and each loaded server whose definition differs from them is offered no methods until a later refresh
+     * publishes it.
      */
-    private _validateMcpToolIdentities(phase: "startup" | "refresh"): void {
-        const catalog: Record<string, McpToolIdentityCatalogEntry> = {};
+    private _publishMcpPolicy(phase: "startup" | "refresh"): void {
+        const catalog: Record<string, McpTransportBinding> = {};
+        const failed: string[] = [];
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             const id = this._mcpCanonicalIds.get(name);
             if (!id) continue;
-            const type = (cfg as { type?: unknown } | null)?.type;
-            catalog[id] = { transport: type === "http" || type === "sse" ? "http" : "stdio" };
+            try { catalog[id] = mcpTransportBindingOf(cfg, this._mcpCredentialTargets.get(name)); }
+            catch (error) { failed.push(`${id}: ${(error as Error).message}`); }
         }
-        if (phase === "startup") { validateMcpToolIdentities(catalog); return; }
-        const failures = mcpToolIdentityFailures(catalog);
-        this._mcpRejectedServers.clear();
-        for (const [id, reason] of failures) {
-            console.error(`[PilotSwarmWorker] MCP server ${id} is offered no methods after a catalog change: ${reason}`);
-            this._mcpRejectedServers.add(id);
+        try {
+            if (failed.length) throw new Error(`MCP catalog definitions are invalid: ${failed.join(" ")}`);
+            publishMcpToolPolicy({ catalog });
+            this._mcpUnpublishedServers.clear();
+        } catch (error) {
+            if (phase === "startup") throw error;
+            console.error(`[PilotSwarmWorker] MCP policy not published after a catalog change; the last valid one keeps serving: ${(error as Error).message}`);
+            this._mcpUnpublishedServers.clear();
+            for (const [name] of Object.entries(this._loadedMcpServers)) {
+                const id = this._mcpCanonicalIds.get(name);
+                if (!id) continue;
+                const binding = catalog[id];
+                if (!binding || mcpPublishedBinding(id)?.fingerprint !== mcpTransportBindingFingerprint(binding)) this._mcpUnpublishedServers.add(id);
+            }
         }
     }
 

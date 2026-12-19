@@ -13,11 +13,14 @@ import { SessionManager, agentOwnerKey, packageAgentKey } from "../../dist/sessi
 import { resolveTopLevelAgentConfig } from "../../dist/orchestration/runtime.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { assertOfferedMcp, MCP_OFFERED, openWorkflowToolSession } from "../helpers/identity-mode.mjs";
-import { declareTestMcpMethods, declareTestTools } from "../helpers/identity-registry.mjs";
+import { declareTestMcpMethods, declareTestTools, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 declareTestTools("app_tool", "application_tool", "catalog", "deployment_catalog", "framework_tool", "ordinary_tool", "search_catalog");
 // The fixture's MCP servers ("base" and the agent's "specialist") each offer one method; a server with no row is not offered.
-declareTestMcpMethods({ base: { read: { runAs: "inherit" } }, specialist: { read: { runAs: "inherit" } } });
+// The deployment server "base" is published; the package agent's "specialist" has a package canonical id, so the gate
+// binds the definition of the copy the session selected (an attached package server).
+declareTestMcpMethods({ base: { read: { runAs: "inherit" } }, "pkg:fixture-pkg/specialist": { read: { runAs: "inherit" } } });
+publishTestMcpCatalog({ base: { type: "http", url: "https://base.example" } });
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -44,6 +47,7 @@ function fixture(t, { owner = ALICE, hydrate = false } = {}) {
         frameworkBasePrompt: "FRAMEWORK", appDefaultPrompt: "APP DEFAULT",
         frameworkBaseToolNames: ["framework_tool"], appDefaultToolNames: ["app_tool"],
         agentPromptLookup: {}, agentMcpServers: {}, baseMcpServers: { base: { type: "http", url: "https://base.example" } },
+        mcpCanonicalServerId: (name) => (name === "base" ? "base" : `pkg:fixture-pkg/${name}`),
     };
     const persist = hydrate ? {
         exists: async () => true,
@@ -129,7 +133,7 @@ for (const mode of ["create", "hydrate"]) {
         assert.match(sdk.systemMessage.sections.custom_instructions.content, /shared-package/);
         assert.doesNotMatch(sdk.systemMessage.sections.custom_instructions.content, /private-package/);
         assert.equal(await handler(session, "catalog")(), "shared-handler");
-        assertOfferedMcp(assert, sdk, { specialist: "https://shared.example", base: "https://base.example" });
+        assertOfferedMcp(assert, sdk, { specialist: "https://shared.example", base: "https://base.example" }, h.manager);
         assert.ok(declaration(sdk, "framework_tool"));
         assert.ok(declaration(sdk, "app_tool"));
         assert.ok(declaration(sdk, "spawn_agent"));
@@ -181,7 +185,7 @@ test("refresh snapshots instructions until the next turn and rebinds declaration
     assert.equal(h.calls.at(-1).kind, "resume");
     assert.match(await prompt(sdk), /UPDATED INSTRUCTIONS/);
     assert.match(sdk.systemMessage.sections.custom_instructions.content, /version=2/);
-    assertOfferedMcp(assert, sdk, { specialist: "https://updated.example" });
+    assertOfferedMcp(assert, sdk, { specialist: "https://updated.example" }, h.manager);
     assert.equal(declaration(sdk, "catalog"), undefined, "old declaration removed");
     assert.equal(handler(next, "catalog"), undefined, "old handler removed");
     assert.equal(await handler(next, "search_catalog")(), "updated-handler");
@@ -223,7 +227,7 @@ test("unnamed delegated child drops package tools but retains ordinary inherited
     assert.equal(handler(first, "catalog"), undefined);
     assert.equal(await handler(first, "ordinary_tool")(), "ordinary-v1");
     assert.doesNotMatch(await prompt(h.calls[0].config), /SHARED INSTRUCTIONS|PRIVATE INSTRUCTIONS/);
-    assertOfferedMcp(assert, h.calls[0].config, { specialist: undefined });
+    assertOfferedMcp(assert, h.calls[0].config, { specialist: undefined }, h.manager);
     h.publish({ extraStatic: [tool("ordinary_tool", "ordinary-v2")] });
     const second = await h.manager.getOrCreate("generic", config, { turnIndex: 1 });
     assert.equal(handler(second, "catalog"), undefined);
@@ -279,7 +283,7 @@ for (const changed of ["declaration", "mcp"]) {
         assert.equal(h.calls.length, 2);
         const sdk = h.calls.at(-1).config;
         if (changed === "declaration") assert.equal(declaration(sdk, "catalog").description, "Changed description and semantics");
-        else assertOfferedMcp(assert, sdk, { specialist: "https://changed-only.example" });
+        else assertOfferedMcp(assert, sdk, { specialist: "https://changed-only.example" }, h.manager);
         assert.match(await prompt(sdk), /SHARED INSTRUCTIONS/);
     });
 }
@@ -343,7 +347,7 @@ test("a no-copy snapshot cannot acquire a newly published agent between authoriz
     const sdk = h.calls[0].config;
     assert.doesNotMatch(await prompt(sdk), /SHARED INSTRUCTIONS|PRIVATE INSTRUCTIONS/);
     assert.doesNotMatch(sdk.systemMessage.sections.custom_instructions.content, /shared-package|private-package/);
-    assertOfferedMcp(assert, sdk, { specialist: undefined });
+    assertOfferedMcp(assert, sdk, { specialist: undefined }, h.manager);
 });
 
 for (const release of ["dropWarmSession", "dehydrate"]) {
@@ -404,7 +408,7 @@ for (const hydrate of [false, true]) {
         assert.match(sdk.systemMessage.sections.custom_instructions.content, /deployment-analyst/);
         assert.equal(await handler(session, "deployment_catalog")(), "deployment-handler");
         assert.equal(handler(session, "catalog"), undefined);
-        assertOfferedMcp(assert, sdk, { specialist: "https://deployment.example" });
+        assertOfferedMcp(assert, sdk, { specialist: "https://deployment.example" }, h.manager);
     });
 }
 

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { identityRefusesMcp } from "../helpers/identity-mode.mjs";
-import { declareTestMcpMethods } from "../helpers/identity-registry.mjs";
+import { declareTestMcpMethods, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import {
     WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT, WORKFLOW_DEFINITION_TOOLS_REFUSED, workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters,
 } from "../../dist/workflow/input-policy.js";
@@ -63,6 +63,7 @@ declareTestMcpMethods({ pilotswarm: Object.fromEntries(["read_workflow", "update
 function managerFixture(t) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-wf-a1-registries-"));
     const configs = [];
+    publishTestMcpCatalog({ pilotswarm: { type: "http", url: "http://127.0.0.1:9/mcp", tools: ["*"] } });
     const manager = new SessionManager(undefined, null, { baseMcpServers: { pilotswarm: { type: "http", url: "http://127.0.0.1:9/mcp", tools: ["*"] } } }, home);
     manager.workflowScriptsEnabled = true;
     manager.setFactStore({

@@ -17,7 +17,7 @@ import * as mcpLoader from "../../dist/mcp-loader.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
-import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -103,6 +103,7 @@ function managerFixture(t) {
     declareTestMcpMethods({ cluster: { read: { visibleTo: ["default"], runAs: "inherit" } } });
     const home = tmp("ps-idctx-home-");
     const configs = [];
+    publishTestMcpCatalog({ both: BOTH, cluster: CLUSTER, me: ME });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { both: BOTH, cluster: CLUSTER, me: ME },
         mcpIdentityContexts: new Map([["both", new Set(["default", "user"])], ["me", new Set(["user"])]]),

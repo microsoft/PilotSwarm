@@ -26,6 +26,7 @@ import {
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { guardToolIdentityHandlers, toolIdentityHookDecision } from "../../dist/tool-identity-check.js";
+import { publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 // The servers as a worker defines them. "ado" admits the reader and "ado-rest" does not (the short name is the wide
 // one); "geneva-metrics" admits the reader and "geneva" does not (the long name is the wide one). Each tool list is
@@ -136,6 +137,7 @@ function managerFixture(t) {
     setup();
     const home = mkdtempSync(join(tmpdir(), "ps-tool-identity-overlap-"));
     const configs = [];
+    publishTestMcpCatalog(SERVERS);
     const manager = new SessionManager(undefined, null, { baseMcpServers: SERVERS }, home);
     const handled = [];
     const tools = DEPLOYMENT_TOOLS.map((name) => ({

@@ -16,11 +16,12 @@ import {
 } from "../../src/identity-tool-policy.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import {
-    declaredToolIdentities, declareMcpToolIdentities, declareToolIdentity, identityRegistry, resetIdentityRegistryForTests,
-    validateToolIdentityDeclarations,
+    declaredToolIdentities, declaredToolIdentityBindings, declareMcpToolIdentities, declareToolIdentity, identityRegistry,
+    mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
 const owner = { provider: "test", subject: "alice", email: null, displayName: null };
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
@@ -36,7 +37,8 @@ function declareRunAsMeMcpAccess(mcpServers) {
     declareMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, methods]) => [server, {
         tools: Object.fromEntries(methods.map(method => [method, { visibleTo: ["default", "user"], runAs: "inherit" }])),
     }])));
-    const known = [...declaredToolIdentities().keys()];
+    // The inventory a worker would register: every declared tool row's name (bound or not yet), and the built-ins.
+    const known = [...new Set([...declaredToolIdentities().keys(), ...declaredToolIdentityBindings()])];
     const named = origin => known.filter(key => key.startsWith(`${origin}:`)).map(key => key.slice(origin.length + 1));
     const builtins = [...new Set([...named("builtin"), ...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
     validateToolIdentityDeclarations({
@@ -91,12 +93,16 @@ function publishedSource() {
 
 async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
     useRunAsMeRegistry();
-    // Every fixture server offers "*"; the one method each session may call is "query".
-    declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"] });
-    declareDefaultOnlyMcp({ cluster_only: ["query"], twin: ["query"], pkg_mcp: ["query"] });
     // The deployment's stamp tool has a row (visible to both, runs as default); the Run-as-me service-credential refusal,
     // not the row, keeps it from the user session.
     declareToolIdentity("tool:deploy_lookup", { visibleTo: ["default", "user"], runAs: "default" });
+    // Every fixture server offers "*"; the one method each session may call is "query".
+    declareDefaultOnlyMcp({ cluster_only: ["query"], twin: ["query"], pkg_mcp: ["query"] });
+    declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"] });
+    // The worker's published catalog: the deployment servers, the loaded package server and one "twin" entry (the worker
+    // keeps one definition per name).
+    const servers = { ...deploymentSource().mcpServers, ...publishedSource().mcpServers, ...twinSources()[0].mcpServers };
+    publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(servers).map(([id, definition]) => [id, mcpTransportBindingOf(definition)])) });
     const dir = mkdtempSync(join(tmpdir(), "ps-identity-attach-"));
     const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
@@ -136,6 +142,8 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     });
     const ref = id => capabilityRef(id, sources.find(s => s.id === id).revision, "source");
     return { manager, opened, ref, get state() { return state; },
+        // What each CLI server stands for: a gate endpoint is mapped back to its upstream definition.
+        view: config => JSON.stringify({ ...config, mcpServers: cliMcpView(manager, config?.mcpServers ?? {}) }),
         turn: index => manager.getOrCreate(row.sessionId, { model: "gpt-test" }, { turnIndex: index }) };
 }
 
@@ -188,7 +196,7 @@ describe("use_package in a Run-as-me session", () => {
                 expected_revision: 0, request_id: `twin-${id}` })).rejects.toThrow(/IDENTITY_USER_AUTH_UNAVAILABLE/);
         }
         expect(h.state).toEqual({ revision: 0, selections: [] });
-        expect(JSON.stringify(h.opened.at(-1).mcpServers ?? {})).not.toMatch(/twin\.example/);
+        expect(h.view(h.opened.at(-1))).not.toMatch(/twin\.example/);
     });
 
     it("ATTACH-01: restored selections of an ambiguous server name bind neither definition", async () => {
@@ -199,8 +207,7 @@ describe("use_package in a Run-as-me session", () => {
         await h.turn(0);
         const config = h.opened.at(-1);
         expect(Object.keys(config.mcpServers ?? {})).not.toContain("twin");
-        expect(JSON.stringify(config)).not.toMatch(/cluster-twin\.example\.test/);
-        expect(JSON.stringify(config.mcpServers ?? {})).not.toMatch(/twin\.example/);
+        expect(h.view(config)).not.toMatch(/twin\.example/);
     });
 
     it("ATTACH-01: a single restored selection of the cluster-only twin never reaches the session", async () => {
@@ -208,7 +215,7 @@ describe("use_package in a Run-as-me session", () => {
             { sourceId: "static:cluster-twin", tools: [], mcpServers: ["twin"] },
         ] }, twinSources());
         await h.turn(0);
-        expect(JSON.stringify(h.opened.at(-1))).not.toMatch(/cluster-twin\.example\.test/);
+        expect(h.view(h.opened.at(-1))).not.toMatch(/cluster-twin\.example\.test/);
     });
 
     it("a managed session still attaches tools and servers as before", async () => {

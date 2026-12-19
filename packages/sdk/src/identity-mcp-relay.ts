@@ -71,6 +71,8 @@ export type IdentityMcpRelaySend = (request: {
     body: string | undefined;
     /** Until when (epoch ms) the request may wait for the owner's sign-in before it answers IDENTITY_SIGNIN_PENDING. */
     approvalUntil?: number;
+    /** Run by the user fetch as its last step before the send (a throw sends nothing). */
+    assertBeforeSend?: () => void;
 }) => Promise<Response>;
 
 class RelayError extends Error {
@@ -79,13 +81,13 @@ class RelayError extends Error {
 
 /** The send through the worker's delegation: the session's user fetch, audited under `mcp.<server>`. */
 export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): IdentityMcpRelaySend {
-    return async ({ sessionId, server, resource, url, method, headers, body, approvalUntil }) => {
+    return async ({ sessionId, server, resource, url, method, headers, body, approvalUntil, assertBeforeSend }) => {
         const toolName = `mcp.${server}`.slice(0, 64);
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
             resourceKey: resource.key,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
-        }, url.href, { method, headers, deferApproval: true,
+        }, url.href, { method, headers, deferApproval: true, ...(assertBeforeSend ? { assertBeforeSend } : {}),
             ...(approvalUntil !== undefined ? { deferApprovalUntil: approvalUntil } : {}), ...(body !== undefined ? { body } : {}) }),
         sessionId, { toolName });
         return await run({}, { toolName }) as Response;

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { declareTestMcpMethods, declareTestTools } from "../helpers/identity-registry.mjs";
+import { declareTestMcpMethods, declareTestTools, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
 import * as routing from "../../dist/activity-routing.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -289,9 +289,11 @@ test("an opened ordinary child executes its pinned foreign handler after republi
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(home, { recursive: true, force: true });
     });
+    // The worker's published catalog holds the server; the CLI gets a gate endpoint that stands for it.
+    publishTestMcpCatalog({ data: held.mcpServers.data });
     const session = await manager.getOrCreate("child", { toolGrant: binding }, { turnIndex: 0 });
     assert.ok(configs.at(-1).tools.some(tool => tool.name === "pkg_tool"));
-    assert.equal(configs.at(-1).mcpServers.data.url, "https://one.example.test");
+    assert.equal(manager.describeMcpLaunch(configs.at(-1).mcpServers.data)?.url, "https://one.example.test");
     const permission = configs.at(-1).onPermissionRequest;
     assert.deepEqual(await permission({ kind: "mcp", serverName: "data", toolName: "read" }), { kind: "approve-once" });
     const handler = session.config.tools.find(tool => tool.name === "pkg_tool")?.handler;

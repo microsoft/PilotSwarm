@@ -24,6 +24,7 @@ import * as registry from "../../dist/identity-registry.js";
 import * as check from "../../dist/tool-identity-check.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
+import { publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 const { registerIdentity, ambientProvider, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests } = registry;
 
@@ -246,6 +247,7 @@ function managerFixture(t) {
     registry.validateMcpToolIdentities({ docs: { transport: "stdio" }, notes: { transport: "http" } });
     const home = tmp("ps-mcp-tool-identity-");
     const configs = [];
+    publishTestMcpCatalog({ docs: DOCS, notes: NOTES });
     const manager = new SessionManager(undefined, null, { baseMcpServers: { docs: DOCS, notes: NOTES } }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {

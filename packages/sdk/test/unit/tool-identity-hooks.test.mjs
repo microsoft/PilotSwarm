@@ -23,6 +23,7 @@ import {
 } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 
 const check = await import("../../dist/tool-identity-check.js");
 const exported = (name) => {
@@ -172,6 +173,7 @@ function managerFixture(t) {
     setup();
     const home = mkdtempSync(join(tmpdir(), "ps-tool-identity-hooks-"));
     const configs = [];
+    publishTestMcpCatalog({ docs: DOCS, notes: NOTES });
     const manager = new SessionManager(undefined, null, { baseMcpServers: { docs: DOCS, notes: NOTES } }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
