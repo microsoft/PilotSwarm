@@ -71,6 +71,12 @@ export interface RegenDistillInput {
     /** Per-call override (operator) or deployment distillerModel config. */
     distillerModel?: string;
     archiveArtifactId?: string;
+    /**
+     * The request asked for the deterministic package (regenerate `distill_mode: "deterministic"`). Set by the
+     * orchestration only for such a request, on its in-process distill; absent (an llm request, its fallbacks, or an
+     * execution recorded before this field) behaves as before. When true, no model is resolved and nothing is sent.
+     */
+    requestedDeterministic?: boolean;
 }
 
 export interface RegenDistillResult {
@@ -105,6 +111,7 @@ export interface RegenWorkerDeps {
  * for every identity:
  *   PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1  nothing is sent by either path (the deterministic package only);
  *   PILOTSWARM_REGEN_LLM_DISTILLER="1"     opts the in-process distiller in (off by default).
+ * A request for the deterministic package (RegenDistillInput.requestedDeterministic) is honoured before this policy.
  * When a path may send, admitDistillerModel then limits it to a provider the session's owner may use.
  */
 export function regenTranscriptDisclosure(env: NodeJS.ProcessEnv = process.env): { inProcess: boolean; spawned: boolean; reason: "deterministic-only" | "llm-distiller-off" | null } {
@@ -798,6 +805,11 @@ export async function runRegenDistill(
     // builds on — is opt-in via PILOTSWARM_REGEN_LLM_DISTILLER, and even then
     // any failure or an overall-deadline breach falls back deterministically
     // rather than blocking the flip.
+    // The request's own choice comes first: a deterministic request never reaches a model, whatever the deployment allows.
+    if (input.requestedDeterministic === true) {
+        deps.trace(`distill ${sessionId}: the request asked for the deterministic package — no model`);
+        return finish(fallbackPackage(), "(deterministic)");
+    }
     const disclosure = regenTranscriptDisclosure();
     if (!disclosure.inProcess) {
         deps.trace(`distill ${sessionId}: transcript disclosure off (${disclosure.reason}) — deterministic closure package`);

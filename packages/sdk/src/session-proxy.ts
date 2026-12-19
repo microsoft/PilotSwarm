@@ -1875,7 +1875,7 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("runRegenArchive", { sessionId, epoch, attemptId });
         },
         /** DISTILL (deterministic): closure package in-activity → ResumePackage artifact + bootstrap. */
-        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string }) {
+        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedDeterministic?: boolean }) {
             return ctx.scheduleActivity("runRegenDistill", { sessionId, epoch, attemptId, ...(opts ?? {}) });
         },
         /** Post-flip boundary: epoch_committed event + transcript_epoch + regen_count, one CMS transaction. */
@@ -8488,7 +8488,7 @@ export function registerActivities(
 
     runtime.registerActivity("runRegenDistill", async (
         activityCtx: any,
-        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string },
+        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedDeterministic?: boolean },
     ) => {
         activityCtx.traceInfo(`[runRegenDistill] session=${input.sessionId} epoch=${input.epoch} attempt=${input.attemptId}`);
         return runRegenDistill(regenDeps(activityCtx), input);

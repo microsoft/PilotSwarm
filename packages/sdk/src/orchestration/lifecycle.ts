@@ -1312,6 +1312,8 @@ function* runDeterministicDistill(
         ...((regen as any).distillerContextTier ? { distillerContextTier: (regen as any).distillerContextTier } : {}),
         ...(regen.archiveArtifactId ? { archiveArtifactId: regen.archiveArtifactId } : {}),
         ...((regen as any).archiveChunkIds?.length ? { archiveChunkIds: (regen as any).archiveChunkIds } : {}),
+        // Only a deterministic request carries it, so an llm request and its fallbacks schedule exactly what they did.
+        ...(regen.distillMode === "deterministic" ? { requestedDeterministic: true } : {}),
     });
     const bootstrap = String(distill?.bootstrap ?? "");
     if (!bootstrap) throw new Error("distill produced no bootstrap");
