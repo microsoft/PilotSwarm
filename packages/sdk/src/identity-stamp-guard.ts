@@ -31,6 +31,17 @@ export function runInIdentityTree<T>(sessionId: string | undefined, fn: () => T)
     return storage().run({ sessionId: sessionId || "" }, fn);
 }
 
+/**
+ * The provider-owned inference boundary: runs `fn` outside the identity-tree scope, so the provider adapter may read its
+ * own credential (an instance key or its workload-identity token) to resolve and send one model call. Only the trusted
+ * provider operations of decision-call.ts run here: provider resolution and the HTTP send. Admission, the ledger claim and
+ * settlement, callbacks and the caller's continuation after the await stay in the tree (AsyncLocalStorage.exit changes
+ * only the context of `fn`, never of its caller). Never pass a tool handler or any caller-supplied code.
+ */
+export function runAtInferenceBoundary<T>(fn: () => T): T {
+    return storage().exit(fn);
+}
+
 export function isInIdentityTree(): boolean {
     return storage().getStore() !== undefined;
 }

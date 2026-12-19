@@ -11,6 +11,10 @@
  *                    IDENTITY_TOOL_NOT_SUPPORTED (canvas) or IDENTITY_FACTS_DISABLED (facts). It holds no stamp credential,
  *                    but its data is shared beyond the tree, so the deployment decides. A script step never runs one (it has
  *                    no session);
+ *        inference:  its normal handler, in the session tree: a model call through the provider-owned inference boundary
+ *                    (decide). Admission, budget and the ledger stay in the tree; only the provider's own resolution and
+ *                    send run at the boundary (runAtInferenceBoundary). Callers are still the deployment's
+ *                    (toolScopeOverrides). A script step never runs one (it has no session);
  *        stamp:      refused with IDENTITY_USER_AUTH_UNAVAILABLE (it would act with a stamp credential or reach shared or
  *                    cross-tree data). A tool with no explicit class is stamp (fail closed).
  *   2. the deny list: IDENTITY_DENIED_TOOLS, each entry with its reason. A denied tool is not offered.
@@ -21,7 +25,7 @@
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
 import { userSessionSettings } from "./user-session-settings.js";
 
-export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "stamp";
+export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
 export const IDENTITY_TOOL_CONTEXTS: readonly IdentityToolPolicyContext[] = Object.freeze(["root", "sub-agent", "workflow-agent-step", "script-step"]);
 
@@ -113,9 +117,9 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",
-    // Regeneration: regenerate_context acts on this session, regenerate_agent on a direct child only. An identity
-    // tree always distills deterministically (no distiller session, no model call); see runRegenSpawnDistiller.
-    "regenerate_context", "regenerate_agent",
+    // Regeneration: regenerate_context acts on this session, regenerate_agent on a direct child only. The distiller's
+    // pager reads only the archive the worker assigned to the calling distiller, in the same tree (distiller-tools.ts).
+    "regenerate_context", "regenerate_agent", "read_transcript_page",
     ...CANVAS_TOOLS, ...WORKFLOW_TOOLS,
 ]);
 
@@ -140,6 +144,12 @@ const SETTING_TOOL_FLAG: ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"
 ]);
 
 /**
+ * Model calls made through the provider-owned inference boundary (decision-call.ts). They hold no stamp credential in the
+ * tree: the provider adapter resolves and sends at the boundary, after admission and the ledger claim in the tree.
+ */
+const INFERENCE_TOOLS: ReadonlySet<string> = new Set(["decide"]);
+
+/**
  * Tools that act as the signed-in user through the broker. The SDK names none: a worker adds each tool that declares
  * `identityCredential: "user"` with registerDelegatedTool, and each that declares "stamp" with registerStampTool.
  */
@@ -153,9 +163,8 @@ const registeredStampTools = new Set<string>();
 const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // shared or cross-tree data
     "list_sessions", "send_session_message", "reply_session_message", "write_artifact", "read_artifact", "show_artifact", "list_artifacts",
-    "read_transcript_page",
-    // capability, workspace and decision services (stamp credentials)
-    "decide", "load_agent_guidelines", "load_agent",
+    // capability and workspace services (stamp credentials)
+    "load_agent_guidelines", "load_agent",
     "set_session_workspace", "get_session_workspace",
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
@@ -164,7 +173,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     "grep", "write_bash",
     ...COPILOT_NATIVE_TOOL_NAMES,
     // the rest of the platform namespace (facts and fleet stats, read_session_*, providers, features, motd, packages)
-    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !SETTING_TOOL_FLAG.has(name)),
+    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !SETTING_TOOL_FLAG.has(name) && !INFERENCE_TOOLS.has(name)),
 ]);
 
 function bareName(name: unknown): string {
@@ -178,6 +187,7 @@ export function explicitToolCredentialClass(name: unknown): IdentityToolCredenti
     if (registeredDelegatedTools.has(tool)) return "delegated";
     if (TREE_LOCAL_TOOLS.has(tool)) return "tree-local";
     if (SETTING_TOOL_FLAG.has(tool)) return "setting";
+    if (INFERENCE_TOOLS.has(tool)) return "inference";
     if (STAMP_TOOLS.has(tool) || registeredStampTools.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
     return null;
 }
@@ -276,7 +286,7 @@ export function identityToolRoute(name: unknown, context: IdentityToolPolicyCont
     }
     if (canvas && !flags.canvas) return "refuse-flag-canvas";
     if ((WORKFLOW_TOOLS as readonly string[]).includes(tool) && !flags.workflows) return "refuse-flag-workflows";
-    // cls is tree-local or setting here; a setting tool's flag was checked above.
+    // cls is tree-local, setting or inference here; a setting tool's flag was checked above.
     return "run";
 }
 

@@ -67,7 +67,8 @@ import {
     buildMapReduceSeedPrompt,
     deterministicPackage,
     DISTILLER_SYSTEM_MESSAGE,
-    isIdentityTreeSession,
+    admitDistillerModel,
+    sessionIdentityMode,
     distillInputName,
     distillOutputName,
     packageName,
@@ -76,14 +77,14 @@ import {
     runRegenArchive,
     runRegenDistill,
 } from "./regen-worker.js";
-import { REGEN_DISTILLER_SERVICE_KIND } from "./distiller-tools.js";
+import { distillerSessionIdFor, REGEN_DISTILLER_SERVICE_KIND } from "./distiller-tools.js";
 import { computeCronAtNextFire, type CronAtSchedule } from "./cron-at.js";
 import { SpanStatusCode, trace as otelTrace } from "@opentelemetry/api";
 import { measureLifecycle, runtimeMetrics, type RuntimeMetricUsage } from "./runtime-metrics.js";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -8514,18 +8515,8 @@ export function registerActivities(
     // The distiller is a REAL session (service_kind="regen-distiller") under
     // the served tree's ROOT: lifecycle events, metrics, and normal sweeper
     // cleanup apply because nothing is special-cased. Its id is deterministic
-    // per attempt so activity retries reuse the same session.
-
-    const distillerSessionIdFor = (sessionId: string, epoch: number, attemptId: string): string => {
-        const digest = createHash("sha1")
-            .update(`ps-regen-distiller:${sessionId}:e${epoch}:${attemptId}`)
-            .digest();
-        const b = Buffer.from(digest.subarray(0, 16));
-        b[6] = (b[6] & 0x0f) | 0x50; // UUIDv5 version bits
-        b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
-        const h = b.toString("hex");
-        return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-    };
+    // per attempt so activity retries reuse the same session (distillerSessionIdFor),
+    // and the pager binds to it.
 
     const enqueueDistillerCmd = async (distillerSessionId: string, cmd: "done" | "cancel", idPrefix: string) => {
         const sdkClient = new PilotSwarmClient(internalClientConfig());
@@ -8553,12 +8544,8 @@ export function registerActivities(
         input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string },
     ) => {
         if (!catalog) throw new Error("distiller spawn requires the CMS catalog");
-        // A Run-as-me tree gets no distiller session: it would inherit the user identity, keep the tree's "user" MCP
-        // servers and have its pager refused. The orchestration falls back to the deterministic package.
-        if (await isIdentityTreeSession(catalog, input.sessionId)) {
-            activityCtx.traceInfo(`[runRegenSpawnDistiller] session=${input.sessionId} identity session — deterministic`);
-            return { fallback: "identity-session" };
-        }
+        // Every identity takes the same distiller path. The identity is still read: an unknown or unreadable one throws.
+        await sessionIdentityMode(catalog, input.sessionId);
         if (!artifactStore) throw new Error("distiller spawn requires an artifact store");
         if (!storeUrl) throw new Error("distiller spawn requires a storeUrl");
         // Deployment kill switch: force the deterministic package fleet-wide.
@@ -8567,6 +8554,16 @@ export function registerActivities(
             return { fallback: "deterministic-only" };
         }
         const deps = regenDeps(activityCtx);
+        // Model policy (§9): per-call override → CLUSTER DEFAULT → configured fallback. The served session's model is
+        // deliberately not in the chain. Admitted before anything is seeded or reused: a provider the served session's
+        // owner may use (admitDistillerModel), the same for every identity; a refused candidate is skipped, never swapped.
+        const admission = await admitDistillerModel(catalog, input.sessionId,
+            [input.distillerModel, undefined, deps.fallbackDistillerModel], deps.resolveModelOptions, deps.trace);
+        if (!admission.admitted) {
+            activityCtx.traceInfo(`[runRegenSpawnDistiller] no distiller model ${admission.reason === "no-model" ? "resolvable" : "admitted"} — caller falls back deterministically`);
+            return { fallback: admission.reason };
+        }
+        const resolvedRef = admission.ref;
         const distillerSessionId = distillerSessionIdFor(input.sessionId, input.epoch, input.attemptId);
         // Build the seed once — reused by the fresh spawn and by the re-seed
         // path below so a create-then-crash-before-send retry still delivers it.
@@ -8629,18 +8626,6 @@ export function registerActivities(
                 activityCtx.traceInfo(`[runRegenSpawnDistiller] reusing ${distillerSessionId} (attempt retry)`);
             }
             return { distillerSessionId, distillerModel: existing.model ?? "(existing)", reused: true };
-        }
-        // Model policy (§9): per-call override → CLUSTER DEFAULT → configured
-        // fallback. The served session's model is deliberately not in the chain.
-        const candidates: Array<string | undefined> = [input.distillerModel, undefined, deps.fallbackDistillerModel];
-        let resolvedRef: string | undefined;
-        let resolvedAny = false;
-        for (const ref of candidates) {
-            if (deps.resolveModelOptions(ref)) { resolvedRef = ref; resolvedAny = true; break; }
-        }
-        if (!resolvedAny) {
-            activityCtx.traceInfo(`[runRegenSpawnDistiller] no distiller model resolvable — caller falls back deterministically`);
-            return { fallback: "no-model" };
         }
         // Root ancestor: service sessions collect under the tree root so a
         // sub-agent's distiller is still visible at the top (§9.1).

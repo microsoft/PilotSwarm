@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### A logical identity does not change model or provider choice
+
+Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which
+models and providers it may use. The `decide` tool is a model call made at the provider's own inference boundary: in a
+Run-as-me tree, only the provider's resolution and send leave the tree's credential guard; admission, the ledger claim
+and settle stay in it. Its callers are still the deployment's `toolScopeOverrides` (without an entry, only the default
+identity). Regeneration no longer forces the deterministic package for a Run-as-me session: every identity uses the
+configured distiller, and both distiller paths first admit the distiller model for the session's owner (a provider the
+owner may use; a refused candidate is skipped, never swapped; none admitted sends nothing). `read_transcript_page`
+reads only the archive the worker assigned to the calling distiller, in the same tree.
+
 ### Workflow steps run under the tree's one identity
 
 **Upgrade:** remove `PILOTSWARM_USER_SESSION_STEP_KINDS` and any `managed=` or `user=` entry of

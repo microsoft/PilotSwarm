@@ -79,6 +79,7 @@ import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
 import { resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL, type UserPrincipal } from "./cms.js";
+import { eligibleModelProviderIds } from "./model-eligibility.js";
 interface SpawnToolAuthority {
     parent: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
     owner: WorkflowToolBinding["owner"] | null;
@@ -1712,22 +1713,8 @@ export class SessionManager {
     private async _allowedModelProviderIds(sessionId: string): Promise<Set<string> | null> {
         const registry = this.workerDefaults.modelProviders;
         if (!registry) return null;
-        const store = this.sessionCatalog?.providers;
-        if (!store || !this.sessionCatalog) return new Set(registry.allProviders.map((provider) => provider.id));
-
-        const row = await this.sessionCatalog.getSession(sessionId).catch(() => null);
-        if (!row) return new Set();
-        if (row.isSystem) {
-            const providers = await store.allCredentials();
-            return new Set(providers
-                .filter((provider) => provider.class === "shared" || provider.systemUseEnabled === true)
-                .map((provider) => provider.name));
-        }
-        const actor = row.owner ? await store.lookupUserId(row.owner) : null;
-        const providers = await store.listProviders(actor, false);
-        return new Set(providers
-            .filter((provider) => provider.usableByMe)
-            .map((provider) => provider.name));
+        const eligible = this.sessionCatalog ? await eligibleModelProviderIds(this.sessionCatalog, sessionId) : null;
+        return eligible ?? new Set(registry.allProviders.map((provider) => provider.id));
     }
 
     /** Get a viewer-scoped model summary for in-session LLM tools. */

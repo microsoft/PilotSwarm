@@ -32,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { SessionCatalog, SessionEvent } from "./cms.js";
+import { eligibleModelProviderIds } from "./model-eligibility.js";
 import type { ArtifactStore } from "./session-store.js";
 import { approvePermissionForSession } from "./permissions.js";
 
@@ -93,7 +94,56 @@ export interface RegenWorkerDeps {
     resolveSdkVersion?: (sessionId: string) => Promise<CopilotSdkVersion> | CopilotSdkVersion;
     /** Deployment-configured fallback distiller model (mandatory per §9). */
     fallbackDistillerModel?: string;
+    /** The Copilot client factory of the in-process distiller (the provider edge). Default: createCopilotClient. */
+    createCopilotClient?: typeof createCopilotClient;
     trace(message: string): void;
+}
+
+type ResolvedDistillerModel = { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability };
+
+/** A distiller model admitted for one served session, or why none was. */
+export type DistillerAdmission =
+    | { admitted: true; ref: string | undefined; resolved: ResolvedDistillerModel }
+    | { admitted: false; reason: "no-model" | "not-admitted" };
+
+/**
+ * Admission of the regeneration distiller's model, before either distiller path sends any of the session's data. The
+ * first candidate that resolves AND whose provider the served session may use (eligibleModelProviderIds: its row and its
+ * owner, the rule of the session's own model list) is admitted. A candidate whose provider is not eligible is skipped,
+ * never replaced by another credential. "no-model": no candidate resolves; "not-admitted": some resolve, none is
+ * eligible, or the eligibility lookup failed (nothing is sent). The logical identity takes no part: every identity of the
+ * same owner gets the same model and provider.
+ */
+export async function admitDistillerModel(
+    catalog: SessionCatalog,
+    sessionId: string,
+    candidates: ReadonlyArray<string | undefined>,
+    resolveModelOptions: RegenWorkerDeps["resolveModelOptions"],
+    trace: (message: string) => void,
+): Promise<DistillerAdmission> {
+    let eligible: Set<string> | null | undefined;
+    let resolvedAny = false;
+    for (const ref of candidates) {
+        const resolved = resolveModelOptions(ref);
+        if (!resolved) continue;
+        resolvedAny = true;
+        if (eligible === undefined) {
+            try {
+                eligible = await eligibleModelProviderIds(catalog, sessionId);
+            } catch {
+                trace(`distill ${sessionId}: distiller model eligibility could not be read — nothing sent`);
+                return { admitted: false, reason: "not-admitted" };
+            }
+        }
+        // No provider id: no provider registry (a GitHub token), where every session's model list is unrestricted too.
+        if (eligible !== null && resolved.providerId !== undefined && !eligible.has(resolved.providerId)) {
+            trace(`distill ${sessionId}: distiller model ${ref ?? "(default)"} refused (provider ${resolved.providerId} is not usable by this session's owner)`);
+            continue;
+        }
+        trace(`distill ${sessionId}: distiller model admitted: ${ref ?? "(default)"} (provider ${resolved.providerId ?? "(default)"})`);
+        return { admitted: true, ref, resolved };
+    }
+    return { admitted: false, reason: resolvedAny ? "not-admitted" : "no-model" };
 }
 
 const HANDOFF_MAX_CHARS = 4_000;
@@ -737,23 +787,17 @@ export async function runRegenDistill(
     if (process.env.PILOTSWARM_REGEN_LLM_DISTILLER !== "1") {
         return finish(fallbackPackage(), "(deterministic)");
     }
-    // A Run-as-me tree never sends its transcript to a stamp model: deterministic only. A failed lookup throws.
-    if (await isIdentityTreeSession(deps.catalog, sessionId)) {
-        deps.trace(`distill ${sessionId}: identity session — deterministic closure package`);
-        return finish(fallbackPackage(), "(deterministic)");
-    }
+    // Every identity takes the same distiller path. The identity is still read: an unknown or unreadable one throws.
+    await sessionIdentityMode(deps.catalog, sessionId);
 
     const candidates = [input.distillerModel, input.sessionModel, deps.fallbackDistillerModel, undefined];
-    let resolved: { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null = null;
-    let resolvedRef: string | undefined;
-    for (const ref of candidates) {
-        resolved = deps.resolveModelOptions(ref);
-        if (resolved) { resolvedRef = ref; break; }
+    const admission = await admitDistillerModel(deps.catalog, sessionId, candidates, deps.resolveModelOptions, deps.trace);
+    if (!admission.admitted) {
+        deps.trace(`distill ${sessionId}: no distiller model ${admission.reason === "no-model" ? "resolvable" : "admitted"} — deterministic closure package`);
+        return finish(fallbackPackage(), `(fallback:${admission.reason})`);
     }
-    if (!resolved) {
-        deps.trace(`distill ${sessionId}: no distiller model resolvable — deterministic closure package`);
-        return finish(fallbackPackage(), "(fallback:no-model)");
-    }
+    const resolved: ResolvedDistillerModel = admission.resolved;
+    const resolvedRef = admission.ref;
 
     const sdkVersion: CopilotSdkVersion = deps.resolveSdkVersion
         ? await deps.resolveSdkVersion(sessionId)
@@ -771,18 +815,18 @@ export async function runRegenDistill(
     let responseText: string | null = null;
     try {
         await withDeadline(DISTILL_TIMEOUT_MS, async () => {
-            sdk = createCopilotClient({
-                ...(resolved!.gitHubToken ? { githubToken: resolved!.gitHubToken, gitHubToken: resolved!.gitHubToken } : {}),
+            sdk = (deps.createCopilotClient ?? createCopilotClient)({
+                ...(resolved.gitHubToken ? { githubToken: resolved.gitHubToken, gitHubToken: resolved.gitHubToken } : {}),
                 logLevel: "error",
                 env: { ...process.env, COPILOT_HOME: tempHome },
-            }, resolved!.provider, resolved!.toolCatalog, sdkVersion);
+            }, resolved.provider, resolved.toolCatalog, sdkVersion);
             await sdk.start();
             let sessionOpts: any;
             if (sdkVersion === "v2") {
                 const routing = buildCopilotV2SessionModelConfig({
-                    model: resolved!.model,
-                    providerId: resolved!.providerId,
-                    provider: resolved!.provider as Record<string, any> | undefined,
+                    model: resolved.model,
+                    providerId: resolved.providerId,
+                    provider: resolved.provider as Record<string, any> | undefined,
                 });
                 sessionOpts = {
                     ...textOnlyCopilotSessionOptions("v2"),
@@ -794,8 +838,8 @@ export async function runRegenDistill(
             } else {
                 sessionOpts = {
                     ...textOnlyCopilotSessionOptions("v1"),
-                    ...(resolved!.model ? { model: resolved!.model } : {}),
-                    ...(resolved!.provider ? { provider: resolved!.provider } : {}),
+                    ...(resolved.model ? { model: resolved.model } : {}),
+                    ...(resolved.provider ? { provider: resolved.provider } : {}),
                     onPermissionRequest: approvePermissionForSession,
                 };
             }

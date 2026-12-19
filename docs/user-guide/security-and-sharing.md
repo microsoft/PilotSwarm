@@ -300,6 +300,17 @@ so they run as in any other session. Inside an identity tree, the worker's own
 credential sources (`DefaultAzureCredential`, workload-identity token reads)
 throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
 
+**Models.** Your identity does not change which models or model providers you
+can use. A Run-as-me session lists, picks and switches models, starts sub-agents
+and Workflows, and regenerates its context with the same models and providers
+as a regular session of yours: the providers you may use. The `decide` tool and
+the regeneration distiller call the provider through its own inference boundary:
+only the provider's resolution and send run there, with the provider's own
+credential; admission, budget and the usage ledger stay in your tree, and a
+failure never falls back to another model or provider. Who may call `decide`
+is still the deployment's choice (`toolScopeOverrides`); without an entry, only
+the default identity may call it.
+
 **Resources.** The deployment names every service a tool may ask your token
 for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
 `{key: {displayName, resource, audiences?}}`); there are no built-in
