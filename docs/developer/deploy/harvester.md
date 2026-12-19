@@ -193,9 +193,9 @@ CLI and portal wire this for you through `horizonConfigFromEnv()`.
 
 > **The embedder gotcha — set `HORIZON_EMBED_*` on readers too.** Query-time embedding
 > for `facts_search(mode="semantic"|"hybrid")` happens **worker-side**: the reader's
-> worker embeds the query string before the vector search. A reader deployment **without
-> `HORIZON_EMBED_*` silently degrades semantic/hybrid search to lexical-only** — no
-> error, just worse recall. This is separate from the write-path embedder (below). Use
+> worker embeds the query string before the vector search. Without a configured
+> embedder, hybrid search falls back to lexical search and an explicit
+> `mode: "semantic"` request fails. This is separate from the write-path embedder (below). Use
 > the **same** endpoint, model, and `dim` everywhere, or query and stored vectors will
 > not be comparable.
 
@@ -241,9 +241,11 @@ linux/amd64` for AMD64 AKS nodes — see the
 - **Query-path embedder** — worker-side, per request, on whichever deployment runs the
   search (see the reader gotcha above).
 
-**Lexical-only fallback is always safe.** Omit `HORIZON_EMBED_*` to run search in
-lexical (BM25) mode. Semantic returns nothing for un-embedded facts and hybrid degrades
-to lexical — never an error. You can add the embedder later without code changes; the
+**Search without an embedder.** If you omit `HORIZON_EMBED_*`, use lexical (BM25)
+or hybrid search. Hybrid falls back to lexical search when no embedder is configured.
+An explicit `mode: "semantic"` request fails with
+`semantic search requires a configured embedding endpoint`.
+You can add the embedder later without code changes. The
 in-DB loop backfills embeddings for existing facts.
 
 **Embedding failures do not block the queue.** If the array batch fails, the
