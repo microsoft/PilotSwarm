@@ -1045,6 +1045,13 @@ WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused'
 (Prefix the table with the deployment's Workflow schema.) Then stop every
 worker, deploy the older release, and start them. The `0104` columns stay.
 
+### Upgrading to orchestration 1.0.90 (regeneration activities carry the request's mode)
+
+Session orchestration 1.0.90 passes each regeneration's mode (`requestedMode`) to its distill activities; only
+an explicit `"llm"` mode may use a model. 1.0.89 is frozen as deployed, so a session that was regenerating on 1.0.89
+when the new workers start keeps replaying on 1.0.89: its regeneration completes with the deterministic package (no
+model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed.
+
 ### Upgrading to orchestration 1.0.89 (queued messages rechecked at release)
 
 Session orchestration 1.0.89 rechecks each queued session message and Workflow

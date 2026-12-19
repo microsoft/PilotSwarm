@@ -17,9 +17,13 @@ a transcript to any model (before, a deployment that also set `PILOTSWARM_REGEN_
 process). Each regeneration activity now carries the mode of the request the session orchestration accepted
 (`requestedMode`), and only an explicit `"llm"` may use a model: a regeneration requested as deterministic
 (`distillMode: "deterministic"`) sends nothing to any model, and so does unmarked input (a session still on an
-orchestration handler from before this release, 1.0.82–1.0.88, or a 1.0.89 regeneration recorded before this change):
-its spawn is refused (`fallback: "unmarked"`) and its in-process distill returns the deterministic package. Such a
-session distills with a model again after its next continue-as-new onto the current handler.
+orchestration handler from before this release, 1.0.82–1.0.89): its spawn is refused (`fallback: "unmarked"`) and its
+in-process distill returns the deterministic package. Such a session distills with a model again after its next
+continue-as-new onto the current handler.
+
+**Upgrade:** session orchestration 1.0.90. 1.0.89 is frozen exactly as deployed (`orchestration_1_0_89/`), so a
+session regenerating on 1.0.89 when the new workers start replays unchanged and finishes deterministically; it moves to
+1.0.90 at that regeneration's flip or its next turn. No drain step is needed.
 
 ### Workflow steps run under the tree's one identity
 

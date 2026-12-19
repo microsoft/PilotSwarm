@@ -74,7 +74,7 @@ export interface RegenDistillInput {
     /**
      * The regeneration's mode, set only by the current session orchestration handler from the request it accepted:
      * "llm" for an llm request (its in-process fallbacks), "deterministic" for a deterministic one. Anything else,
-     * absence included (a frozen 1.0.82–1.0.88 handler, or a 1.0.89 execution recorded before this field), is
+     * absence included (a frozen 1.0.82–1.0.89 handler, as each was deployed), is
      * deterministic: no model is resolved and nothing is sent. Never read from caller-supplied or session data.
      */
     requestedMode?: RegenRequestedMode;

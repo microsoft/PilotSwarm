@@ -29,7 +29,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_89(
+export function* durableSessionOrchestration_1_0_90(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

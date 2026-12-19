@@ -307,6 +307,14 @@ id is not marked as seen. The session keeps running. Items that fit take
 exactly the same path as before. Other KV values the orchestration writes (the
 latest response, command responses) are not covered by this cap.
 
+### Regeneration activities carry the request's mode (1.0.90)
+
+1.0.90 schedules `runRegenSpawnDistiller` with `requestedMode: "llm"` (reached only for an llm request) and
+`runRegenDistill` with the mode of the request it accepted (`"llm"` or `"deterministic"`). The activities use a
+model only for an explicit `"llm"`; an unmarked input, as every frozen handler (1.0.82–1.0.89) schedules it, gets the
+deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89 is
+frozen in `orchestration_1_0_89/` exactly as deployed and in-flight 1.0.89 sessions keep replaying on it.
+
 ### Queued session messages are rechecked (1.0.89)
 
 A session message (`send_session_message`, `reply_session_message`) is checked
