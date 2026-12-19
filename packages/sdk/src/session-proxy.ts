@@ -68,6 +68,7 @@ import {
     deterministicPackage,
     DISTILLER_SYSTEM_MESSAGE,
     admitDistillerModel,
+    regenTranscriptDisclosure,
     sessionIdentityMode,
     distillInputName,
     distillOutputName,
@@ -8548,9 +8549,9 @@ export function registerActivities(
         await sessionIdentityMode(catalog, input.sessionId);
         if (!artifactStore) throw new Error("distiller spawn requires an artifact store");
         if (!storeUrl) throw new Error("distiller spawn requires a storeUrl");
-        // Deployment kill switch: force the deterministic package fleet-wide.
-        // Read in the ACTIVITY (recorded in history) — never in the orchestration.
-        if (process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY === "1") {
+        // The transcript disclosure policy (regenTranscriptDisclosure; deterministic-only stops both paths). Read in the
+        // ACTIVITY (recorded in history) — never in the orchestration.
+        if (!regenTranscriptDisclosure().spawned) {
             return { fallback: "deterministic-only" };
         }
         const deps = regenDeps(activityCtx);

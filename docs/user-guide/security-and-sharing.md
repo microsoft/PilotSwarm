@@ -311,6 +311,13 @@ failure never falls back to another model or provider. Who may call `decide`
 is still the deployment's choice (`toolScopeOverrides`); without an entry, only
 the default identity may call it.
 
+Whether a transcript may go to a model at all during regeneration is the
+deployment's choice, the same for every identity:
+`PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` sends nothing by either distiller path
+(the deterministic package only), and the in-process distiller sends only with
+`PILOTSWARM_REGEN_LLM_DISTILLER=1`. When a path may send, it sends only to a
+provider your session may use.
+
 **Resources.** The deployment names every service a tool may ask your token
 for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
 `{key: {displayName, resource, audiences?}}`); there are no built-in

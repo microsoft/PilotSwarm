@@ -12,6 +12,9 @@ identity). Regeneration no longer forces the deterministic package for a Run-as-
 configured distiller, and both distiller paths first admit the distiller model for the session's owner (a provider the
 owner may use; a refused candidate is skipped, never swapped; none admitted sends nothing). `read_transcript_page`
 reads only the archive the worker assigned to the calling distiller, in the same tree.
+`PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` now stops the in-process distiller too: with it set, no regeneration path sends
+a transcript to any model (before, a deployment that also set `PILOTSWARM_REGEN_LLM_DISTILLER=1` still distilled in
+process).
 
 ### Workflow steps run under the tree's one identity
 

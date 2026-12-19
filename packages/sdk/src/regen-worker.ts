@@ -99,6 +99,20 @@ export interface RegenWorkerDeps {
     trace(message: string): void;
 }
 
+/**
+ * The transcript disclosure policy of regeneration: whether a session's transcript may be sent to any model, by each
+ * distiller path. It is the deployment's, read in the activity before any eligibility read, seed or send, and the same
+ * for every identity:
+ *   PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1  nothing is sent by either path (the deterministic package only);
+ *   PILOTSWARM_REGEN_LLM_DISTILLER="1"     opts the in-process distiller in (off by default).
+ * When a path may send, admitDistillerModel then limits it to a provider the session's owner may use.
+ */
+export function regenTranscriptDisclosure(env: NodeJS.ProcessEnv = process.env): { inProcess: boolean; spawned: boolean; reason: "deterministic-only" | "llm-distiller-off" | null } {
+    if (env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY === "1") return { inProcess: false, spawned: false, reason: "deterministic-only" };
+    const inProcess = env.PILOTSWARM_REGEN_LLM_DISTILLER === "1";
+    return { inProcess, spawned: true, reason: inProcess ? null : "llm-distiller-off" };
+}
+
 type ResolvedDistillerModel = { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability };
 
 /** A distiller model admitted for one served session, or why none was. */
@@ -784,7 +798,9 @@ export async function runRegenDistill(
     // builds on — is opt-in via PILOTSWARM_REGEN_LLM_DISTILLER, and even then
     // any failure or an overall-deadline breach falls back deterministically
     // rather than blocking the flip.
-    if (process.env.PILOTSWARM_REGEN_LLM_DISTILLER !== "1") {
+    const disclosure = regenTranscriptDisclosure();
+    if (!disclosure.inProcess) {
+        deps.trace(`distill ${sessionId}: transcript disclosure off (${disclosure.reason}) — deterministic closure package`);
         return finish(fallbackPackage(), "(deterministic)");
     }
     // Every identity takes the same distiller path. The identity is still read: an unknown or unreadable one throws.
