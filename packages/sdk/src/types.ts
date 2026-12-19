@@ -964,6 +964,11 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
      * (tool-identity-check.ts). Absent: the registry's default identity when that is the only registered identity.
      */
     resolveToolCallerIdentity?: () => Promise<string | null>;
+    /**
+     * Runtime-only (requirement 16): list_logical_identities for this session, resolved from persisted session state on
+     * every call (the session's owner and bound identity), never from a viewer, a triggering user or the tool executor.
+     */
+    resolveLogicalIdentityCatalog?: () => Promise<import("./logical-identity-catalog.js").LogicalIdentityCatalog>;
     /** Runtime-only: the tools a session bound to an agent with a tool ceiling is offered; every other handler refuses. */
     agentToolCeilingAllowlist?: string[];
     /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */

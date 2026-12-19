@@ -1,5 +1,6 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
 import { declareBuiltinToolIdentities } from "./identity-registry.js";
+import { LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN } from "./logical-identity-catalog.js";
 import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
 import { defaultOnlyCallerIdentity, guardToolIdentityHandlers } from "./tool-identity-check.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
@@ -1452,6 +1453,15 @@ export class ManagedSession {
             handler: async () => "stub",
         });
 
+        const listLogicalIdentitiesTool = defineTool("list_logical_identities", {
+            description:
+                "List the logical identities this session's owner may choose for a new session, as [name, description] pairs in the order the owner's identity picker shows them, " +
+                "and this session's current identity as [name, description]. The current identity is reported even when the owner can no longer choose it. " +
+                "Read only: it grants nothing, asks for no credential and never changes this session's identity.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => "stub",
+        });
+
         const setSessionModelTool = defineTool("set_session_model", {
             description:
                 "Switch this session's model for the next turn boundary. " +
@@ -1572,7 +1582,7 @@ export class ManagedSession {
         const findCanvasAppTool = defineTool("find_canvas_app", FIND_CANVAS_APP_TOOL_SPEC);
         const loadSkillTool = defineTool("load_skill", opts?.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC);
 
-        return [waitTool, waitOnWorkerTool, cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
+        return [waitTool, waitOnWorkerTool, cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, listLogicalIdentitiesTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
             ...(holdsProviderTools(opts?.agentIdentity) ? providerToolDefs() : []),
             // Session workspaces: only for a session that has a workspace or
             // whose agent lists set_session_workspace. Every other session keeps
@@ -3224,6 +3234,25 @@ export class ManagedSession {
             },
         });
 
+        // list_logical_identities (requirement 16): the owner's choices and this session's identity, read on every call.
+        const listLogicalIdentitiesTool = defineTool("list_logical_identities", {
+            description:
+                "List the logical identities this session's owner may choose for a new session, as [name, description] pairs in the order the owner's identity picker shows them, " +
+                "and this session's current identity as [name, description]. The current identity is reported even when the owner can no longer choose it. " +
+                "Read only: it grants nothing, asks for no credential and never changes this session's identity.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => {
+                const resolve = this.config.resolveLogicalIdentityCatalog;
+                try {
+                    if (typeof resolve !== "function") throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+                    return JSON.stringify(await resolve());
+                } catch (error) {
+                    return failureToolResult(error instanceof LogicalIdentityCatalogError ? error
+                        : new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED));
+                }
+            },
+        });
+
         const isV2Sdk = this.config.activeCopilotSdkVersion === "v2" || this.config.copilotSdkVersion === "v2";
         const regenerateContextTool = defineTool("regenerate_context", {
             ...(isV2Sdk ? { isTerminal: true } : {}),
@@ -3801,7 +3830,7 @@ export class ManagedSession {
         });
 
         const SYSTEM_TOOL_NAMES = new Set([
-    "update_canvas","wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "list_available_models", "set_session_model", "send_session_message", "reply_session_message", "show_artifact", "draw_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app", "load_skill", "load_agent", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "use_package", "spawn_agent", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "enable_workflows", "message_agent", "check_agents", "wait_for_agents", "list_sessions", "complete_agent", "cancel_agent", "stop_agent_turn", "delete_agent"]);
+    "update_canvas","wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "list_available_models", "list_logical_identities", "set_session_model", "send_session_message", "reply_session_message", "show_artifact", "draw_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app", "load_skill", "load_agent", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "use_package", "spawn_agent", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "enable_workflows", "message_agent", "check_agents", "wait_for_agents", "list_sessions", "complete_agent", "cancel_agent", "stop_agent_turn", "delete_agent"]);
 
         // Merge user tools with system tools
         const userTools = this.config.tools ?? [];
@@ -3876,6 +3905,7 @@ export class ManagedSession {
             askUserTool,
             reportCycleTool,
             listModelsTool,
+            listLogicalIdentitiesTool,
             setSessionModelTool,
             regenerateContextTool,
             regenerateAgentTool,

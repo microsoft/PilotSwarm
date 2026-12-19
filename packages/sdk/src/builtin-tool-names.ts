@@ -34,7 +34,7 @@ export const PILOTSWARM_BUILTIN_TOOL_NAMES: readonly string[] = Object.freeze([
     "graph_delete_namespace", "graph_delete_node", "graph_get_namespace", "graph_list_namespaces",
     "graph_merge_nodes", "graph_neighbourhood", "graph_remove_evidence", "graph_search_edges", "graph_search_nodes",
     "graph_stats", "graph_upsert_edge", "graph_upsert_namespace", "graph_upsert_node", "import_agent_package",
-    "list_agent_packages", "list_all_sessions", "list_artifacts", "list_available_models",
+    "list_agent_packages", "list_all_sessions", "list_artifacts", "list_available_models", "list_logical_identities",
     "list_feature_flag_changes", "list_feature_flag_users", "list_feature_flags", "list_motds",
     "list_orchestrations_by_status", "list_paused_sessions", "list_providers", "list_session_capabilities",
     "list_sessions", "load_agent", "load_agent_guidelines", "load_skill", "manage_agent_session", "manage_embedder",

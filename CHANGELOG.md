@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### `list_logical_identities`: a read-only logical identity catalog
+
+A new PilotSwarm built-in, `list_logical_identities({})`, returns `{ selectable, current }`: the logical identities the
+session's owner may choose for a new session, as `[name, description]` pairs in the order the owner's identity picker
+shows them (rows the picker shows disabled are left out), and the session's bound identity as `[name, description]`.
+`current` is kept when the owner can no longer choose it, even when `selectable` is empty. Both come from persisted
+session state on every call (the tree's owner and the session's binding), the same in sub-agents, Workflow steps and
+scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
+descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
+change. The worker supplies the owner's picker context per session tree (`logicalIdentityPickerContext`); without one
+the tool refuses (`LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`) and never assumes a surface or an unrestricted client.
+
 ### Why a session cannot be shared: a typed 403 and a visible reason (row 9b)
 
 A private identity may register `policy.sharingDisabledReason` (plain text, 1-240 characters; otherwise "This session’s

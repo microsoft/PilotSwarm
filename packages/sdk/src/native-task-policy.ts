@@ -64,6 +64,7 @@ export const NATIVE_SYNCHRONOUS_TOOLS = new Set([
     "list_all_sessions",
     "list_artifacts",
     "list_available_models",
+    "list_logical_identities",
     "list_feature_flag_changes",
     "list_feature_flag_users",
     "list_feature_flags",

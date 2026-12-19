@@ -111,6 +111,8 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "spawn_agent", "message_agent", "check_agents", "wait_for_agents", "complete_agent", "cancel_agent", "delete_agent",
     "stop_agent_turn", "read_agent_events",
     "context_health", "list_available_models", "set_session_model",
+    // Requirement 16: reads this session's owner choices and its bound identity; no credential, no write.
+    "list_logical_identities",
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
     // Selection of this session's own capabilities: each tool is decided by the manifest rule for the caller

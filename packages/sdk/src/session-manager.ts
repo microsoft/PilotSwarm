@@ -1,6 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
+import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
@@ -478,6 +479,13 @@ export interface WorkerDefaults {
      */
     ensurePinnedAgentPackageRevision?: (packageId: string) => Promise<boolean>;
     getCapabilitySources?: () => CapabilitySource[];
+    /**
+     * Requirement 16: the session owner's identity picker context for a session tree (its surface and client
+     * restriction), from trusted persisted state. Absent, or null for a tree: list_logical_identities refuses with
+     * LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE; it never assumes a surface or an unrestricted client.
+     */
+    logicalIdentityPickerContext?: (tree: { sessionId: string; rootSessionId: string }) =>
+        LogicalIdentityPickerContext | null | undefined | Promise<LogicalIdentityPickerContext | null | undefined>;
     getWorkflowCapabilitySnapshot?: (binding: WorkflowToolBinding, labels?: WorkflowToolLabels, load?: boolean,
         checked?: WorkflowCapabilitySnapshot) => Promise<WorkflowCapabilitySnapshot>;
     getAgentPackagesEpoch?: () => number;
@@ -3806,6 +3814,44 @@ export class SessionManager {
     }
 
     /**
+     * Requirement 16: list_logical_identities for a session, from its persisted state only. The owner is the tree's
+     * owner (the lineage walk that admission uses); for an owner-bound identity it must be the identity's own principal.
+     * The current identity is the session's stored binding, read again here and equal to the trusted tool caller. No
+     * viewer, triggering user, invocation field or executor is read. Every failure is a fixed refusal, never default.
+     */
+    private async _logicalIdentityCatalog(sessionId: string): Promise<LogicalIdentityCatalog> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+        let row: any; let owner: UserPrincipal | null;
+        try { ({ row, owner } = await this._readTurnLineage(sessionId)); }
+        catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN); }
+        if (!row || row.isSystem || !owner || (owner.provider === SYSTEM_USER_PRINCIPAL.provider && owner.subject === SYSTEM_USER_PRINCIPAL.subject)) {
+            throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+        }
+        let stored: any;
+        try { stored = await catalog.getSessionIdentity(sessionId); }
+        catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED); }
+        const name = typeof stored?.identity === "string" && stored.identity !== "" ? stored.identity : null;
+        const mode = typeof stored?.mode === "string" ? stored.mode : null;
+        const current = stored && (name || mode) ? resolveSessionIdentityId(name, mode) : null;
+        const caller = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        if (!current || current !== caller) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        let bound: ReturnType<ReturnType<typeof identityRegistry>["get"]>;
+        try { bound = identityRegistry().get(current); } catch { bound = null; }
+        if (!bound) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        if ((bound.ownerBound || bound.providerKind === "owner-token-broker")
+            && (stored.provider !== owner.provider || stored.subject !== owner.subject)) {
+            throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        }
+        const rootSessionId = typeof stored.rootSessionId === "string" && stored.rootSessionId
+            ? stored.rootSessionId : typeof row.rootSessionId === "string" && row.rootSessionId ? row.rootSessionId : sessionId;
+        let pickerContext: LogicalIdentityPickerContext | null | undefined;
+        try { pickerContext = await this.workerDefaults.logicalIdentityPickerContext?.({ sessionId, rootSessionId }); }
+        catch { pickerContext = null; }
+        return listLogicalIdentities({ owner, currentIdentityId: current, pickerContext });
+    }
+
+    /**
      * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
      * positive evidence of a default session: the catalog's stored identity for this session says "default", or the
      * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and a
@@ -4655,6 +4701,8 @@ export class SessionManager {
         config.identityRestricted = identityRestricted;
         // The trusted caller of every tool call in this session: its stored identity (tool-identity-check.ts).
         config.resolveToolCallerIdentity = () => this._toolCallerIdentityId(sessionId);
+        // Requirement 16: list_logical_identities reads only this durable session's persisted state, on every call.
+        config.resolveLogicalIdentityCatalog = () => this._logicalIdentityCatalog(sessionId);
         if (identityRestricted) {
             // Display name and UPN only, for the session notice: the tree's owner when this row has none.
             const principal = catalogRow?.owner?.subject ? catalogRow.owner
