@@ -22,6 +22,7 @@
  *   reaped, and the next authorized call starts a fresh process with the new definition and environment.
  * - Fencing: tickets carry the session's epoch; teardown bumps it and marks the session's hosts closing before it kills
  *   anything; a stale ticket starts nothing; a start that resolves after teardown or a rebind is reaped, never published.
+ *   A call waiting on a start that is reaped is answered STDIO_HOST_CLOSED and never written to any process.
  * - Teardown terminates and reaps each process tree exactly once and leaves other sessions' hosts alone.
  * - Grants (Security F1): when the server's binding has a credential target, each written tools/call carries a grant for
  *   exactly that call (mcp-call-grants.ts) in params._meta["pilotswarm/grant"]; the identity relay honors credential
@@ -217,6 +218,8 @@ interface Proc {
     pending: Map<number, Route>;
     nextId: number;
     onInitialized: ((result: unknown) => void) | null;
+    /** Settles a start still in progress with this error (a no-op once the start has settled). */
+    abortStart: ((error: Error) => void) | null;
 }
 
 interface Bound {
@@ -363,6 +366,8 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const reap = (proc: Proc): Promise<void> => {
         if (proc.closing) return proc.closing;
         proc.closing = (async () => {
+            // A start still in progress ends here: the calls waiting on it are answered, never left waiting.
+            if (proc.state === "starting") proc.abortStart?.(new HostError(STDIO_HOST_CLOSED, "The server process was stopped during its start."));
             if (proc.state !== "closed") proc.state = "closing";
             failPending(proc, STDIO_HOST_CLOSED, "The server process stopped.");
             const child = proc.proc;
@@ -387,12 +392,13 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         const bound = host.bound!;
         const proc: Proc = {
             hostGeneration: host.hostGeneration, state: "starting", proc: null, pid: null, start: null, exited: null, reaped: false,
-            closing: null, home: null, stdout: Buffer.alloc(0), pending: new Map(), nextId: 1, onInitialized: null,
+            closing: null, home: null, stdout: Buffer.alloc(0), pending: new Map(), nextId: 1, onInitialized: null, abortStart: null,
         };
         host.current = proc;
         const fenced = () => host.state !== "open" || host.current !== proc || proc.state !== "starting"
             || epochOf(host.request.sessionId) !== host.epoch;
         proc.start = new Promise<Proc>((resolve, reject) => {
+            proc.abortStart = reject;
             const spec = bound.binding;
             let child: ChildProcess;
             try {
