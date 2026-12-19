@@ -185,6 +185,21 @@ export function assertNativeMcpSelection(servers: Record<string, unknown> | unde
     }
 }
 
+/**
+ * A native task's MCP entries as the CLI gets them: each must be a gate endpoint this worker issued (describe answers
+ * for it), and none may be a STDIO launch (native tasks have no STDIO MCP for now). Throws otherwise.
+ */
+export function assertNativeMcpEntries(servers: Record<string, any>, describe: (cfg: any) => Record<string, unknown> | null): void {
+    for (const [server, cfg] of Object.entries(servers)) {
+        if (typeof cfg?.command === "string" || cfg?.type === "stdio") {
+            throw new Error(`NATIVE_MCP_STDIO: native task MCP server "${server}" is a STDIO launch; native tasks have no STDIO MCP.`);
+        }
+        if (typeof cfg?.url !== "string" || !describe(cfg) || cfg.headers !== undefined) {
+            throw new Error(`NATIVE_MCP_RAW_DEFINITION: native task MCP server "${server}" is not a gate endpoint of this worker.`);
+        }
+    }
+}
+
 export function nativeSubagentDefinitions(model: string, access?: NativeTaskAccess, limit?: NativeWorkflowToolLimit): CustomAgentConfig[] {
     if (access) for (const task of ["swarm-explore", "swarm-task"] as const) assertNativeMcpSelection(access.mcpServers[task]);
     return limitNativeAgents([

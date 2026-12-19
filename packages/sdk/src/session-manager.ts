@@ -1,5 +1,5 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
@@ -11,7 +11,7 @@ import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type Nat
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
 import { attachedFoldersOf, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
-import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection } from "./native-subagents.js";
+import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection, assertNativeMcpEntries } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
 import { createFeatureTools, FEATURE_OPERATION_SPECS } from "./feature-tools.js";
 import { createMotdTools, MOTD_OPERATION_SPECS, type MotdArtifactImage } from "./motd-tools.js";
@@ -5121,27 +5121,43 @@ export class SessionManager {
                 }
                 servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
-            const beforeDispatch = servers;
             servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
-            // A native task's servers: its own dispatch of its selection, within what dispatched for the parent (fresh STDIO
-            // host tickets for the session's hosts, gate endpoints for HTTP). A server that did not dispatch is dropped.
+            // A native task's MCP servers, built from the trusted side only: the server's canonical id and its published
+            // worker binding, intersected with the servers that dispatched for the parent (only their presence and offered
+            // methods are read, never their launch or endpoint) and the task's exact methods. Each HTTP server gets its own
+            // gate endpoint limited to those methods. Native tasks get no STDIO MCP (containment until native STDIO admission
+            // is supported): a STDIO server is omitted, as is anything that does not dispatch.
             if (nativeTaskAccess && Array.isArray(sessionConfig.customAgents)) {
                 for (const agent of sessionConfig.customAgents as Array<{ name: string; mcpServers?: Record<string, any> }>) {
                     if (!(NATIVE_TASK_NAMES as readonly string[]).includes(agent.name)) continue;
                     const selection = nativeTaskAccess.mcpServers[agent.name as NativeTaskName];
                     const narrowed = nativeLimit ? nativeLimit.filterMcp(selection) : selection;
                     assertNativeMcpSelection(Object.fromEntries(Object.entries(narrowed).map(([name, pick]) => [name, { tools: pick.tools }])));
-                    const subset: Record<string, any> = {};
+                    const native: Record<string, any> = {};
                     for (const [name, pick] of Object.entries(narrowed)) {
-                        if (!Object.hasOwn(servers, name) || !Object.hasOwn(beforeDispatch, name)) continue;
-                        subset[name] = { ...beforeDispatch[name], tools: [...pick.tools] };
+                        const parentEntry = servers[name];
+                        const canonicalId = canonicalMcpServerId(name);
+                        const published = canonicalId ? mcpPublishedBinding(canonicalId) : null;
+                        if (!parentEntry || !canonicalId || !published) continue;
+                        if (published.binding.transport !== "http") continue;
+                        const parentMethods = Array.isArray(parentEntry.tools) ? parentEntry.tools as string[] : [];
+                        const methods = pick.tools.filter((tool: string) => parentMethods.includes(tool));
+                        if (methods.length === 0) continue;
+                        try {
+                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods });
+                            native[name] = { type: "http", url, tools: methods, ...(typeof parentEntry.timeout === "number" ? { timeout: parentEntry.timeout } : {}) };
+                        } catch (error) {
+                            console.warn(`[SessionManager] MCP server "${name}" not offered to native task ${agent.name}: ${normalizeError(error).message}`);
+                        }
                     }
-                    const dispatched = Object.keys(subset).length ? await this._dispatchMcpServers(sessionId, subset, canonicalMcpServerId) : {};
-                    for (const [name, cfg] of Object.entries(dispatched)) {
-                        if (!this.describeMcpLaunch(cfg)) throw new Error(`NATIVE_MCP_RAW_DEFINITION: native task MCP server "${name}" is not a dispatch of this worker.`);
-                    }
-                    if (Object.keys(dispatched).length) agent.mcpServers = dispatched;
+                    assertNativeMcpEntries(native, (cfg) => this.describeMcpLaunch(cfg));
+                    if (Object.keys(native).length) agent.mcpServers = native;
                     else delete agent.mcpServers;
+                    // The task's MCP tool names follow its entries: a "<server>/<method>" outside them is neither offered
+                    // nor allowed (otherwise the CLI would offer the parent's connection to that server).
+                    const keeps = (tool: string) => !tool.includes("/") || (native[tool.split("/")[0]!]?.tools ?? []).includes(tool.split("/").slice(1).join("/"));
+                    const agentTools = (agent as { tools?: unknown }).tools;
+                    if (Array.isArray(agentTools)) (agent as { tools?: string[] }).tools = (agentTools as string[]).filter(keeps);
                 }
             }
             if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
