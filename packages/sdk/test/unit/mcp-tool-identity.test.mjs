@@ -9,7 +9,7 @@
  *   (MCP_TOOL_UNDECLARED); no decision acquires a token.
  * - T4.3 a session is offered, per server, only the methods whose rows admit its caller (initial catalog); a server
  *   with none is not offered; a hidden method called anyway is refused by both hooks.
- * - STDIO: one common runAs per server ([] rows included), inherit mixed with an exact id or two exact ids refused with
+ * - STDIO: one common runAs per server across its enabled rows ([] rows validated, not counted), inherit mixed with an exact id or two exact ids refused with
  *   MCP_STDIO_RUN_AS_CONFLICT; an exact executor that is not a caller is valid on any transport (no caller==executor rule).
  * - A package server's canonical id is "pkg:<packageId>/<name>"; it never takes a deployment row.
  *
@@ -206,23 +206,26 @@ test("T4.1/T4.2 at the hooks: '<server>-<tool>' names resolve by exact match, no
 
 // ── STDIO common runAs ──
 
-test("STDIO: one common runAs per server ([] rows included); inherit plus exact, or two exact ids, is MCP_STDIO_RUN_AS_CONFLICT", () => {
+test("STDIO: one common runAs per server across its enabled rows; inherit plus exact, or two exact ids, is MCP_STDIO_RUN_AS_CONFLICT", () => {
     declareThenSeal(() => registry.declareMcpToolIdentities({
         uniform: { tools: { a: { visibleTo: ["default"], runAs: "inherit" }, b: { visibleTo: ["reader", "writer"], runAs: "inherit" },
             c: { visibleTo: [], runAs: "inherit" } } },
         pinned: { tools: { a: { visibleTo: ["reader"], runAs: "writer" }, b: { visibleTo: ["default"], runAs: "writer" } } },
-        mixed: { tools: { a: { visibleTo: ["default"], runAs: "inherit" }, b: { visibleTo: [], runAs: "default" } } },
+        mixed: { tools: { a: { visibleTo: ["default"], runAs: "inherit" }, b: { visibleTo: ["reader"], runAs: "default" } } },
+        // A disabled ([]) row is validated but not exposed: its runAs does not count until it is enabled.
+        parked: { tools: { a: { visibleTo: ["default"], runAs: "inherit" }, b: { visibleTo: [], runAs: "default" } } },
         twoExact: { tools: { a: { visibleTo: ["default"], runAs: "default" }, b: { visibleTo: ["reader"], runAs: "writer" } } },
     }));
     registry.validateMcpToolIdentities({ uniform: { transport: "stdio" }, pinned: { transport: "stdio" },
-        mixed: { transport: "http" }, twoExact: { transport: "http" } });
+        mixed: { transport: "http" }, twoExact: { transport: "http" }, parked: { transport: "stdio" } });
     for (const server of ["mixed", "twoExact"]) {
-        assertRefused(() => registry.validateMcpToolIdentities({ uniform: { transport: "stdio" }, pinned: { transport: "stdio" },
+        assertRefused(() => registry.validateMcpToolIdentities({ uniform: { transport: "stdio" }, pinned: { transport: "stdio" }, parked: { transport: "stdio" },
             mixed: { transport: server === "mixed" ? "stdio" : "http" }, twoExact: { transport: server === "twoExact" ? "stdio" : "http" } }),
         "MCP_STDIO_RUN_AS_CONFLICT", server);
     }
     // The same rule as a pure check, for an attach or a reload before anything starts.
-    assertRefused(() => registry.checkMcpStdioRunAs("x", { a: { runAs: "inherit" }, b: { visibleTo: [], runAs: "writer" } }), "MCP_STDIO_RUN_AS_CONFLICT", "a=inherit", "b=writer");
+    assertRefused(() => registry.checkMcpStdioRunAs("x", { a: { runAs: "inherit" }, b: { visibleTo: ["reader"], runAs: "writer" } }), "MCP_STDIO_RUN_AS_CONFLICT", "a=inherit", "b=writer");
+    registry.checkMcpStdioRunAs("x", { a: { runAs: "inherit" }, b: { visibleTo: [], runAs: "writer" } });
     registry.checkMcpStdioRunAs("x", { a: { runAs: "writer", visibleTo: ["reader"] }, b: { runAs: "writer" } });
 });
 
