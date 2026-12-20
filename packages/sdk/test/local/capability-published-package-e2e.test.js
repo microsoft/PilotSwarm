@@ -9,6 +9,7 @@ import { withClient } from "../helpers/local-workers.js";
 import { FeatureFlagCache } from "../../src/feature-flag-cache.ts";
 import { FEATURE_FLAGS } from "../../src/feature-flags.ts";
 import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index.ts";
+import { declareMcpToolIdentities, declareToolIdentity } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "generic-base-v2-owner", email: null, displayName: "Base V2 owner" };
@@ -157,6 +158,12 @@ async function exercisePublishedCapabilities(env, storedBaseV2) {
         await publishAgentPackageDir({ catalog, artifactStore }, {
             dir: packageDir, scope: "shared", owner: OWNER, createdBy: "base-v2@test", isAdmin: false,
         });
+        // IDENT-MANIFEST: a package tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
+        // MCP_TOOL_UNDECLARED). Declare the rows a deployment declares for this package; a package server's canonical id
+        // is "pkg:<packageId>/<name>".
+        const [publishedKit] = (await catalog.listAgentPackages(null, true)).filter(item => item.name === "published-operations-kit");
+        declareToolIdentity(`package:${publishedKit.packageId}/published_lookup`, { runAs: "inherit" });
+        declareMcpToolIdentities({ [`pkg:${publishedKit.packageId}/published_records`]: { tools: { published_mcp_lookup: { runAs: "inherit" } } } });
         await withClient(env, {
             workerNodeId: `base-v2-package-${env.runId}`,
             worker: { nativeSubagents: "sync", modelProvidersPath, agentPackages: {
