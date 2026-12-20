@@ -256,7 +256,7 @@ test("create: syntax errors are 400 SELECTOR_INVALID without catalog metadata; n
 test("create: a conflict is disclosed only when every candidate is visible; agreement proceeds", () => {
     fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(code(() => reg.resolveCreate({ identityId: "cluster", identityMode: "user" }, ANDREW, REST)),
-        { code: "IDENTITY_SELECTOR_CONFLICT", status: 400, message: "Identity selectors disagree. Send identityId alone.", fix: undefined });
+        { code: "IDENTITY_SELECTOR_CONFLICT", status: 400, message: "Multiple identity selectors were supplied.", fix: "Send identity alone." });
     assert.equal(reg.resolveCreate({ identityId: "user", identityMode: "user" }, ANDREW, REST).id, "user");
 });
 

@@ -527,7 +527,7 @@ test("RPC: identity bind errors use the same fixed status and body", async () =>
         status: 409, body: { ok: false, code: "IDENTITY_UNAVAILABLE", error: "Identity setup is incomplete.", fix: "Contact your administrator, then refresh." },
     });
     assert.deepEqual(createJsonRpcError(identityBindError("IDENTITY_SELECTOR_CONFLICT")), {
-        status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Identity selectors disagree. Send identityId alone." },
+        status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Multiple identity selectors were supplied.", fix: "Send identity alone." },
     });
 });
 
