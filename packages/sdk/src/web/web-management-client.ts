@@ -5,6 +5,7 @@ import {
     createApiClientFromOptions,
     webModeUnsupported,
 } from "./api-connection.js";
+import { callNamedCreate, readSenderSelection } from "./named-create.js";
 import { createManagementOps, type ManagementOps } from "./generated-op-methods.js";
 import type { FeatureViewer, FeatureMutation, FeatureView, FeatureMutationResult } from "../feature-store.js";
 import type { MotdCreateInput, MotdViewer } from "../motd-store.js";
@@ -488,17 +489,21 @@ export class WebPilotSwarmManagementClient {
     }
 
     /** Phase 4: create a coordinating session for a package Workflow Definition (createSessionForWorkflow, session:create). */
-    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; identityId?: string } = {}): Promise<any> {
-        return this._api.call("createSessionForWorkflow", {
+    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; identity?: string; /** @deprecated Use identity. */ identityId?: string } = {}): Promise<any> {
+        // START-ID: an explicit name only on the named operation (one request, echo checked); omission only on the ordinary one.
+        const { identityId: identity } = readSenderSelection(options);
+        const body = {
             ref,
-            ...(options.identityId !== undefined ? { identityId: options.identityId } : {}),
             ...(options.model !== undefined ? { model: options.model } : {}),
             ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
             ...(options.contextTier !== undefined ? { contextTier: options.contextTier } : {}),
             ...(options.groupId !== undefined ? { groupId: options.groupId } : {}),
             ...(options.visibility !== undefined ? { visibility: options.visibility } : {}),
             ...(typeof options.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
-        });
+        };
+        return identity !== undefined
+            ? callNamedCreate(() => this._api.call("createSessionForWorkflowWithIdentity", { ...body, identity }), identity)
+            : this._api.call("createSessionForWorkflow", body);
     }
 
     /** Phase 4: read Workflow skills packaged with this deployment (readWorkflowSkills, authed). */
