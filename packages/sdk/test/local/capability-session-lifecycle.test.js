@@ -6,6 +6,7 @@ import { PilotSwarmWorker } from "../../src/worker.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
 import { capabilityRef } from "../../src/capability-catalog.ts";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
 // IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
 // MCP_TOOL_UNDECLARED). These fixtures declare the rows their deployment would declare, through the public API.
 import { declareMcpToolIdentities, declareToolIdentity, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
@@ -71,7 +72,7 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
         mkdirSync(join(worker?.config.sessionStateDir ?? dir, config.sessionId), { recursive: true });
         const handle = { sessionId: config.sessionId, disconnect: vi.fn(async () => {}), registerTools: vi.fn(),
             rpc: { tasks: { list: vi.fn(async () => ({ tasks: [] })) } } };
-        opened.push({ config, handle });
+        opened.push({ config: { ...config, mcpServers: cliMcpView(manager, config.mcpServers) }, handle });
         return handle;
     };
     manager.ensureClient = async () => ({ createSession: async config => open(config),
