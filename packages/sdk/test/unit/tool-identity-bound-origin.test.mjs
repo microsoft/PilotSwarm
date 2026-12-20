@@ -148,3 +148,22 @@ test("a package refresh that re-imports an unchanged tool object keeps its marke
     assert.notEqual(changed, first, "a changed export is marked again");
     assert.equal(changed.handler, constant.handler);
 });
+
+test("a reused marked copy never carries one package's binding to another package, nor any identity", async () => {
+    install();
+    // One export object that two packages both ship (a shared module): only pkg-a has a row for it.
+    const shared = counted("pkg_ok");
+    registry.validateToolIdentityDeclarations({ builtins: [], tools: [], packageTools: { "pkg-a": ["pkg_ok"], "pkg-b": ["pkg_ok"] } });
+    const a = markPackageTool(shared, "pkg-a");
+    const b = markPackageTool(shared, "pkg-b");
+    assert.notEqual(b, a, "the cache is keyed by (tool object, package id): pkg-b never gets pkg-a's copy");
+    assert.equal(markPackageTool(shared, "pkg-a"), a);
+    assert.deepEqual(await session(b), { offered: false, result: "TOOL_UNDECLARED: Tool 'pkg_ok' has no identity declaration; nothing was called." },
+        "pkg-b's copy binds package:pkg-b/pkg_ok (no row), never pkg-a's row");
+    assert.equal(shared.calls, 0);
+    assert.deepEqual(await session(a), { offered: true, result: "pkg_ok-ran" }, "pkg-a's copy keeps its own origin after pkg-b was marked");
+    const [origin] = Object.getOwnPropertySymbols(a);
+    assert.equal(Reflect.defineProperty(a, origin, { value: "pkg-b" }), false, "a marked copy's origin cannot be rewritten");
+    assert.deepEqual(Reflect.ownKeys(a).filter((key) => key !== origin).sort(), Reflect.ownKeys(shared).sort(),
+        "the copy holds the export's own fields and its package origin only: no caller or run-as identity is cached on it");
+});
