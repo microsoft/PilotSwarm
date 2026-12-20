@@ -4136,12 +4136,14 @@ export class SessionManager {
             // session gets no attachment (below): it resolves them here, and the identity guard and allowlist decide them.
             const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
                 ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
+            const resolveConfig = admittedCapabilities ? { ...effectiveSerializableConfig,
+                toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig;
+            const ownTools = this.sessionApplicationTools.get(sessionId);
+            // The package-tool refusals (PackageToolBindingError) apply to every supplied tool, also one whose name a session
+            // tool may not take; the composed set then leaves such a tool out (SESSION-TOOL-BIND, _sessionToolNameTaken).
+            this._resolveTools({ tools: ownTools }, resolveConfig, boundAgentCopy?.packageId);
             resolvedTools = this._resolveTools(
-                { tools: this.sessionApplicationTools.get(sessionId)?.filter(tool => !this._sessionToolNameTaken(tool)) },
-                admittedCapabilities ? { ...effectiveSerializableConfig,
-                    toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig,
-                boundAgentCopy?.packageId,
-            );
+                { tools: ownTools?.filter(tool => !this._sessionToolNameTaken(tool)) }, resolveConfig, boundAgentCopy?.packageId);
             resolvedTools = this._markSessionTools(sessionId, resolvedTools, sessionToolView);
         } catch (error) {
             // Failed authorization/removal must not leave a reusable handle with
