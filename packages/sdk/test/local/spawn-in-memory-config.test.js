@@ -1,6 +1,30 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toolBindingHarness } from "../helpers/tool-binding-harness.mjs";
 import { readWorkflowToolBinding } from "../../src/workflow/tool-policy.ts";
+import { beforeEach } from "vitest";
+import { declareToolIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+
+// IDENT-MANIFEST: the rows a deployment declares, validated as a real worker does: its registered inventory lists no
+// per-session tool, so memory_lookup is offered only through a session's own binding (SESSION-TOOL-BIND, 1e7d447c9).
+const BUILTINS = [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+beforeEach(() => {
+    resetIdentityRegistryForTests();
+    declareToolIdentity("tool:memory_lookup", { runAs: "inherit" });
+    declareToolIdentity("tool:registered_lookup", { runAs: "inherit" });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [] });
+});
+afterEach(() => resetIdentityRegistryForTests());
+/** Whether the CLI was given memory_lookup in the session's latest create or resume config. */
+const cliOffered = (h, id) => h.opened.filter(open => open.config.sessionId === id).at(-1)?.config.tools
+    .some(tool => tool.name === "memory_lookup") ?? false;
+/** The guarded handler a turn registers with the CLI for memory_lookup, or null when the turn has none. */
+const guardedCall = managed => {
+    const composed = managed.config.tools.filter(tool => tool.name === "memory_lookup");
+    return composed.length ? managed["guardToolIdentity"](composed)[0].handler : null;
+};
+const resultText = result => typeof result === "string" ? result : result?.textResultForLlm ?? JSON.stringify(result);
 
 const fixtures = [];
 afterEach(async () => { while (fixtures.length) await fixtures.pop().close(); });
@@ -35,7 +59,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
             .toBeDefined();
     });
 
-    it("an owned parent's tool reaches its child and grandchild", async () => {
+    it("an owned parent's tool is not transferred to its child or grandchild; both spawns succeed", async () => {
         const h = fixture(), tool = memoryTool();
         h.worker.setSessionConfig("parent", { tools: [tool] });
         await h.turn("parent");
@@ -44,13 +68,15 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
             ancestorSessionId: "parent", tools: [{ name: tool.name, schemaHash: expect.any(String) }],
         });
         const child = await h.turn("child");
-        await expect(offered(child).handler({ key: "child" }, {})).resolves.toBe("memory:child");
+        expect(cliOffered(h, "child")).toBe(false);
+        expect(resultText(await guardedCall(child)({ key: "child" }, {}))).toMatch(/TOOL_UNDECLARED/);
         await expect(h.manager.captureWorkflowToolBinding("child")).rejects.toThrow(/in-memory/i);
         const grandchildConfig = await h.spawn("child", "grandchild");
-        expect(grandchildConfig.toolGrant.inMemory.ancestorSessionId).toBe("parent");
+        expect(grandchildConfig.toolGrant?.inMemory).toBeUndefined();
         const grandchild = await h.turn("grandchild");
-        await expect(offered(grandchild).handler({ key: "grandchild" }, {})).resolves.toBe("memory:grandchild");
-        expect(tool.handler).toHaveBeenCalledTimes(2);
+        expect(cliOffered(h, "grandchild")).toBe(false);
+        expect(guardedCall(grandchild)).toBeNull();
+        expect(tool.handler).not.toHaveBeenCalled();
     });
 
     it.each([{ tools: [] }, { tools: ["memory_lookup"] }])("a named agent receives only its declared tools: $tools", async ({ tools }) => {
@@ -61,7 +87,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         await h.turn("parent");
         const config = await h.spawn("parent", "child", { agent });
         const child = await h.turn("child");
-        expect(Boolean(offered(child))).toBe(tools.length > 0);
+        expect(cliOffered(h, "child")).toBe(false);
         expect(config.toolGrant.inMemory?.tools ?? []).toHaveLength(tools.length);
     });
 
@@ -198,7 +224,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
             .rejects.toThrow("Inherited in-memory policy from session 'parent' is unavailable on this worker.");
     });
 
-    it.each(["removed", "changed"])("a %s memory tool stays offered and refuses the call", async change => {
+    it.each(["removed", "changed"])("a %s memory tool is not offered to the child and its inherited handler refuses", async change => {
         const h = fixture(), tool = memoryTool();
         h.worker.setSessionConfig("parent", { tools: [tool] });
         await h.turn("parent");
@@ -206,7 +232,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         if (change === "removed") h.worker.setSessionConfig("parent", {});
         else tool.parameters = { type: "object", properties: { other: { type: "number" } } };
         const child = await h.turn("child");
-        expect(offered(child)).toBeDefined();
+        expect(cliOffered(h, "child")).toBe(false);
         await expect(offered(child).handler({ key: "child" }, {}))
             .rejects.toThrow(change === "removed" ? /memory_lookup.*unavailable/i : /memory_lookup.*contract changed/i);
         expect(tool.handler).not.toHaveBeenCalled();
@@ -219,7 +245,8 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         await h.spawn();
         await h.manager.dropWarmSession("parent");
         const child = await h.turn("child");
-        await expect(offered(child).handler({ key: "warm" }, {})).resolves.toBe("memory:warm");
+        expect(resultText(await guardedCall(child)({ key: "warm" }, {}))).toMatch(/TOOL_UNDECLARED/);
+        expect(tool.handler).not.toHaveBeenCalled();
         h.worker.setSessionConfig("parent", {});
         await expect(offered(child).handler({ key: "gone" }, {})).rejects.toThrow(/memory_lookup.*unavailable/i);
     });
@@ -288,7 +315,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         }
     });
 
-    it("a named declaration keeps the parent's in-memory tool ahead of a registered name collision", async () => {
+    it("a child gets neither the parent's in-memory tool nor a registered tool of its name in its place", async () => {
         const h = fixture(), tool = memoryTool();
         const registered = { ...tool, handler: vi.fn(async () => "wrong registry handler") };
         h.sources.push({ id: "static:registered-tools", name: "Worker tools", source: "static", scope: "shared",
@@ -296,11 +323,41 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         h.manager.setToolRegistry(new Map([[tool.name, registered]]), {
             byPackage: new Map(), staticNames: new Set([tool.name]),
         });
+        // A real worker's inventory lists its registered tool.
+        validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [tool.name] });
         h.lookup.reader = { prompt: "Fixture reader", toolNames: [tool.name] };
         h.worker.setSessionConfig("parent", { tools: [tool] });
         await h.turn("parent");
         await h.spawn("parent", "child", { agent: { name: "reader", tools: [tool.name] } });
-        await expect(offered(await h.turn("child")).handler({ key: "child" }, {})).resolves.toBe("memory:child");
+        const child = await h.turn("child");
+        expect(resultText(await guardedCall(child)({ key: "child" }, {}))).toMatch(/TOOL_UNDECLARED/);
         expect(registered.handler).not.toHaveBeenCalled();
+        expect(tool.handler).not.toHaveBeenCalled();
+    });
+
+    it("positive controls: the parent, a child configured with its own tool, and a granted worker-registered tool all work", async () => {
+        const h = fixture(), tool = memoryTool();
+        const registered = { name: "registered_lookup", description: "Registered fixture.", parameters: { type: "object", properties: {} },
+            handler: vi.fn(async () => "registered") };
+        h.sources.push({ id: "static:registered-tools", name: "Worker tools", source: "static", scope: "shared", revision: "one",
+            tools: new Map([[registered.name, registered]]), mcpServers: {}, artifacts: [] });
+        h.manager.setToolRegistry(new Map([[registered.name, registered]]), { byPackage: new Map(), staticNames: new Set([registered.name]) });
+        validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [registered.name] });
+        h.configs.set("parent", { model: "fixture-model", toolNames: [registered.name] });
+        h.worker.setSessionConfig("parent", { tools: [tool] });
+        const parent = await h.turn("parent");
+        expect(cliOffered(h, "parent")).toBe(true);
+        expect(await guardedCall(parent)({ key: "parent" }, {})).toBe("memory:parent");
+        await h.spawn();
+        const own = memoryTool();
+        h.worker.setSessionConfig("child", { tools: [own] });
+        const child = await h.turn("child");
+        expect(cliOffered(h, "child")).toBe(true);
+        expect(await guardedCall(child)({ key: "own" }, {})).toBe("memory:own");
+        const granted = child.config.tools.filter(candidate => candidate.name === registered.name);
+        expect(granted).toHaveLength(1);
+        expect(await child["guardToolIdentity"](granted)[0].handler({}, {})).toBe("registered");
+        expect(tool.handler).toHaveBeenCalledOnce();
+        expect(own.handler).toHaveBeenCalledOnce();
     });
 });
