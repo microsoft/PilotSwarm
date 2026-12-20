@@ -717,6 +717,12 @@ export async function runUpdateWorkflowCommand(args: Record<string, unknown>, ho
  */
 async function approvalFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
     const workflowSessionId = requiredString(args, "workflow_id");
+    const callerLineage = typeof context.host.store.readWorkflowLineage === "function"
+        ? await context.host.store.readWorkflowLineage(context.callerSessionId)
+        : null;
+    if (callerLineage?.agentRoot) {
+        throw new WorkflowStoreError("FORBIDDEN", "Sessions inside a Workflow cannot answer approval states.");
+    }
     await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, optionalString(args, "run_id"));
     const owner = await resolveEffectiveSpawnOwner(id => context.host.catalog.getSession(id), context.callerSessionId);
     const actor: WorkflowActor = owner ? { kind: "user", provider: owner.provider, subject: owner.subject }
@@ -2212,7 +2218,10 @@ export async function readWorkflowFromTool(args: Record<string, unknown>, contex
         if (state) {
             const workflowOwner = (await context.host.catalog.getSession(workflowSessionId))?.owner;
             const runId = state.run?.runId ?? (isJsonObject(view.run) ? view.run.runId : view.runId) as string;
-            const mayControl = await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
+            const callerInsideWorkflow = typeof context.host.store.readWorkflowLineage === "function"
+                ? Boolean((await context.host.store.readWorkflowLineage(context.callerSessionId))?.agentRoot)
+                : false;
+            const mayControl = !callerInsideWorkflow && await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
                 .then(() => true, () => false);
             workflowApprovalAnswers(view, { mayControl, state, callerIsOwner: !!approvalViewer && !!workflowOwner
                 && workflowOwner.provider === approvalViewer.provider && workflowOwner.subject === approvalViewer.subject });

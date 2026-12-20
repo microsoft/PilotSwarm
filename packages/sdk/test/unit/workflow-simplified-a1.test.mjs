@@ -56,17 +56,17 @@ test("spawn_workflow refuses before anything else when its caller is inside a Wo
     assert.equal(typeof answer.error.code, "string");
 });
 
-test("the model is declared no definition tools inside a Workflow, and keeps every other tool (A5)", () => {
+test("the model is declared workflow_definition and update_workflow inside a Workflow, and keeps every other tool (Issue #570 Option A)", () => {
     const names = defs => defs.map(def => def.name);
     for (const opts of [{}, { workflowMilestone: true }, { workflowMilestone: true, workflowAgentChild: true }]) {
         const outside = names(ManagedSession.subAgentToolDefs(opts));
         const inside = names(ManagedSession.subAgentToolDefs({ ...opts, workflowInsideWorkflow: true }));
         for (const tool of WORKFLOW_DEFINITION_TOOLS) {
-            // spawn_workflow is no longer declared anywhere (owner 2026-11-08T16:55Z); its handler refuses inside a Workflow.
+            // spawn_workflow is no longer declared anywhere; workflow_definition and update_workflow are declared inside a Workflow too.
             assert.equal(outside.includes(tool), tool !== "spawn_workflow", tool);
-            assert.ok(!inside.includes(tool), tool);
+            assert.equal(inside.includes(tool), tool !== "spawn_workflow", tool);
         }
-        assert.deepEqual(inside, outside.filter(name => !WORKFLOW_DEFINITION_TOOLS.includes(name)));
+        assert.deepEqual(inside, outside);
         assert.ok(inside.includes("read_workflow") && inside.includes("send_workflow_input") && inside.includes("spawn_agent"));
     }
 });

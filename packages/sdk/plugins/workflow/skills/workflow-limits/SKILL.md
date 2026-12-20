@@ -64,7 +64,7 @@ agent step sits at its Workflow's level (`+0`). Workflows may nest three deep
 | Top-level session | `0` |
 | Sub-agent | parent's level `+ 1` |
 | First Workflow in a chain | starter's level (`+0`, free) |
-| Any later Workflow (`spawn` child) | starter's level `+ 1` |
+| Any later Workflow (`spawn` or nested) | starter's level `+ 1` |
 | Workflow agent step | its Workflow's level (`+0`) |
 | Platform system session (all-system ancestry) | resets to `0` |
 | Native task | no level; cannot delegate |
@@ -74,8 +74,11 @@ In practice (effective levels in parentheses):
 - Top-level Workflow: `person (0) -> Workflow (0, free) -> agent step (0) -> sub-agent (1) -> sub-agent (2)` (delegates two sub-agent levels down, matching a top-level session).
 - Child Workflow: `person (0) -> batch Workflow (0, free) -> child Workflow (1) -> agent step (1) -> sub-agent (2)` (a child Workflow's agent step sits at level `1` and CAN spawn a level-`2` sub-agent with `spawn_agent`, such as an independent reviewer).
 - Level-2 Workflow: `person (0) -> W1 (0, free) -> W2 (1) -> W3 (2) -> agent step (2)`, or `person (0) -> sub (1) -> sub (2) -> W1 (2, free) -> agent step (2)` (Workflows nest three deep; a level-2 Workflow's agent step sits at level `2` and cannot delegate further).
-- Nothing inside a Workflow can save, change, or start a Workflow Definition
-  (`WORKFLOW_DEFINITION_TOOLS_REFUSED`); declare child Workflows with `spawn` steps.
+- Inside a Workflow: an agent step and its sub-agents may save, test, start, and control their **own** Workflows with built-in `workflow_definition` and `update_workflow` (packaged agents declaring `workflows:` may also run directly as `type: agent` steps).
+  - Direct specialist step: `person (0) -> W1 (0, free) -> specialist step (0) -> W2 (1) -> step (1) -> sub-agent (2)` (or `W2 (1) -> spawn W3 (2)`).
+  - Spawned specialist: `person (0) -> W1 (0, free) -> step (0) -> specialist (1) -> W2 (2) -> step (2)` (level-2 steps cannot delegate further).
+  - Stays refused inside a Workflow: controlling the enclosing or any ancestor Workflow (`FORBIDDEN`), `approval_respond` (`FORBIDDEN`), person-mode MCP/HTTP definition routes (`WORKFLOW_DEFINITION_TOOLS_REFUSED`), external person writes (`WORKFLOW_HUMAN_INPUT_DENIED`), and workspace overrides.
+  - Nested endings: outer `pause` leaves running nested Workflows running; an aborted `session: continue` visit cancels active direct child Workflows of that step session; outer `cancel`, `stop`, or `delete` cascades to all step sessions, sub-agents, and nested Workflows.
 - Width limits apply alongside depth: at most 100 sub-agents that have not ended
   (idle ones included) and active Workflows per session; 64 parallel branches (16 concurrent), 100 states, and
   1,000 state visits by default (10,000 max) per Workflow.

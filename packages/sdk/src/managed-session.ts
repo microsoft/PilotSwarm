@@ -47,7 +47,7 @@ import { RESPOND_SESSION_REQUEST_TOOL, RESPOND_SESSION_REQUEST_TOOL_SPEC, workfl
 import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC, workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { sanitizeWorkflowErrorText } from "./workflow/failure.js";
 import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText } from "./workflow/agent-reminder.js";
-import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
+import { WORKFLOW_ASK_USER_REFUSAL } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
 import type { WorkflowScriptInvocation } from "./types.js";
@@ -1740,7 +1740,7 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: opts?.workflowInsideWorkflow !== true }), handler: async () => "stub",
+            ...readWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const sendWorkflowInputTool = defineTool("send_workflow_input", { ...SEND_WORKFLOW_INPUT_TOOL_SPEC, handler: async () => "stub" });
         // Stage 2.1: the session's definitions, with revisions (definition-tool.ts).
@@ -1755,10 +1755,10 @@ export class ManagedSession {
                 defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" }),
                 defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, { ...CHILD_WORKFLOWS_TOOL_SPEC, handler: async () => "stub" }),
             ] : [];
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; A5: every other
-        // tool stays. spawn_workflow is no longer declared (owner 2026-11-08T16:55Z, ruling 18:12Z): workflow_definition
-        // replaces it; its turn handler stays, so a stale call is still answered.
-        const definitionTools = opts?.workflowInsideWorkflow === true ? [] : [workflowDefinitionTool, updateWorkflowTool];
+        // Issue #570 (Option A): sessions inside a Workflow are declared workflow_definition and update_workflow for their
+        // own Workflows (enclosing/ancestor Workflows stay read-only via authorizeWorkflowAccess; depth and child budget still
+        // apply). spawn_workflow stays undeclared; its turn handler remains for stale calls.
+        const definitionTools = [workflowDefinitionTool, updateWorkflowTool];
         // Workflows on demand (owner 2026-11-08T16:55Z): while they are off in the session it is declared enable_workflows
         // instead of the Workflow tools; `none` declares neither. The CLI refuses a call of a tool it was not declared, so a
         // handler alone answers nothing: a session whose Workflows are on demand (`workflowOnDemand`) keeps enable_workflows
@@ -3892,14 +3892,21 @@ export class ManagedSession {
         const workflowMilestone = controlBridge?.workflowMilestone === true;
         // Workflow test mode is hidden unless the deployment flag is on (spec 16): the tools then describe stop only.
         const workflowSpecs = { milestone: workflowMilestone, testMode: workflowTestModeFromEnv() };
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; a stale declaration
-        // still gets an answer here, the refusal in words, before the bridge (which refuses them too).
+        // Issue #570 (Option A): sessions inside a Workflow may call built-in Workflow tools on their own definitions and
+        // Workflows, while keeping the enclosing Workflow's pinned workspace (explicit workspace overrides stay refused).
         const insideWorkflow = this.config.workflowInsideWorkflow === true;
+        const insideWorkflowWorkspaceRefusal = JSON.stringify({
+            ok: false,
+            error: {
+                code: "WORKFLOW_COMMAND_INVALID",
+                message: "A session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.",
+            },
+        });
         const spawnWorkflowTool = defineTool("spawn_workflow", {
             ...(workflowMilestone ? SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC : SPAWN_WORKFLOW_TOOL_SPEC),
             handler: async (args: SpawnWorkflowToolArgs, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.start === true && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
                 let workspaceInherited = false;
                 if (args.start === true && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
@@ -3920,14 +3927,13 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("update_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
                 if (!controlBridge?.updateWorkflow) return "Error: update_workflow is not available in this session.";
                 // A failure the bridge did not answer is still answered with its code and reason (batch 7, n-3).
                 try { return await controlBridge.updateWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: !insideWorkflow }),
+            ...readWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("read_workflow");
                 if (!controlBridge?.readWorkflow) return "Error: read_workflow is not available in this session.";
@@ -3935,14 +3941,13 @@ export class ManagedSession {
                 try { return await controlBridge.readWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
-        // Stage 2.1: the session's Workflow Definitions (definition-tool.ts): list, read, save and start. Refused inside a Workflow
-        // (A1), as the other definition tools are.
+        // Stage 2.1 / Issue #570 (Option A): the session's Workflow Definitions (definition-tool.ts).
         // Every turn's host runs a Workflow test, a frozen 1.0.82 turn's included.
         const workflowDefinitionTool = defineTool(WORKFLOW_DEFINITION_TOOL, {
             ...workflowDefinitionToolSpec({ milestone: workflowSpecs.milestone }),
             handler: async (args: Record<string, unknown>, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(WORKFLOW_DEFINITION_TOOL);
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.operation === "start" && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (!controlBridge?.workflowDefinition) return "Error: workflow_definition is not available in this session.";
                 let workspaceInherited = false;
                 if (args.operation === "start" && args.workspace === undefined && turnState.workspaceDraft !== undefined) {

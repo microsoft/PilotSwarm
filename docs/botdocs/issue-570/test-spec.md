@@ -57,7 +57,7 @@ Only the assertions directly invalidated by Option A are updated:
 | `packages/sdk/test/local/workflow-package-definitions.test.js` | `A2` test: saving and starting a Workflow with `release-watcher` now succeeds instead of failing `AGENT_HAS_WORKFLOWS`. |
 | `packages/sdk/test/unit/workflow-package-card.test.mjs` | `A2 in the package`: `validateAgentPackageDir` now returns zero errors. |
 | `packages/sdk/test/local/workflow-definitions-step-guard.test.js` | 6th entry (`startSessionWorkflowTest`) uses external person `actor` (`kind: "user"`) to verify person test refusal while self-agent test is allowed. |
-| `packages/sdk/test/local/workflow-session-definitions.test.js` | Section 9 (`stepChild` calling `delete` on another session's definition or unattached package definition) now fails with `DEFINITION_NOT_FOUND` instead of `WORKFLOW_HUMAN_INPUT_DENIED`. |
+| `packages/sdk/test/local/workflow-session-definitions.test.js` | Section 9 (`stepChild` calling `delete`) now fails with `DEFINITION_NOT_FOUND` (other session) and `DEFINITION_LOCKED` (package name) instead of `WORKFLOW_HUMAN_INPUT_DENIED`. |
 
 ---
 

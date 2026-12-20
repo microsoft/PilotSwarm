@@ -144,20 +144,17 @@ describe("Workflow Simplified A1: no definition tools inside a Workflow", () => 
         }
     });
 
-    it("the model is declared no definition tools inside a Workflow; every other tool stays", () => {
-        // Stage 2.1: workflow_definition (the session's own definitions) is a definition tool too, so A1 refuses it inside a Workflow.
+    it("the model is declared workflow_definition and update_workflow inside a Workflow; spawn_workflow stays undeclared", () => {
         expect([...WORKFLOW_DEFINITION_TOOLS]).toEqual(["spawn_workflow", "update_workflow", "workflow_definition"]);
         const names = defs => defs.map(def => def.name);
         for (const opts of [{}, { workflowMilestone: true }, { workflowMilestone: true, workflowAgentChild: true }]) {
             const outside = names(ManagedSession.subAgentToolDefs(opts));
             const inside = names(ManagedSession.subAgentToolDefs({ ...opts, workflowInsideWorkflow: true }));
-            // spawn_workflow is no longer declared anywhere (its handler refuses inside a Workflow, above).
             expect(outside).toEqual(expect.arrayContaining(["update_workflow", "workflow_definition"]));
             expect(outside).not.toContain("spawn_workflow");
             expect(inside).not.toContain("spawn_workflow");
-            expect(inside).not.toContain("update_workflow");
-            expect(inside).not.toContain("workflow_definition");
-            expect(inside).toEqual(outside.filter(name => !WORKFLOW_DEFINITION_TOOLS.includes(name)));
+            expect(inside).toEqual(expect.arrayContaining(["update_workflow", "workflow_definition"]));
+            expect(inside).toEqual(outside);
         }
     });
 });

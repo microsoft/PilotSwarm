@@ -3771,9 +3771,8 @@ export class SessionManager {
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))
             // Where Workflow scripts run, cron and cron_at keep their default wording plus one sentence: a check a script can do
             // belongs in a Workflow's wait loop (owner 2026-11-08T16:55Z). Where scripts do not run every description is main's.
-            // Inside a Workflow no Workflow is started, so cron and cron_at keep main's wording there.
             .map((tool: any) => (this.workflowScriptsEnabled && !isTunerSession
-                ? workflowAwareSchedulingTool(tool, config.workflowInsideWorkflow === true ? "none" : workflowContext) : tool));
+                ? workflowAwareSchedulingTool(tool, workflowContext) : tool));
         const readOnlyTunerSubAgentToolNames = new Set(["check_agents", "list_sessions"]);
         // Workflow: a 1.0.83 turn (a workflow request turn) is declared the milestone's workflow tools and
         // respond_session_request, and an agent state's own child complete_workflow_node, as the turn's handlers take them.
@@ -7381,8 +7380,7 @@ export class SessionManager {
         const requestTurn = config.workflowMilestoneTurn === true;
         const workflowContext = config.workflowContext ?? "on";
         const workflowText = workflowContext === "on"
-            ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
-                insideWorkflow: config.workflowInsideWorkflow === true })
+            ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
         const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;

@@ -43,7 +43,7 @@ import {
 import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels,
     requireAgentModelsForRevision, workflowAgentModelsText, workflowDecisionModelRequestDigest, workflowDecisionModelsForRevision, workflowDecisionNodes,
     workflowDecisionSaveDiagnostics, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE, type WorkflowAgentModels } from "./agent-models.js";
-import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, requireNoAgentBringsWorkflows, workflowCreateRequestSha256, workflowAgentOffers,
+import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, workflowCreateRequestSha256, workflowAgentOffers,
     type CreateWorkflowRequest, type RerunClaimPin, type WorkflowHost } from "./service.js";
 import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
 import { compileWorkflow, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR } from "./compiler.js";
@@ -342,9 +342,29 @@ export async function refuseSessionDefinitionFromInsideWorkflow(
  * (WORKFLOW_HUMAN_INPUT_DENIED, 403), by its stored lineage, before anything is read or written; reads stay allowed.
  * The one guard for every caller: a person's management or HTTP call, and the session's own tool (which A1 refuses first).
  */
-export async function requireSessionDefinitionsWritable(host: Pick<WorkflowHost, "store">, ownerSessionId: string): Promise<void> {
+export async function requireSessionDefinitionsWritable(
+    host: Pick<WorkflowHost, "store">,
+    ownerSessionId: string,
+    options: {
+        actor?: SessionDefinitionActor | WorkflowActor | null;
+        by?: "session" | "person" | "system" | null;
+        spawn?: boolean;
+    } = {},
+): Promise<void> {
+    // Issue #570 (Option A): allow a session inside a Workflow to manage its own definitions via its built-in tools,
+    // and allow its Workflows' internal spawn states to start child Workflows from those definitions. External person
+    // writes and calls from other sessions remain refused with 403 WORKFLOW_HUMAN_INPUT_DENIED.
     const lineage = await host.store.readWorkflowLineage(ownerSessionId);
     if (!lineage?.agentRoot) return;
+    const actor = options.actor;
+    const isSelfSessionCall = options.by !== "person"
+        && actor != null
+        && (actor.kind === "agent" || actor.kind === "session")
+        && actor.sessionId === ownerSessionId;
+    const isWorkflowSpawnCall = options.spawn === true
+        && actor?.kind === "system"
+        && actor.name === "workflow-spawn";
+    if (isSelfSessionCall || isWorkflowSpawnCall) return;
     const denied = workflowHumanInputError(ownerSessionId, "definitions", lineage);
     throw new WorkflowStoreError(WORKFLOW_HUMAN_INPUT_DENIED, `${denied.message} Nothing was changed.`, denied.details as JsonValue);
 }
@@ -366,7 +386,7 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
     copiedFrom?: SessionCopiedFrom | null;
 }): Promise<StoredSessionOperation<SessionSaveReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
     // DS-1 (TEST check at 406550a9): a save aimed at a package's locked definition (by its id, or by its <package>/<name>)
     // is refused as locked, in words that say Make a copy, before its name or YAML is checked. The store refuses it again
     // under its lock.
@@ -386,8 +406,6 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
         throw new WorkflowStoreError("WORKFLOW_NAME_MISMATCH", `The YAML's metadata.name is ${compiled.name}, not ${name}. Nothing was saved.`);
     }
     requireWorkflowScripts(host, compiled.ir, "save");
-    // A2 (stage 2.3): an agent state may not use an agent that brings definitions.
-    await requireNoAgentBringsWorkflows(host, compiled.ir, request.ownerSessionId, "Nothing was saved.");
     let binding: WorkflowToolBinding | null = null;
     let grantKnown = false;
     if (request.binding && Object.values(compiled.ir?.nodes ?? {}).some(node => node.type === "script" || node.type === "agent")) {
@@ -1459,7 +1477,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
 }): Promise<SessionStartReceipt> {
     const parentSessionId = request.parentSessionId ?? request.ownerSessionId;
     request = { ...request, operationId: workflowStartOperationId(request.operationId, request.key) };
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, spawn: Boolean(request.spawn) });
     // A keyed attempt belongs to the session, not to the surface (agent tool or person API) that submitted it.
     if (request.key !== undefined) request = { ...request, owner: (await host.catalog.getSession(request.ownerSessionId))?.owner ?? null };
     const workflowSessionId = systemChildAgentUUID(parentSessionId, `workflow:start:${request.operationId}`);
@@ -1750,7 +1768,7 @@ export async function deleteSessionWorkflowDefinition(host: Pick<WorkflowHost, "
     ownerSessionId: string; definitionId?: string | null; name?: string | null; actor: SessionDefinitionActor; operationId: string; allowLocked?: boolean;
 }): Promise<StoredSessionOperation<SessionDeleteReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor });
     const definitionId = await resolveDeleteTarget(
         host,
         request.ownerSessionId,
@@ -1825,7 +1843,7 @@ export async function attachSessionPackageWorkflow(host: WorkflowHost, request: 
     newerOnly?: boolean;
 }): Promise<StoredSessionOperation<SessionAttachReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
     const parsedRef = requirePackageRef(request.ref).ref;
     // Formal L2 (as G2 for a save): a retry of an attach that was stored is answered from its receipt, before the registry is
     // read again: its active version may have moved since (a republish), which would make the same call another request.

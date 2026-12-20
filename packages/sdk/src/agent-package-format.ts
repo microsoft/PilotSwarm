@@ -1284,20 +1284,6 @@ export async function validateAgentPackageDir(
                 `${file}: workflows names "${ref}", but this package has no Workflow Definition ${parsed.name} (workflows/${parsed.name}/)`, file);
         }
     }
-    const bringers = agents.filter((agent) => (agent.workflows?.length ?? 0) > 0);
-    for (const [name, ir] of workflowIrs) {
-        for (const node of Object.values(ir.nodes)) {
-            if (node.type !== "agent" || !("agent" in node.invoke)) continue;
-            const named = node.invoke.agent;
-            if (named.package !== null && named.package !== ownPackageName) continue;
-            const agent = bringers.find((candidate) => normalizeAgentName(candidate.name) === normalizeAgentName(named.name));
-            if (!agent) continue;
-            err(errors, "workflow_agent_brings_workflows",
-                `workflows/${name}/workflow.yaml: state '${node.id}' uses agent "${named.name}", which names Workflow Definitions (its workflows list) — an agent step cannot use an agent that brings definitions (A2)`,
-                `workflows/${name}/workflow.yaml`);
-        }
-    }
-
     // .mcp.json — shape only; ${VAR} expansion happens at load, never here.
     // Two deployment-catalog fields are refused outright, because the worker
     // ignores them in packages and an author must not discover that at
