@@ -4530,7 +4530,7 @@ export class SessionManager {
                 existing.setWorkflowDelegationRefusal(agentBindingRefusal);
                 existing.setWorkflowUnavailableTools(workflowUnavailableToolMessages(workflowSnapshot));
                 existing.setLoadedSkillCatalog(loadedSkillCatalog);
-                if (config.baseAgentPolicy?.version === "v2" || (this.workerDefaults.ownerScopedSkills?.size ?? 0) > 0) {
+                if (config.baseAgentPolicy?.version === "v2") {
                     existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
                 }
                 return existing;
@@ -6982,12 +6982,13 @@ export class SessionManager {
                     : initialAgentCopy);
                 const canReadDisk = latest.canReadWorkerDisk !== false;
                 const activeAgentPrompt = latest.baseAgentPolicy?.version === "v2"
-                    ? (canReadDisk
-                        ? (activeAgentCopy?.baseV2Prompt ?? activeAgentCopy?.prompt)
-                        : (activeAgentCopy?.baseV2PromptWithoutSkillDirs
-                            ?? activeAgentCopy?.promptWithoutSkillDirs
-                            ?? activeAgentCopy?.baseV2Prompt
-                            ?? activeAgentCopy?.prompt))
+                    ? (activeAgentCopy?.baseV2Prompt !== undefined
+                        ? (canReadDisk
+                            ? activeAgentCopy.baseV2Prompt
+                            : (activeAgentCopy.baseV2PromptWithoutSkillDirs ?? activeAgentCopy.baseV2Prompt))
+                        : (canReadDisk
+                            ? activeAgentCopy?.prompt
+                            : (activeAgentCopy?.promptWithoutSkillDirs ?? activeAgentCopy?.prompt)))
                     : (canReadDisk
                         ? activeAgentCopy?.prompt
                         : (activeAgentCopy?.promptWithoutSkillDirs ?? activeAgentCopy?.prompt));

@@ -43,9 +43,9 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
    - Return `true` iff at least one entry in `WORKER_DISK_READ_TOOLS` is allowed and not excluded.
 6. In `loadSkillsSync`, sort `entries` deterministically by `entry.name` using code-unit comparison so multi-worker skill loading never depends on filesystem directory order.
 7. Update `composeDeclaredSkillsPrompt(agentPrompt, declaredSkillNames, skills, options?)`:
-   - Accept optional `options?: { includeSkillDir?: boolean }` (defaults to `true`).
-   - When `includeSkillDir` is true and `skill.dir` is a non-empty string, normalize `dir = path.resolve(skill.dir)` and append `\n\n${formatSkillFolderNote(dir)}` after `skill.prompt` inside `[PRELOADED SKILL: ${name}]`.
-   - When `includeSkillDir` is false or `skill.dir` is empty, emit `[PRELOADED SKILL: ${name}]\n${skill.prompt}` unchanged.
+   - Accept optional `options?: { includeSkillDir?: boolean }` (defaults to `false` so existing SDK callers keep identical output).
+   - When `includeSkillDir` is `true` and `skill.dir` is a non-empty string, normalize `dir = path.resolve(skill.dir)` and append `\n\n${formatSkillFolderNote(dir)}` after `skill.prompt` inside `[PRELOADED SKILL: ${name}]`.
+   - When `includeSkillDir` is omitted/false or `skill.dir` is empty, emit `[PRELOADED SKILL: ${name}]\n${skill.prompt}` unchanged.
 
 ### Step 2 — Runtime config field (`types.ts`)
 
@@ -67,8 +67,9 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 1. In `_loadPluginDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
 2. In `_loadSdkSkillDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
 3. In `_loadPlugins` Tier 5 (`this.config.skillDirectories`), add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
-4. In `_applyDeclaredAgentSkills`, also compute `baseV2PromptWithoutSkillDirs` and `promptWithoutSkillDirs` via `composeDeclaredSkillsPrompt(..., { includeSkillDir: false })`.
-5. In `_finalizeAgentPromptLookup`, include `promptWithoutSkillDirs` and `baseV2PromptWithoutSkillDirs` on `AgentCopyEntry` whenever they differ from `prompt` / `baseV2Prompt`.
+4. Compute static capability source revisions via a helper that strips `dir` before calling `capabilityHash`, keeping revisions content-only and unchanged across upgrades or directory moves.
+5. In `_applyDeclaredAgentSkills`, call `composeDeclaredSkillsPrompt(..., { includeSkillDir: true })` for `baseV2Prompt` and `prompt`, and default (`includeSkillDir: false`) for `baseV2PromptWithoutSkillDirs` and `promptWithoutSkillDirs`.
+6. In `_finalizeAgentPromptLookup`, include `promptWithoutSkillDirs` and `baseV2PromptWithoutSkillDirs` on `AgentCopyEntry` whenever they differ from `prompt` / `baseV2Prompt`.
 
 ### Step 5 — Session manager wiring (`session-manager.ts`)
 
@@ -79,8 +80,7 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 5. In `config.capabilityServices.load`, pass `{ includeSkillDir: canReadWorkerDisk }` to `capabilityCatalog.load`.
 6. Build `loadedSkillCatalog` from `resolvedLoads.skillCatalog` and `resolvedLoads.source?.skillFolders` without mutating `resolvedLoads.skillCatalog`, and pass it to `setLoadedSkillCatalog` on both warm and cold paths.
 7. In `_skillCatalogForSession` (Base V2 branch), copy `...(artifact.dir ? { dir: artifact.dir } : {})` onto each catalog entry.
-8. On warm turns, refresh `existing.setSkillCatalog(...)` when `config.baseAgentPolicy?.version === "v2"` or `(this.workerDefaults.ownerScopedSkills?.size ?? 0) > 0`.
-9. In `_buildLastInstructionsSection`, select `baseV2PromptWithoutSkillDirs` / `promptWithoutSkillDirs` when `latest.canReadWorkerDisk === false`.
+8. In `_buildLastInstructionsSection`, when `baseAgentPolicy?.version === "v2"` and `baseV2Prompt` exists, select `baseV2Prompt` (when readable) or `baseV2PromptWithoutSkillDirs ?? baseV2Prompt` (when restricted), never falling back to V1 `promptWithoutSkillDirs`.
 
 ### Step 6 — `load_skill` tool spec and handler (`managed-session.ts`)
 
@@ -93,7 +93,7 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
    - Compute `includeSkillDir = this.config.canReadWorkerDisk ?? sessionCanReadWorkerDisk(this.config)`.
    - In the `cap1.` branch, if `!includeSkillDir` and the loaded result is a plain object, omit `dir` and strip `notice` when it equals `SKILL_FOLDER_CAPABILITY_NOTICE`.
    - In the `name` branch, return `formatLoadSkillResult(skill, { includeSkillDir })`.
-5. In `updateConfig`, sync `excludedTools`, `workflowToolLimit`, and `canReadWorkerDisk` when provided.
+5. In `updateConfig`, sync `canReadWorkerDisk` when provided (leave `excludedTools` and `workflowToolLimit` unchanged).
 
 ### Step 7 — Package authoring documentation (`docs/building-agent-packages.md`)
 

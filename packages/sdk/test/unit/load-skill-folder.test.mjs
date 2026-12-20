@@ -332,37 +332,52 @@ test("U7: ManagedSession load_skill handler returns readable folder for name and
     }
 });
 
-test("U8: composeDeclaredSkillsPrompt appends normalized skill folder note and stays byte-identical across workers", (t) => {
+test("U8: composeDeclaredSkillsPrompt is opt-in for folder notes, loadSkillsSync sorts deterministically, and workers match byte-for-byte", (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-skill-dir-u8-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
     const unnormalizedDir = path.join(root, "skills", "deploy-check", ".", "");
     const resolvedDir = path.resolve(unnormalizedDir);
-    const composed = skillsMod.composeDeclaredSkillsPrompt(
+
+    // Default call preserves legacy public SDK output (no folder line unless opted in).
+    const defaultComposed = skillsMod.composeDeclaredSkillsPrompt(
         "You are Deploy Runner.",
         ["deploy-check"],
         [{ name: "deploy-check", description: "Deploy checks", prompt: "Read references/guide.md.", toolNames: [], dir: unnormalizedDir }],
     );
+    assert.equal(defaultComposed.prompt, "You are Deploy Runner.\n\n[PRELOADED SKILL: deploy-check]\nRead references/guide.md.");
+
+    // Opt-in includeSkillDir appends normalized Skill folder note.
+    const optedIn = skillsMod.composeDeclaredSkillsPrompt(
+        "You are Deploy Runner.",
+        ["deploy-check"],
+        [{ name: "deploy-check", description: "Deploy checks", prompt: "Read references/guide.md.", toolNames: [], dir: unnormalizedDir }],
+        { includeSkillDir: true },
+    );
     assert.equal(
-        composed.prompt,
+        optedIn.prompt,
         "You are Deploy Runner.\n\n[PRELOADED SKILL: deploy-check]\nRead references/guide.md.\n\n"
         + skillsMod.formatSkillFolderNote(resolvedDir),
     );
-
-    const noDirFlag = skillsMod.composeDeclaredSkillsPrompt(
-        "You are Deploy Runner.",
-        ["deploy-check"],
-        [{ name: "deploy-check", description: "Deploy checks", prompt: "Read references/guide.md.", toolNames: [], dir: unnormalizedDir }],
-        { includeSkillDir: false },
-    );
-    assert.equal(noDirFlag.prompt, "You are Deploy Runner.\n\n[PRELOADED SKILL: deploy-check]\nRead references/guide.md.");
 
     const missingDir = skillsMod.composeDeclaredSkillsPrompt(
         "You are Deploy Runner.",
         ["deploy-check"],
         [{ name: "deploy-check", description: "Deploy checks", prompt: "Read references/guide.md.", toolNames: [], dir: "" }],
+        { includeSkillDir: true },
     );
     assert.equal(missingDir.prompt, "You are Deploy Runner.\n\n[PRELOADED SKILL: deploy-check]\nRead references/guide.md.");
+
+    // Deterministic sorted order in loadSkillsSync, including duplicate frontmatter names.
+    const dupSkillsDir = path.join(root, "dup-skills");
+    writeFile(dupSkillsDir, "z-dir/SKILL.md", "---\nname: dup-skill\ndescription: Z copy\n---\nZ_BODY\n");
+    writeFile(dupSkillsDir, "a-dir/SKILL.md", "---\nname: dup-skill\ndescription: A copy\n---\nA_BODY\n");
+    writeFile(dupSkillsDir, "m-dir/SKILL.md", "---\nname: mid-skill\ndescription: M copy\n---\nM_BODY\n");
+    const loadedSorted = skillsMod.loadSkillsSync(dupSkillsDir);
+    assert.deepEqual(loadedSorted.map((s) => path.basename(s.dir)), ["a-dir", "m-dir", "z-dir"]);
+    const dupComposed = skillsMod.composeDeclaredSkillsPrompt("Agent", ["dup-skill"], loadedSorted, { includeSkillDir: true });
+    assert.equal(extractSkillFolder(dupComposed.prompt), path.join(dupSkillsDir, "z-dir"), "sorted last-wins is deterministic");
+    assert.match(dupComposed.prompt, /Z_BODY/);
 
     // Two independent workers loading the same plugin dir produce byte-identical prompts.
     const pluginDir = makeSkillPlugin(root, "shared-ops", "ops-check", "Read references/guide.md.", "SHARED_OPS_REF");
@@ -402,7 +417,7 @@ test("U8: composeDeclaredSkillsPrompt appends normalized skill folder note and s
     assert.equal(fs.readFileSync(path.join(folder, "references/guide.md"), "utf8"), "SHARED_OPS_REF");
 });
 
-test("U9: SessionManager._buildLastInstructionsSection includes preloaded skill folder when readable and omits it when disk tools are blocked", async (t) => {
+test("U9: SessionManager._buildLastInstructionsSection omits folders when restricted and never falls back to V1 foreign skills on V2", async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-skill-dir-u9-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -418,14 +433,33 @@ test("U9: SessionManager._buildLastInstructionsSection includes preloaded skill 
         "---",
         "Follow ops-check.",
     ].join("\n"));
+    // Deployment agent declaring a skill shipped only by another publisher's shared package.
+    writeFile(pluginDir, "agents/foreign-decl.agent.md", [
+        "---",
+        "name: foreign-decl",
+        "description: Declares foreign-only skill",
+        "schemaVersion: 1",
+        "version: 1.0.0",
+        "skills:",
+        "  - foreign-only-skill",
+        "---",
+        "DEPLOYMENT_AGENT_BASE_ONLY",
+    ].join("\n"));
+    const foreignPkg = makeSkillPlugin(root, "bob-shared-kit", "foreign-only-skill", "FOREIGN_SHARED_BODY_SECRET", "FOREIGN_REF");
 
     const worker = new PilotSwarmWorker({
         sessionStateDir: path.join(root, "state"),
         disableManagementAgents: true,
-        pluginDirs: [pluginDir],
         workerNodeId: "test-skill-dir-u9",
     });
     t.after(() => worker.sessionManager.shutdown());
+
+    worker._packageDirOwners = new Map([
+        [path.resolve(foreignPkg), { packageId: "pkg-bob-shared", revision: "rev-bob-1", scope: "shared", owner: BOB }],
+    ]);
+    worker._resetLoadedPluginState();
+    worker.config.pluginDirs = [pluginDir, foreignPkg];
+    worker._loadPlugins();
 
     const copy = worker._agentPromptLookup["ops-runner"];
     const expectedDir = path.join(pluginDir, "skills", "ops-check");
@@ -446,4 +480,58 @@ test("U9: SessionManager._buildLastInstructionsSection includes preloaded skill 
         assert.match(blockedText, /\[PRELOADED SKILL: ops-check\]/);
         assert.match(blockedText, /Read references\/guide\.md\./);
     }
+
+    // Critical V2 isolation: disk-restricted Base V2 session must NOT fall back to V1 promptWithoutSkillDirs
+    // containing another publisher's shared skill body.
+    const foreignDeclCopy = worker._agentPromptLookup["foreign-decl"];
+    assert.match(foreignDeclCopy.prompt, /FOREIGN_SHARED_BODY_SECRET/, "V1 keeps foreign shared composition");
+    assert.doesNotMatch(foreignDeclCopy.baseV2Prompt, /FOREIGN_SHARED_BODY_SECRET/, "V2 excludes foreign shared skill");
+
+    const blockedV2Cfg = { baseAgentPolicy: { version: "v2" }, boundAgentName: "foreign-decl", canReadWorkerDisk: false };
+    worker.sessionManager.sessionConfigs.set("s-v2-blocked-foreign", blockedV2Cfg);
+    const blockedV2Text = await worker.sessionManager._buildLastInstructionsSection("s-v2-blocked-foreign", blockedV2Cfg, foreignDeclCopy).action("");
+    assert.match(blockedV2Text, /DEPLOYMENT_AGENT_BASE_ONLY/);
+    assert.doesNotMatch(blockedV2Text, /FOREIGN_SHARED_BODY_SECRET/, "restricted V2 must never fall back to V1 prompt with foreign skill");
+    assert.equal(extractSkillFolder(blockedV2Text), null);
+});
+
+test("U10: static capability source revisions exclude skill dir and stay identical across directory paths", async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-skill-dir-u10-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const pluginA = makeSkillPlugin(path.join(root, "loc-a"), "ops-kit", "deploy-check", "Read references/guide.md.", "GUIDE");
+    const pluginB = makeSkillPlugin(path.join(root, "loc-b"), "ops-kit", "deploy-check", "Read references/guide.md.", "GUIDE");
+    const inlineA = path.join(root, "inline-a");
+    const inlineB = path.join(root, "inline-b");
+    writeFile(inlineA, "inline-check/SKILL.md", "---\nname: inline-check\ndescription: Inline\n---\nINLINE_BODY\n");
+    writeFile(inlineB, "inline-check/SKILL.md", "---\nname: inline-check\ndescription: Inline\n---\nINLINE_BODY\n");
+
+    const workerA = new PilotSwarmWorker({
+        sessionStateDir: path.join(root, "state-a"),
+        disableManagementAgents: true,
+        pluginDirs: [pluginA],
+        skillDirectories: [inlineA],
+        workerNodeId: "worker-a",
+    });
+    const workerB = new PilotSwarmWorker({
+        sessionStateDir: path.join(root, "state-b"),
+        disableManagementAgents: true,
+        pluginDirs: [pluginB],
+        skillDirectories: [inlineB],
+        workerNodeId: "worker-b",
+    });
+    t.after(() => workerA.sessionManager.shutdown());
+    t.after(() => workerB.sessionManager.shutdown());
+
+    const findByName = (worker, name) => worker._getCapabilitySources().find((s) => s.name === name);
+    const pluginSrcA = findByName(workerA, "ops-kit");
+    const pluginSrcB = findByName(workerB, "ops-kit");
+    assert.ok(pluginSrcA && pluginSrcB);
+    assert.equal(pluginSrcA.revision, pluginSrcB.revision, "static plugin revision must not depend on directory path");
+    assert.notEqual(pluginSrcA.artifacts[0].dir, pluginSrcB.artifacts[0].dir, "each worker keeps its own absolute skill dir");
+
+    const inlineSrcA = findByName(workerA, "Deployment configuration");
+    const inlineSrcB = findByName(workerB, "Deployment configuration");
+    assert.ok(inlineSrcA && inlineSrcB);
+    assert.equal(inlineSrcA.revision, inlineSrcB.revision, "static inline skillDirectories revision must not depend on directory path");
 });

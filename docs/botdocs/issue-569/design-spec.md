@@ -109,10 +109,14 @@ The optional `file` argument offered as an alternative in issue `#569` item 3 is
 
 ## Compatibility and risks
 
-- **Tool schema compatibility:** `LOAD_SKILL_TOOL_SPEC` and `LOAD_SKILL_WITH_PATH_TOOL_SPEC` keep identical parameter keys and `required` lists. The updated description avoids the word `path`, preserving existing `workspace-loads.test.mjs` assertions.
-- **Additive result shape:** `load_skill({ name })` keeps its `[SKILL: <name>]` prefix and body unchanged, appending one parenthetical note at the end when `dir` is available and readable. `CapabilityCatalog.load` adds optional `dir` and `notice` fields only for disk-backed skills when `includeSkillDir` is true.
-- **Staleness risk:** A worker keeps older unpacked package folders while a new worker installs only the active version. Both the result footer and the `load_skill` description tell sessions not to store the folder. Sessions call `load_skill` again after a package update or worker move. Warm turns already refresh V2 catalogs; refreshing V1 catalogs when owner-scoped packages exist ensures warm sessions see updated paths too.
-- **Tenant isolation risk:** `dir` is never placed in `search_capabilities` hits or prompt inventories, and `load_skill` / `CapabilityCatalog.load` apply existing owner visibility checks before returning any artifact.
+| Area | Guarantee and mitigation |
+|---|---|
+| Tool schema | `LOAD_SKILL_TOOL_SPEC` and `LOAD_SKILL_WITH_PATH_TOOL_SPEC` keep identical parameter keys and `required` lists. The description avoids the word `path`. |
+| Additive result shape | `load_skill({ name })` keeps `[SKILL: <name>]` and body unchanged, appending one parenthetical note when readable. `CapabilityCatalog.load` adds optional `dir` and `notice` only for readable disk-backed skills. |
+| Public SDK exports | `composeDeclaredSkillsPrompt` defaults `includeSkillDir` to `false`, preserving existing output for external callers. `loadSkillsSync` sorts subdirectories by folder name for cross-worker determinism. |
+| Staleness | Both the folder footer and the `load_skill` description tell sessions not to store the folder. Warm Base V2 turns refresh the catalog on every turn. |
+| Static revision stability | Static source revisions exclude `dir` from `capabilityHash`. Stored `use_package` selections and `cap1.` refs stay valid across upgrades and directory moves. |
+| Tenant isolation | `dir` never appears in `search_capabilities` or prompt indexes. Disk-restricted Base V2 sessions never fall back to V1 preloaded prompt compositions. |
 
 ## What this adds
 
@@ -123,10 +127,11 @@ The optional `file` argument offered as an alternative in issue `#569` item 3 is
 | Export (`skills.ts`) | `formatSkillFolderNote(dir)` | Formats the parenthetical `(Skill folder: ...)` footer. |
 | Export (`skills.ts`) | `formatLoadSkillResult(skill, options?)` | Formats `load_skill` text with optional folder footer. |
 | Export (`skills.ts`) | `sessionCanReadWorkerDisk(config?)` | Checks whether a session retains any native disk-read tool. |
-| Field (`CapabilityArtifact`) | `dir?: string` | Absolute skill directory path for disk-backed skills. |
+| Behavior (`skills.ts`) | Deterministic sort in `loadSkillsSync` | Sorts skill subdirectories by folder name for cross-worker determinism. |
+| Field (`CapabilityArtifact`) | `dir?: string` | Absolute skill directory path for disk-backed skills (excluded from static revision hashes). |
 | Field (`ManagedSessionConfig`) | `canReadWorkerDisk?: boolean` | Runtime-only flag computed per turn in `SessionManager.getOrCreate`. |
 | Fields (`AgentCopyEntry`) | `promptWithoutSkillDirs?`, `baseV2PromptWithoutSkillDirs?` | Preloaded-skill prompt variants without folder lines for disk-restricted sessions. |
-| Parameter (`composeDeclaredSkillsPrompt`) | `options?: { includeSkillDir?: boolean }` | Optional fourth parameter (defaults to `true`). |
+| Parameter (`composeDeclaredSkillsPrompt`) | `options?: { includeSkillDir?: boolean }` | Optional fourth parameter (defaults to `false`; worker passes `true` for preloaded prompts). |
 | Parameter (`CapabilityCatalog.load`) | `options?: { includeSkillDir?: boolean }` | Optional fifth parameter (defaults to `true`). |
 | Output field (`CapabilityCatalog.load`) | `dir`, `notice` (for disk-backed skills) | Present when `kind === "skill"`, `artifact.dir` is set, and `includeSkillDir !== false`. |
 | Output footer (`load_skill`, preloaded skills) | `(Skill folder: <dir>. ...)` | Appended on `name` loads and `[PRELOADED SKILL: ...]` blocks when `skill.dir` is set and the session can read disk. |

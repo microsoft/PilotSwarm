@@ -2154,7 +2154,7 @@ export class PilotSwarmWorker {
             this._directConfigMcpNames = Object.keys(this.config.mcpServers);
             for (const name of this._directConfigMcpNames) this._deploymentMcpNames.add(name);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
         this._appDefaultPrompt = mergePromptSections([
             this._appDefaultPrompt,
@@ -2498,15 +2498,19 @@ export class PilotSwarmWorker {
             const deploymentSkills = pool.filter(skill => !this._skillPackageOwner(skill));
             const v2Skills = [...deploymentSkills, ...ownSkills];
             const v1Skills = [...pool, ...ownSkills];
-            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(agent.prompt, agent.skills, v2Skills).prompt;
+            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v2Skills, { includeSkillDir: true },
+            ).prompt;
             (agent as any).baseV2PromptWithoutSkillDirs = composeDeclaredSkillsPrompt(
-                agent.prompt, agent.skills, v2Skills, { includeSkillDir: false },
+                agent.prompt, agent.skills, v2Skills,
             ).prompt;
             // V1 retains its existing declared-skill composition.
             // Own-package skills go last so they win a name collision.
-            const composed = composeDeclaredSkillsPrompt(agent.prompt, agent.skills, v1Skills);
+            const composed = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v1Skills, { includeSkillDir: true },
+            );
             (agent as any).promptWithoutSkillDirs = composeDeclaredSkillsPrompt(
-                agent.prompt, agent.skills, v1Skills, { includeSkillDir: false },
+                agent.prompt, agent.skills, v1Skills,
             ).prompt;
             // Compose onto the agent itself: each copy of a shadowed name
             // keeps its own composed prompt instead of fighting over one
@@ -2673,8 +2677,16 @@ export class PilotSwarmWorker {
             this._loadedSkills.set(skill.name, skill);
             this._loadedSkillsAll.push(skill);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
+    }
+
+    /** Content-only revision for static capability sources (excludes worker-local skill dir paths). */
+    private _staticCapabilityRevision(source: CapabilitySource): string {
+        return capabilityHash({
+            artifacts: source.artifacts.map(({ dir: _dir, ...artifact }) => artifact),
+            mcp: source.mcpServers,
+        });
     }
 
     private _loadPluginDir(absDir: string, layer: "system" | "management" | "app"): void {
@@ -2825,7 +2837,7 @@ export class PilotSwarmWorker {
             this._agentPackageMcpServersByPackage.set(mcpPackageProvenance.packageId, source.mcpServers);
         }
 
-        if (!source.revision) source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        if (!source.revision) source.revision = this._staticCapabilityRevision(source);
         if (!pinnedRevision) this._capabilitySources.push(source);
         else this._pinnedCapabilitySources.set(source.id, source);
 

@@ -244,7 +244,7 @@ export function composeDeclaredSkillsPrompt(
     const byName = new Map(skills.map((skill) => [skill.name, skill]));
     const sections = [agentPrompt];
     const missing: string[] = [];
-    const includeSkillDir = options?.includeSkillDir !== false;
+    const includeSkillDir = options?.includeSkillDir === true;
     for (const name of [...new Set(declaredSkillNames ?? [])]) {
         const skill = byName.get(name);
         if (!skill) {

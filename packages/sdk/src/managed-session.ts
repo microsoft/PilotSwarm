@@ -6343,8 +6343,6 @@ export class ManagedSession {
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
-        if (config.excludedTools !== undefined) this.config.excludedTools = config.excludedTools;
-        if (config.workflowToolLimit !== undefined) this.config.workflowToolLimit = config.workflowToolLimit;
         if (config.canReadWorkerDisk !== undefined) this.config.canReadWorkerDisk = config.canReadWorkerDisk;
     }
 

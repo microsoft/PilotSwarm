@@ -168,6 +168,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
                 const managed = await worker.sessionManager.getOrCreate(sessionId, {
                     model: "fixture-provider:fixture-model",
                 }, { turnIndex: 0 });
+                expect(managed.config.baseAgentPolicy.version).toBe("v2");
                 const loadSkill = getLoadSkillTool(managed);
 
                 // I1: Convention-mode published package by name
@@ -418,6 +419,34 @@ describe("issue #569: load_skill returns the skill folder", () => {
             "",
             "Execute deploy-preloaded-skill steps.",
         ].join("\n"));
+        write(deployPluginDir, "agents/deploy-foreign-decl.agent.md", [
+            "---",
+            "name: deploy-foreign-decl",
+            "description: Deployment agent declaring a skill only shipped by Bob's shared package",
+            "schemaVersion: 1",
+            "version: 1.0.0",
+            "skills:",
+            "  - bob-foreign-skill",
+            "---",
+            "",
+            "DEPLOY_FOREIGN_DECL_BASE",
+        ].join("\n"));
+
+        const bobSharedPkgDir = path.join(env.baseDir, "bob-shared-skill-kit");
+        write(bobSharedPkgDir, "plugin.json", JSON.stringify({
+            name: "bob-shared-skill-kit",
+            version: "1.0.0",
+            description: "Bob shared package with a colliding skill name",
+        }));
+        write(bobSharedPkgDir, "skills/bob-foreign-skill/SKILL.md", [
+            "---",
+            "name: bob-foreign-skill",
+            "description: Bob foreign skill",
+            "---",
+            "",
+            "BOB_FOREIGN_SKILL_BODY_MUST_NOT_LEAK_TO_V2",
+        ].join("\n"));
+        write(bobSharedPkgDir, "skills/bob-foreign-skill/references/guide.md", "BOB_FOREIGN_REF");
 
         const sharedCacheDir = path.join(env.baseDir, "shared-agent-package-cache");
         const capturedByWorker = [];
@@ -443,6 +472,9 @@ describe("issue #569: load_skill returns the skill folder", () => {
             const modelProvidersPath = await seedFixtureProvider(catalog, env.baseDir);
             await publishAgentPackageDir({ catalog, artifactStore }, {
                 dir: pkgDir, scope: "shared", owner: ALICE, createdBy: "alice-test", isAdmin: false,
+            });
+            await publishAgentPackageDir({ catalog, artifactStore }, {
+                dir: bobSharedPkgDir, scope: "shared", owner: BOB, createdBy: "bob-test", isAdmin: false,
             });
 
             let worker1RenderedPrompt = "";
@@ -489,16 +521,31 @@ describe("issue #569: load_skill returns the skill folder", () => {
                 // Disk-restricted session bound to the same package agent omits the folder line
                 const blockedSid = randomUUID();
                 await catalog.createSession(blockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner" });
-                await worker1.sessionManager.getOrCreate(blockedSid, {
+                const blockedManaged = await worker1.sessionManager.getOrCreate(blockedSid, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "preloaded-runner",
                     excludedTools: ["builtin:*"],
                 }, { turnIndex: 0 });
+                expect(blockedManaged.config.baseAgentPolicy.version).toBe("v2");
                 const blockedPrompt = await calls1.at(-1).systemMessage.sections.last_instructions.action("");
                 expect(extractSkillFolder(blockedPrompt)).toBeNull();
                 expect(blockedPrompt).not.toContain(pkgSkillDir);
                 expect(blockedPrompt).toContain("[PRELOADED SKILL: preloaded-guide]");
                 expect(blockedPrompt).toContain("Always read references/guide.md.");
+
+                // Disk-restricted Base V2 session bound to deployment agent declaring Bob's shared skill must NOT leak Bob's skill
+                const foreignBlockedSid = randomUUID();
+                await catalog.createSession(foreignBlockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "deploy-foreign-decl" });
+                const foreignBlockedManaged = await worker1.sessionManager.getOrCreate(foreignBlockedSid, {
+                    model: "fixture-provider:fixture-model",
+                    boundAgentName: "deploy-foreign-decl",
+                    workflowToolLimit: ["load_skill", "read_facts"],
+                }, { turnIndex: 0 });
+                expect(foreignBlockedManaged.config.baseAgentPolicy.version).toBe("v2");
+                const foreignBlockedPrompt = await calls1.at(-1).systemMessage.sections.last_instructions.action("");
+                expect(foreignBlockedPrompt).toContain("DEPLOY_FOREIGN_DECL_BASE");
+                expect(foreignBlockedPrompt).not.toContain("BOB_FOREIGN_SKILL_BODY_MUST_NOT_LEAK_TO_V2");
+                expect(extractSkillFolder(foreignBlockedPrompt)).toBeNull();
             });
 
             // Second independent worker with the same cacheDir produces the exact same prompt text
