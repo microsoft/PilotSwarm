@@ -62,6 +62,8 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
         getSessionAccess: async (sessionId, viewer) => ({
             sessionId, rootSessionId: sessionId, visibility: "private", viewerShareAccess: null,
             viewerIsOwner: viewer?.subject === ALICE.subject,
+            // Since 382959b5e the portal gates a session only on a snapshot that names its identity mode.
+            identityMode: "default",
         }),
         // Models cms_turn_control_add: a retried request id gets its first
         // answer, then a new Steer is refused when steering is not allowed.
