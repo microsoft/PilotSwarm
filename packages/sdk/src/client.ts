@@ -293,9 +293,9 @@ export class PilotSwarmClient {
         const assertOwnerBoundRoot = () => {
             // Also refused on a managed identity (Entra) database (env or catalog).
             const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
-            if (disabled) {
-                throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);
-            }
+            // START-ID refusal order, step 6: an owner-bound name with identity sessions off is the one generic selection
+            // refusal for the caller, like any unavailable name; the platform reason is not disclosed on create.
+            if (disabled) throw identityBindError(IDENTITY_NOT_BINDABLE);
             if (isSubAgent) {
                 throw new IdentitySessionError("An identity session must be a root session; children inherit their parent's identity.", IDENTITY_SESSION_DENIED, 400);
             }
@@ -440,30 +440,36 @@ export class PilotSwarmClient {
         // A workflow session's id is refused below, before any local config,
         // event or handle exists for it.
         const configForRow = fullConfig ?? this.sessionConfigs.get(sessionId);
-        await this._catalog.createSession(sessionId, {
-            ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
-            ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
-            model: resolvedConfig.model,
-            reasoningEffort: resolvedConfig.reasoningEffort ?? undefined,
-            contextTier: resolvedConfig.contextTier ?? undefined,
-            modelResolutionSource: resolved?.source,
-            parentSessionId: config?.parentSessionId,
-            ...(agentId ? { agentId } : {}),
-            owner: config?.owner ?? null,
-            groupId: config?.groupId ?? null,
-            visibility: identityMode === "user" || (identityId && identityRegistry().get(identityId)?.sharing === "private")
-                ? "private" : (config?.visibility ?? null),
-            ...(identityMode === "user" ? { identityMode: "user" as const } : {}),
-            ...(identityId ? { identityId } : {}),
-            ...(identityId && !isSubAgent ? { identityAdmission: admitIdentityRoot(sessionId, identityId) } : {}),
-            ...(rootBindContext && !isSubAgent ? { identityBindContext: rootBindContext } : {}),
-            creationConfig: configForRow
-                ? {
-                    ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
-                    ...(config?.nestingLevel !== undefined ? { bootstrapNestingLevel: config.nestingLevel } : {}),
-                }
-                : null,
-        });
+        try {
+            await this._catalog.createSession(sessionId, {
+                ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
+                ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
+                model: resolvedConfig.model,
+                reasoningEffort: resolvedConfig.reasoningEffort ?? undefined,
+                contextTier: resolvedConfig.contextTier ?? undefined,
+                modelResolutionSource: resolved?.source,
+                parentSessionId: config?.parentSessionId,
+                ...(agentId ? { agentId } : {}),
+                owner: config?.owner ?? null,
+                groupId: config?.groupId ?? null,
+                visibility: identityMode === "user" || (identityId && identityRegistry().get(identityId)?.sharing === "private")
+                    ? "private" : (config?.visibility ?? null),
+                ...(identityMode === "user" ? { identityMode: "user" as const } : {}),
+                ...(identityId ? { identityId } : {}),
+                ...(identityId && !isSubAgent ? { identityAdmission: admitIdentityRoot(sessionId, identityId) } : {}),
+                ...(rootBindContext && !isSubAgent ? { identityBindContext: rootBindContext } : {}),
+                creationConfig: configForRow
+                    ? {
+                        ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
+                        ...(config?.nestingLevel !== undefined ? { bootstrapNestingLevel: config.nestingLevel } : {}),
+                    }
+                    : null,
+            });
+        } catch (error) {
+            // START-ID refusal order, step 6: the writer's own feature-off refusal reads like any unavailable name.
+            if ((error as { code?: unknown })?.code === IDENTITY_SESSIONS_DISABLED) throw identityBindError(IDENTITY_NOT_BINDABLE);
+            throw error;
+        }
         // The catalog leaves a workflow session's row unchanged. Reading it back
         // tells this caller the id is not an ordinary session it may hold a
         // handle on.
