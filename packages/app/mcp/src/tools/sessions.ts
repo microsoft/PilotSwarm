@@ -4,7 +4,7 @@ import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
-import { discoveryContext, identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE, fixedIdentityRefusal, identityCreateRefusal, IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_USER_AUTH_SERVICE_ONLY } from "pilotswarm-sdk";
+import { discoveryContext, identityRegistry, identityBindError, fixedIdentityRefusal, readCreateSelector, identityCreateRefusal, IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_USER_AUTH_SERVICE_ONLY } from "pilotswarm-sdk";
 import { currentPersonalCaller } from "../personal.js";
 
 /**
@@ -83,7 +83,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         {
             title: "Create Session",
             description: "Create a new PilotSwarm session, optionally bound to a named agent",
-            inputSchema: {
+            // START-ID: passthrough, so the identity selector is read on the arguments as they arrived (nothing stripped first).
+            inputSchema: z.object({
                 model: z.string().optional().describe("Model to use for the session"),
                 agent: z.string().optional().describe("Agent name to bind the session to"),
                 system_message: z.string().optional().describe("Custom system message (direct mode only — the Web API has no carrier for worker-side options)"),
@@ -95,32 +96,41 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-                identity_mode: z.enum([DEFAULT_IDENTITY_MODE, "user"]).optional().describe("\"user\" (As Me) only for a personal pilotswarm auth login in Web API mode"),
-                identity_id: z.string().min(1).max(40).regex(IDENTITY_ID_PATTERN).optional()
-                    .describe("A registered identity to bind the new session to (list_bindable_identities); omitted: the default. Owner-bound identities are not available over MCP"),
-            },
+                identity: z.unknown().optional()
+                    .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities (As Me) only for a personal pilotswarm auth login in Web API mode"),
+                identity_id: z.unknown().optional().describe("Deprecated: use identity (the same single name; both together are refused)"),
+                identity_mode: z.unknown().optional().describe("Retired: refused. Use identity"),
+            }).passthrough(),
         },
-        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, identity_mode, identity_id }) => {
+        async (args: Record<string, unknown>) => {
+            const { model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder } = args as {
+                model?: string; agent?: string; system_message?: string; title?: string; prompt?: string; reasoning_effort?: string;
+                context_tier?: string; group_id?: string; splash?: string; workspace_root?: string; workspace_folder?: string;
+            };
             try {
-                // The old mode name (and any value outside the enum) refuses first, before any default, admission or lookup.
-                if (identity_mode !== undefined && identity_mode !== DEFAULT_IDENTITY_MODE && identity_mode !== "user") {
-                    return errorResult(IDENTITY_ERROR_MESSAGES[IDENTITY_SELECTOR_INVALID], { code: IDENTITY_SELECTOR_INVALID });
+                // START-ID refusal order, step 2: the selector on the raw arguments (retired identity_mode, override keys,
+                // identity with identity_id, a malformed name, any other spelling), before the connection class or any create.
+                let identity_id: string | undefined;
+                try {
+                    identity_id = readCreateSelector(args, { accepted: ["identity", "identity_id"] }).identityId;
+                } catch (error) {
+                    const refused = identityBindResult(error);
+                    if (refused) return refused;
+                    throw error;
                 }
                 // REQ16 section M: a personal login on its confirmed account lets the portal decide; anything else refuses.
                 // START-ID refusal order: a connection that is not personal gets the one connection refusal for every create
                 // that would not bind, whatever the name class (an owner-bound name or default, here before any call).
                 const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
                 const personal = Boolean(confirmed);
-                if (!personal && (identity_mode === "user" || mcpRefusesIdentity(identity_id)
-                    || (identity_id === undefined && identity_mode === undefined && defaultIsOwnerBound()))) {
+                if (!personal && (mcpRefusesIdentity(identity_id) || (identity_id === undefined && defaultIsOwnerBound()))) {
                     return connectionRefusal();
                 }
+                // The one name travels as identity: in Web mode the web client sends it only on the named create operation
+                // and checks the echo; in direct mode the in-process writer binds it with the MCP bind context.
                 const identity = {
-                    ...(identity_id !== undefined
-                        ? { identityId: identity_id, ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }) }
-                        : (ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } })),
-                    // A personal login's legacy As Me selector goes to the portal, which decides.
-                    ...(personal && identity_mode === "user" && identity_id === undefined ? { identityMode: "user" } : {}),
+                    ...(identity_id !== undefined ? { identity: identity_id } : {}),
+                    ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }),
                 };
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
