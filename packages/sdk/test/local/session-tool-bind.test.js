@@ -232,6 +232,8 @@ describe("SESSION-TOOL-BIND: per-session application tools", () => {
     });
 });
 
+const BUILTINS = [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+
 describe("SESSION-TOOL-BIND: a session tool never takes the place of a built-in, package, MCP or worker-global tool of its name", () => {
     function setup(h, { registry = new Map(), byPackage = new Map(), staticNames = new Set(), sources = [], mcpServers } = {}) {
         h.sources.push(...sources);
@@ -292,29 +294,55 @@ describe("SESSION-TOOL-BIND: a session tool never takes the place of a built-in,
         expect(own.handler).not.toHaveBeenCalled();
     });
 
-    it("a revoked session tool named like a worker-global tool stays revoked on its cached callback; the worker-global tool works", async () => {
+    it("a revoked session tool stays revoked on its cached callback when the worker registers its name later", async () => {
         deployment({ shared_note: { runAs: "inherit" } });
-        validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-            tools: ["shared_note"] });
         const h = fixture();
         const worker = sessionTool("shared_note");
-        setup(h, { registry: new Map([["shared_note", worker]]), staticNames: new Set(["shared_note"]) });
         h.addSession("a");
         h.configs.set("a", { model: "fixture-model", toolNames: ["shared_note"] });
         for (const revoke of [[], [sessionTool("shared_note")]]) {
+            setup(h);
+            validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [] });
             const own = sessionTool("shared_note");
             h.worker.setSessionConfig("a", { tools: [own] });
             const before = await turn(h, "a", revoke.length ? 2 : 0);
             const cached = managedCall(before, "shared_note");
             expect(await cached({}, {})).toBe("shared_note-ran");
+            // A late worker registration of the name (a refresh), then the session's own tool is revoked.
+            setup(h, { registry: new Map([["shared_note", worker]]), staticNames: new Set(["shared_note"]) });
+            validateToolIdentityDeclarations({ builtins: BUILTINS, tools: ["shared_note"] });
             h.worker.setSessionConfig("a", { tools: revoke });
             expect(resultText(await cached({}, {}))).toMatch(/TOOL_UNDECLARED/);
             expect(own.handler).toHaveBeenCalledOnce();
+            // From the next turn the worker's tool owns the name; a replacement of that name is not bound (ruling 3).
+            const after = await turn(h, "a", revoke.length ? 3 : 1);
+            const calls = worker.handler.mock.calls.length;
+            expect(await managedCall(after, "shared_note")({}, {})).toBe("shared_note-ran");
+            expect(worker.handler).toHaveBeenCalledTimes(calls + 1);
+            for (const replacement of revoke) expect(replacement.handler).not.toHaveBeenCalled();
         }
-        h.worker.setSessionConfig("a", { tools: [] });
-        const after = await turn(h, "a", 4);
-        expect(await managedCall(after, "shared_note")({}, {})).toBe("shared_note-ran");
+    });
+
+    it("ruling 3: a session tool named like a worker-registered tool is never bound or composed; the worker's tool answers", async () => {
+        deployment({ shared_note: { runAs: "inherit" } });
+        validateToolIdentityDeclarations({ builtins: BUILTINS, tools: ["shared_note"] });
+        const h = fixture();
+        const worker = sessionTool("shared_note");
+        setup(h, { registry: new Map([["shared_note", worker]]), staticNames: new Set(["shared_note"]) });
+        h.addSession("a");
+        h.configs.set("a", { model: "fixture-model", toolNames: ["shared_note"] });
+        const own = sessionTool("shared_note");
+        const warn = vi.spyOn(console, "warn");
+        h.worker.setSessionConfig("a", { tools: [own] });
+        expect(warn.mock.calls.some(call => String(call[0]).includes("shared_note"))).toBe(true);
+        warn.mockRestore();
+        const managed = await turn(h, "a");
+        const tools = managed.config.tools.filter(tool => tool.name === "shared_note");
+        expect(tools).toHaveLength(1);
+        expect(await managed["guardToolIdentity"](tools)[0].handler({}, {})).toBe("shared_note-ran");
         expect(worker.handler).toHaveBeenCalledOnce();
+        expect(own.handler).not.toHaveBeenCalled();
+        expect(h.manager["_sessionToolView"]("a").bound("shared_note")).toBe(false);
     });
 });
 

@@ -1,8 +1,9 @@
 /**
- * SESSION-TOOL-BIND, Security finding 1 (overlapping registrations): a session's own tool that has the name of a
- * worker-global tool. After the session's tool is revoked (replaced or removed), the callback the turn really registered
- * with the CLI stays revoked: it never falls back to the worker's global row for that name. Neither the session handler
- * nor its credential effect runs again. The worker-global tool itself keeps working.
+ * SESSION-TOOL-BIND, Security finding 1 (overlapping registrations): a session's own tool whose name the worker registers
+ * after the turn was composed (a late registration or a package refresh). After the session's tool is revoked (replaced
+ * or removed), the callback the turn really registered with the CLI stays revoked: it never falls back to the worker's
+ * global row for that name. Neither the session handler nor its credential effect runs again. From the next turn the
+ * worker's tool owns the name: a session tool of that name is never bound (ruling 3), and the worker's tool answers.
  * Real SessionManager, real Copilot CLI turn, scripted local inference; the revocation happens inside the same turn,
  * between two calls of the same registered callback.
  */
@@ -24,7 +25,8 @@ const MODEL = "gpt-5.6-terra";
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
 
-/** The deployment: rows for both names, and a worker whose registered inventory lists both (worker-global tools). */
+const BUILTINS = [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])];
+/** The deployment: rows for both names; the worker registers revoke_lookup now and shared_lookup later. */
 function deployment() {
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
@@ -32,8 +34,7 @@ function deployment() {
     declareToolIdentity("tool:shared_lookup", { runAs: "inherit" });
     declareToolIdentity("tool:revoke_lookup", { runAs: "inherit" });
     sealIdentityRegistry({ env: {} });
-    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
-        tools: ["shared_lookup", "revoke_lookup"] });
+    validateToolIdentityDeclarations({ builtins: BUILTINS, tools: ["revoke_lookup"] });
     cleanup.push(async () => resetIdentityRegistryForTests());
 }
 
@@ -60,6 +61,10 @@ async function runtime(replacement) {
     const revoke = counted("revoke_lookup", "REVOKED");
     const revokeHandler = revoke.handler;
     revoke.handler = async (...args) => {
+        // A late worker registration of shared_lookup (a refresh), then the session's own tool is revoked.
+        manager.setToolRegistry(new Map([["shared_lookup", globalTool], ["revoke_lookup", revoke]]),
+            { byPackage: new Map(), staticNames: new Set(["shared_lookup", "revoke_lookup"]) });
+        validateToolIdentityDeclarations({ builtins: BUILTINS, tools: ["shared_lookup", "revoke_lookup"] });
         manager.setConfig(sessionId, { ...config, tools: next });
         return revokeHandler(...args);
     };
@@ -83,8 +88,7 @@ async function runtime(replacement) {
     manager = new SessionManager(undefined, null, { nativeSubagents: "off", modelProviders: registry, turnTimeoutMs: 30_000 },
         join(home, "session-state"));
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({}), deleteFact: async () => ({}) });
-    manager.setToolRegistry(new Map([["shared_lookup", globalTool], ["revoke_lookup", revoke]]),
-        { byPackage: new Map(), staticNames: new Set(["shared_lookup", "revoke_lookup"]) });
+    manager.setToolRegistry(new Map([["revoke_lookup", revoke]]), { byPackage: new Map(), staticNames: new Set(["revoke_lookup"]) });
     manager.setConfig(sessionId, { ...config, tools: [sessionTool] });
     cleanup.push(async () => {
         await manager.shutdown();
@@ -109,15 +113,10 @@ describe("SESSION-TOOL-BIND finding 1: a revoked session callback never falls ba
         expect(results.turn0[2]).not.toContain("GLOBAL_RESULT");
         expect(sessionTool.calls).toBe(1);
         expect(effects.credential).toBe(1);
-        // Turn 1: the worker-global tool of that name works when the session no longer has its own; a replacement is the
-        // session's new tool, never the worker's.
-        if (replacement === "removed") {
-            expect(results.turn1[0]).toContain("GLOBAL_RESULT");
-            expect(globalTool.calls).toBe(1);
-        } else {
-            expect(results.turn1[0]).toContain("NEW_SESSION_RESULT");
-            expect(next[0].calls).toBe(1);
-            expect(globalTool.calls).toBe(0);
-        }
+        // Turn 1: the worker's tool owns the name. Removed: it answers. Replaced: the session's new tool of that name is not
+        // bound (ruling 3) and the worker's tool answers.
+        expect(results.turn1[0]).toContain("GLOBAL_RESULT");
+        expect(globalTool.calls).toBe(1);
+        if (replacement === "replaced") expect(next[0].calls).toBe(0);
     });
 });
