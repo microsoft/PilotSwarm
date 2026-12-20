@@ -29,6 +29,10 @@ export const IDENTITY_NOT_BINDABLE = "IDENTITY_NOT_BINDABLE";
 export const IDENTITY_UNAVAILABLE = "IDENTITY_UNAVAILABLE";
 export const IDENTITY_BINDING_IMMUTABLE = "IDENTITY_BINDING_IMMUTABLE";
 export const IDENTITY_BIND_CHECK_UNAVAILABLE = "IDENTITY_BIND_CHECK_UNAVAILABLE";
+/** START-ID: the caller is not the session's owner (caller = canBind principal = owner = credential owner). */
+export const IDENTITY_OWNER_MISMATCH = "IDENTITY_OWNER_MISMATCH";
+/** START-ID: a verified personal sign-in is required (401), or this connection cannot create on the person's behalf (403 variant). */
+export const IDENTITY_USER_AUTHENTICATION_REQUIRED = "IDENTITY_USER_AUTHENTICATION_REQUIRED";
 export const BIND_SETUP_REQUIRED = "BIND_SETUP_REQUIRED";
 export const BIND_SETUP_FIX = "Contact your administrator, then refresh.";
 
@@ -42,11 +46,13 @@ export const IDENTITY_CROSS_TREE_REFUSED = "IDENTITY_CROSS_TREE_REFUSED";
 
 export const IDENTITY_ERROR_MESSAGES = Object.freeze({
     [IDENTITY_SELECTOR_INVALID]: "The identity selector is not valid.",
-    [IDENTITY_SELECTOR_CONFLICT]: "Identity selectors disagree. Send identityId alone.",
+    [IDENTITY_SELECTOR_CONFLICT]: "Multiple identity selectors were supplied.",
     [IDENTITY_NOT_BINDABLE]: "This identity is not available for binding.",
     [IDENTITY_UNAVAILABLE]: "Identity setup is incomplete.",
     [IDENTITY_BINDING_IMMUTABLE]: "The session identity cannot be changed.",
     [IDENTITY_BIND_CHECK_UNAVAILABLE]: "Identity selection is temporarily unavailable.",
+    [IDENTITY_OWNER_MISMATCH]: "You can create this session only for yourself.",
+    [IDENTITY_USER_AUTHENTICATION_REQUIRED]: "A verified user sign-in is required to create this session.",
 } as const);
 
 const IDENTITY_ERROR_STATUS: Readonly<Record<keyof typeof IDENTITY_ERROR_MESSAGES, number>> = Object.freeze({
@@ -56,23 +62,44 @@ const IDENTITY_ERROR_STATUS: Readonly<Record<keyof typeof IDENTITY_ERROR_MESSAGE
     [IDENTITY_UNAVAILABLE]: 409,
     [IDENTITY_BINDING_IMMUTABLE]: 409,
     [IDENTITY_BIND_CHECK_UNAVAILABLE]: 503,
+    [IDENTITY_OWNER_MISMATCH]: 403,
+    [IDENTITY_USER_AUTHENTICATION_REQUIRED]: 401,
 });
 
 /** The fixed fix of a code, when it has one. */
 const IDENTITY_ERROR_FIXES: Readonly<Partial<Record<keyof typeof IDENTITY_ERROR_MESSAGES, string>>> = Object.freeze({
     [IDENTITY_UNAVAILABLE]: BIND_SETUP_FIX,
     [IDENTITY_BINDING_IMMUTABLE]: "Create a new independent session.",
+    [IDENTITY_SELECTOR_CONFLICT]: "Send identity alone.",
+    [IDENTITY_OWNER_MISMATCH]: "Remove owner overrides and sign in with your own account.",
+    [IDENTITY_USER_AUTHENTICATION_REQUIRED]: "Sign in with your own account for this API. For personal MCP, use pilotswarm auth login --api-url with the configured Web API URL.",
 });
 
 /** A request that tries to set a session's owner or credentials: IDENTITY_SELECTOR_INVALID with its own fixed text. */
 export const IDENTITY_OWNER_OVERRIDE = "owner-override";
+/** START-ID variants of IDENTITY_SELECTOR_INVALID: a retired selector, a malformed name, a selector on a child. */
+export const IDENTITY_SELECTOR_RETIRED = "retired";
+export const IDENTITY_SELECTOR_MALFORMED = "malformed";
+export const IDENTITY_SELECTOR_CHILD = "child";
+/** START-ID variant of IDENTITY_USER_AUTHENTICATION_REQUIRED: a connection that cannot create on the person's behalf (403). */
+export const IDENTITY_USER_AUTH_SERVICE_ONLY = "service-only";
 
-/** Second fixed texts of a code, chosen by name, never by caller text. */
-const IDENTITY_ERROR_VARIANTS: Readonly<Record<string, Readonly<Record<string, { message: string; fix: string }>>>> = Object.freeze({
+/** Second fixed texts of a code, chosen by name, never by caller text; a variant may carry its own status. */
+const IDENTITY_ERROR_VARIANTS: Readonly<Record<string, Readonly<Record<string, { message: string; fix: string; status?: number }>>>> = Object.freeze({
     [IDENTITY_SELECTOR_INVALID]: Object.freeze({
         [IDENTITY_OWNER_OVERRIDE]: Object.freeze({
             message: "The caller cannot set the session owner or credentials.",
             fix: "Send only the logical identity and ordinary create options.",
+        }),
+        [IDENTITY_SELECTOR_RETIRED]: Object.freeze({ message: "identityMode is not supported.", fix: "Send identity instead." }),
+        [IDENTITY_SELECTOR_MALFORMED]: Object.freeze({ message: "Invalid identity selector.", fix: "Supply a nonempty logical name in identity." }),
+        [IDENTITY_SELECTOR_CHILD]: Object.freeze({ message: "Child sessions inherit their parent’s identity.", fix: "Omit the identity parameter." }),
+    }),
+    [IDENTITY_USER_AUTHENTICATION_REQUIRED]: Object.freeze({
+        [IDENTITY_USER_AUTH_SERVICE_ONLY]: Object.freeze({
+            message: "This connection cannot create a session on your behalf.",
+            fix: "Use personal Web API mode with your own Entra login, without a static token or shared HTTP connection.",
+            status: 403,
         }),
     }),
 });
@@ -84,7 +111,7 @@ const IDENTITY_ERROR_VARIANTS: Readonly<Record<string, Readonly<Record<string, {
 export function identityBindError(code: keyof typeof IDENTITY_ERROR_MESSAGES, variant?: string): IdentitySessionError {
     const alternative = variant === undefined ? undefined : IDENTITY_ERROR_VARIANTS[code]?.[variant];
     if (variant !== undefined && !alternative) throw new TypeError(`No fixed variant ${String(variant)} of ${code}.`);
-    const error = new IdentitySessionError(alternative?.message ?? IDENTITY_ERROR_MESSAGES[code], code, IDENTITY_ERROR_STATUS[code]);
+    const error = new IdentitySessionError(alternative?.message ?? IDENTITY_ERROR_MESSAGES[code], code, alternative?.status ?? IDENTITY_ERROR_STATUS[code]);
     const fix = alternative ? alternative.fix : IDENTITY_ERROR_FIXES[code];
     if (fix) Object.defineProperty(error, "fix", { value: fix, enumerable: true });
     if (alternative) Object.defineProperty(error, "variant", { value: variant, enumerable: false });

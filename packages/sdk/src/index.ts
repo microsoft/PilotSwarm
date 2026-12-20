@@ -203,6 +203,12 @@ export {
     IDENTITY_BINDING_IMMUTABLE,
     IDENTITY_BIND_CHECK_UNAVAILABLE,
     IDENTITY_OWNER_OVERRIDE,
+    IDENTITY_OWNER_MISMATCH,
+    IDENTITY_USER_AUTHENTICATION_REQUIRED,
+    IDENTITY_SELECTOR_RETIRED,
+    IDENTITY_SELECTOR_MALFORMED,
+    IDENTITY_SELECTOR_CHILD,
+    IDENTITY_USER_AUTH_SERVICE_ONLY,
     IDENTITY_ERROR_MESSAGES,
     BIND_SETUP_REQUIRED,
     BIND_SETUP_FIX,
@@ -229,6 +235,17 @@ export {
     discoveryContext,
     rootBindRecord,
 } from "./identity-registry.js";
+export {
+    CREATE_SELECTOR_KEYS,
+    OWNER_OVERRIDE_KEYS,
+    RETIRED_SELECTOR_KEYS,
+    isIdentitySelectorKey,
+    rawJsonTopLevelKeys,
+    readCreateSelector,
+    type CreateSelection,
+    type CreateSelectorKey,
+    type CreateSelectorOptions,
+} from "./identity-selector.js";
 export { MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
 export { MCP_CALL_GRANT_META_KEY, IDENTITY_RELAY_GRANT_INVALID } from "./mcp-call-grants.js";
 export { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
