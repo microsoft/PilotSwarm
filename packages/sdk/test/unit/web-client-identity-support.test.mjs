@@ -162,7 +162,7 @@ test("T7 compatible route binds exactly the requested name (a literal 'default' 
             assert.ifError((await outcome(send(stub.url, {}))).error, `${label} omission on ${behavior}`);
             assert.equal(stub.requests.length, 1);
             assert.equal(Object.values(ORDINARY_ROUTES).includes(stub.requests[0].path), true, `${label}: the ordinary route`);
-            const body = JSON.parse(stub.requests[0].body);
+            const body = JSON.parse(stub.requests[0].body || "{}"); // an all-default ordinary create sends no body
             for (const key of ["identity", "identityId", "identityMode"]) assert.equal(Object.hasOwn(body, key), false, `${label}: omission sends no ${key}`);
         }
     }
