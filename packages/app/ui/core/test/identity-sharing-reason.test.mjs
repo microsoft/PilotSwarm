@@ -203,7 +203,7 @@ test("row 9b: Manage dialog: Access stays; widening controls disabled and descri
     const remove = html.match(/<button[^>]*>Remove<\/button>/)?.[0] ?? "";
     assert.ok(remove, "the retained grant can be removed");
     assert.doesNotMatch(remove, /disabled/);
-    assert.doesNotMatch(html, /title="[^"]*Sharing is off/, "the reason is never only a tooltip");
+    // R9B-REASON: the reason is a hover tooltip too, never only a tooltip (the note above is visible text).
 });
 
 test("row 9b: Manage dialog: unknown shows the generic text and keeps widening disabled; allowed shows no note", () => {
@@ -236,7 +236,80 @@ test("row 9b: the session details show the reason beside its access in visible t
     const render = (s) => renderToStaticMarkup(React.createElement(SessionDetailBox, { session: s }));
     const off = render(session(DISABLED, { visibility: "private" }));
     assert.match(off, /ps-session-detail-field is-sharing-off/);
-    assert.equal(off.match(/<span class="ps-sharing-off-mark" role="note">([^<]*)<\/span>/)?.[1], REASON);
+    assert.equal(off.match(/<span class="ps-sharing-off-mark" role="note"[^>]*>([^<]*)<\/span>/)?.[1], REASON);
     const on = render(session({ allowed: true }));
     assert.doesNotMatch(on, /ps-sharing-off-mark/);
+});
+
+// ── R9B-REASON: every disabled Share control shows the server's reason on hover and points at it in visible text ──
+
+const OTHER_REASON = "Team Robot sessions stay inside the team workspace.";
+const OTHER = Object.freeze({ allowed: false, reasonCode: CODE, reason: OTHER_REASON });
+const attrText = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const visibleTextOf = (html, id) => html.match(new RegExp(`<[a-z]+ id="${id}"[^>]*>([^<]*)</[a-z]+>`))?.[1];
+
+/** Each disabled Share control: its own title, its wrapper's title, and aria-describedby naming visible text, all the reason. */
+function assertReasonOnControls(html, reason, label) {
+    const radios = tagsOf(html, /<label[^>]*ps-share-radio[^>]*>[\s\S]*?<\/label>/g);
+    const controls = [
+        ...["shared_read", "shared_write"].map((value) => {
+            const wrapper = radios.find((t) => t.includes(VIS_LABEL[value]));
+            return { name: value, tag: wrapper.match(/<input[^>]*>/)[0], wrapper: wrapper.match(/<label[^>]*>/)[0] };
+        }),
+        ...[/<input[^>]*ps-share-add-input[^>]*>/, /<select[^>]*ps-share-add-select[^>]*>/, /<button[^>]*>Add<\/button>/].map((re) => ({
+            name: String(re), tag: html.match(re)?.[0] ?? "", wrapper: html.match(/<div[^>]*ps-share-add-row[^>]*>/g)?.find((t) => t.includes("title=")) ?? "",
+        })),
+    ];
+    for (const { name, tag, wrapper } of controls) {
+        assert.match(tag, /disabled=""/, `${label} ${name} disabled`);
+        assert.ok(tag.includes(`title="${attrText(reason)}"`), `${label} ${name}: hover tooltip on the control (${tag})`);
+        assert.ok(wrapper.includes(`title="${attrText(reason)}"`), `${label} ${name}: hover tooltip on its wrapper (${wrapper})`);
+        const id = tag.match(/aria-describedby="([^"]+)"/)?.[1];
+        assert.ok(id, `${label} ${name}: aria-describedby`);
+        assert.equal(visibleTextOf(html, id), reason, `${label} ${name}: described by visible reason text`);
+    }
+}
+
+test("R9B-REASON: Manage dialog: each disabled Share control has the server reason as tooltip and as described-by visible text", () => {
+    const { controller } = harness([session(DISABLED)]);
+    assertReasonOnControls(modal(sessionSharingState(session(DISABLED)), controller), REASON, "as-me");
+});
+
+test("R9B-REASON: another identity's disabled sharing shows its own reason, not a fixed As Me text", () => {
+    const other = session(OTHER, { identityMode: "default", identityId: "team-robot", identityLabel: "Team Robot" });
+    const { controller } = harness([other]);
+    const html = modal(sessionSharingState(other), controller);
+    assertReasonOnControls(html, OTHER_REASON, "team-robot");
+    assert.ok(!html.includes(REASON), "no As Me wording anywhere");
+});
+
+test("R9B-REASON: unknown sharing shows the generic text on the same controls", () => {
+    const { controller } = harness([session(undefined)]);
+    assertReasonOnControls(modal(sessionSharingState(session(undefined)), controller), SHARING_UNKNOWN_TEXT, "unknown");
+});
+
+test("R9B-REASON: canvas public link and session details carry the reason as a tooltip too", () => {
+    const { controller } = harness([session(OTHER)]);
+    const blocked = renderInPlace(React.createElement(CanvasShareDialog, { controller, sessionId: "s1", slot: 1, onClose() {}, sharingState: sessionSharingState(session(OTHER)) }));
+    const create = blocked.match(/<button[^>]*>(?:Create|Reset) link<\/button>/)?.[0] ?? "";
+    assert.ok(create.includes(`title="${attrText(OTHER_REASON)}"`), `button tooltip (${create})`);
+    assert.ok(blocked.match(/<span[^>]*ps-canvas-share-blocked[^>]*>/)?.[0]?.includes(`title="${attrText(OTHER_REASON)}"`), "wrapper tooltip");
+    assert.equal(visibleTextOf(blocked, create.match(/aria-describedby="([^"]+)"/)?.[1]), OTHER_REASON);
+    const details = renderToStaticMarkup(React.createElement(SessionDetailBox, { session: session(OTHER) }));
+    assert.ok(details.includes(`<span class="ps-sharing-off-mark" role="note" title="${attrText(OTHER_REASON)}">`), "details mark tooltip");
+});
+
+test("R9B-REASON: allowed and system sessions are unchanged: no reason tooltip, no policy note", () => {
+    const { controller } = harness([session({ allowed: true })]);
+    const allowed = modal(sessionSharingState(session({ allowed: true })), controller);
+    assert.doesNotMatch(allowed, /ps-share-policy-s1/);
+    assert.doesNotMatch(radioOf(allowed, "shared_read"), /title=/);
+    const system = renderInPlace(React.createElement(SessionModifyModal, {
+        controller, sessionId: "s1", initialTitle: "Sys", currentModel: "m", principal: ALICE, onClose() {},
+        sharingState: sessionSharingState(session({ allowed: true })),
+        initialTab: "access", initialAccess: { canManage: true, visibility: "private", isSystem: true, systemVisibility: "read" }, initialShares: [GRANT],
+    }));
+    assert.match(system, /System session sharing is controlled by deployment policy/);
+    assert.doesNotMatch(system, /ps-share-policy/);
+    assert.match(system.match(/<button[^>]*>Remove<\/button>/)?.[0] ?? "", /<button/, "revocation stays on a system session");
 });
