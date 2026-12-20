@@ -46,6 +46,9 @@ function activities({ row = { sessionId: "parent", title: "Old", owner }, lineag
         managerExtras: {
             resolveModelSwitchConfigForSession: vi.fn(async (_id, model) => ({ model, reasoningEffort: null, contextTier: null })),
             normalizeModelRef: model => model,
+            // Since 811c45db2 a named spawn asks the manager whether the agent may run as the parent's identity; for these
+            // default-identity trees production returns without a refusal (SessionManager.assertRunAsMeChildAgent).
+            assertRunAsMeChildAgent: vi.fn(async () => {}),
         },
     });
     registerActivities({ registerActivity: (name, fn) => { h.handlers[name] = fn; } },
