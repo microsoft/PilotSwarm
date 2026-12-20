@@ -7224,12 +7224,15 @@ export class SessionManager {
         const tools = new Map<string, Tool<any>>();
         for (const grant of memory.tools) {
             const current = this.sessionApplicationTools.get(memory.ancestorSessionId)?.find(tool => tool.name === grant.name);
-            tools.set(grant.name, {
+            // SESSION-TOOL-BIND (option (a), condition 1): an ancestor's per-session tool is never bound in a descendant. The
+            // copy carries a session origin that never binds, so it is neither offered nor invocable there and never takes
+            // the worker's global row of its name; the spawn itself still succeeds.
+            tools.set(grant.name, markSessionToolOrigin({
                 ...(current ? structuredClone(toolDeclarationForFingerprint(current)) : {
                     name: grant.name, description: `Unavailable inherited tool: ${grant.name}`,
                     parameters: { type: "object", properties: {} } }),
                 handler: this.inheritedToolHandler(memory.ancestorSessionId, grant),
-            });
+            }, () => false));
         }
         return { id: `static:session:${memory.ancestorSessionId}`, name: "Session application tools",
             source: "static", scope: "user", owner: binding.owner, revision: capabilityHash(memory.tools),
