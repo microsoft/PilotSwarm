@@ -174,12 +174,158 @@ test("T8 missing authentication is refused before any name is read, the same for
     deploy({ ownerBoundDefault: false });
 });
 
-test("T8 the Workflow route's legacy selector refusal is a fixed identity refusal (IdentitySessionError), with the fixed body", async () => {
+test("T8 the Workflow route's legacy selector refusal is the fixed retired refusal (IdentitySessionError), with the fixed body", async () => {
     deploy({ ownerBoundDefault: false });
     const { runtime, writes } = fixture();
     const got = await publicRefusal(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, person()));
     assert.equal(got?.status, 400);
     assert.equal(got?.body?.code, "IDENTITY_SELECTOR_INVALID");
-    assert.equal(got?.body?.error, "The identity selector is not valid.", "the registry's fixed text, not the error's own");
+    assert.equal(got?.body?.error, "identityMode is not supported.", "the retired selector's fixed text, not the error's own");
     assert.deepEqual(writes, []);
+});
+
+// ─── The paired create operations (architect ruling 20:20Z) ─────────────────────────────────────────────────────
+
+import http from "node:http";
+import express from "express";
+import { createApiRouter } from "../api/router.js";
+import { installJsonBodyLimits } from "../server.js";
+
+const ORDINARY_OP = { status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "The identity selector is not accepted on this operation.", fix: "Use the named create operation with identity." } };
+const MALFORMED = { status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "Invalid identity selector.", fix: "Supply a nonempty logical name in identity." } };
+const MIXED = { status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Multiple identity selectors were supplied.", fix: "Send identity alone." } };
+const RETIRED = { status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "identityMode is not supported.", fix: "Send identity instead." } };
+const OVERRIDE = { status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "The caller cannot set the session owner or credentials.", fix: "Send only the logical identity and ordinary create options." } };
+const UNAVAILABLE = { status: 503, body: { ok: false, code: "IDENTITY_BIND_CHECK_UNAVAILABLE", error: "Identity selection is temporarily unavailable." } };
+
+const PAIRS = [
+    ["createSession", "createSessionWithIdentity", {}],
+    ["createSessionForAgent", "createSessionForAgentWithIdentity", { agentName: "reader" }],
+    ["createSessionForWorkflow", "createSessionForWorkflowWithIdentity", { ref: "pkg/wf" }],
+];
+
+/** A fixture whose transport echoes the identity it was asked for (or the default for omission), like the writer. */
+function echoingFixture({ echo } = {}) {
+    const made = fixture();
+    const bound = (opts) => ({ identityId: echo !== undefined ? echo : (opts.identityId ?? "work") });
+    made.runtime.transport.createSession = async (opts) => { made.writes.push(["createSession", opts]); return { sessionId: "s1", ...bound(opts) }; };
+    made.runtime.transport.createSessionForAgent = async (name, opts) => { made.writes.push(["createSessionForAgent", name, opts]); return { sessionId: "s2", ...bound(opts) }; };
+    made.runtime.transport.createSessionForWorkflow = async (ref, opts) => { made.writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3", ...bound(opts) }; };
+    return made;
+}
+
+test("T14 identity on an ordinary create operation is refused by presence before any write — null and an explicit undefined included", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [ordinary, , base] of PAIRS) {
+        const { runtime, writes } = echoingFixture();
+        for (const value of ["work", "default", "as-me", null, undefined, ""]) {
+            assert.deepEqual(await publicRefusal(runtime.call(ordinary, { ...base, identity: value }, person())), ORDINARY_OP, `${ordinary} ${JSON.stringify(value)}`);
+        }
+        assert.deepEqual(writes, [], `${ordinary}: nothing written`);
+        // Omission and the deprecated identityId still work there.
+        await runtime.call(ordinary, { ...base }, person());
+        await runtime.call(ordinary, { ...base, identityId: "work" }, person());
+        assert.equal(writes.length, 2);
+        assert.equal(writes[0].at(-1).identityId, undefined, "omission sends no selector to the writer");
+    }
+});
+
+test("T15 a named create operation with identity missing, null, undefined, empty or malformed, or mixed with identityId, is refused before any write", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [, named, base] of PAIRS) {
+        const { runtime, writes } = echoingFixture();
+        for (const params of [{}, { identity: null }, { identity: undefined }, { identity: "" }, { identity: "As-Me" }, { identityId: "work" }]) {
+            assert.deepEqual(await publicRefusal(runtime.call(named, { ...base, ...params }, person())), MALFORMED, `${named} ${JSON.stringify(params)}`);
+        }
+        assert.deepEqual(await publicRefusal(runtime.call(named, { ...base, identity: "work", identityId: "work" }, person())), MIXED);
+        assert.deepEqual(await publicRefusal(runtime.call(named, { ...base, identity: "work", identityMode: "default" }, person())), RETIRED);
+        assert.deepEqual(writes, [], `${named}: nothing written`);
+    }
+});
+
+test("named create binds exactly the requested name; an explicit 'default' is the literal registration, omission the configured default (T10)", async () => {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "as-me", label: "As Me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private", canBind: (p) => Boolean(p?.subject) } });
+    registerIdentity({ id: "work", label: "Work", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "default", label: "Literal default", provider: ambientProvider(), policy: { sharing: "allowed" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    for (const [ordinary, named, base] of PAIRS) {
+        const { runtime, writes } = echoingFixture();
+        const literal = await runtime.call(named, { ...base, identity: "default" }, person());
+        assert.equal(writes.at(-1).at(-1).identityId, "default", `${named}: the literal name reaches the writer`);
+        assert.equal(literal.identityId, "default");
+        const omitted = await runtime.call(ordinary, { ...base }, person());
+        assert.equal(writes.at(-1).at(-1).identityId, undefined, `${ordinary}: omission sends no selector`);
+        assert.equal(omitted.identityId, "work", "the configured default");
+        const asMe = await runtime.call(named, { ...base, identity: "as-me" }, person());
+        assert.equal(writes.at(-1).at(-1).identityId, "as-me");
+        assert.equal(asMe.identityId, "as-me");
+    }
+    deploy({ ownerBoundDefault: false });
+});
+
+test("named create: a bound identity that differs from the requested name is the fixed 503 (a defect seam), never another identity's reference", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [, named, base] of PAIRS) {
+        for (const echo of ["default", null]) {
+            const { runtime } = echoingFixture({ echo });
+            assert.deepEqual(await publicRefusal(runtime.call(named, { ...base, identity: "work" }, person())), UNAVAILABLE, `${named} echo ${echo}`);
+        }
+    }
+});
+
+/** The real /api/v1 router and JSON body parsing in front of a real runtime; every request a raw HTTP body. */
+async function routerHarness(runtime, who) {
+    const app = express();
+    installJsonBodyLimits(app);
+    app.use("/api/v1", createApiRouter({ runtime, requireAuth: (req, _res, next) => { req.auth = who(); next(); } }));
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const post = async (path, text) => {
+        const res = await fetch(`${url}/api/v1${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: text });
+        return { status: res.status, body: await res.json() };
+    };
+    return { post, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test("T9 raw REST bodies: duplicates refuse before JSON.parse's last copy is used; overrides refuse before the router's allowlist strips them; T14/T15 over HTTP", async (t) => {
+    deploy({ ownerBoundDefault: false });
+    const { runtime, writes } = echoingFixture();
+    const { post, close } = await routerHarness(runtime, person);
+    t.after(close);
+    for (const [path, text, expected] of [
+        ["/sessions/with-identity", '{"identity":"work","identity":"work"}', MIXED],
+        ["/sessions/with-identity", '{"identity":"as-me","identity":"work"}', MIXED],
+        ["/sessions", '{"identityId":"work","identityId":"work"}', MIXED],
+        ["/sessions", '{"identity":"work"}', ORDINARY_OP],
+        ["/sessions", '{"identity":null}', ORDINARY_OP],
+        ["/sessions/for-agent", '{"agentName":"reader","identity":"work"}', ORDINARY_OP],
+        ["/sessions/for-workflow", '{"ref":"pkg/wf","identity":"work"}', ORDINARY_OP],
+        ["/sessions", '{"identityMode":"user"}', RETIRED],
+        ["/sessions", '{"owner":{"provider":"p","subject":"s"}}', OVERRIDE],
+        ["/sessions/with-identity", '{"identity":"work","identityBindContext":{"surface":"portal"}}', OVERRIDE],
+        ["/sessions/with-identity", '{"identity":"work","personSignedIn":true,"principal":null}', OVERRIDE],
+        ["/sessions/with-identity", "{}", MALFORMED],
+        ["/sessions/with-identity", '{"identity":null}', MALFORMED],
+        ["/sessions/for-agent/with-identity", '{"agentName":"reader"}', MALFORMED],
+        ["/sessions/for-workflow/with-identity", '{"ref":"pkg/wf","identity":"work","identityId":"work"}', MIXED],
+        ["/sessions/with-identity", '{"identityName":"work","identity":"work"}', MALFORMED],
+    ]) {
+        assert.deepEqual(await post(path, text), expected, `${path} ${text}`);
+    }
+    assert.deepEqual(writes, [], "nothing written");
+    const ok = await post("/sessions/with-identity", '{"identity":"work"}');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.result.identityId, "work");
+    assert.equal(writes.length, 1);
+});
+
+test("T9 the /api/rpc body's params are read raw too: a repeated selector in params is a conflict", async () => {
+    const { readRpcCreateInput } = await import("../identity-create-input.js");
+    const text = '{"method":"createSessionWithIdentity","params":{"identity":"work","identity":"work"}}';
+    assert.throws(() => readRpcCreateInput("createSessionWithIdentity", JSON.parse(text).params, text), (e) => e.code === "IDENTITY_SELECTOR_CONFLICT");
+    assert.deepEqual(readRpcCreateInput("createSessionWithIdentity", { identity: "work" }, '{"method":"createSessionWithIdentity","params":{"identity":"work"}}'), { identityId: "work" });
+    assert.equal(readRpcCreateInput("listSessions", { identity: "x" }, "{}"), null, "not a create operation");
 });
