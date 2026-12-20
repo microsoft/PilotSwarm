@@ -1,9 +1,23 @@
 import { readFileSync } from "node:fs";
 
-/** True when `pid` is gone. */
+/**
+ * True when `pid` runs nothing: it no longer exists, or it is a zombie (Z: terminated, waiting for its parent to
+ * collect it) or dead (X). A running, sleeping, disk-waiting or stopped process is not gone. One check, no waiting.
+ * process.kill(pid, 0) cannot tell: it succeeds on a zombie. Linux reads /proc; elsewhere it falls back to kill(pid, 0).
+ */
 export function processGone(pid) {
-    // The probe line 603 used before ZOMBIE-603: kill(pid, 0). It cannot tell a zombie from a live process.
-    try { process.kill(pid, 0); return false; } catch { return true; }
+    let stat;
+    try {
+        stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+        let procfs = true;
+        try { readFileSync("/proc/self/stat", "utf8"); } catch { procfs = false; }
+        if (procfs) return true;
+        try { process.kill(pid, 0); return false; } catch { return true; }
+    }
+    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+    return state === "Z" || state === "X" || state === "x";
 }
 
 /** The process state letter from /proc/<pid>/stat, "gone" when the pid no longer exists, or "unknown" without /proc. */
