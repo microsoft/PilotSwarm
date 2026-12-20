@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -1766,6 +1766,25 @@ export class SessionManager {
         }
         if (bound.size) this.sessionToolBindings.set(sessionId, Object.freeze({ version: ++this.sessionToolBindingVersion, tools: bound }));
         else this.sessionToolBindings.delete(sessionId);
+    }
+
+    /**
+     * SESSION-TOOL-BIND (Security finding 1): each of the session's own application tools in a turn's resolved set is
+     * replaced by a per-session copy that carries its session origin, so its offer and every call (through any later
+     * wrapper) take only this session's live binding, never a worker-global row of the same name. A tool bound at this
+     * view keeps working while that binding is in force; any other (undeclared, repeated, replaced) is refused. The
+     * worker's own registered object, a built-in and a package tool keep their own rows.
+     */
+    private _markSessionTools(sessionId: string, tools: Tool<any>[], view: SessionToolBindingView): Tool<any>[] {
+        const own = this.sessionApplicationTools.get(sessionId);
+        if (!own?.length) return tools;
+        return tools.map((tool) => {
+            if (!own.includes(tool) || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) return tool;
+            const name = String((tool as { name?: unknown }).name ?? "");
+            if (this.toolRegistry.get(name) === tool) return tool;
+            const bound = view.bound(name, tool);
+            return markSessionToolOrigin(tool, bound ? () => view.bound(name) : () => false);
+        });
     }
 
     /** SESSION-TOOL-BIND: a turn's view of the session's binding, valid only while that exact binding is in force. */
@@ -4043,6 +4062,8 @@ export class SessionManager {
         }
         let boundAgentCopy: AgentCopyEntry | undefined;
         let resolvedTools: Tool<any>[];
+        // SESSION-TOOL-BIND: this turn's view of the session's per-session tools, taken once; offers and calls check it.
+        const sessionToolView = this._sessionToolView(sessionId);
         try {
             boundAgentCopy = resolveBoundAgentCopy(this.workerDefaults, effectiveSerializableConfig, sessionOwnerKey);
             // Snapshot the selected prompt and descriptor. A registry refresh in the
@@ -4091,6 +4112,7 @@ export class SessionManager {
                     toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig,
                 boundAgentCopy?.packageId,
             );
+            resolvedTools = this._markSessionTools(sessionId, resolvedTools, sessionToolView);
         } catch (error) {
             // Failed authorization/removal must not leave a reusable handle with
             // the previous package's handlers or MCP grants.
@@ -4689,8 +4711,8 @@ export class SessionManager {
         // rule as its offers and calls. Discovery shows a tool only when the caller's row admits it and it is not denied;
         // use_package and the binding of stored selections also need a route that runs it as the caller. Anything else
         // (no such tool included, so a hidden tool cannot be told from a missing one) is TOOL_CALLER_DENIED.
-        // SESSION-TOOL-BIND: this turn's view of the session's per-session tools; every offer below and every call checks it.
-        const sessionToolBinding = this._sessionToolView(sessionId);
+        // SESSION-TOOL-BIND: every offer below and every call checks the view this turn's tools were composed with.
+        const sessionToolBinding = sessionToolView;
         config.sessionToolBinding = sessionToolBinding;
         const capabilityToolVisible = (tool: any): boolean => {
             const binding = toolIdentityBinding(tool, sessionToolBinding);

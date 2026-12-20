@@ -101,6 +101,10 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
         // A package's tool is bound by its own origin: it never takes a deployment row by its name.
         const pkg = packageToolOrigin(tool);
         if (pkg) return toolIdentityDeclaration(`package:${pkg}/${name}`);
+        // SESSION-TOOL-BIND (Security finding 1): a session's own tool takes only its session's live binding, never the
+        // worker's global row of the same name, also after its binding was replaced, removed or ended.
+        const origin = sessionToolOriginCheck(tool);
+        if (origin) return origin() ? sessionToolIdentityDeclaration(name) : null;
         const declared = toolIdentityDeclaration(`tool:${name}`);
         if (declared) return declared;
         // SESSION-TOOL-BIND: a per-session application tool takes its "tool:" row only while this session's live binding
@@ -109,6 +113,30 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
     } catch {
         return null;
     }
+}
+
+/** SESSION-TOOL-BIND (Security finding 1): the session origin of a session's own tool, carried through wrapping. */
+const SESSION_TOOL_ORIGIN = Symbol("pilotswarm.sessionToolOrigin");
+const sessionToolOrigins = new WeakMap<object, () => boolean>();
+
+/**
+ * @internal A per-session copy of one of the session's own application tools that carries its session origin: an
+ * enumerable symbol (so it survives the {...tool} copies of later wrappers) whose value is an unforgeable token. The
+ * shared tool object is never changed. `bound` decides every offer and call of the copy, live; the copy never takes
+ * another row of its name.
+ */
+export function markSessionToolOrigin<T extends object>(tool: T, bound: () => boolean): T {
+    const token = Object.freeze({});
+    sessionToolOrigins.set(token, bound);
+    const copy = { ...tool } as T;
+    Object.defineProperty(copy, SESSION_TOOL_ORIGIN, { value: token, enumerable: true, configurable: false, writable: false });
+    return copy;
+}
+
+/** @internal The live session-binding check of a tool markSessionToolOrigin marked, else null. */
+export function sessionToolOriginCheck(tool: unknown): (() => boolean) | null {
+    const token = tool && typeof tool === "object" ? (tool as Record<symbol, unknown>)[SESSION_TOOL_ORIGIN] : undefined;
+    return token && typeof token === "object" ? sessionToolOrigins.get(token) ?? null : null;
 }
 
 /**
