@@ -7,15 +7,17 @@
  * is passed unchanged. There is no fallback: the flag is never dropped, the account or credential never switched and a
  * create never retried. The create itself goes through the signed-in web client (`deps.createSession`).
  */
-import { fixedIdentityRefusal, readCreateSelector } from "pilotswarm-sdk";
+import { fixedIdentityRefusal, readCreateSelector, WebPilotSwarmClient, WebPilotSwarmManagementClient } from "pilotswarm-sdk";
 
 export const SESSIONS_USAGE = `
 USAGE
   pilotswarm sessions create [--identity <name>] [--agent <name>] [--model <model>] [--title <title>] [--json]
+                            [--api-url <url>]
 
   Creates a new independent session through the Web API you signed in to (pilotswarm auth login --api-url <url>).
 
 OPTIONS
+  --api-url <url>     The Web API (default: PILOTSWARM_API_URL). Uses your cached sign-in; it never prompts.
   --identity <name>   The logical identity to bind the new session to, exactly as registered (for example as-me).
                       Omit it for the deployment's default. Children always inherit; this applies to new sessions only.
   --agent <name>      Bind the session to a named agent.
@@ -36,7 +38,7 @@ const SELECTOR_FLAGS = new Map([
     ["--identity-id", "identity_id"], ["--identity_id", "identity_id"], ["--identityId", "identity_id"],
     ["--identity-mode", "identity_mode"], ["--identity_mode", "identity_mode"], ["--identityMode", "identity_mode"],
 ]);
-const VALUE_FLAGS = new Set(["--agent", "--model", "--title"]);
+const VALUE_FLAGS = new Set(["--agent", "--model", "--title", "--api-url"]);
 
 function refusal(error) {
     const fixed = fixedIdentityRefusal(error);
@@ -69,7 +71,7 @@ export function parseSessionsCreateArgs(argv) {
         if (VALUE_FLAGS.has(flag)) {
             const value = inline ?? argv[++i];
             if (value === undefined || String(value).startsWith("--")) return { ok: false, exitCode: 2, message: `${flag} needs a value.` };
-            options[flag.slice(2)] = String(value);
+            options[flag === "--api-url" ? "apiUrl" : flag.slice(2)] = String(value);
             continue;
         }
         return { ok: false, exitCode: 2, message: `Unknown option: ${token}` };
@@ -117,9 +119,20 @@ export async function runSessionsCommand(argv, deps) {
         else stderr(parsed.message);
         return parsed.exitCode;
     }
-    const { json, ...options } = parsed.options;
+    const { json, apiUrl: apiUrlFlag, ...options } = parsed.options;
+    let createSession = deps?.createSession;
+    if (!createSession) {
+        const apiUrl = String(apiUrlFlag || process.env.PILOTSWARM_API_URL || "").trim().replace(/\/+$/, "");
+        if (!apiUrl) {
+            stderr("pilotswarm sessions create needs the Web API: pass --api-url <url> or set PILOTSWARM_API_URL.");
+            return 2;
+        }
+        const { bootstrapApiAuth } = await import("./auth/cli.js");
+        const { getAccessToken } = await bootstrapApiAuth(apiUrl, { interactive: false });
+        createSession = webSessionsDeps({ apiUrl, getAccessToken }).createSession;
+    }
     try {
-        const view = await deps.createSession(options);
+        const view = await createSession(options);
         stdout(json ? JSON.stringify(view) : String(view?.sessionId ?? ""));
         return 0;
     } catch (error) {
@@ -130,4 +143,23 @@ export async function runSessionsCommand(argv, deps) {
         printRefusal(envelope, json, stderr);
         return 1;
     }
+}
+
+/**
+ * The signed-in web client as the command's create: an explicit --identity goes only on the named create operation, and
+ * the session is released only when the bound identity it echoes is exactly that name (the web client's typed outcome
+ * rules: one request, no fallback, no retry). A title on a generic session is set after a successful create.
+ */
+export function webSessionsDeps({ apiUrl, getAccessToken }) {
+    return {
+        async createSession({ identity, agent, model, title }) {
+            const client = new WebPilotSwarmClient({ apiUrl, getAccessToken });
+            const selector = identity !== undefined ? { identity } : {};
+            const session = agent
+                ? await client.createSessionForAgent(agent, { ...(model ? { model } : {}), ...(title ? { title } : {}), ...selector })
+                : await client.createSession({ ...(model ? { model } : {}), ...selector });
+            if (!agent && title) await new WebPilotSwarmManagementClient({ apiUrl, getAccessToken }).renameSession(session.sessionId, title);
+            return { sessionId: session.sessionId, ...(identity !== undefined ? { identityId: identity } : {}) };
+        },
+    };
 }
