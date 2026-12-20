@@ -1753,11 +1753,12 @@ export class SessionManager {
     private _bindSessionTools(sessionId: string, tools: readonly unknown[]): void {
         const bound = new Map<string, object>();
         const repeated = new Set<string>();
+        const taken: string[] = [];
         for (const tool of tools) {
             if (!tool || typeof tool !== "object") continue;
             const name = (tool as { name?: unknown }).name;
             if (typeof name !== "string" || !name || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) continue;
-            if (this._sessionToolNameTaken(tool)) continue;
+            if (this._sessionToolNameTaken(tool)) { taken.push(name); continue; }
             if (bound.has(name) || repeated.has(name)) {
                 bound.delete(name);
                 repeated.add(name);
@@ -1767,6 +1768,9 @@ export class SessionManager {
         }
         if (bound.size) this.sessionToolBindings.set(sessionId, Object.freeze({ version: ++this.sessionToolBindingVersion, tools: bound }));
         else this.sessionToolBindings.delete(sessionId);
+        if (taken.length || repeated.size) {
+            console.warn(`[SessionManager] session=${sessionId} per-session tools not bound (a worker-registered, built-in, package or MCP tool owns the name, or the name is given twice): ${[...taken, ...repeated].join(", ")}`);
+        }
     }
 
     /**
@@ -1789,8 +1793,9 @@ export class SessionManager {
     }
 
     /**
-     * SESSION-TOOL-BIND (Security condition 1): a session's own tool never takes the place of a built-in (PilotSwarm or
-     * Copilot CLI), a package tool or an MCP method's CLI tool ("<server>-<method>") of its name. Such a tool is never bound
+     * SESSION-TOOL-BIND (Security condition 1, ruling 3): a session's own tool never takes the place of a worker-registered
+     * tool, a built-in (PilotSwarm or Copilot CLI), a package tool or an MCP method's CLI tool ("<server>-<method>") of its
+     * name. Such a tool is never bound
      * and is left out of the session's composed tools, so the other tool keeps its own row and handler. The worker's own
      * registered object is not a session tool (it keeps its global row).
      */
@@ -1798,6 +1803,8 @@ export class SessionManager {
         const name = tool && typeof tool === "object" ? (tool as { name?: unknown }).name : undefined;
         if (typeof name !== "string" || !name) return false;
         if (this.toolRegistry.get(name) === tool) return false;
+        // Ruling 3: a name the worker registers belongs to the worker's tool; a session tool of that name is never bound.
+        if (this.toolRegistry.has(name)) return true;
         if ((PILOTSWARM_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)
             || (COPILOT_CLI_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)) return true;
         const sources = this.workerDefaults.getCapabilitySources?.() ?? [];

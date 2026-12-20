@@ -315,7 +315,7 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         }
     });
 
-    it("a child gets neither the parent's in-memory tool nor a registered tool of its name in its place", async () => {
+    it("ruling 3: a parent's in-memory tool named like a registered tool is never bound; a named child gets the worker's tool", async () => {
         const h = fixture(), tool = memoryTool();
         const registered = { ...tool, handler: vi.fn(async () => "wrong registry handler") };
         h.sources.push({ id: "static:registered-tools", name: "Worker tools", source: "static", scope: "shared",
@@ -330,8 +330,8 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         await h.turn("parent");
         await h.spawn("parent", "child", { agent: { name: "reader", tools: [tool.name] } });
         const child = await h.turn("child");
-        expect(resultText(await guardedCall(child)({ key: "child" }, {}))).toMatch(/TOOL_UNDECLARED/);
-        expect(registered.handler).not.toHaveBeenCalled();
+        expect(await guardedCall(child)({ key: "child" }, {})).toBe("wrong registry handler");
+        expect(registered.handler).toHaveBeenCalledOnce();
         expect(tool.handler).not.toHaveBeenCalled();
     });
 
