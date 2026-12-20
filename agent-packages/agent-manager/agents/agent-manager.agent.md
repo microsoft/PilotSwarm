@@ -265,7 +265,7 @@ mean every package needs an agent.
   session in its front matter: `workflows: [<name>, <package>/<name>]` (a bare
   name is this package's); they come first in its `list`, but they do not
   limit what it may start.
-  An agent that names definitions cannot be an agent step's agent. Publishing
+  An agent that names definitions may run as an agent step's agent and start its own Workflows within the level-2 depth cap. Publishing
   compiles every definition and checks its card against it; read each reason
   it refuses and fix the definition or the card, never both blindly.
 

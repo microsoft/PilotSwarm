@@ -39,7 +39,9 @@ CONSTANTS
     AllowGracefulStop,      \* TRUE: the run may enter graceful stopping (run.stop != null)
     AllowRunCancel,         \* TRUE: the run may be cancelled mid-fork
     FailEndBranch,          \* "none" or a branch name whose endWorkflowContinuedSessions fails at run end
-    OrderByNodeOrdinalOnly  \* FALSE (fix): rank by (p.ordinal, n.ordinal); TRUE (fault): rank by n.ordinal only
+    OrderByNodeOrdinalOnly, \* FALSE (fix): rank by (p.ordinal, n.ordinal); TRUE (fault): rank by n.ordinal only
+    AllowChildWf,           \* TRUE: a running turn of a branch session may start a direct child Workflow (#570)
+    ChildWfCancel           \* "fix" (cancel active direct child Workflows on cut/cancel) or "none" (pre-#570 fault)
 
 VARIABLES
     runState,           \* "running" | "stopping" | "completed" | "cancelled" | "stopped"
@@ -71,12 +73,14 @@ VARIABLES
     wCutAfterDone,      \* BOOLEAN: a branch was cut while a completed ("agent") visit's reply turn was still reporting
     wStoppingMixed,     \* BOOLEAN: while runState="stopping", one branch session ended while another branch had a pending visit
     wOwedCutAtRunEnd,   \* BOOLEAN: the run ended while a cut visit still had vStopOwed = TRUE
-    wCrossForkReplace   \* BOOLEAN: fork 2 allocated a replacement session after fork 1's session ended on its own
+    wCrossForkReplace,  \* BOOLEAN: fork 2 allocated a replacement session after fork 1's session ended on its own
+    vChildWf,           \* [b \in Branches -> [VisitKeys -> "none" | "live" | "cancelled"]] (#570)
+    wChildWfCancelled   \* BOOLEAN: witness latch that an aborted branch visit cancelled a live child Workflow (#570)
 
 vars == <<runState, fork, nextFork, branchPhase, branchOrd, admitted, vState, vWinner, vSess, vCycle,
           vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted,
           sessState, sessEndedBy, sessEndCount, sessTurn, sessTurnVisit, sessQueue, sessCommitted,
-          personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd, wCrossForkReplace>>
+          personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 VisitKeys == (1..MaxForks) \X (1..MaxBranchVisits)
 NoVisit == <<0, 0>>
@@ -150,6 +154,8 @@ Init ==
     /\ wStoppingMixed = FALSE
     /\ wOwedCutAtRunEnd = FALSE
     /\ wCrossForkReplace = FALSE
+    /\ vChildWf = [b \in Branches |-> [k \in VisitKeys |-> "none"]]
+    /\ wChildWfCancelled = FALSE
 
 \* 1. Enter the parallel state (outer fork p.ordinal = nextFork). Resets per-scope branchOrd to 0!
 EnterParallel ==
@@ -163,7 +169,7 @@ EnterParallel ==
     /\ UNCHANGED <<runState, admitted, vState, vWinner, vSess, vCycle, vSpawned, vEndSent, vStopOwed,
                    vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted, sessState, sessEndedBy,
                    sessEndCount, sessTurn, sessTurnVisit, sessQueue, sessCommitted, personEndUsed,
-                   wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd, wCrossForkReplace>>
+                   wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 2. Admit a visit of branch b's continued agent state (WORKFLOW_ACTIVITIES.enter + continuedSessionOf)
 AdmitVisit(b) ==
@@ -199,7 +205,7 @@ AdmitVisit(b) ==
           /\ UNCHANGED <<runState, fork, nextFork, vSpawned, vEndSent, vStopOwed, vCycleStopSent,
                          vStoppedActive, vStopFailUsed, vSawCommitted, sessState, sessEndedBy,
                          sessEndCount, sessTurn, sessTurnVisit, sessQueue, sessCommitted,
-                         personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd>>
+                         personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd, vChildWf, wChildWfCancelled>>
 
 \* 3. Spawn visit k of branch b (spawnAgent: enforces G2 endEarlierVisitsOf, G1 recheck, queues prompt)
 SpawnVisit(b, k) ==
@@ -214,7 +220,7 @@ SpawnVisit(b, k) ==
                   /\ vState' = [vState EXCEPT ![b][k] = "completed"]
                   /\ vWinner' = [vWinner EXCEPT ![b][k] = "unavailable"]
                   /\ branchPhase' = [branchPhase EXCEPT ![b] = IF fork = k[1] THEN "done" ELSE @]
-                  /\ UNCHANGED <<sessState, sessQueue>>
+                  /\ UNCHANGED <<sessState, sessQueue, vChildWf, wChildWfCancelled>>
              ELSE /\ sessState' = [sessState EXCEPT ![b][s] = "live"]
                   /\ sessQueue' = [sessQueue EXCEPT ![b][s] = Append(@, k)]
                   /\ UNCHANGED <<vState, vWinner, branchPhase>>
@@ -222,7 +228,7 @@ SpawnVisit(b, k) ==
                          vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted,
                          sessEndedBy, sessEndCount, sessTurn, sessTurnVisit, sessCommitted,
                          personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd,
-                         wCrossForkReplace>>
+                         wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 4. Session s of branch b dequeues its next prompt (turn admission: skips already-decided visits)
 StartTurn(b, s) ==
@@ -236,12 +242,12 @@ StartTurn(b, s) ==
                   /\ sessTurnVisit' = [sessTurnVisit EXCEPT ![b][s] = k]
                   /\ vSawCommitted' = [vSawCommitted EXCEPT ![b][k] = sessCommitted[b][s]]
              ELSE \* decidedAtAdmission fence: visit already decided, skip without running a turn
-                  UNCHANGED <<sessTurn, sessTurnVisit, vSawCommitted>>
+                  UNCHANGED <<sessTurn, sessTurnVisit, vSawCommitted, vChildWf, wChildWfCancelled>>
           /\ UNCHANGED <<runState, fork, nextFork, branchPhase, branchOrd, admitted, vState, vWinner,
                          vSess, vCycle, vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive,
                          vStopFailUsed, sessState, sessEndedBy, sessEndCount, sessCommitted,
                          personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd,
-                         wCrossForkReplace>>
+                         wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 5. Agent calls complete_workflow_node (completeAgentNode CAS): wins only if visit is still pending!
 TurnReport(b, s) ==
@@ -264,7 +270,7 @@ TurnReport(b, s) ==
                          vEndSent, vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed,
                          vSawCommitted, sessState, sessEndedBy, sessEndCount,
                          sessQueue, sessCommitted, personEndUsed, wCutAfterDone, wStoppingMixed,
-                         wOwedCutAtRunEnd, wCrossForkReplace>>
+                         wOwedCutAtRunEnd, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 6. Post-report reply finishes naturally and commits turn snapshot (memory) to session s (I1)
 TurnFinish(b, s) ==
@@ -278,26 +284,44 @@ TurnFinish(b, s) ==
                          vSess, vCycle, vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive,
                          vStopFailUsed, vSawCommitted, sessState, sessEndedBy, sessEndCount, sessQueue,
                          personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd,
-                         wCrossForkReplace>>
+                         wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 7. endContinuedVisit for a completed visit k:
 \*    - winner="agent" while runState="running": I1 sends NO Stop, marks AgentSessionContinues.
 \*    - winner="cut"|"run_cancel"|"unavailable" OR runState # "running": sends fenced cycle Stop
 \*      (may fail once when AllowStopFail, leaving vStopOwed = TRUE for retry or G2 or run-end).
+\* 6b. Issue #570 (Option A): a running turn of branch b session s starts a direct child Workflow
+StartChildWf(b, s) ==
+    /\ AllowChildWf
+    /\ sessState[b][s] = "live"
+    /\ sessTurn[b][s] = "running"
+    /\ sessTurnVisit[b][s] # NoVisit
+    /\ LET k == sessTurnVisit[b][s]
+       IN /\ vChildWf[b][k] = "none"
+          /\ vChildWf' = [vChildWf EXCEPT ![b][k] = "live"]
+    /\ UNCHANGED <<runState, fork, nextFork, branchPhase, branchOrd, admitted, vState, vWinner,
+                   vSess, vCycle, vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive,
+                   vStopFailUsed, vSawCommitted, sessState, sessEndedBy, sessEndCount, sessTurn,
+                   sessTurnVisit, sessQueue, sessCommitted, personEndUsed, wCutAfterDone,
+                   wStoppingMixed, wOwedCutAtRunEnd, wCrossForkReplace, wChildWfCancelled>>
+
 EndVisit(b, k) ==
     /\ k \in admitted[b]
     /\ vState[b][k] = "completed"
     /\ ~vEndSent[b][k]
     /\ LET s == vSess[b][k]
+           vs == VisitsOfSession(b, s)
            endKind == IF vWinner[b][k] = "agent" THEN "done" ELSE "cancel"
            turnEnds == (endKind = "cancel") \/ (runState # "running")
+           cancelsChild == (endKind = "cancel") /\ (ChildWfCancel = "fix")
+           hadLiveChild == \E e \in vs : vChildWf[b][e] = "live"
        IN IF ~turnEnds
           THEN \* I1: active run + agent completed -> NO Stop; session stays open, reply commits
                /\ vEndSent' = [vEndSent EXCEPT ![b][k] = TRUE]
                /\ vStopOwed' = [vStopOwed EXCEPT ![b][k] = FALSE]
-               /\ UNCHANGED <<vCycleStopSent, vStoppedActive, vStopFailUsed, sessTurn, sessTurnVisit>>
-          ELSE \* Needs cycle Stop (either succeeds or fails once if AllowStopFail)
-               \/ \* Success: fenced Stop hits only a turn running THIS visit k
+               /\ UNCHANGED <<vCycleStopSent, vStoppedActive, vStopFailUsed, sessTurn, sessTurnVisit, vChildWf, wChildWfCancelled>>
+          ELSE \* Needs cycle Stop + (#570) cancelDirectChildWorkflows (either succeeds or fails once if AllowStopFail)
+               \/ \* Success: fenced Stop hits only a turn running THIS visit k; then cancels active child Workflows of s
                   /\ vEndSent' = [vEndSent EXCEPT ![b][k] = TRUE]
                   /\ vStopOwed' = [vStopOwed EXCEPT ![b][k] = FALSE]
                   /\ vCycleStopSent' = [vCycleStopSent EXCEPT ![b][k] = TRUE]
@@ -306,13 +330,17 @@ EndVisit(b, k) ==
                           /\ sessTurnVisit' = [sessTurnVisit EXCEPT ![b][s] = NoVisit]
                           /\ vStoppedActive' = [vStoppedActive EXCEPT ![b][k] = (@ \/ runState = "running")]
                      ELSE UNCHANGED <<sessTurn, sessTurnVisit, vStoppedActive>>
+                  /\ IF cancelsChild
+                     THEN /\ vChildWf' = [vChildWf EXCEPT ![b] = [e \in VisitKeys |-> IF e \in vs /\ @[e] = "live" THEN "cancelled" ELSE @[e]]]
+                          /\ wChildWfCancelled' = (wChildWfCancelled \/ hadLiveChild)
+                     ELSE UNCHANGED <<vChildWf, wChildWfCancelled>>
                   /\ UNCHANGED vStopFailUsed
-               \/ \* Transient Stop failure (once per visit when AllowStopFail): Stop remains owed!
+               \/ \* Transient Stop or child-Workflow cancel failure (once per visit when AllowStopFail): stays owed!
                   /\ AllowStopFail
                   /\ ~vStopFailUsed[b][k]
                   /\ vStopFailUsed' = [vStopFailUsed EXCEPT ![b][k] = TRUE]
                   /\ vStopOwed' = [vStopOwed EXCEPT ![b][k] = TRUE]
-                  /\ UNCHANGED <<vEndSent, vCycleStopSent, vStoppedActive, sessTurn, sessTurnVisit>>
+                  /\ UNCHANGED <<vEndSent, vCycleStopSent, vStoppedActive, sessTurn, sessTurnVisit, vChildWf, wChildWfCancelled>>
     /\ UNCHANGED <<runState, fork, nextFork, branchPhase, branchOrd, admitted, vState, vWinner,
                    vSess, vCycle, vSpawned, vSawCommitted, sessState, sessEndedBy, sessEndCount,
                    sessQueue, sessCommitted, personEndUsed, wCutAfterDone, wStoppingMixed,
@@ -328,7 +356,7 @@ BranchAdvance(b) ==
                    vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed,
                    vSawCommitted, sessState, sessEndedBy, sessEndCount, sessTurn, sessTurnVisit,
                    sessQueue, sessCommitted, personEndUsed, wCutAfterDone, wStoppingMixed,
-                   wOwedCutAtRunEnd, wCrossForkReplace>>
+                   wOwedCutAtRunEnd, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 9. Branch cut (cancelBranches from failFast / join: { first: k } / parallel.timeoutSeconds)
 \*    - If branch is in_agent with a pending visit k: cancels k (winner="cut"), EndVisit will Stop k.
@@ -350,12 +378,12 @@ BranchCut(b) ==
                   /\ wCutAfterDone' = (wCutAfterDone \/ (k \in admitted[b] /\ vWinner[b][k] = "agent"
                                                           /\ s > 0 /\ sessTurn[b][s] = "reporting"
                                                           /\ sessTurnVisit[b][s] = k))
-                  /\ UNCHANGED <<vState, vWinner>>
+                  /\ UNCHANGED <<vState, vWinner, vChildWf, wChildWfCancelled>>
     /\ UNCHANGED <<runState, fork, nextFork, branchOrd, admitted, vSess, vCycle, vSpawned, vEndSent,
                    vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted,
                    sessState, sessEndedBy, sessEndCount, sessTurn, sessTurnVisit, sessQueue,
                    sessCommitted, personEndUsed, wStoppingMixed, wOwedCutAtRunEnd,
-                   wCrossForkReplace>>
+                   wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 10. Parallel join completes once every branch is done or cut
 JoinParallel ==
@@ -368,7 +396,7 @@ JoinParallel ==
                    vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted,
                    sessState, sessEndedBy, sessEndCount, sessTurn, sessTurnVisit, sessQueue,
                    sessCommitted, personEndUsed, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd,
-                   wCrossForkReplace>>
+                   wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 11. Person ends a branch's idle continued session on its own (between visits or across forks)
 PersonEndSession(b, s) ==
@@ -384,7 +412,7 @@ PersonEndSession(b, s) ==
                    vSess, vCycle, vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive,
                    vStopFailUsed, vSawCommitted, sessEndCount, sessTurn, sessTurnVisit, sessQueue,
                    sessCommitted, wCutAfterDone, wStoppingMixed, wOwedCutAtRunEnd,
-                   wCrossForkReplace>>
+                   wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 12. Graceful stop requested (run.stop != null): no new visits admitted; pending visits finish
 RequestGracefulStop ==
@@ -396,7 +424,7 @@ RequestGracefulStop ==
                    vSpawned, vEndSent, vStopOwed, vCycleStopSent, vStoppedActive, vStopFailUsed,
                    vSawCommitted, sessState, sessEndedBy, sessEndCount, sessTurn, sessTurnVisit,
                    sessQueue, sessCommitted, personEndUsed, wCutAfterDone, wStoppingMixed,
-                   wOwedCutAtRunEnd, wCrossForkReplace>>
+                   wOwedCutAtRunEnd, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 13. Run completes normally (outside parallel after at least one fork) or finishes graceful stop
 FinishRun ==
@@ -422,7 +450,7 @@ FinishRun ==
     /\ UNCHANGED <<fork, nextFork, branchOrd, admitted, vSess, vCycle, vSpawned, vEndSent, vStopOwed,
                    vCycleStopSent, vStoppedActive, vStopFailUsed, vSawCommitted, sessState,
                    sessEndedBy, sessEndCount, sessTurn, sessTurnVisit, sessQueue, sessCommitted,
-                   personEndUsed, wCutAfterDone, wStoppingMixed, wCrossForkReplace>>
+                   personEndUsed, wCutAfterDone, wStoppingMixed, wCrossForkReplace, vChildWf, wChildWfCancelled>>
 
 \* 14. endWorkflowContinuedSessions -> endContinuedSessionLocked for branch b, session s:
 \*     Reads readAgentInvocationByChild(s) via StoreMax(VisitsOfSession(b, s)).
@@ -443,11 +471,12 @@ EndBranchSession(b, s) ==
                 /\ sessTurnVisit' = [sessTurnVisit EXCEPT ![b][s] = NoVisit]
                 \* Session-level Stop supersedes any owed cycle Stop on visits of s
                 /\ vStopOwed' = [vStopOwed EXCEPT ![b] = [k \in VisitKeys |-> IF k \in vs THEN FALSE ELSE @[k]]]
+                /\ vChildWf' = [vChildWf EXCEPT ![b] = [k \in VisitKeys |-> IF k \in vs /\ @[k] = "live" THEN "cancelled" ELSE @[k]]]
                 /\ wStoppingMixed' = (wStoppingMixed \/ (runState = "stopping" /\ \E other \in Branches : other # b /\ \E ok \in admitted[other] : vState[other][ok] = "pending"))
     /\ UNCHANGED <<runState, fork, nextFork, branchPhase, branchOrd, admitted, vState, vWinner,
                    vSess, vCycle, vSpawned, vEndSent, vCycleStopSent, vStoppedActive, vStopFailUsed,
                    vSawCommitted, sessQueue, sessCommitted, personEndUsed, wCutAfterDone,
-                   wOwedCutAtRunEnd, wCrossForkReplace>>
+                   wOwedCutAtRunEnd, wCrossForkReplace, wChildWfCancelled>>
 
 \* Stutter step once run is terminal and all non-failing sessions are ended (prevents spurious deadlock)
 Quiescent ==
@@ -463,6 +492,7 @@ Next ==
     \/ \E b \in Branches, s \in SessIds : StartTurn(b, s)
     \/ \E b \in Branches, s \in SessIds : TurnReport(b, s)
     \/ \E b \in Branches, s \in SessIds : TurnFinish(b, s)
+    \/ \E b \in Branches, s \in SessIds : StartChildWf(b, s)
     \/ \E b \in Branches, k \in VisitKeys : EndVisit(b, k)
     \/ \E b \in Branches : BranchAdvance(b)
     \/ \E b \in Branches : BranchCut(b)
@@ -506,6 +536,7 @@ TypeOK ==
             /\ vWinner[b][k] \in {"none", "agent", "cut", "run_cancel", "unavailable"}
             /\ vSess[b][k] \in 0..MaxSess
             /\ vCycle[b][k] \in 0..MaxSess
+            /\ vChildWf[b][k] \in {"none", "live", "cancelled"}
         /\ \A s \in SessIds :
             /\ sessState[b][s] \in {"uncreated", "live", "ended"}
             /\ sessEndedBy[b][s] \in {"none", "person", "workflow"}
@@ -618,4 +649,10 @@ W_OwedCutThenRunEnd ==
     ~(wOwedCutAtRunEnd /\ runState \in TerminalRunStates
       /\ \A b \in Branches : \A s \in SessIds : sessState[b][s] # "live" /\ sessTurn[b][s] = "idle")
 
+\* Issue #570 (Option A): once a cut/cancelled branch visit is marked ended, its child Workflow is not left live.
+Inv_NoLeakedChildWfOnCut ==
+    \A b \in Branches : \A k \in admitted[b] :
+        (vWinner[b][k] \in {"cut", "run_cancel"} /\ vEndSent[b][k]) => vChildWf[b][k] # "live"
+
+W_ChildWfCancelledOnCut == ~wChildWfCancelled
 =============================================================================

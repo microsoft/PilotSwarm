@@ -34,7 +34,7 @@ two (the mark, the command), so that other steps can run between them; `CheckAll
 header). `Inv_OneLive` does not count an agent session whose end command is on its way.
 `RecheckSeesEnding` says whether the spawn's check sees an agent session whose end was asked while one of its turns
 runs (the code: no, its orchestration reads Running until the turn ends). `cases.tsv`, `cases.json` and
-`tlc-templates.json` (149 cases: 134 `WfContinuedSession` [89 before tf1 and i1] + 15 `WfBranchContinuedSession`) are written by
+`tlc-templates.json` (159 cases: 140 `WfContinuedSession` [89 before tf1 and i1] + 19 `WfBranchContinuedSession`) are written by
 
     I1_AFIX_HEAD=1e0ea856 I1_MERGE_HEAD=58e4d056 \
     G1B_HEAD=7024ef6f DRR1_HEAD=69d07073 DRR2_HEAD=5451a22e DRR1B_HEAD=7bd79a46 \
@@ -320,3 +320,7 @@ Run on TLC 2.19 (2026-11-27, Temurin JDK 21.0.13.1, two workers): 15 of 15 `i8.*
 
 As in `../../session-orchestration/README.md`: `TLA_TOOLS=<dir with tla2tools.jar> ./check-packet.sh` then
 `./run-tlc.sh [out]`.
+
+## Issue #570 (2026-12-20): aborted continued visit cancels active direct child Workflows
+
+`WfContinuedSession.tla` and `WfBranchContinuedSession.tla` add `AllowChildWf` and `ChildWfCancel` (`"none"`, `"fix"`, `"fail-once"`, `"after-mark"`) to model `cancelDirectChildWorkflows` running inside `endContinuedVisit` after `stopTurn` and before `markAgentEndSent` when `end === "cancel"`. See `CORRESPONDENCE-issue570.md` for the action-to-code map, unmodelled asynchronous Start window, and directed TLC results (10 of 10 `#570` cases plus 2 existing regression cases as expected; `159` total cases in `cases.tsv`).

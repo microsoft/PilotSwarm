@@ -62,7 +62,7 @@ import type { WorkflowAgentDefinition } from "./workflow/agent-host.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { createWorkflowToolExecutor, type WorkflowToolExecutor } from "./workflow/tool-executor.js";
 import type { WorkflowScriptInvocation } from "./types.js";
-import { WORKFLOW_CONTEXT_STUB, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
+import { WORKFLOW_CONTEXT_STUB, WORKFLOW_INSIDE_LIMITS_GUIDANCE, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { WORKFLOW_AGENT_COMPLETION_TOOL } from "./workflow/compiler.js";
 import { workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters } from "./workflow/input-policy.js";
@@ -3775,13 +3775,12 @@ export class SessionManager {
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))
             // Where Workflow scripts run, cron and cron_at keep their default wording plus one sentence: a check a script can do
             // belongs in a Workflow's wait loop (owner 2026-11-08T16:55Z). Where scripts do not run every description is main's.
-            // Inside a Workflow no Workflow is started, so cron and cron_at keep main's wording there.
             .map((tool: any) => (this.workflowScriptsEnabled && !isTunerSession
-                ? workflowAwareSchedulingTool(tool, config.workflowInsideWorkflow === true ? "none" : workflowContext) : tool));
+                ? workflowAwareSchedulingTool(tool, workflowContext) : tool));
         const readOnlyTunerSubAgentToolNames = new Set(["check_agents", "list_sessions"]);
         // Workflow: a 1.0.83 turn (a workflow request turn) is declared the milestone's workflow tools and
         // respond_session_request, and an agent state's own child complete_workflow_node, as the turn's handlers take them.
-        // A session inside a Workflow is declared no definition tools (Workflow Simplified A1).
+        // Issue #570 (Option A): sessions inside a Workflow receive built-in Workflow tools for their own Workflows.
         const subAgentTools = ManagedSession.subAgentToolDefs({
             ...(config.toolCompositionTurn === true ? { toolComposition: true } : {}),
             ...(workspaceTools ? { workspaceTools: true } : {}),
@@ -7407,15 +7406,17 @@ export class SessionManager {
         // Workflows are always on with the full engine (owner 2026-11-08T08:03Z and 15:30Z): every session's framework base
         // carries the Workflow guidance, trimmed to its rules; the details are in the Workflow skills (owner 16:55Z). A 1.0.83
         // turn (a workflow request turn) is told of clock waits and respond_session_request; every turn can test a
-        // revision. A session inside a Workflow gets WORKFLOW_INSIDE_GUIDANCE.
+        // revision. A session inside a Workflow receives normal guidance plus WORKFLOW_INSIDE_LIMITS_GUIDANCE (Issue #570).
         // Workflows on demand (owner 16:55Z): while they are off in the session, a short paragraph that names enable_workflows
         // stands in the guidance's place; the read-only tuner and service sessions get neither.
         const requestTurn = config.workflowMilestoneTurn === true;
         const workflowContext = config.workflowContext ?? "on";
-        const workflowText = workflowContext === "on"
-            ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
-                insideWorkflow: config.workflowInsideWorkflow === true })
+        const baseWorkflowText = workflowContext === "on"
+            ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
+        const workflowText = baseWorkflowText && workflowContext === "on" && config.workflowInsideWorkflow === true
+            ? `${baseWorkflowText}\n${WORKFLOW_INSIDE_LIMITS_GUIDANCE}`
+            : baseWorkflowText;
         const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

@@ -67,7 +67,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -153,7 +155,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -242,7 +246,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -331,7 +337,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -413,7 +421,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -495,7 +505,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -577,7 +589,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -650,7 +664,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_PromptNotDropped"
@@ -718,7 +734,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_NoLoudFail"
@@ -795,7 +813,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -872,7 +892,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_NoPromptBehindStaleTurn"
@@ -953,7 +975,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1041,7 +1065,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1123,7 +1149,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1206,7 +1234,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1282,7 +1312,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_StopAtRunEnd"
@@ -1359,7 +1391,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1449,7 +1483,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1539,7 +1575,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1625,7 +1663,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1705,7 +1745,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1777,7 +1819,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1846,7 +1890,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_PromptNotDropped"
@@ -1917,7 +1963,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1997,7 +2045,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2083,7 +2133,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2173,7 +2225,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2262,7 +2316,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2347,7 +2403,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2424,7 +2482,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoRecheckFail"
@@ -2493,7 +2553,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2563,7 +2625,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2634,7 +2698,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2706,7 +2772,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2778,7 +2846,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2858,7 +2928,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -2946,7 +3018,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3037,7 +3111,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3121,7 +3197,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3195,7 +3273,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3269,7 +3349,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3349,7 +3431,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3434,7 +3518,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3523,7 +3609,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3617,7 +3705,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3707,7 +3797,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3797,7 +3889,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3891,7 +3985,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3981,7 +4077,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4058,7 +4156,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoCarry"
@@ -4136,7 +4236,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4224,7 +4326,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4303,7 +4407,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4376,7 +4482,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4461,7 +4569,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4555,7 +4665,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4645,7 +4757,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4735,7 +4849,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4826,7 +4942,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4912,7 +5030,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -4997,7 +5117,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5084,7 +5206,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5171,7 +5295,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5249,7 +5375,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5329,7 +5457,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5421,7 +5551,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5511,7 +5643,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5592,7 +5726,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5678,7 +5814,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5771,7 +5909,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5851,7 +5991,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -5930,7 +6072,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6009,7 +6153,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6082,7 +6228,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6155,7 +6303,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6236,7 +6386,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6319,7 +6471,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6394,7 +6548,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6480,7 +6636,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6574,7 +6732,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6661,7 +6821,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6743,7 +6905,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6827,7 +6991,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6914,7 +7080,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -6994,7 +7162,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7064,7 +7234,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_ResultOwnVisit"
@@ -7132,7 +7304,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoFailDecided"
@@ -7210,7 +7384,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7295,7 +7471,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7370,7 +7548,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoDroppedThenResult"
@@ -7438,7 +7618,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoDroppedThenTimeout"
@@ -7506,7 +7688,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoReuseAfterFail"
@@ -7575,7 +7759,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7645,7 +7831,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7721,7 +7909,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7809,7 +7999,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7904,7 +8096,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -7997,7 +8191,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -8089,7 +8285,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -8184,7 +8382,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -8266,7 +8466,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_StopOwnVisit"
@@ -8334,7 +8536,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoDoneCommitted"
@@ -8402,7 +8606,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoRanAfterDone"
@@ -8470,7 +8676,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoRanWithMemory"
@@ -8538,7 +8746,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoStopFenced"
@@ -8606,7 +8816,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoDoneStoppedAtEnd"
@@ -8674,7 +8886,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoEndStoppedTurn"
@@ -8742,7 +8956,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoReplyExpired"
@@ -8810,7 +9026,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoCycleStop"
@@ -8879,7 +9097,9 @@
     "AckLost": "TRUE",
     "Reconcile": "FALSE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -8955,7 +9175,9 @@
     "AckLost": "TRUE",
     "Reconcile": "FALSE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9031,7 +9253,9 @@
     "AckLost": "TRUE",
     "Reconcile": "FALSE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9107,7 +9331,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9195,7 +9421,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9290,7 +9518,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9383,7 +9613,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9462,7 +9694,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoAbortFenced"
@@ -9530,7 +9764,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoAckReconciled"
@@ -9598,7 +9834,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoLostNotRun"
@@ -9667,7 +9905,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9751,7 +9991,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "TRUE"
+    "NoteLoss": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9850,7 +10092,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "TRUE"
+    "NoteLoss": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -9949,7 +10193,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "TRUE"
+    "NoteLoss": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -10032,7 +10278,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "TRUE"
+    "NoteLoss": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoLossTold"
@@ -10100,7 +10348,9 @@
     "AckLost": "TRUE",
     "Reconcile": "TRUE",
     "AllowLoss": "TRUE",
-    "NoteLoss": "TRUE"
+    "NoteLoss": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoUntoldFailed"
@@ -10168,7 +10418,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_ResultOwnVisit"
@@ -10236,7 +10488,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_OneLive"
@@ -10311,7 +10565,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -10386,7 +10642,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_EndOnce"
@@ -10454,7 +10712,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "Inv_NoTurnForDecided"
@@ -10522,7 +10782,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoReplacement"
@@ -10590,7 +10852,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoOwedEnd"
@@ -10658,7 +10922,9 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoCycleStop"
@@ -10726,13 +10992,503 @@
     "AckLost": "FALSE",
     "Reconcile": "FALSE",
     "AllowLoss": "FALSE",
-    "NoteLoss": "FALSE"
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"none\""
    },
    "invariants": [
     "W_NoSkip"
    ],
    "properties": [],
    "deadlock": true
+  }
+ },
+ {
+  "id": "c570.fix-safety",
+  "module": "WfContinuedSession",
+  "config": "c570.fix-safety.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_OneLive",
+   "Inv_ResultOwnVisit",
+   "Inv_ReplaceOnlyEnded",
+   "Inv_NoTurnForDecided",
+   "Inv_EndOnce",
+   "Inv_PromptNotDropped",
+   "Inv_NoLoudFail",
+   "Inv_NoPromptBehindStaleTurn",
+   "Inv_StopAtRunEnd",
+   "Inv_NoStopOnActiveDone",
+   "Inv_StopOwnVisit",
+   "Inv_TurnsInOrder",
+   "Inv_EndStopsTurn",
+   "Inv_NoLeakedChildWfOnAbort"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Issue #570 safety: aborted continued visit cancels active direct child Workflows before markAgentEndSent; G2 and I1 invariants hold.",
+  "tlc": {
+   "comment": "c570.fix-safety (expected PASS): Issue #570 safety: aborted continued visit cancels active direct child Workflows before markAgentEndSent; G2 and I1 invariants hold.",
+   "spec": "Spec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "TRUE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fix\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_OneLive",
+    "Inv_ResultOwnVisit",
+    "Inv_ReplaceOnlyEnded",
+    "Inv_NoTurnForDecided",
+    "Inv_EndOnce",
+    "Inv_PromptNotDropped",
+    "Inv_NoLoudFail",
+    "Inv_NoPromptBehindStaleTurn",
+    "Inv_StopAtRunEnd",
+    "Inv_NoStopOnActiveDone",
+    "Inv_StopOwnVisit",
+    "Inv_TurnsInOrder",
+    "Inv_EndStopsTurn",
+    "Inv_NoLeakedChildWfOnAbort"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "c570.fix-live",
+  "module": "WfContinuedSession",
+  "config": "c570.fix-live.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_OneLive",
+   "Inv_ResultOwnVisit",
+   "Inv_ReplaceOnlyEnded",
+   "Inv_NoTurnForDecided",
+   "Inv_EndOnce",
+   "Inv_PromptNotDropped",
+   "Inv_NoLoudFail",
+   "Inv_NoPromptBehindStaleTurn",
+   "Inv_StopAtRunEnd",
+   "Inv_NoStopOnActiveDone",
+   "Inv_StopOwnVisit",
+   "Inv_TurnsInOrder",
+   "Inv_EndStopsTurn",
+   "Inv_NoLeakedChildWfOnAbort"
+  ],
+  "properties": [
+   "Prop_VisitsDecided",
+   "Prop_AllEnded",
+   "Prop_OwedSent"
+  ],
+  "deadlock": false,
+  "note": "Issue #570 liveness: transient child-Workflow cancel failure leaves end owed; G2 retry and run-end clear all owed ends and child Workflows.",
+  "tlc": {
+   "comment": "c570.fix-live (expected PASS): Issue #570 liveness: transient child-Workflow cancel failure leaves end owed; G2 retry and run-end clear all owed ends and child Workflows.",
+   "spec": "LiveSpec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "TRUE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fail-once\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_OneLive",
+    "Inv_ResultOwnVisit",
+    "Inv_ReplaceOnlyEnded",
+    "Inv_NoTurnForDecided",
+    "Inv_EndOnce",
+    "Inv_PromptNotDropped",
+    "Inv_NoLoudFail",
+    "Inv_NoPromptBehindStaleTurn",
+    "Inv_StopAtRunEnd",
+    "Inv_NoStopOnActiveDone",
+    "Inv_StopOwnVisit",
+    "Inv_TurnsInOrder",
+    "Inv_EndStopsTurn",
+    "Inv_NoLeakedChildWfOnAbort"
+   ],
+   "properties": [
+    "Prop_VisitsDecided",
+    "Prop_AllEnded",
+    "Prop_OwedSent"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "c570.fault-no-cancel",
+  "module": "WfContinuedSession",
+  "config": "c570.fault-no-cancel.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoLeakedChildWfOnAbort"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Issue #570 pre-fix / fault: EndVisit without cancelDirectChildWorkflows leaves a live child Workflow after aborted visit settles.",
+  "tlc": {
+   "comment": "c570.fault-no-cancel (expected safety): Issue #570 pre-fix / fault: EndVisit without cancelDirectChildWorkflows leaves a live child Workflow after aborted visit settles.",
+   "spec": "Spec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "FALSE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoLeakedChildWfOnAbort"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "c570.fault-after-mark",
+  "module": "WfContinuedSession",
+  "config": "c570.fault-after-mark.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoLeakedChildWfOnAbort"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Issue #570 deliberate fault: marking end_sent_at before child-Workflow cancel fails silently and leaks the child Workflow.",
+  "tlc": {
+   "comment": "c570.fault-after-mark (expected safety): Issue #570 deliberate fault: marking end_sent_at before child-Workflow cancel fails silently and leaks the child Workflow.",
+   "spec": "Spec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "TRUE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"after-mark\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoLeakedChildWfOnAbort"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "c570.wit-abort-cancels",
+  "module": "WfContinuedSession",
+  "config": "c570.wit-abort-cancels.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoChildWfCancelledOnAbort"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Issue #570 non-vacuity witness: aborted visit reaches cancelDirectChildWorkflows on a live child Workflow.",
+  "tlc": {
+   "comment": "c570.wit-abort-cancels (expected safety): Issue #570 non-vacuity witness: aborted visit reaches cancelDirectChildWorkflows on a live child Workflow.",
+   "spec": "Spec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "FALSE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fix\""
+   },
+   "invariants": [
+    "W_NoChildWfCancelledOnAbort"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "c570.wit-cancel-fail-retry",
+  "module": "WfContinuedSession",
+  "config": "c570.wit-cancel-fail-retry.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoChildWfCancelRetried"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Issue #570 non-vacuity witness: transient child-Workflow cancel failure leaves end owed and G2/run-end retry cancels it.",
+  "tlc": {
+   "comment": "c570.wit-cancel-fail-retry (expected safety): Issue #570 non-vacuity witness: transient child-Workflow cancel failure leaves end owed and G2/run-end retry cancels it.",
+   "spec": "Spec",
+   "constants": {
+    "V": "2",
+    "Person": "\"none\"",
+    "AllowStop": "TRUE",
+    "AllowCancel": "TRUE",
+    "AllowStopFail": "TRUE",
+    "FailAgentSession": "0",
+    "RecoverFair": "FALSE",
+    "SpawnRecheck": "TRUE",
+    "RecheckSeesEnding": "FALSE",
+    "EndMark": "TRUE",
+    "StopBeforeSpawn": "TRUE",
+    "PerAgentSessionEnd": "TRUE",
+    "StopAtRunEnd": "TRUE",
+    "Fault": "\"none\"",
+    "SplitSpawn": "FALSE",
+    "CheckAll": "FALSE",
+    "Fence": "\"none\"",
+    "Backstop": "FALSE",
+    "AllowSpawnCrash": "FALSE",
+    "MarkSplit": "FALSE",
+    "MarkFail": "\"none\"",
+    "Withdraw": "FALSE",
+    "Outbox": "FALSE",
+    "Carry": "FALSE",
+    "CarryDelete": "\"none\"",
+    "TurnGuard": "FALSE",
+    "MarkCreating": "FALSE",
+    "CarryNotFound": "FALSE",
+    "AllowTurnFail": "FALSE",
+    "FailReport": "\"none\"",
+    "TimeoutFair": "TRUE",
+    "AllowRecover": "FALSE",
+    "SplitTurn": "TRUE",
+    "NoStopOnDone": "TRUE",
+    "SessionEndStop": "TRUE",
+    "AllowStall": "FALSE",
+    "ReplyLimit": "TRUE",
+    "AsyncAbort": "FALSE",
+    "AckLost": "FALSE",
+    "Reconcile": "FALSE",
+    "AllowLoss": "FALSE",
+    "NoteLoss": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fail-once\""
+   },
+   "invariants": [
+    "W_NoChildWfCancelRetried"
+   ],
+   "properties": [],
+   "deadlock": false
   }
  },
  {
@@ -10769,7 +11525,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "TRUE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -10821,7 +11579,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "TRUE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -10875,7 +11635,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "TRUE",
     "FailEndBranch": "\"A\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -10927,7 +11689,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "TRUE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -10979,7 +11743,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "TRUE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -11031,7 +11797,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -11075,7 +11843,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "TRUE"
+    "OrderByNodeOrdinalOnly": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -11113,7 +11883,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "TRUE"
+    "OrderByNodeOrdinalOnly": "TRUE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "TypeOK",
@@ -11150,7 +11922,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_BranchLoopCommitRecall"
@@ -11186,7 +11960,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_CutPendingStopsVisit"
@@ -11222,7 +11998,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_CutAfterDoneKeepsReply"
@@ -11258,7 +12036,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_OuterForkReentry"
@@ -11294,7 +12074,9 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_CrossForkReplacement"
@@ -11330,7 +12112,9 @@
     "AllowGracefulStop": "TRUE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_StoppingMixedBranches"
@@ -11366,10 +12150,202 @@
     "AllowGracefulStop": "FALSE",
     "AllowRunCancel": "FALSE",
     "FailEndBranch": "\"none\"",
-    "OrderByNodeOrdinalOnly": "FALSE"
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "FALSE",
+    "ChildWfCancel": "\"fix\""
    },
    "invariants": [
     "W_OwedCutThenRunEnd"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "i8.c570-fix-safety",
+  "module": "WfBranchContinuedSession",
+  "config": "i8.c570-fix-safety.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_BranchIsolation",
+   "Inv_CutPendingStopsVisit",
+   "Inv_NoStopOnActiveDone",
+   "Inv_NoPromptBehindStaleTurn",
+   "Inv_MonotonicCycleOrder",
+   "Inv_StoppingKeepsActiveVisit",
+   "Inv_ReplacementDistinct",
+   "Inv_NoLeakedChildWfOnCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Issue #570 branch safety: cut/cancelled continued branch visit cancels active direct child Workflows before marking end sent.",
+  "tlc": {
+   "comment": "i8.c570-fix-safety (expected PASS): Issue #570 branch safety: cut/cancelled continued branch visit cancels active direct child Workflows before marking end sent.",
+   "spec": "Spec",
+   "constants": {
+    "Branches": "{\"A\"}",
+    "MaxForks": "2",
+    "MaxBranchVisits": "1",
+    "AllowCut": "TRUE",
+    "AllowStopFail": "TRUE",
+    "AllowPersonEnd": "FALSE",
+    "AllowGracefulStop": "TRUE",
+    "AllowRunCancel": "TRUE",
+    "FailEndBranch": "\"none\"",
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fix\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_BranchIsolation",
+    "Inv_CutPendingStopsVisit",
+    "Inv_NoStopOnActiveDone",
+    "Inv_NoPromptBehindStaleTurn",
+    "Inv_MonotonicCycleOrder",
+    "Inv_StoppingKeepsActiveVisit",
+    "Inv_ReplacementDistinct",
+    "Inv_NoLeakedChildWfOnCut"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "i8.c570-fix-live",
+  "module": "WfBranchContinuedSession",
+  "config": "i8.c570-fix-live.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_BranchIsolation",
+   "Inv_CutPendingStopsVisit",
+   "Inv_NoStopOnActiveDone",
+   "Inv_NoPromptBehindStaleTurn",
+   "Inv_MonotonicCycleOrder",
+   "Inv_StoppingKeepsActiveVisit",
+   "Inv_ReplacementDistinct",
+   "Inv_NoLeakedChildWfOnCut"
+  ],
+  "properties": [
+   "Prop_AllEnded"
+  ],
+  "deadlock": true,
+  "note": "Issue #570 branch liveness: transient failure leaves end owed and all branch sessions and child Workflows settle cleanly.",
+  "tlc": {
+   "comment": "i8.c570-fix-live (expected PASS): Issue #570 branch liveness: transient failure leaves end owed and all branch sessions and child Workflows settle cleanly.",
+   "spec": "LiveSpec",
+   "constants": {
+    "Branches": "{\"A\"}",
+    "MaxForks": "2",
+    "MaxBranchVisits": "1",
+    "AllowCut": "TRUE",
+    "AllowStopFail": "TRUE",
+    "AllowPersonEnd": "FALSE",
+    "AllowGracefulStop": "FALSE",
+    "AllowRunCancel": "TRUE",
+    "FailEndBranch": "\"none\"",
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fix\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_BranchIsolation",
+    "Inv_CutPendingStopsVisit",
+    "Inv_NoStopOnActiveDone",
+    "Inv_NoPromptBehindStaleTurn",
+    "Inv_MonotonicCycleOrder",
+    "Inv_StoppingKeepsActiveVisit",
+    "Inv_ReplacementDistinct",
+    "Inv_NoLeakedChildWfOnCut"
+   ],
+   "properties": [
+    "Prop_AllEnded"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "i8.c570-fault-no-cancel",
+  "module": "WfBranchContinuedSession",
+  "config": "i8.c570-fault-no-cancel.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoLeakedChildWfOnCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Issue #570 branch fault: omitting cancelDirectChildWorkflows on a cut branch leaves its child Workflow live.",
+  "tlc": {
+   "comment": "i8.c570-fault-no-cancel (expected safety): Issue #570 branch fault: omitting cancelDirectChildWorkflows on a cut branch leaves its child Workflow live.",
+   "spec": "Spec",
+   "constants": {
+    "Branches": "{\"A\"}",
+    "MaxForks": "1",
+    "MaxBranchVisits": "1",
+    "AllowCut": "TRUE",
+    "AllowStopFail": "FALSE",
+    "AllowPersonEnd": "FALSE",
+    "AllowGracefulStop": "FALSE",
+    "AllowRunCancel": "FALSE",
+    "FailEndBranch": "\"none\"",
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoLeakedChildWfOnCut"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "i8.c570-wit-cut-cancels",
+  "module": "WfBranchContinuedSession",
+  "config": "i8.c570-wit-cut-cancels.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_ChildWfCancelledOnCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Issue #570 branch non-vacuity witness: cut branch visit reaches cancelDirectChildWorkflows on a live child Workflow.",
+  "tlc": {
+   "comment": "i8.c570-wit-cut-cancels (expected safety): Issue #570 branch non-vacuity witness: cut branch visit reaches cancelDirectChildWorkflows on a live child Workflow.",
+   "spec": "Spec",
+   "constants": {
+    "Branches": "{\"A\"}",
+    "MaxForks": "1",
+    "MaxBranchVisits": "1",
+    "AllowCut": "TRUE",
+    "AllowStopFail": "FALSE",
+    "AllowPersonEnd": "FALSE",
+    "AllowGracefulStop": "FALSE",
+    "AllowRunCancel": "FALSE",
+    "FailEndBranch": "\"none\"",
+    "OrderByNodeOrdinalOnly": "FALSE",
+    "AllowChildWf": "TRUE",
+    "ChildWfCancel": "\"fix\""
+   },
+   "invariants": [
+    "W_ChildWfCancelledOnCut"
    ],
    "properties": [],
    "deadlock": true

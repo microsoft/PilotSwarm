@@ -459,8 +459,8 @@ workflows:
 
 A bare name must be one of this package's definitions (`unknown_workflow_ref`
 otherwise); another package's is checked when a session starts it. An agent that
-names definitions cannot be an agent step's agent (`workflow_agent_brings_workflows`
-inside the package; `AGENT_HAS_WORKFLOWS` at save and Start). A package with only
+names definitions may run directly as an agent step's agent and start its own
+Workflows within the level-2 depth cap. A package with only
 Workflow Definitions and no agent is valid: a person starts one from the
 new-session picker, and any session of theirs can start it directly.
 

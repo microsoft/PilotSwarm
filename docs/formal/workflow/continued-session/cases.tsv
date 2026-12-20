@@ -132,6 +132,12 @@ wit.replacement	wit.replacement.cfg	WfContinuedSession
 wit.owed-end	wit.owed-end.cfg	WfContinuedSession
 wit.cycle-stop	wit.cycle-stop.cfg	WfContinuedSession
 wit.skip-decided	wit.skip-decided.cfg	WfContinuedSession
+c570.fix-safety	c570.fix-safety.cfg	WfContinuedSession
+c570.fix-live	c570.fix-live.cfg	WfContinuedSession
+c570.fault-no-cancel	c570.fault-no-cancel.cfg	WfContinuedSession
+c570.fault-after-mark	c570.fault-after-mark.cfg	WfContinuedSession
+c570.wit-abort-cancels	c570.wit-abort-cancels.cfg	WfContinuedSession
+c570.wit-cancel-fail-retry	c570.wit-cancel-fail-retry.cfg	WfContinuedSession
 i8.fix-two-branch-safety	i8.fix-two-branch-safety.cfg	WfBranchContinuedSession
 i8.fix-two-branch-live	i8.fix-two-branch-live.cfg	WfBranchContinuedSession
 i8.fix-fail-branch-isolation	i8.fix-fail-branch-isolation.cfg	WfBranchContinuedSession
@@ -147,3 +153,7 @@ i8.wit-outer-fork-reentry	i8.wit-outer-fork-reentry.cfg	WfBranchContinuedSession
 i8.wit-cross-fork-replacement	i8.wit-cross-fork-replacement.cfg	WfBranchContinuedSession
 i8.wit-stopping-mixed-branches	i8.wit-stopping-mixed-branches.cfg	WfBranchContinuedSession
 i8.wit-owed-cut-then-run-end	i8.wit-owed-cut-then-run-end.cfg	WfBranchContinuedSession
+i8.c570-fix-safety	i8.c570-fix-safety.cfg	WfBranchContinuedSession
+i8.c570-fix-live	i8.c570-fix-live.cfg	WfBranchContinuedSession
+i8.c570-fault-no-cancel	i8.c570-fault-no-cancel.cfg	WfBranchContinuedSession
+i8.c570-wit-cut-cancels	i8.c570-wit-cut-cancels.cfg	WfBranchContinuedSession
