@@ -21,7 +21,7 @@ import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "order_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
-const IDENTITY = ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility", "0116:identity_names", "0117:identity_sharing", "0118:identity_sharing_create"];
+const IDENTITY = ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility", "0116:identity_names", "0117:identity_sharing", "0118:identity_sharing_create", "0119:identity_bind_context"];
 const LAST_CORE_BEFORE_IDENTITY = "0111:provider_delete_moves_sessions";
 const label = (m) => `${m.version}:${m.name}`;
 const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));
@@ -95,7 +95,7 @@ test("the identity migrations are one block of consecutive versions directly aft
     versions.forEach((v, i) => { if (i > 0) assert.equal(v, versions[i - 1] + 1, `version ${v} follows ${versions[i - 1]} with no gap`); });
     for (const m of migrations) {
         if (IDENTITY.includes(label(m))) continue;
-        if (m.version > "0111" && m.version < "0118") assert.fail(`core migration ${label(m)} sits inside the identity block`);
+        if (m.version > "0111" && m.version < "0119") assert.fail(`core migration ${label(m)} sits inside the identity block`);
     }
 });
 

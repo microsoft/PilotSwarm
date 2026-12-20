@@ -68,11 +68,11 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
         }
     });
 
-    it("S8-00 the registered identity migration 0118 is the last one applied", async () => {
+    it("S8-00 the registered identity migration 0119 is the last one applied", async () => {
         const registered = CMS_MIGRATIONS(SCHEMA).map((m) => m.version);
-        expect(registered.at(-1)).toBe("0118");
+        expect(registered.at(-1)).toBe("0119");
         const { rows } = await q(`SELECT version FROM ${S}.schema_migrations ORDER BY version DESC LIMIT 1`);
-        expect(rows[0]?.version).toBe("0118");
+        expect(rows[0]?.version).toBe("0119");
     });
 
     it("S8-01 direct (unscoped) group aggregates leave identity sessions and their trees out", async () => {
