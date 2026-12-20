@@ -1,10 +1,46 @@
 # Changelog
 
-## Unreleased
+## 0.8.27 — 2026-12-20
 
-**Upgrade:** CMS migration 0111 runs when the first new worker starts. It keeps
-the earlier `cms_provider_delete` signature callable; keep it in place on
-rollback.
+**Upgrade:** Session orchestration stays `1.0.88` (`1.0.82`–`1.0.87` remain
+registered for replay) and the Workflow controller stays `1.3.0`, so workers
+and the portal can roll normally without stopping workers first. CMS migration
+`0111` (`cms_provider_delete_moving_sessions`) runs when the first new worker
+starts, keeps the earlier `cms_provider_delete` signature callable, and makes
+no table or data changes; keep it in place on rollback. Pending Workflow
+revision tests admitted on `0.8.26` replay without renumbering; once a `0.8.27`
+worker admits a new revision test (`#536` version-2 fixture envelope), `0.8.26`
+workers refuse `workflow_definition` `test` reads of that retained test with
+`WORKFLOW_STORE_CORRUPT` (live Workflow runs and `read_workflow` are
+unaffected; fix forward after admitting version-2 tests).
+
+### Canvas apps can read shared artifacts and reload live
+
+Canvas pages can now read their own session's text artifacts through the
+`canvas-artifact` bridge (`read`, `watch`) and reload automatically when an
+artifact changes (`#560`, `#562`). Viewers with `session:read` access see
+shared documents instead of hitting owner-only `canvas-ws` `403` refusals.
+Artifact writes, copies, and deletions publish `{ [filename]: sha256 | null }`
+on the unlogged `"artifacts"` live topic; `copyArtifact` supports optional
+`expectedSha256` verification before upload (`409 SHA_MISMATCH`); and
+`write_artifact` / `read_artifact` accept paths inside the calling session's
+own folders, including extra folders attached earlier in the same turn.
+
+### Script test fixtures can scope by state and call number
+
+Workflow `tool.call` test fixtures now accept optional `state` and `call`
+selectors (`#536`). Matching preserves `arguments` and `visit` precedence, then
+prefers `state`, `call`, and list order, with call counters local to each
+script visit and branch. New test admissions store a version-2 fixture
+envelope, reject oversized arguments before consuming a call number, and
+preserve the 64-level JSON depth budget and legacy replay behavior.
+
+### Readable native `<select>` menus across dark themes
+
+Portal `<select>` `<option>` elements now declare explicit theme background and
+foreground colors instead of inheriting light text over the browser's default
+white popup list, restoring WCAG AA contrast across all 20 dark themes while
+leaving light themes unchanged (`#563`, `#564`).
 
 ### Deleting a provider moves its sessions to their default model
 
