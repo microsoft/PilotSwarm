@@ -1793,10 +1793,11 @@ export class PortalRuntime {
         const isAdmin = role === "admin" || role === "anonymous";
         // From the verified token only (auth/client-restriction.js); forwarded to every identity decision and create.
         const restrictedClient = isRestrictedClient(authContext);
-        const restriction = restrictedClient ? { restrictedClient: true } : {};
         // REQ16 (team/owner/req/asme-visibility-rule): As Me shows only where a person signed in, from the verified
         // credential only. Discovery uses it; every create stamps it for the root's stored record (migration 0119).
         const person = personSignedIn(authContext);
+        // R-Q1: a caller who is no signed-in person (an app-only service token) cannot create an owner-bound root either.
+        const restriction = restrictedClient || !person ? { restrictedClient: true } : {};
         const resourceAdmin = this._resourceAdmin(isAdmin);
         if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
             throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
