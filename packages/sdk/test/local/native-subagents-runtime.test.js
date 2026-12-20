@@ -8,6 +8,31 @@ import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
+import {
+    ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, declareToolIdentity, mcpTransportBindingOf,
+    publishMcpToolPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateMcpToolIdentities,
+    validateToolIdentityDeclarations,
+} from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. The harness declares the rows a
+// deployment declares and validates them as a real worker does: the worker's registered inventory lists no per-session
+// tool, so ps_marker, repo_read and repo_write are offered only through the session's own binding (SESSION-TOOL-BIND);
+// each MCP server's methods are validated against the loaded catalog and published.
+function deploymentRows(mcpServers = {}) {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    for (const name of ["ps_marker", "repo_read", "repo_write"]) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    declareMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, { tools: Object.fromEntries(definition.tools.map(method => [method, { runAs: "inherit" }])) }])));
+    sealIdentityRegistry({ env: {} });
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])], tools: [] });
+    validateMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, { transport: definition.type === "http" ? "http" : "stdio" }])));
+    publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, mcpTransportBindingOf(definition)])) });
+}
 
 const MODEL = "gpt-5.6-terra";
 const parentRequest = body => body.tools?.some(t => t.function?.name === "ps_marker");
@@ -36,6 +61,7 @@ const assertNativeIsolation = requests => {
 };
 
 async function harness(respond, run, mode = "sync", options = {}) {
+    deploymentRows(options.workerDefaults?.baseMcpServers);
     const home = mkdtempSync(join(tmpdir(), "ps-native-runtime-"));
     const server = await createNativeCopilotProvider((body, index) => respond(body, index, home));
     const registry = new ModelProviderRegistry({ providers: [{ id: "fixture", type: "openai", baseUrl: server.baseUrl, apiKey: "synthetic", models: [MODEL] }] });
@@ -62,6 +88,7 @@ async function harness(respond, run, mode = "sync", options = {}) {
         await policy.cache.stop();
         await server.close();
         rmSync(home, { recursive: true, force: true });
+        resetIdentityRegistryForTests();
     }
 }
 
