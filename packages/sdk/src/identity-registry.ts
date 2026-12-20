@@ -81,6 +81,8 @@ export const IDENTITY_OWNER_OVERRIDE = "owner-override";
 export const IDENTITY_SELECTOR_RETIRED = "retired";
 export const IDENTITY_SELECTOR_MALFORMED = "malformed";
 export const IDENTITY_SELECTOR_CHILD = "child";
+/** START-ID variant of IDENTITY_SELECTOR_INVALID: `identity` on an ordinary create operation (use the named create). */
+export const IDENTITY_SELECTOR_ORDINARY_OP = "ordinary-op";
 /** START-ID variant of IDENTITY_USER_AUTHENTICATION_REQUIRED: a connection that cannot create on the person's behalf (403). */
 export const IDENTITY_USER_AUTH_SERVICE_ONLY = "service-only";
 
@@ -94,6 +96,7 @@ const IDENTITY_ERROR_VARIANTS: Readonly<Record<string, Readonly<Record<string, {
         [IDENTITY_SELECTOR_RETIRED]: Object.freeze({ message: "identityMode is not supported.", fix: "Send identity instead." }),
         [IDENTITY_SELECTOR_MALFORMED]: Object.freeze({ message: "Invalid identity selector.", fix: "Supply a nonempty logical name in identity." }),
         [IDENTITY_SELECTOR_CHILD]: Object.freeze({ message: "Child sessions inherit their parent’s identity.", fix: "Omit the identity parameter." }),
+        [IDENTITY_SELECTOR_ORDINARY_OP]: Object.freeze({ message: "The identity selector is not accepted on this operation.", fix: "Use the named create operation with identity." }),
     }),
     [IDENTITY_USER_AUTHENTICATION_REQUIRED]: Object.freeze({
         [IDENTITY_USER_AUTH_SERVICE_ONLY]: Object.freeze({

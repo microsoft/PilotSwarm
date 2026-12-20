@@ -30,6 +30,7 @@ import {
     IDENTITY_SELECTOR_CONFLICT,
     IDENTITY_SELECTOR_INVALID,
     IDENTITY_SELECTOR_MALFORMED,
+    IDENTITY_SELECTOR_ORDINARY_OP,
     IDENTITY_SELECTOR_RETIRED,
     identityBindError,
 } from "./identity-registry.js";
@@ -126,13 +127,12 @@ export function readCreateSelector(raw: unknown, opts: CreateSelectorOptions = {
     return identityId === undefined ? {} : { identityId };
 }
 
-/**
- * The top-level keys of a JSON object text, in order and with repeats, or null when the text is not one JSON object.
- * JSON.parse keeps only the last copy of a repeated key; this reads the text itself, so a repeat is still seen.
- */
-export function rawJsonTopLevelKeys(text: string): string[] | null {
-    if (typeof text !== "string") return null;
-    let i = 0;
+interface ObjectScan { keys: string[]; values: Map<string, [number, number]>; end: number }
+
+/** Scans the JSON object starting at `from` (whitespace allowed): its keys in order (repeats included), where each
+ * last value starts and ends, and where the object ends; null when the text there is not one JSON object. */
+function scanObject(text: string, from: number): ObjectScan | null {
+    let i = from;
     const n = text.length;
     const ws = () => { while (i < n && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++; };
     const str = (): string | null => {
@@ -174,8 +174,9 @@ export function rawJsonTopLevelKeys(text: string): string[] | null {
     if (text[i] !== "{") return null;
     i++;
     const keys: string[] = [];
+    const values = new Map<string, [number, number]>();
     ws();
-    if (text[i] === "}") { i++; ws(); return i === n ? keys : null; }
+    if (text[i] === "}") return { keys, values, end: i + 1 };
     for (;;) {
         ws();
         const key = str();
@@ -183,15 +184,69 @@ export function rawJsonTopLevelKeys(text: string): string[] | null {
         ws();
         if (text[i] !== ":") return null;
         i++;
+        ws();
+        const valueStart = i;
         if (!skipValue()) return null;
         keys.push(key);
+        values.set(key, [valueStart, i]);
         ws();
         if (text[i] === ",") { i++; continue; }
         if (text[i] === "}") { i++; break; }
         return null;
     }
-    ws();
-    return i === n ? keys : null;
+    return { keys, values, end: i };
+}
+
+/**
+ * The top-level keys of a JSON object text, in order and with repeats, or null when the text is not one JSON object.
+ * JSON.parse keeps only the last copy of a repeated key; this reads the text itself, so a repeat is still seen.
+ */
+export function rawJsonTopLevelKeys(text: string): string[] | null {
+    return rawJsonKeysAt(text, []);
+}
+
+/**
+ * The keys of the object at `path` inside a JSON object text (for example ["params"] of an /api/rpc body), in order and
+ * with repeats; null when the text, or the value at the path, is not a JSON object.
+ */
+export function rawJsonKeysAt(text: string, path: readonly string[]): string[] | null {
+    if (typeof text !== "string") return null;
+    let scan = scanObject(text, 0);
+    if (!scan) return null;
+    if (path.length === 0 && text.slice(scan.end).trim() !== "") return null;
+    for (const key of path) {
+        const span = scan.values.get(key);
+        if (!span) return null;
+        scan = scanObject(text.slice(0, span[1]), span[0]);
+        if (!scan) return null;
+    }
+    return scan.keys;
+}
+
+/**
+ * The ordinary create operations (createSession, createSessionForAgent, createSessionForWorkflow) carry true omission
+ * only from new clients: `identity` there is refused by presence, before any write (architect ruling, start-id routes);
+ * the deprecated identityId stays where it was accepted. Duplicates, retired and override keys refuse first.
+ */
+export function readOrdinaryCreateSelector(raw: unknown, rawKeys?: readonly string[] | null): CreateSelection {
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(raw, "identity")) {
+        const { identity: _identity, ...rest } = raw as Record<string, unknown>;
+        readCreateSelector(rest, { accepted: ["identityId"], rawKeys });
+        throw identityBindError(IDENTITY_SELECTOR_INVALID, IDENTITY_SELECTOR_ORDINARY_OP);
+    }
+    return readCreateSelector(raw, { accepted: ["identityId"], rawKeys });
+}
+
+/**
+ * The named create operations (…WithIdentity) require exactly one `identity` name: missing, null, undefined, empty or
+ * malformed is the malformed refusal; identityId with it is a conflict. An explicit "default" is the literal name.
+ */
+export function readNamedCreateSelector(raw: unknown, rawKeys?: readonly string[] | null): Required<CreateSelection> {
+    const selection = readCreateSelector(raw, { accepted: ["identity", "identityId"], rawKeys });
+    if (!raw || typeof raw !== "object" || !Object.hasOwn(raw, "identity") || selection.identityId === undefined) {
+        throw identityBindError(IDENTITY_SELECTOR_INVALID, IDENTITY_SELECTOR_MALFORMED);
+    }
+    return { identityId: selection.identityId };
 }
 
 /** The outcomes of a create that did not bind: unavailable, denied, disabled or indeterminate (refusal-order steps 5-7). */
