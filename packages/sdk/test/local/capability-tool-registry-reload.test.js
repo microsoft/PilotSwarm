@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { capabilityRef } from "../../src/capability-catalog.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index.ts";
 import { createCatalog } from "../helpers/cms-helpers.js";
@@ -55,6 +56,9 @@ handler: async () => globalThis[${JSON.stringify(hook)}]() }]`;
             dir: writePackage(join(env.baseDir, `a-${tag}`), `fb033-a-${tag}`, "1.0.0", module),
             scope: "user", owner: OWNER, createdBy: "fb033-fixture", isAdmin: false,
         });
+        // IDENT-MANIFEST: a published tool without an identity row is offered to nobody (TOOL_UNDECLARED). Declare the
+        // row a deployment declares for it; the worker binds it when its package inventory lists the tool.
+        declareToolIdentity(`package:${packageA.packageId}/${TOOL}`, { runAs: "inherit" });
         const publishB = version => publishAgentPackageDir(registry, {
             dir: writePackage(join(env.baseDir, `b-${tag}-${version}`), `fb033-b-${tag}`, version,
                 "export const tools = [{ name: 'fb033_unused_tool', description: 'Unused fixture.', parameters: { type: 'object', properties: {} }, handler: async () => 'unused' }];"),

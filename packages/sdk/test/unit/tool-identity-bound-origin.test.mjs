@@ -136,3 +136,15 @@ test("a started worker binds its registered tools; a late registerTools and a pa
     assert.deepEqual(await session(late), { offered: true, result: "late_tool-ran" });
     assert.equal(registry.toolIdentityDeclaration("tool:gone"), null, "a row naming an absent tool still grants nothing");
 });
+
+test("a package refresh that re-imports an unchanged tool object keeps its marked copy (FB033 identity)", () => {
+    const constant = counted("constant_tool");
+    const first = markPackageTool(constant, "pkg-a");
+    assert.notEqual(first, constant, "marking never changes the package's own object");
+    assert.equal(markPackageTool(constant, "pkg-a"), first, "the same unchanged export keeps one marked copy across reloads");
+    assert.notEqual(markPackageTool(constant, "pkg-b"), first, "another package's origin is another copy");
+    constant.handler = async () => "replaced";
+    const changed = markPackageTool(constant, "pkg-a");
+    assert.notEqual(changed, first, "a changed export is marked again");
+    assert.equal(changed.handler, constant.handler);
+});
