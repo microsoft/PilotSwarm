@@ -25,7 +25,7 @@ export { CONNECTED_SESSIONS_TITLE, identityRefusalText, sessionAllowsSharing, se
     identityToolCallsTabVisible, inspectorTabsForSession, pickIdentityToolCallRow, normalizeBindableIdentities, defaultIdentityIdOf,
     identityOptionsForSelection, sessionBoundToNonDefaultIdentity, defaultBindableIdentityId, sessionIdentityLabel, identityPickerView } from "./identity-ui.js";
 export { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "./identity-connected-sessions.js";
-export { isThemeLight } from "./themes/helpers.js";
+export { isThemeLight, isThemeSurfaceLight } from "./themes/helpers.js";
 export * from "./themes/index.js";
 export { validateCanvasAction, formatCanvasActionPrompt, parseCanvasActionContent, isCanvasActionContent, createCanvasActionLimiter, CANVAS_ACTION_PREFIX } from "./canvas-actions.js";
 export * from "./table-layout.js";
