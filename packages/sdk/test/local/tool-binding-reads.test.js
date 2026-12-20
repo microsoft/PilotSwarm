@@ -136,7 +136,8 @@ describe("delegated tool authority read budgets", () => {
         const executor = await h.manager.openWorkflowToolExecutor("script", binding, 0);
         try {
             const catalogReads = h.reads.filter(read => !["listAgentPackages", "getAgentPackage"].includes(read.name));
-            expect(catalogReads).toHaveLength(10);
+            expect(catalogReads).toHaveLength(11);
+            expect(catalogReads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(4);
             expect(catalogReads.filter(read => read.name === "getSessionCreationConfig")).toHaveLength(1);
             expect(catalogReads.filter(read => read.name === "getSessionCapabilities")).toHaveLength(0);
         } finally {
@@ -192,7 +193,8 @@ describe("delegated tool authority read budgets", () => {
         const h = await fixture();
         h.reads.length = 0;
         await h.turn("child", 1);
-        expect(h.reads.filter(read => read.name === "getSessionCreationConfig" || read.id === "parent")).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSessionCreationConfig" || (read.id === "parent" && read.name !== "getSession"))).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(1);
     });
 
     it("the cold admission deduplicates the creation read and does not read a spawn parent", async () => {
@@ -201,7 +203,7 @@ describe("delegated tool authority read budgets", () => {
         h.reads.length = 0;
         await h.turn("child", 1);
         expect(h.reads.filter(read => read.name === "getSessionCreationConfig")).toHaveLength(1);
-        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(1);
         const creation = h.reads.findIndex(read => read.name === "getSessionCreationConfig");
         expect(h.reads.slice(0, creation).filter(read => read.name === "getSession")).toHaveLength(1);
     });
