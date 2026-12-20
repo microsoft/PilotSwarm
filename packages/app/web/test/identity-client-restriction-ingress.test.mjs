@@ -124,3 +124,33 @@ test("RC-I2 create: the unknown-identity 403 body for explicit, legacy, default-
     }
     assert.deepEqual(writes, [], "no refused create reached the writer");
 });
+
+test("RQ16-I2 a header claiming a signed-in person is ignored: discovery, the stored record and the As Me create follow the verified token only", async () => {
+    const claimPerson = {
+        "x-pilotswarm-person-signed-in": "true",
+        "x-pilotswarm-personal": "1",
+        "x-person-signed-in": "true",
+        "x-ms-client-principal": Buffer.from(JSON.stringify({ userId: "alice-oid", identityProvider: "aad", userRoles: ["user"] })).toString("base64"),
+    };
+    const send = async (token, method, path, body) => {
+        const response = await fetch(`${base}${path}`, {
+            method, headers: { authorization: `Bearer ${token}`, ...claimPerson, ...(body ? { "content-type": "application/json" } : {}) },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        return { status: response.status, body: await response.json().catch(() => null) };
+    };
+    const restricted = await call("mcp-lower", "GET", "/identities/bindable");
+    for (const token of ["app-only", "mcp-lower", "no-client"]) {
+        assert.deepEqual((await send(token, "GET", "/identities/bindable")).body, restricted.body, token);
+    }
+    writes.length = 0;
+    const created = await send("app-only", "POST", "/sessions", { identityId: "default", personSignedIn: true });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].at(-1).identityBindContext.personSignedIn, false, "the stored record says no person");
+    const unknown = await call("app-only", "POST", "/sessions", { identityId: "never-registered" });
+    const asMe = await send("app-only", "POST", "/sessions", { identityId: "user" });
+    assert.equal(asMe.status, 403);
+    assert.deepEqual(asMe.body, unknown.body, "the As Me create is the unknown-identity 403");
+    assert.equal(writes.length, 1, "nothing more was written");
+});
