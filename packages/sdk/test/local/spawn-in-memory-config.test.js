@@ -335,6 +335,21 @@ describe("spawn inherits session-attached config by ancestor reference", () => {
         expect(tool.handler).not.toHaveBeenCalled();
     });
 
+    it("a child's inherited copy never falls back to a global row the worker registers after the child's turn was composed", async () => {
+        const h = fixture(), tool = memoryTool();
+        h.worker.setSessionConfig("parent", { tools: [tool] });
+        await h.turn("parent");
+        await h.spawn();
+        const child = await h.turn("child");
+        const cached = guardedCall(child);
+        const registered = { ...memoryTool(), handler: vi.fn(async () => "registered") };
+        h.manager.setToolRegistry(new Map([[registered.name, registered]]), { byPackage: new Map(), staticNames: new Set([registered.name]) });
+        validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [registered.name] });
+        expect(resultText(await cached({ key: "late" }, {}))).toMatch(/TOOL_UNDECLARED/);
+        expect(tool.handler).not.toHaveBeenCalled();
+        expect(registered.handler).not.toHaveBeenCalled();
+    });
+
     it("positive controls: the parent, a child configured with its own tool, and a granted worker-registered tool all work", async () => {
         const h = fixture(), tool = memoryTool();
         const registered = { name: "registered_lookup", description: "Registered fixture.", parameters: { type: "object", properties: {} },
