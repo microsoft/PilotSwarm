@@ -16,8 +16,7 @@
  * Stage 2.3 (P2–P6, E2-7; session-packages.ts): a package's Workflow Definition is attached to a session as its locked definition
  * `<package>/<name>` (attachSessionPackageWorkflow); Start then works as for the session's own. A newer package version is
  * attached for the next Workflow only (P6). A person's Make a copy saves the package YAML as the session's own, editable
- * definition (copySessionPackageWorkflow). A2: a save, and a Start, of a definition whose agent state uses an agent that
- * brings definitions is refused.
+ * definition (copySessionPackageWorkflow).
  */
 import { randomUUID } from "node:crypto";
 import { systemChildAgentUUID } from "../agent-loader.js";
@@ -336,11 +335,10 @@ export async function refuseSessionDefinitionFromInsideWorkflow(
  * or "person" (a note for the session, `personWords` naming them).
  */
 /**
- * Review PRS-002: a session's Workflow Definitions change only for a session that is not inside a Workflow. A session that runs an
- * agent step (or is a descendant of one) takes no human input (input-policy.ts), and a definition change would queue a note
- * into its next prompt: save, start, test, copy, a package's attach or update, and delete are refused for it
- * (WORKFLOW_HUMAN_INPUT_DENIED, 403), by its stored lineage, before anything is read or written; reads stay allowed.
- * The one guard for every caller: a person's management or HTTP call, and the session's own tool (which A1 refuses first).
+ * Review PRS-002 / Issue #570 (Option A): a session inside a Workflow takes no external person definition changes
+ * (save, start, test, copy, attach, update, delete -> 403 WORKFLOW_HUMAN_INPUT_DENIED) because human edits would queue
+ * notes into its prompt. Self agent-tool calls (actor.sessionId === ownerSessionId, by !== "person") and internal
+ * workflow-spawn states are allowed after reading stored lineage.
  */
 export async function requireSessionDefinitionsWritable(
     host: Pick<WorkflowHost, "store">,

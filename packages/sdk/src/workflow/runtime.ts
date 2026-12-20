@@ -1410,22 +1410,12 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
 }
 
 /**
- * A decided visit of a state that continues its session (session: continue; owner decision agent-node-continue-20261106;
- * formal Q2 and Q5; the turn-to-visit fence, review RT-1..RT-3):
- * - the visit's turn is stopped if it still runs (a time limit, a cancel of the visit or of the run; review G5: also when the
- *   run is stopping or no longer active), never the session. The Stop names the visit (its request id); the session's
- *   worker applies it only to a turn of that visit, so a later visit's turn is never stopped by it, and a turn of this
- *   visit that starts later does not run (its visit is decided: the fence checked at turn start). A spawn that sent the
- *   prompt after the visit was decided (a stale send) asks again (afterSpawn);
- * - the agent's own result (done) while the run is active sends no Stop (issue I1, owner decision 2026-11-26): the turn that
- *   reported goes on to write its reply, ends by itself, and its snapshot (the session's memory) is committed; a stopped
- *   turn commits nothing, so the next visit would not remember this one. Its tools refuse once the visit is decided, and
- *   the next visit's prompt waits behind it and starts a new turn. A send after such a visit is no stale send: the agent
- *   decided it in a turn of this visit, so its prompt was sent before, and any later turn of the visit is not run (the fence);
- * - the visit's end is settled without a command (WORKFLOW_AGENT_SESSION_CONTINUES): the session stays open for the next visit;
- * - when the run is stopping or has ended, the session gets no more visits and is ended now (endContinuedSession), whichever
- *   of its visits this is: an older visit's late send can be the one that finds the session open (review RT-1, t2).
+ * Issue #570 (Option A): cancel active direct child Workflows owned by a continued agent-step session when one of its
+ * visits aborts (end === "cancel"). Uses a deterministic operationId per visit so retries replay cleanly and sets
+ * requestedBy = parentSessionId so the cancelled child does not send a spurious completion prompt to the idle step session.
  */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
 async function cancelDirectChildWorkflows(
     store: WorkflowStore,
     client: WorkflowAgentEndClient,
@@ -1433,7 +1423,6 @@ async function cancelDirectChildWorkflows(
     operationId: string,
     reason: string,
 ): Promise<void> {
-    if (typeof store.listChildWorkflows !== "function" || typeof store.recordSessionCommand !== "function") return;
     const children = await store.listChildWorkflows(parentSessionId, {
         status: "active",
         includeDeleted: false,
@@ -1469,6 +1458,27 @@ async function cancelDirectChildWorkflows(
     if (errors.length > 1) throw new Error(errors.map(error => workflowErrorMessage(error)).join(" "));
 }
 
+/**
+ * A decided visit of a state that continues its session (session: continue; owner decision agent-node-continue-20261106;
+ * formal Q2 and Q5; the turn-to-visit fence, review RT-1..RT-3):
+ * - the visit's turn is stopped if it still runs (a time limit, a cancel of the visit or of the run; review G5: also when the
+ *   run is stopping or no longer active), never the session. The Stop names the visit (its request id); the session's
+ *   worker applies it only to a turn of that visit, so a later visit's turn is never stopped by it, and a turn of this
+ *   visit that starts later does not run (its visit is decided: the fence checked at turn start). A spawn that sent the
+ *   prompt after the visit was decided (a stale send) asks again (afterSpawn);
+ * - when the visit aborts (end === "cancel"), active direct child Workflows owned by the step session are cancelled
+ *   before markAgentEndSent (Issue #570);
+ * - the agent's own result (done) while the run is active sends no Stop (issue I1, owner decision 2026-11-26): the turn that
+ *   reported goes on to write its reply, ends by itself, and its snapshot (the session's memory) is committed; a stopped
+ *   turn commits nothing, so the next visit would not remember this one. Its tools refuse once the visit is decided, and
+ *   the next visit's prompt waits behind it and starts a new turn. A send after such a visit is no stale send: the agent
+ *   decided it in a turn of this visit, so its prompt was sent before, and any later turn of the visit is not run (the fence);
+ * - the visit's end is settled without a command (WORKFLOW_AGENT_SESSION_CONTINUES): the session stays open for the next visit;
+ * - when the run is stopping or has ended, the session gets no more visits and is ended now (endContinuedSession), whichever
+ *   of its visits this is: an older visit's late send can be the one that finds the session open (review RT-1, t2).
+ */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
 async function endContinuedVisit(store: WorkflowStore, client: WorkflowAgentEndClient, invocation: WorkflowAgentInvocation,
     node: WorkflowNodeExecutionRow, end: "done" | "cancel", options: { afterSpawn?: boolean; stopTurn?: WorkflowAgentTurnStop })
     : Promise<{ end: "done" | "cancel"; sent: boolean }> {

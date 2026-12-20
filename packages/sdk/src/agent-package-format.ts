@@ -32,7 +32,7 @@ import * as crypto from "crypto";
 import { spawn } from "child_process";
 import { agentFrontmatterProblem, loadAgentFiles, validateAgentDefinition, type AgentConfig } from "./agent-loader.js";
 import { exportWorkflowInterface, type WorkflowInterfaceExport } from "./workflow/package-interface.js";
-import { compileWorkflow, type WorkflowIR } from "./workflow/compiler.js";
+import { compileWorkflow } from "./workflow/compiler.js";
 import {
     parseWorkflowCard, parseWorkflowPackageRef, workflowCardDigest, workflowCardInterface, workflowCardMismatches, WORKFLOW_PACKAGE_DEFINITION_NAME,
     WORKFLOW_PACKAGE_MAX_DEFINITIONS, type WorkflowCard, type WorkflowCardInterface,
@@ -1195,7 +1195,6 @@ export async function validateAgentPackageDir(
     // its card against it, so a session can trust the card it reads.
     const workflowsDir = path.join(rootDir, "workflows");
     const workflowExports: AgentPackageWorkflowExport[] = [];
-    const workflowIrs = new Map<string, WorkflowIR>();
     // Every definition directory, valid or not: an agent's reference to one that fails its own checks is not reported twice.
     const definitionDirs = new Set<string>();
     if (fs.existsSync(workflowsDir)) {
@@ -1260,7 +1259,6 @@ export async function validateAgentPackageDir(
                     continue;
                 }
                 const face = workflowCardInterface(compiled.ir);
-                workflowIrs.set(name, compiled.ir);
                 workflowExports.push({
                     name, version: compiled.ir.version, description: parsed.card.description, yamlSha256: compiled.yamlSha256,
                     irSha256: compiled.irSha256, card: parsed.card, cardDigest: workflowCardDigest(parsed.card, face), interface: face,

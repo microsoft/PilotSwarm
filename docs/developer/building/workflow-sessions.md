@@ -387,15 +387,18 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
 - **Inside a Workflow** (an agent node's agent session and its sub-agents), sessions
   get the built-in Workflow tools (`workflow_definition`, `update_workflow`,
   `read_workflow`, `send_workflow_input`) and normal Workflow guidance for
-  their **own** definitions and Workflows. The earlier blanket ban existed to
-  stop four risks: a step mutating its enclosing Workflow, unbounded recursive
-  Workflow chains, bypassing tool scoping through person-mode MCP/HTTP routes,
-  and external person edits queueing prompt notes into an agent-step session.
-  Each risk is enforced directly without blocking a specialist's own Workflows:
+  their **own** definitions and Workflows. The earlier blanket ban aimed to stop
+  three main cases (plus external person edits): (1) a step changing the
+  definition it runs in, (2) a recursive loop of Workflows starting Workflows,
+  and (3) a child asking its parent to change a definition. Only (2) is stopped
+  by depth and budget (`effectiveLevel <= 2` and `CHILD_LIMIT = 100`); (1) and
+  (3) are stopped by pinned revisions, ownership isolation, and person-route
+  guards:
   - Enclosing and ancestor Workflows stay read-only (`authorizeWorkflowAccess`
     grants `agent_step` read-only; `definitionOf` scopes to
-    `ownerSessionId === callerSessionId`), and `approval_respond` stays refused
-    (`FORBIDDEN`) whenever `agentRoot` is non-null.
+    `ownerSessionId === callerSessionId`), a running Workflow keeps its pinned
+    revision, and `approval_respond` stays refused (`FORBIDDEN`) whenever
+    `agentRoot` is non-null.
   - Depth and width stay bounded by `effectiveLevel <= 2`
     (`WORKFLOW_NESTING_LIMIT`) and the shared 100-child budget (`CHILD_LIMIT`).
     Verified depth paths:
@@ -406,8 +409,13 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   - Nested endings: outer `pause` leaves running nested Workflows running;
     an aborted `session: continue` visit (timeout or branch cut while the outer
     run stays active) cancels active direct child Workflows owned by that step
-    session; outer `cancel`, `stop`, or `delete` cascades through every step
-    session's shutdown to all sub-agents and nested Workflows.
+    session (any concurrent in-flight Start committing after that list is still
+    cancelled when the step session ends); when any step session or sub-agent
+    ends (`completed`, `cancelled`, or `failed`), the CMS trigger
+    `workflow_on_owner_session_ended` cancels its active direct child Workflows
+    (and soft-deletes them on owner deletion), while `beginGracefulShutdown`
+    cascades `done`/`cancel` to spawned sub-agents whose own terminal state
+    cancels their Workflows.
   - Person-mode MCP and HTTP definition routes remain refused inside a Workflow:
     no MCP server's `spawn_workflow`, `update_workflow`, `workflow_definition`,
     `create_session_for_workflow`, or `send_workflow_input` is offered or
@@ -415,7 +423,8 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
     `originatingSessionId` is refused (403 `WORKFLOW_DEFINITION_TOOLS_REFUSED`).
     External person definition writes targeting an inside-Workflow session stay
     refused (403 `WORKFLOW_HUMAN_INPUT_DENIED`). Known limit: a caller that
-    holds a person's credential and names no session acts as that person.
+    holds a person's credential and names no session acts as that person. A
+    parent asked by its child to change a definition must decide on its own.
   - Workspace pinning (`set_session_workspace` hidden, explicit `workspace`
     refused on `spawn_agent` and `workflow_definition start`) and title locking
     (`SESSION_TITLE_REFUSED`) remain enforced inside a Workflow.

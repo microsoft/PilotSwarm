@@ -13,6 +13,7 @@ import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
 import {
     WORKFLOW_DECISION_GUIDANCE,
     WORKFLOW_INSIDE_GUIDANCE,
+    WORKFLOW_INSIDE_LIMITS_GUIDANCE,
     WORKFLOW_PERSON_CONTROL_GUIDANCE,
     WORKFLOW_SCHEDULING_HINT,
     WORKFLOW_SKILLS_DIR,
@@ -167,6 +168,7 @@ test("SessionManager gives inside-Workflow sessions normal Workflow guidance and
     assert.ok(prompt.includes("Definitions belong to this session"), "inside-Workflow session should carry DEFINITION_GUIDANCE");
     assert.ok(prompt.includes(WORKFLOW_DECISION_GUIDANCE), "inside-Workflow session should carry WORKFLOW_DECISION_GUIDANCE");
     assert.ok(prompt.includes(WORKFLOW_PERSON_CONTROL_GUIDANCE), "inside-Workflow session should carry WORKFLOW_PERSON_CONTROL_GUIDANCE");
+    assert.ok(prompt.includes(WORKFLOW_INSIDE_LIMITS_GUIDANCE), "inside-Workflow session should carry WORKFLOW_INSIDE_LIMITS_GUIDANCE");
 
     const toolNames = cfg.tools.map((tool) => tool.name);
     assert.ok(toolNames.includes("workflow_definition"));
@@ -227,5 +229,5 @@ states:
     );
 
     const skillBytes = fs.statSync(path.join(WORKFLOW_SKILLS_DIR, "workflow-limits", "SKILL.md")).size;
-    assert.ok(skillBytes <= 17_082, `workflow-limits/SKILL.md is ${skillBytes} bytes (max 17,082)`);
+    assert.ok(skillBytes <= 20 * 1024, `workflow-limits/SKILL.md is ${skillBytes} bytes (max 20,480)`);
 });

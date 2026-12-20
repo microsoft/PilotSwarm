@@ -170,8 +170,7 @@ export interface WorkflowPublicationAgent extends WorkflowAgentDefinition {
      */
     workflowInterface?: JsonValue;
     /**
-     * Workflow Simplified stage 2.3 (A2): the agent names Workflow Definitions its session may start (its workflows list). An
-     * agent state may not use it: refused at save and at Start (AGENT_HAS_WORKFLOWS).
+     * The agent names Workflow Definitions to suggest to its session (its workflows list).
      */
     bringsWorkflows?: boolean;
 }

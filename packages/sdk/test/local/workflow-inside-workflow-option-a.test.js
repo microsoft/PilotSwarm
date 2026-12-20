@@ -9,7 +9,10 @@
  * 6. Aborted session: continue visit (end = "cancel" while outer run active) cancels active direct child Workflows owned by the step session,
  *    while completed (end = "done") visits leave them running.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { PilotSwarmClient } from "../../src/client.ts";
+import { registerActivities } from "../../src/session-proxy.ts";
+import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -555,6 +558,86 @@ states:
             expect(resB).toEqual({ end: "done", sent: false });
             expect((await h.store.readRun(childB.runId))?.status).toBe("admitted");
         } finally {
+            await h.stop();
+        }
+    });
+
+    it("exercises the real session-proxy runTurn controlToolBridge for an inside-Workflow session (workflow_definition, update_workflow, spawn_workflow allowed; SESSION_TITLE_REFUSED kept)", { timeout: TIMEOUT }, async () => {
+        const h = await openWorkflowStore(getEnv());
+        const duroxideClient = makeRecordingDuroxide();
+        const startSpy = vi.spyOn(PilotSwarmClient.prototype, "start").mockImplementation(async function () {
+            this.duroxideClient = duroxideClient;
+        });
+        const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
+        try {
+            const { stepSession, outerWf } = await setupOuterTree(h);
+            const observed = {};
+            const harness = makeRunTurnHarness({
+                turn: async (opts) => {
+                    const bridge = opts.controlToolBridge;
+                    observed.saved = JSON.parse(await bridge.workflowDefinition(
+                        { operation: "save", name: "bridge-watch", yaml: WAIT_YAML("bridge-watch") },
+                        { toolCallId: "tc-bridge-save" },
+                    ));
+                    observed.started = JSON.parse(await bridge.workflowDefinition(
+                        { operation: "start", name: "bridge-watch", inputs: {} },
+                        { toolCallId: "tc-bridge-start" },
+                    ));
+                    observed.paused = JSON.parse(await bridge.updateWorkflow({
+                        workflow_id: observed.started.workflowId,
+                        operation: "pause",
+                        operation_id: "op-bridge-pause",
+                    }));
+                    observed.enclosingPaused = JSON.parse(await bridge.updateWorkflow({
+                        workflow_id: outerWf,
+                        operation: "pause",
+                        operation_id: "op-bridge-outer",
+                    }));
+                    observed.legacySpawn = JSON.parse(await bridge.spawnWorkflow(
+                        { yaml: WAIT_YAML("bridge-legacy"), state: "published", start: true, key: "bridge-k1" },
+                        { toolCallId: "tc-bridge-legacy" },
+                    ));
+                    observed.titleRefused = await bridge.setSessionModel({ title: "Blocked Inside Rename" });
+                    return { type: "completed", content: "bridge ok", events: [] };
+                },
+                managerExtras: {
+                    workflowScriptsEnabled: true,
+                    refreshModelProviders: async () => {},
+                    normalizeModelRef: (m) => m,
+                    captureWorkflowToolBinding: async () => ({
+                        parentSessionId: stepSession,
+                        owner: OWNER,
+                        config: {},
+                        tools: [],
+                        capabilities: [],
+                        sourceRevisions: {},
+                        mcpServers: {},
+                    }),
+                    captureWorkflowWorkspace: async () => ({ workspace: null, defaults: null }),
+                },
+            });
+            const bridgeCatalog = new Proxy(h.catalog, { get: (target, prop) => prop === "providers" ? null : typeof target[prop] === "function" ? target[prop].bind(target) : target[prop] });
+            registerActivities(
+                { registerActivity: (name, fn) => { harness.handlers[name] = fn; } },
+                harness.sessionManager,
+                null,
+                undefined,
+                bridgeCatalog,
+                undefined,
+                "fixture://issue-570-bridge",
+            );
+            await harness.runTurn(stepSession, { prompt: "Run nested workflow.", config: { model: "openai:gpt-4.1" } });
+
+            expect(observed.saved).toMatchObject({ ok: true, operation: "save", name: "bridge-watch", revision: 1, valid: true });
+            expect(observed.started).toMatchObject({ ok: true, operation: "start", name: "bridge-watch", revision: 1 });
+            expect((await h.store.readWorkflowLineage(observed.started.workflowId))?.level).toBe(1);
+            expect(observed.paused).toMatchObject({ ok: true, operation: "pause" });
+            expect(observed.enclosingPaused).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+            expect(observed.legacySpawn).toMatchObject({ ok: true });
+            expect(String(observed.titleRefused)).toContain("SESSION_TITLE_REFUSED");
+        } finally {
+            startSpy.mockRestore();
+            stopSpy.mockRestore();
             await h.stop();
         }
     });

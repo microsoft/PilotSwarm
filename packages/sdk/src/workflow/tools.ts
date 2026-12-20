@@ -717,9 +717,7 @@ export async function runUpdateWorkflowCommand(args: Record<string, unknown>, ho
  */
 async function approvalFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
     const workflowSessionId = requiredString(args, "workflow_id");
-    const callerLineage = typeof context.host.store.readWorkflowLineage === "function"
-        ? await context.host.store.readWorkflowLineage(context.callerSessionId)
-        : null;
+    const callerLineage = await context.host.store.readWorkflowLineage(context.callerSessionId);
     if (callerLineage?.agentRoot) {
         throw new WorkflowStoreError("FORBIDDEN", "Sessions inside a Workflow cannot answer approval states.");
     }
@@ -2218,9 +2216,7 @@ export async function readWorkflowFromTool(args: Record<string, unknown>, contex
         if (state) {
             const workflowOwner = (await context.host.catalog.getSession(workflowSessionId))?.owner;
             const runId = state.run?.runId ?? (isJsonObject(view.run) ? view.run.runId : view.runId) as string;
-            const callerInsideWorkflow = typeof context.host.store.readWorkflowLineage === "function"
-                ? Boolean((await context.host.store.readWorkflowLineage(context.callerSessionId))?.agentRoot)
-                : false;
+            const callerInsideWorkflow = Boolean((await context.host.store.readWorkflowLineage(context.callerSessionId))?.agentRoot);
             const mayControl = !callerInsideWorkflow && await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
                 .then(() => true, () => false);
             workflowApprovalAnswers(view, { mayControl, state, callerIsOwner: !!approvalViewer && !!workflowOwner
