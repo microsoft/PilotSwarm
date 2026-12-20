@@ -26,7 +26,7 @@ Round 1 review identified three improvements that simplified the design. All thr
 
 ## Test Commands and Results
 
-All tests ran on `pse-devws10` at head `3c1566b7a` (merged with `origin/main` @ `ca8b5fd5a`) with ambient `PG*` and `AZURE_*` variables unset.
+All tests ran in a Linux x86_64 builder environment at head `3c1566b7a` (merged with `origin/main` @ `ca8b5fd5a`) with ambient `PG*` and `AZURE_*` variables unset.
 
 | Command | Result |
 |---|---|

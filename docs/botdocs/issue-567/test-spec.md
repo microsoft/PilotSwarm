@@ -29,7 +29,7 @@ This test plan verifies visual-viewport reconciliation, `.portal-mobile-status` 
 
 ## Exact Test Commands
 
-Run inside `/workspace/tasks/pilotswarm-issue-567` on `pse-devws10` after `source /workspace/env.sh` and unsetting `PG*` and `AZURE_*`:
+Run from the repository root in a clean builder worktree with ambient `PG*` and `AZURE_*` variables unset:
 
 ```bash
 # 1. Build monorepo (SDK + web + mcp)
