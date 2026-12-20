@@ -16,6 +16,7 @@ import {
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { toolIdentityBinding } from "../../src/tool-identity-check.ts";
+import { toolIdentityDeclaration } from "../../src/identity-registry.ts";
 
 const fixtures = [];
 afterEach(async () => {
@@ -188,6 +189,35 @@ describe("SESSION-TOOL-BIND: per-session application tools", () => {
         expect(toolIdentityBinding(tool, view)?.binding).toBe("tool:memory_note");
         expect(toolIdentityBinding(lookalike, view)).toBeNull();
         expect(toolIdentityBinding(tool, h.manager["_sessionToolView"]("b"))).toBeNull();
+    });
+
+    it("a name given twice in one config binds neither copy; global rows and the worker inventory never change", async () => {
+        deployment({ memory_note: { runAs: "inherit" } });
+        const h = fixture();
+        const one = sessionTool(), two = sessionTool();
+        const managed = await session(h, "a", [one, two]);
+        expect(offered(managed, "memory_note")).toBe(false);
+        for (const tool of [one, two]) {
+            expect(resultText(await managed["guardToolIdentity"]([tool])[0].handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
+        }
+        await session(h, "b", [sessionTool()]);
+        expect(toolIdentityDeclaration("tool:memory_note")).toBeNull();
+        expect(one.handler).not.toHaveBeenCalled();
+        expect(two.handler).not.toHaveBeenCalled();
+    });
+
+    it("a policy change applies to a bound tool at once: a cached handler is refused when its row is gone", async () => {
+        deployment({ memory_note: { runAs: "inherit" } });
+        const h = fixture();
+        const tool = sessionTool();
+        const managed = await session(h, "a", [tool]);
+        const cached = dispatched(managed, "memory_note");
+        expect(await cached.handler({}, {})).toBe("memory_note-ran");
+        deployment({});
+        expect(resultText(await cached.handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
+        deployment({ memory_note: { visibleTo: ["reader"], runAs: "inherit" } });
+        expect(resultText(await cached.handler({}, {}))).toMatch(/TOOL_CALLER_DENIED/);
+        expect(tool.handler).toHaveBeenCalledOnce();
     });
 
     it("a package tool of the same name in the session config is never bound through the session row", async () => {
