@@ -227,3 +227,14 @@ export declare function evaluateArchiveAccess(
     snapshot: SessionAccessSnapshot | null,
     opts?: { isAdmin?: boolean; adminScope?: import("./src/admin-scope.js").AdminScope },
 ): SessionAccessDecision;
+
+/** START-ID: each ordinary create operation and the named operation that carries an explicit identity. */
+export declare const NAMED_CREATE_OPERATIONS: Readonly<{ createSession: "createSessionWithIdentity"; createSessionForAgent: "createSessionForAgentWithIdentity"; createSessionForWorkflow: "createSessionForWorkflowWithIdentity" }>;
+/** The fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE refusal. */
+export declare function bindCheckUnavailable(): ApiError;
+/** The typed outcome rules for a named create that failed: auth challenges and IDENTITY_* refusals pass; else unavailable(). */
+export declare function namedCreateOutcome(error: unknown, unavailable?: () => unknown): unknown;
+/** Calls a named create once; releases the view only when its identityId is exactly `requested`. */
+export declare function callNamedCreate<T = any>(call: () => Promise<T>, requested: string, unavailable?: () => unknown): Promise<T>;
+/** A create through api.call: an explicit identity (or identityId) only on the named operation; omission on the ordinary one. */
+export declare function sendCreate(api: { call(name: string, params?: Record<string, unknown>): Promise<any> }, operation: "createSession" | "createSessionForAgent" | "createSessionForWorkflow", params: Record<string, unknown>): Promise<any>;

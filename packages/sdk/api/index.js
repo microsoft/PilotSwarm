@@ -39,6 +39,7 @@ export {
     isReservedCanvasArtifact,
 } from "./src/canvas-slots.js";
 export { HttpApiTransport } from "./src/http-api-transport.js";
+export { NAMED_CREATE_OPERATIONS, bindCheckUnavailable, namedCreateOutcome, callNamedCreate, sendCreate } from "./src/named-create.js";
 export { requireWorkflowRerun, sendsWorkflowRerun } from "./src/workflow-rerun-guard.js";
 export {
     NON_MANAGEMENT_OPERATION_OWNERS,

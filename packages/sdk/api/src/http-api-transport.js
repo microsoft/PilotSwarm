@@ -1,3 +1,4 @@
+import { sendCreate } from "./named-create.js";
 import { ApiClient } from "./api-client.js";
 import { createCanvasLiveMirror } from "./canvas-live-mirror.js";
 import { requireWorkflowRerun, sendsWorkflowRerun } from "./workflow-rerun-guard.js";
@@ -244,11 +245,12 @@ export class HttpApiTransport {
     }
 
     async createSession(options = {}) {
-        return this.api.call("createSession", options);
+        // START-ID: a named identity only on the named create operation (typed outcomes, echo checked).
+        return sendCreate(this.api, "createSession", options);
     }
 
     async createSessionForAgent(agentName, options = {}) {
-        return this.api.call("createSessionForAgent", { agentName, ...options });
+        return sendCreate(this.api, "createSessionForAgent", { agentName, ...options });
     }
 
     /** The identities the caller may bind a new session to: { identities: [{ id, label, default, available?, unavailableReason?, fix? }] }. */
@@ -361,7 +363,7 @@ export class HttpApiTransport {
 
     /** Stage 2.3: a session made for a package's Workflow Definition (createSessionForWorkflow, session:create). */
     async createSessionForWorkflow(ref, options = {}) {
-        return this.api.call("createSessionForWorkflow", { ref, ...options });
+        return sendCreate(this.api, "createSessionForWorkflow", { ref, ...options });
     }
 
     async setSessionWorkspace(sessionId, input = {}, options = {}) {
