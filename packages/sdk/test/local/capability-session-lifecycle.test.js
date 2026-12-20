@@ -6,10 +6,15 @@ import { PilotSwarmWorker } from "../../src/worker.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
 import { capabilityRef } from "../../src/capability-catalog.ts";
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
+// MCP_TOOL_UNDECLARED). These fixtures declare the rows their deployment would declare, through the public API.
+import { declareMcpToolIdentities, declareToolIdentity, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const owner = { provider: "test", subject: "capability-owner", email: null, displayName: null };
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
+afterEach(() => resetIdentityRegistryForTests());
 
 function packageSource() {
     const packageTool = { name: "package_lookup", description: "Look up package data", parameters: { type: "object" },
@@ -44,6 +49,18 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
             return true;
         },
     };
+    if (!worker) {
+        // Without a worker, the fixture does what a worker does at start: declare, seal, bind the inventory, publish the
+        // MCP catalog. packageSource's tool is not marked as a package tool (held: FIXTURE-MARKPACKAGETOOL), so its row
+        // is "tool:package_lookup". This manager has no deployment MCP list, so its canonical id for package_mcp is the
+        // plain name (SessionManager canonicalMcpServerId).
+        declareToolIdentity("tool:package_lookup", { runAs: "inherit" });
+        declareMcpToolIdentities({ package_mcp: { tools: { read: { runAs: "inherit" } } } });
+        sealIdentityRegistry();
+        validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            tools: ["package_lookup"] });
+        publishMcpToolPolicy({ catalog: { package_mcp: mcpTransportBindingOf(source.mcpServers.package_mcp) } });
+    }
     const manager = worker?.sessionManager ?? new SessionManager(undefined, null, {
         frameworkBasePrompt: "legacy base", nativeSubagents: "off", getCapabilitySources: () => [source],
     }, dir);
@@ -85,6 +102,7 @@ function restrictedWorker(dir, { allowedAgents, namespace = "fixture", name = "a
     writeFileSync(modelProvidersPath, JSON.stringify({ providers: [
         { id: "fixture", type: "openai", baseUrl: "https://example.test/v1", apiKey: "synthetic", models: ["gpt-test"] },
     ] }));
+    declareMcpToolIdentities({ restricted_mcp: { tools: { read: { runAs: "inherit" } } } });
     const worker = new PilotSwarmWorker({
         pluginDirs: [base], sessionStateDir: join(dir, "sessions"), modelProvidersPath,
     });
