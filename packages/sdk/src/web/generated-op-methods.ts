@@ -24,8 +24,11 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "createProvider",
     "createSession",
     "createSessionForAgent",
+    "createSessionForAgentWithIdentity",
     "createSessionForWorkflow",
+    "createSessionForWorkflowWithIdentity",
     "createSessionGroup",
+    "createSessionWithIdentity",
     "deleteAgentPackage",
     "deleteArtifact",
     "deleteFact",
@@ -382,7 +385,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. identityMode "user" binds it to the caller's identity for good (private, never shared; only when the deployment registers Run-as-me).
+     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. Omit identity here: this route requests the configured default. To name an identity, use createSessionWithIdentity (identity on this route is 400 IDENTITY_SELECTOR_INVALID); identityId is deprecated.
      * @remarks `POST /sessions` — access: `session:create`
      */
     createSession(params: {
@@ -392,7 +395,6 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
-        identityMode?: any;
         identityId?: any;
     }): Promise<any>;
 
@@ -412,8 +414,26 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
-        identityMode?: any;
         identityId?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSessionForAgent, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/for-agent/with-identity` — access: `session:create`
+     */
+    createSessionForAgentWithIdentity(params: {
+        agentName?: any;
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        title?: any;
+        splash?: any;
+        splashMobile?: any;
+        initialPrompt?: any;
+        groupId?: any;
+        visibility?: any;
+        workspace?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -428,8 +448,22 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         originatingSessionId?: any;
-        identityMode?: any;
         identityId?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSessionForWorkflow, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/for-workflow/with-identity` — access: `session:create`
+     */
+    createSessionForWorkflowWithIdentity(params: {
+        ref?: any;
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        groupId?: any;
+        visibility?: any;
+        originatingSessionId?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -438,6 +472,20 @@ export interface ManagementOps {
      */
     createSessionGroup(params: {
         input?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSession, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/with-identity` — access: `session:create`
+     */
+    createSessionWithIdentity(params: {
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        groupId?: any;
+        visibility?: any;
+        workspace?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -2187,8 +2235,11 @@ export function createManagementOps(
         createProvider: (params: Record<string, unknown> = {}) => callOp("createProvider", params),
         createSession: (params: Record<string, unknown> = {}) => callOp("createSession", params),
         createSessionForAgent: (params: Record<string, unknown> = {}) => callOp("createSessionForAgent", params),
+        createSessionForAgentWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionForAgentWithIdentity", params),
         createSessionForWorkflow: (params: Record<string, unknown> = {}) => callOp("createSessionForWorkflow", params),
+        createSessionForWorkflowWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionForWorkflowWithIdentity", params),
         createSessionGroup: (params: Record<string, unknown> = {}) => callOp("createSessionGroup", params),
+        createSessionWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionWithIdentity", params),
         deleteAgentPackage: (params: Record<string, unknown> = {}) => callOp("deleteAgentPackage", params),
         deleteArtifact: (params: Record<string, unknown> = {}) => callOp("deleteArtifact", params),
         deleteFact: (params: Record<string, unknown> = {}) => callOp("deleteFact", params),
