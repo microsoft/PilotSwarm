@@ -1,6 +1,7 @@
 import express from "express";
 import path from "node:path";
 import { API_VERSION, OPERATIONS, coerceQueryValue } from "pilotswarm-sdk/api";
+import { isCreateOperation, readRouteCreateInput } from "../identity-create-input.js";
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
@@ -272,6 +273,9 @@ export function createApiRouter({ runtime, requireAuth }) {
                     sendError(res, Object.assign(new Error("This operation requires the admin role."), { code: "FORBIDDEN" }), 403);
                     return;
                 }
+                // START-ID: a create operation's identity input is read raw (repeats, retired and override keys, identity
+                // on an ordinary create, a missing name on a named one) before this allowlist drops anything.
+                if (isCreateOperation(op.name)) readRouteCreateInput(op.name, req.body, req.rawBody);
                 const params = collectParams(op, req);
                 assertSafeIdParams(op, params);
                 const result = await runtime.call(op.name, params, req.auth);

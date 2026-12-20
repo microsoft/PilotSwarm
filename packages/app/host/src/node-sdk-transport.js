@@ -1648,7 +1648,7 @@ export class NodeSdkTransport {
         return this.mgmt.listBindableIdentities(principal);
     }
 
-    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityMode, identityId, identityBindContext } = {}) {
+    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityId, identityBindContext } = {}) {
         const session = await this.client.createSession({
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -1657,7 +1657,6 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" || identityMode === DEFAULT_IDENTITY_MODE ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });
@@ -1672,7 +1671,7 @@ export class NodeSdkTransport {
         };
     }
 
-    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityMode, identityId, identityBindContext } = {}) {
+    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityId, identityBindContext } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
@@ -1690,7 +1689,6 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
-            ...(identityMode === "user" || identityMode === DEFAULT_IDENTITY_MODE ? { identityMode } : {}),
             ...(identityId !== undefined ? { identityId } : {}),
             ...(identityBindContext ? { identityBindContext } : {}),
         });
@@ -1701,7 +1699,7 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             agentName,
-            ...(identityMode === "user" || created?.identityMode === "user" ? { identityMode: "user" } : {}),
+            ...(created?.identityMode === "user" ? { identityMode: "user" } : {}),
             ...identityFieldsOf(created),
         };
     }

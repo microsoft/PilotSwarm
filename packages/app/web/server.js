@@ -1,4 +1,5 @@
 import express from "express";
+import { captureRawJsonBody, readRpcCreateInput } from "./identity-create-input.js";
 import { identityBindErrorBody, sharingDisabledErrorBody } from "./identity-bind-errors.js";
 import http from "node:http";
 import https from "node:https";
@@ -113,7 +114,8 @@ export function installJsonBodyLimits(app, { workspaceFileMb } = {}) {
     const workspaceBodyLimit = `${Math.ceil(fileMb * 1.4) + 1}mb`;
     app.use("/api/v1/management/sessions/:sessionId/workspace/files", express.json({ limit: workspaceBodyLimit }));
     app.use("/api/v1/management/sessions/:sessionId/canvas-workspace", express.json({ limit: workspaceBodyLimit }));
-    app.use(express.json({ limit: "2mb" }));
+    // START-ID: keep the raw text, so a repeated key in a create request can still be seen after parsing.
+    app.use(express.json({ limit: "2mb", verify: captureRawJsonBody }));
 }
 
 /**
@@ -372,6 +374,8 @@ export async function startServer(opts = {}) {
         // refusals): no shared or browser cache may keep any answer, success or failure.
         if (method === "listBindableIdentities" || NO_STORE_RPC_METHODS.has(method)) res.setHeader("Cache-Control", "private, no-store");
         try {
+            // START-ID: a create call's identity input, read raw before anything else (see identity-create-input.js).
+            readRpcCreateInput(method, req.body?.params || {}, req.rawBody);
             const result = await runtime.call(method, req.body?.params || {}, req.auth);
             res.json({ ok: true, result });
         } catch (error) {

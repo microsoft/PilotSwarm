@@ -11,7 +11,7 @@
  * @module
  */
 
-import { discoveryContext, identityRegistry, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
+import { discoveryContext, identityBindError, identityRegistry, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
 import { resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
@@ -3230,8 +3230,8 @@ export class PilotSwarmManagementClient {
             // owner creates nothing, so an owner-bound identity is never bound for one person on another's request.
             if (principal?.provider && principal?.subject && options.owner
                 && (principal.provider !== options.owner.provider || principal.subject !== options.owner.subject)) {
-                throw new IdentitySessionError("Create refused: the signed-in caller is not the session's owner; no session was created.",
-                    IDENTITY_SESSION_DENIED, 403);
+                // START-ID: caller = canBind principal = owner (403 IDENTITY_OWNER_MISMATCH, the spec's fixed text).
+                throw identityBindError(IDENTITY_OWNER_MISMATCH);
             }
             const prepared = await this.prepareSessionForWorkflow(ref, principal);
             let tempClient: PilotSwarmClient | null = null;
@@ -3269,6 +3269,9 @@ export class PilotSwarmManagementClient {
                     ...(options.identityId !== undefined ? { identityId: options.identityId } : {}),
                     identityBindContext: options.identityBindContext ?? { surface: "sdk", route: "workflow" },
                 } as any);
+                // START-ID post-bind check: a named create's root is bound to exactly the requested name before the
+                // definition is attached or the kickoff dispatched; otherwise the fixed 503 and the root is left as written.
+                if (options.identityId !== undefined) await (sessionClient as any)._assertBoundIdentity(session.sessionId, options.identityId);
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
