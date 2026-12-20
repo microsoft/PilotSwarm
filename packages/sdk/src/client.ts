@@ -46,7 +46,7 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
 import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
@@ -517,6 +517,18 @@ export class PilotSwarmClient {
      *
      * @throws If the agent is not found, is a system agent, or policy rejects it.
      */
+    /** The bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
+    private async _assertBoundIdentity(sessionId: string, requested: string): Promise<void> {
+        let bound: unknown = null;
+        try {
+            const read = (this._catalog as any)?.getSessionIdentity;
+            bound = typeof read === "function" ? (await read.call(this._catalog, sessionId))?.identity ?? null : null;
+        } catch {
+            bound = null;
+        }
+        if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+    }
+
     async createSessionForAgent(agentName: string, opts?: {
         model?: string;
         reasoningEffort?: ManagedSessionConfig["reasoningEffort"];
@@ -566,6 +578,11 @@ export class PilotSwarmClient {
             ...(opts?.identityId !== undefined ? { identityId: opts.identityId } : {}),
             identityBindContext: opts?.identityBindContext ?? { surface: "sdk", route: "agent", agentName },
         });
+
+        // START-ID post-bind check: a create that asked for an identity reads the bound row back and compares it with the
+        // requested name before anything else happens to the root (metadata, the initial prompt, any dispatch). Only a
+        // defect can make them differ or the row unreadable; either is the fixed 503, and the root is left as written.
+        if (opts?.identityId !== undefined) await this._assertBoundIdentity(session.sessionId, opts.identityId);
 
         // Set agent metadata in CMS (agentId + prefixed title)
         const shortId = session.sessionId.slice(0, 8);
