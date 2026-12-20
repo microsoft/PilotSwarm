@@ -123,7 +123,7 @@ describe("W3: a Workflow's coordinating root runs as its signed-in owner", () =>
                 const refusals = [
                     // The deployment's bind rule needs a signed-in person, so the registry refuses before the owner check.
                     ["no signed-in owner", { identityId: "user" }, "IDENTITY_NOT_BINDABLE"],
-                    ["the signed-in caller is not the owner", { identityId: "user", owner: ALICE, principal: { ...BOB } }, "IDENTITY_SESSION_DENIED"],
+                    ["the signed-in caller is not the owner", { identityId: "user", owner: ALICE, principal: { ...BOB } }, "IDENTITY_OWNER_MISMATCH"], // START-ID: caller = principal = owner (403)
                     ["an authenticated MCP request", { identityId: "user", owner: ALICE, identityBindContext: { surface: "mcp", route: "workflow" } }, "IDENTITY_NOT_BINDABLE"],
                     ["a restricted client", { identityId: "user", owner: ALICE, identityBindContext: { surface: "portal", route: "workflow", restrictedClient: true } }, "IDENTITY_NOT_BINDABLE"],
                 ];
