@@ -152,3 +152,25 @@ test("REQ16-M7 createContext over a static PILOTSWARM_API_TOKEN: every Web API r
         await ctx?.web?.stop?.().catch(() => {});
     }
 });
+
+// ─── Subscriptions: MCP's resource subscriptions poll the guarded listing; an As Me session never notifies a
+// non-personal connection, and the personal caller hears only its own. (The portal's WebSocket gate is per session:
+// web/api/ws.js:243-257 → runtime.authorizeSessionSubscribe → _gateSession session:read, owner-only for an identity
+// session, re-checked every 5 s at ws.js:144-165.)
+
+test("REQ16-M8 resource subscriptions: a non-personal connection never hears an As Me session; a personal caller hears only its own", async () => {
+    const { enableResourceSubscriptions } = await import("../../dist/src/resources/subscriptions.js");
+    for (const [personalCaller, expected] of [[null, [SHARED]], [ALICE, [OWN, SHARED]]]) {
+        const { mgmt } = guarded(personalCaller);
+        const handlers = [];
+        const updated = [];
+        const fake = { server: { sendResourceUpdated: async ({ uri }) => { updated.push(uri); }, setRequestHandler: (_schema, fn) => handlers.push(fn) } };
+        const ctx = { mgmt, facts: null, systemAgentIds: new Set() };
+        enableResourceSubscriptions(fake, ctx, 10);
+        for (const id of [OWN, OTHERS, SHARED]) await handlers[0]({ params: { uri: `pilotswarm://sessions/${id}` } });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        for (const id of [OWN, OTHERS, SHARED]) await handlers[1]({ params: { uri: `pilotswarm://sessions/${id}` } });
+        const heard = [...new Set(updated)].map((uri) => uri.split("/").at(-1)).sort();
+        assert.deepEqual(heard, [...expected].sort(), JSON.stringify(personalCaller));
+    }
+});
