@@ -46,7 +46,7 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
+import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
 import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
@@ -250,17 +250,13 @@ export class PilotSwarmClient {
          */
         refuseDeleted?: boolean;
         /**
-         * Identity sessions: "user" binds a new ROOT session to `owner`'s identity for good; it can never be
-         * shared. Requires an authenticated owner and a deployment that registers Run-as-me (the identity registry).
-         * "default" is the deployment's default identity; any other value (the retired managed included) is refused
-         * first (IDENTITY_SELECTOR_INVALID). Children inherit it; never pass it with parentSessionId.
+         * START-ID: the registered logical identity a new ROOT binds to, for good (identity-registry.ts). Taken literally
+         * ("default" is the registration named default); omitted: the configured default. Checked here, at the create
+         * boundary, with `owner` as the verified principal, before anything is written, queued or acquired. The retired
+         * identityMode is refused by presence. A child names no selector: it inherits its parent's identity.
          */
-        identityMode?: SessionIdentityMode;
-        /**
-         * The registered identity a new ROOT binds to (identity-registry.ts). Omitted: the registry's default. Checked here,
-         * at the create boundary, with `owner` as the verified principal, before anything is written, queued or acquired.
-         * On a child it is only an equality assertion against the inherited identity.
-         */
+        identity?: string;
+        /** @deprecated Use identity. The same single name; with identity it is a conflict. */
         identityId?: string;
         /** Where the create came in, for the identity's bind rule. Trusted in-process callers only; defaults to the SDK. */
         identityBindContext?: IdentityBindContext;
@@ -277,8 +273,11 @@ export class PilotSwarmClient {
         if (config?.parentSessionId) {
             readCreateSelector(config, { child: true, publicInput: false, ignoreKeys: CHILD_TRUSTED_CREATE_KEYS });
         }
-        // The identity-mode input first: an old or unknown value refuses before any default, admission or lookup.
-        assertIdentityModeInput(config?.identityMode);
+        // START-ID: a root's selector is read first, on the options as given (retired, mixed, malformed refuse before any
+        // default, admission or lookup). Trusted in-process keys (owner, identityBindContext, identityAccess) stay allowed.
+        const selection = config?.parentSessionId ? {} : readCreateSelector(config, {
+            accepted: ["identity", "identityId"], publicInput: false, ignoreKeys: CHILD_TRUSTED_CREATE_KEYS,
+        });
         // ── Policy enforcement (client-side) ─────────────────
         let stepParent: WorkflowStepParent | null = null;
         if (config?.parentSessionId) {
@@ -304,10 +303,9 @@ export class PilotSwarmClient {
                 throw new IdentitySessionError("An identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
             }
         };
-        if (config?.identityMode === "user") assertOwnerBoundRoot();
 
         // The identity binding: resolved and bind-checked here, at the authoritative create boundary, on every attempt.
-        let identityMode: SessionIdentityMode | undefined = config?.identityMode === "user" ? "user" : undefined;
+        let identityMode: SessionIdentityMode | undefined;
         let identityId: string | null = null;
         // Requirement 16: the root's verified picker context ({ surface, restrictedClient }), stored on its row once.
         let rootBindContext: RootBindRecord | null = null;
@@ -317,12 +315,8 @@ export class PilotSwarmClient {
             const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
             const ctx: IdentityBindContext = config?.identityBindContext
                 ?? { surface: "sdk", route: config?.agentId ? "agent" : "generic", ...(config?.agentId ? { agentName: config.agentId } : {}) };
-            // A Workflow's coordinating root selects its identity with identityId only: the legacy selector is not one there.
-            if (ctx.route === "workflow" && config?.identityMode === "user") throw identityBindError(IDENTITY_SELECTOR_INVALID);
-            const legacyMode = config?.identityMode === "user" || config?.identityMode === "default" ? config.identityMode : undefined;
             const bound = registry.resolveCreate({
-                ...(config?.identityId !== undefined ? { identityId: config.identityId } : {}),
-                ...(legacyMode ? { identityMode: legacyMode } : {}),
+                ...(selection.identityId !== undefined ? { identityId: selection.identityId } : {}),
             }, principal, ctx, { legacyPins: legacyIdentityPins() });
             identityId = bound.id;
             rootBindContext = rootBindRecord(ctx);
@@ -334,7 +328,7 @@ export class PilotSwarmClient {
                 if (ctx.route === "workflow" && !userSessionSettings().workflows) {
                     throw new IdentitySessionError(WORKFLOWS_NOT_AS_YOU, IDENTITY_SESSION_DENIED, 400);
                 }
-                if (identityMode !== "user") assertOwnerBoundRoot();
+                assertOwnerBoundRoot();
                 identityMode = "user";
             }
         } else {
@@ -508,15 +502,6 @@ export class PilotSwarmClient {
         return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest);
     }
 
-    /**
-     * Create a session bound to a named agent.
-     *
-     * Validates that the agent exists in the loaded (non-system) agent list.
-     * Sets the agentId on the session and applies a prefixed title:
-     * `"Agent Title: <shortId>"`.
-     *
-     * @throws If the agent is not found, is a system agent, or policy rejects it.
-     */
     /** The bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
     private async _assertBoundIdentity(sessionId: string, requested: string): Promise<void> {
         let bound: unknown = null;
@@ -529,6 +514,15 @@ export class PilotSwarmClient {
         if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
     }
 
+    /**
+     * Create a session bound to a named agent.
+     *
+     * Validates that the agent exists in the loaded (non-system) agent list.
+     * Sets the agentId on the session and applies a prefixed title:
+     * `"Agent Title: <shortId>"`.
+     *
+     * @throws If the agent is not found, is a system agent, or policy rejects it.
+     */
     async createSessionForAgent(agentName: string, opts?: {
         model?: string;
         reasoningEffort?: ManagedSessionConfig["reasoningEffort"];
@@ -544,15 +538,16 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
-        /** "user": a Run-as-me root bound to this agent. The caller checks the agent's eligibility; the worker re-checks at bind. */
-        identityMode?: SessionIdentityMode;
-        /** The registered identity of the new root; see createSession. */
+        /** START-ID: the logical identity of the new root; see createSession. For an owner-bound one the caller checks the
+         * agent's eligibility; the worker re-checks at bind. */
+        identity?: string;
+        /** @deprecated Use identity. */
         identityId?: string;
         /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
         identityBindContext?: IdentityBindContext;
     }): Promise<PilotSwarmSession> {
-        // The identity-mode input first: an old or unknown value refuses before the agent, a default or any lookup.
-        assertIdentityModeInput(opts?.identityMode);
+        // START-ID: the selector first: retired, mixed or malformed refuses before the agent, a default or any lookup.
+        const selection = readCreateSelector(opts, { accepted: ["identity", "identityId"], publicInput: false, ignoreKeys: CHILD_TRUSTED_CREATE_KEYS });
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
         if (!allowed.includes(agentName)) {
@@ -574,15 +569,14 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
-            ...(opts?.identityMode === "user" ? { identityMode: "user" as const } : {}),
-            ...(opts?.identityId !== undefined ? { identityId: opts.identityId } : {}),
+            ...(selection.identityId !== undefined ? { identity: selection.identityId } : {}),
             identityBindContext: opts?.identityBindContext ?? { surface: "sdk", route: "agent", agentName },
         });
 
         // START-ID post-bind check: a create that asked for an identity reads the bound row back and compares it with the
         // requested name before anything else happens to the root (metadata, the initial prompt, any dispatch). Only a
         // defect can make them differ or the row unreadable; either is the fixed 503, and the root is left as written.
-        if (opts?.identityId !== undefined) await this._assertBoundIdentity(session.sessionId, opts.identityId);
+        if (selection.identityId !== undefined) await this._assertBoundIdentity(session.sessionId, selection.identityId);
 
         // Set agent metadata in CMS (agentId + prefixed title)
         const shortId = session.sessionId.slice(0, 8);

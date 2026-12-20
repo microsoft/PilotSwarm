@@ -11,7 +11,8 @@
  * @module
  */
 
-import { discoveryContext, identityBindError, identityRegistry, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
+import { readCreateSelector } from "./identity-selector.js";
+import { discoveryContext, identityBindError, identityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
 import { resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
@@ -272,7 +273,9 @@ export interface CreateSessionForWorkflowOptions {
     visibility?: SessionVisibility | string | null;
     /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
     originatingSessionId?: string | null;
-    /** The registered identity of the new root; an owner-bound one binds the owner, as for any root. */
+    /** START-ID: the logical identity of the new root, taken literally; an owner-bound one binds the owner, as for any root. */
+    identity?: string;
+    /** @deprecated Use identity. */
     identityId?: string;
     /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
     identityBindContext?: IdentityBindContext;
@@ -3216,7 +3219,25 @@ export class PilotSwarmManagementClient {
      * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
      */
     async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
+        return this._createSessionForWorkflow(ref, options);
+    }
+
+    /** The bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
+    private async _assertBoundIdentity(sessionId: string, requested: string): Promise<void> {
+        let bound: unknown = null;
+        try {
+            const read = (this._catalog as any)?.getSessionIdentity;
+            bound = typeof read === "function" ? (await read.call(this._catalog, sessionId))?.identity ?? null : null;
+        } catch {
+            bound = null;
+        }
+        if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+    }
+
+    private async _createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions): Promise<CreatedWorkflowCoordinatingSession> {
         this._ensureStarted();
+        // START-ID: the selector first, on the options as given (retired, mixed or malformed refuse before anything else).
+        const selection = readCreateSelector(options, { accepted: ["identity", "identityId"], publicInput: false });
         try {
             if (options.originatingSessionId !== undefined && options.originatingSessionId !== null) {
                 await refuseSessionDefinitionFromInsideWorkflow(this._catalog?.workflowStore?.() ?? null, options.originatingSessionId);
@@ -3266,12 +3287,12 @@ export class PilotSwarmManagementClient {
                     ...(options.owner ? { owner: options.owner } : {}),
                     ...(options.groupId ? { groupId: options.groupId } : {}),
                     ...(options.visibility ? { visibility: options.visibility } : {}),
-                    ...(options.identityId !== undefined ? { identityId: options.identityId } : {}),
+                    ...(selection.identityId !== undefined ? { identity: selection.identityId } : {}),
                     identityBindContext: options.identityBindContext ?? { surface: "sdk", route: "workflow" },
                 } as any);
                 // START-ID post-bind check: a named create's root is bound to exactly the requested name before the
                 // definition is attached or the kickoff dispatched; otherwise the fixed 503 and the root is left as written.
-                if (options.identityId !== undefined) await (sessionClient as any)._assertBoundIdentity(session.sessionId, options.identityId);
+                if (selection.identityId !== undefined) await this._assertBoundIdentity(session.sessionId, selection.identityId);
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
