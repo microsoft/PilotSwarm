@@ -235,7 +235,7 @@ describe("SESSION-TOOL-BIND: per-session application tools", () => {
 describe("SESSION-TOOL-BIND: a session tool never takes the place of a built-in, package, MCP or worker-global tool of its name", () => {
     function setup(h, { registry = new Map(), byPackage = new Map(), staticNames = new Set(), sources = [], mcpServers } = {}) {
         h.sources.push(...sources);
-        if (mcpServers) h.manager.workerDefaults.mcpServers = mcpServers;
+        if (mcpServers) h.manager.workerDefaults.baseMcpServers = mcpServers;
         h.manager.setToolRegistry(registry, { byPackage, staticNames });
     }
     const composed = (managed, name) => managed.config.tools.filter(tool => tool.name === name);

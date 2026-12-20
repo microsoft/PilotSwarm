@@ -2,7 +2,7 @@ import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, w
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
-import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -1757,6 +1757,7 @@ export class SessionManager {
             if (!tool || typeof tool !== "object") continue;
             const name = (tool as { name?: unknown }).name;
             if (typeof name !== "string" || !name || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) continue;
+            if (this._sessionToolNameTaken(tool)) continue;
             if (bound.has(name) || repeated.has(name)) {
                 bound.delete(name);
                 repeated.add(name);
@@ -1785,6 +1786,28 @@ export class SessionManager {
             const bound = view.bound(name, tool);
             return markSessionToolOrigin(tool, bound ? () => view.bound(name) : () => false);
         });
+    }
+
+    /**
+     * SESSION-TOOL-BIND (Security condition 1): a session's own tool never takes the place of a built-in (PilotSwarm or
+     * Copilot CLI), a package tool or an MCP method's CLI tool ("<server>-<method>") of its name. Such a tool is never bound
+     * and is left out of the session's composed tools, so the other tool keeps its own row and handler. The worker's own
+     * registered object is not a session tool (it keeps its global row).
+     */
+    private _sessionToolNameTaken(tool: unknown): boolean {
+        const name = tool && typeof tool === "object" ? (tool as { name?: unknown }).name : undefined;
+        if (typeof name !== "string" || !name) return false;
+        if (this.toolRegistry.get(name) === tool) return false;
+        if ((PILOTSWARM_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)
+            || (COPILOT_CLI_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)) return true;
+        const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
+        if (this.packageToolNames.has(name) || sources.some(source => source.packageId && source.tools.has(name))) return true;
+        const servers = new Set<string>([
+            ...Object.keys(this.workerDefaults.mcpServers ?? {}), ...Object.keys(this.workerDefaults.baseMcpServers ?? {}),
+            ...(this.workerDefaults.deploymentMcpNames ?? []), ...sources.flatMap(source => Object.keys(source.mcpServers ?? {})),
+        ]);
+        for (const server of servers) if (name.startsWith(`${server}-`)) return true;
+        return false;
     }
 
     /** SESSION-TOOL-BIND: a turn's view of the session's binding, valid only while that exact binding is in force. */
@@ -4107,7 +4130,7 @@ export class SessionManager {
             const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
                 ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
             resolvedTools = this._resolveTools(
-                { tools: this.sessionApplicationTools.get(sessionId) },
+                { tools: this.sessionApplicationTools.get(sessionId)?.filter(tool => !this._sessionToolNameTaken(tool)) },
                 admittedCapabilities ? { ...effectiveSerializableConfig,
                     toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig,
                 boundAgentCopy?.packageId,
