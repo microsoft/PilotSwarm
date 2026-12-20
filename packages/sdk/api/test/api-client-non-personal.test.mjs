@@ -53,3 +53,17 @@ test("REQ16-M1 a web client built from options passes nonPersonal to its ApiClie
     assert.equal(seen[0].headers[NON_PERSONAL_HEADER], "1");
     assert.equal(Object.hasOwn(seen[1].headers, NON_PERSONAL_HEADER), false);
 });
+
+test("REQ16 Finding 1: nonPersonal may decide per request; a throwing decision counts as non-personal", async () => {
+    let personal = true;
+    const { seen, fetchImpl } = capturing();
+    const api = new ApiClient({ apiUrl: "http://portal.invalid", getAccessToken: async () => "tok", fetchImpl, nonPersonal: async () => !personal });
+    await api.call("listBindableIdentities", {});
+    personal = false;
+    await api.call("listBindableIdentities", {});
+    const throwing = new ApiClient({ apiUrl: "http://portal.invalid", getAccessToken: async () => "tok", fetchImpl, nonPersonal: () => { throw new Error("cache unreadable"); } });
+    await throwing.call("listBindableIdentities", {});
+    assert.equal(Object.hasOwn(seen[0].headers, NON_PERSONAL_HEADER), false);
+    assert.equal(seen[1].headers[NON_PERSONAL_HEADER], "1");
+    assert.equal(seen[2].headers[NON_PERSONAL_HEADER], "1");
+});

@@ -87,7 +87,7 @@ function mcpTools({ webMode, client, personalCaller = null }) {
     const handlers = new Map();
     const mgmt = { getSession: async () => null, renameSession: async () => {} };
     registerSessionTools({ registerTool: (name, _spec, handler) => handlers.set(name, handler) },
-        { webMode, identityCaller: false, client, mgmt, personalCaller, registeredAgents: [], systemAgentIds: new Set() });
+        { webMode, identityCaller: false, client, mgmt, personalCaller, ...(personalCaller ? { personalAccountKey: "alice-oid.tenant", credentialAccountKey: async () => "alice-oid.tenant" } : {}), registeredAgents: [], systemAgentIds: new Set() });
     const json = (result) => {
         assert.notEqual(result?.isError, true, JSON.stringify(result));
         return JSON.parse(result.content[0].text);

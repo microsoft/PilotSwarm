@@ -26,7 +26,7 @@ function serveAuthConfig(payload) {
     });
 }
 const ENTRA = { enabled: true, provider: "entra", client: { clientId: "11111111-1111-1111-1111-111111111111", authority: "https://login.invalid/t" } };
-const cachedLogin = async () => async () => "delegated-token-from-cache";
+const cachedLogin = async () => ({ getAccessToken: async () => "delegated-token-from-cache", accountKey: async () => "alice-oid.tenant" });
 
 test("REQ16-M4 the credential reports a personal login only for the cached pilotswarm auth login", async () => {
     const entra = await serveAuthConfig(ENTRA);
@@ -52,8 +52,8 @@ test("REQ16-M4 the credential reports a personal login only for the cached pilot
 });
 
 test("REQ16-M5 the personal mode: lifted only for web + personal login + stdio + /auth/me personSignedIn; everything else asks the portal for no person", () => {
-    const ME = { personSignedIn: true, principal: { provider: "entra", subject: "alice-oid", email: "a@x" } };
-    const lifted = mcpPersonalMode({ webMode: true, personalLogin: true, transport: "stdio", me: ME });
+    const ME = { personSignedIn: true, principal: { provider: "entra", subject: "alice-oid", tenantId: "tenant", email: "a@x" } };
+    const lifted = mcpPersonalMode({ webMode: true, personalLogin: true, transport: "stdio", accountKey: "alice-oid.tenant", me: ME });
     assert.deepEqual(lifted, { nonPersonal: false, personalCaller: { provider: "entra", subject: "alice-oid" } });
     for (const [label, input] of [
         ["static credential", { webMode: true, personalLogin: false, transport: "stdio", me: ME }],
@@ -64,11 +64,11 @@ test("REQ16-M5 the personal mode: lifted only for web + personal login + stdio +
         ["personSignedIn not exactly true", { webMode: true, personalLogin: true, transport: "stdio", me: { ...ME, personSignedIn: "true" } }],
         ["no principal", { webMode: true, personalLogin: true, transport: "stdio", me: { personSignedIn: true, principal: null } }],
     ]) {
-        const mode = mcpPersonalMode(input);
+        const mode = mcpPersonalMode({ accountKey: "alice-oid.tenant", ...input });
         assert.equal(mode.personalCaller, null, label);
         assert.equal(mode.nonPersonal, !(input.webMode && input.personalLogin && input.transport === "stdio"), label);
     }
-    assert.equal(mcpPersonalMode({ webMode: true, personalLogin: true, transport: undefined, me: ME }).personalCaller?.subject, "alice-oid", "stdio when omitted");
+    assert.equal(mcpPersonalMode({ webMode: true, personalLogin: true, transport: undefined, accountKey: "alice-oid.tenant", me: ME }).personalCaller?.subject, "alice-oid", "stdio when omitted");
 });
 
 // ─── The identity guard, lifted for the personal caller's own As Me sessions only ───────────────────────────────
@@ -90,7 +90,9 @@ function guarded(personalCaller) {
     };
     const tools = new Map();
     const server = { registerTool: (name, _spec, handler) => tools.set(name, handler) };
-    guardIdentityContact(server, { mgmt, personalCaller });
+    // A personal caller is confirmed for its pinned account, and the credential still holds that account (Finding 1).
+    const personal = personalCaller ? { personalCaller, personalAccountKey: "alice-oid.tenant", credentialAccountKey: async () => "alice-oid.tenant" } : { personalCaller };
+    guardIdentityContact(server, { mgmt, ...personal });
     const reached = [];
     server.registerTool("send_message", {}, async (args) => { reached.push(args); return { content: [{ type: "text", text: "sent" }] }; });
     server.registerTool("create_session", {}, async (args) => { reached.push(args); return { content: [{ type: "text", text: "created" }] }; });
