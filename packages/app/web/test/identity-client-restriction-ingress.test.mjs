@@ -154,3 +154,52 @@ test("RQ16-I2 a header claiming a signed-in person is ignored: discovery, the st
     assert.deepEqual(asMe.body, unknown.body, "the As Me create is the unknown-identity 403");
     assert.equal(writes.length, 1, "nothing more was written");
 });
+
+// ─── REQ16 section M: a static or shared connection downgrades itself; the server honours it only to restrict ──────
+
+async function sendWith(token, method, path, body, headers) {
+    const response = await fetch(`${base}${path}`, {
+        method, headers: { authorization: `Bearer ${token}`, ...headers, ...(body ? { "content-type": "application/json" } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+}
+
+test("RQ16-M2 /auth/me reports personSignedIn from the verified token: a person yes; app-only, restricted, no client and proxy no", async () => {
+    assert.equal((await call("portal", "GET", "/auth/me")).body?.personSignedIn, true);
+    for (const token of ["app-only", ...RESTRICTED]) {
+        assert.equal((await call(token, "GET", "/auth/me")).body?.personSignedIn, false, token);
+    }
+});
+
+test("RQ16-M3 the same delegated claims over a static connection (x-pilotswarm-non-personal) are no person: no As Me listed or created, and an ordinary root is not marked personal", async () => {
+    const restricted = await call("mcp-lower", "GET", "/identities/bindable");
+    const unknown = await call("app-only", "POST", "/sessions", { identityId: "never-registered" });
+    const personal = await call("portal", "GET", "/identities/bindable");
+    assert.match(JSON.stringify(personal.body), /"user"/, "the personal path lists As Me");
+    for (const value of ["1", "0", "false", "no"]) {
+        const headers = { "x-pilotswarm-non-personal": value };
+        assert.equal((await sendWith("portal", "GET", "/auth/me", null, headers)).body?.personSignedIn, false, value);
+        assert.deepEqual((await sendWith("portal", "GET", "/identities/bindable", null, headers)).body, restricted.body, value);
+        writes.length = 0;
+        const ordinary = await sendWith("portal", "POST", "/sessions", { identityId: "default" }, headers);
+        assert.equal(ordinary.status, 200, JSON.stringify(ordinary.body));
+        assert.equal(writes.at(-1).at(-1).identityBindContext.personSignedIn, false, `${value}: the ordinary root is not personal`);
+        const asMe = await sendWith("portal", "POST", "/sessions", { identityId: "user" }, headers);
+        assert.equal(asMe.status, 403, value);
+        assert.deepEqual(asMe.body, unknown.body, value);
+        assert.equal(writes.length, 1, `${value}: the refused As Me create wrote nothing`);
+    }
+    // Without the header the personal path is unchanged.
+    writes.length = 0;
+    await call("portal", "POST", "/sessions", { identityId: "default" });
+    assert.equal(writes.at(-1).at(-1).identityBindContext.personSignedIn, true);
+});
+
+test("RQ16-M3 the downgrade never upgrades: an app-only or restricted caller with or without it stays no person", async () => {
+    for (const token of ["app-only", "mcp-lower", "no-client"]) {
+        for (const headers of [{}, { "x-pilotswarm-non-personal": "1" }, { "x-pilotswarm-non-personal": "personal" }]) {
+            assert.equal((await sendWith(token, "GET", "/auth/me", null, headers)).body?.personSignedIn, false, `${token} ${JSON.stringify(headers)}`);
+        }
+    }
+});

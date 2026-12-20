@@ -21,7 +21,7 @@ import {
     registerIdentity, rootBindRecord, storedPickerContext,
 } from "pilotswarm-sdk";
 import { normalizeEntraPrincipal } from "../../../web/auth/normalize/entra.js";
-import { RESTRICTED_CLIENT_IDS_SETTING, stampClientRestriction } from "../../../web/auth/client-restriction.js";
+import { honourNonPersonalRequest, NON_PERSONAL_HEADER, RESTRICTED_CLIENT_IDS_SETTING, stampClientRestriction } from "../../../web/auth/client-restriction.js";
 import { registerSessionTools } from "../../dist/src/tools/sessions.js";
 
 const PORTAL_CLIENT = "11111111-1111-1111-1111-111111111111";
@@ -52,6 +52,13 @@ const PERSON = () => entra({ azp: PORTAL_CLIENT, scp: "access_as_user" });
 const APP_ONLY = () => entra({ azp: OTHER_SERVICE_CLIENT, roles: ["user"], idtyp: "app" });
 // The MCP server's static PILOTSWARM_API_TOKEN: its app registration is on the restricted list.
 const MCP_SERVICE = () => entra({ azp: MCP_SERVICE_CLIENT, roles: ["user"] });
+// Section M: the same delegated claims as PERSON over a static MCP connection, which sends x-pilotswarm-non-personal and
+// which the portal honours (authenticateToken) only to restrict.
+const STATIC_SAME_CLAIMS = () => {
+    const auth = PERSON();
+    honourNonPersonalRequest(auth.principal, { headers: { [NON_PERSONAL_HEADER]: "1" } });
+    return auth;
+};
 
 function portal() {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
@@ -76,11 +83,11 @@ function webClient(runtime, auth) {
 }
 
 /** The MCP session tools on a context; direct mode records what reaches the SDK client. */
-function mcpTools({ webMode, client }) {
+function mcpTools({ webMode, client, personalCaller = null }) {
     const handlers = new Map();
     const mgmt = { getSession: async () => null, renameSession: async () => {} };
     registerSessionTools({ registerTool: (name, _spec, handler) => handlers.set(name, handler) },
-        { webMode, identityCaller: false, client, mgmt, registeredAgents: [], systemAgentIds: new Set() });
+        { webMode, identityCaller: false, client, mgmt, personalCaller, registeredAgents: [], systemAgentIds: new Set() });
     const json = (result) => {
         assert.notEqual(result?.isError, true, JSON.stringify(result));
         return JSON.parse(result.content[0].text);
@@ -110,8 +117,12 @@ const MODES = [
         async record() { const { runtime, writes } = portal(); await runtime.call("createSession", { identityId: "cluster" }, APP_ONLY()); return rootBindRecord(writes[0].identityBindContext); } },
     { mode: "SDK in Web API mode, person signed in", person: true, async picker() { const { runtime } = portal(); return choices((await webClient(runtime, PERSON()).listBindableIdentities()).identities); },
         async record(identityId) { const { runtime, writes } = portal(); await webClient(runtime, PERSON()).createSession({ identityId }); return rootBindRecord(writes[0].identityBindContext); } },
-    { mode: "MCP in Web API mode, person signed in", person: true, async picker() { const { runtime } = portal(); return choices((await mcpTools({ webMode: true, client: webClient(runtime, PERSON()) }).list()).identities); },
-        async record(identityId) { const { runtime, writes } = portal(); await mcpTools({ webMode: true, client: webClient(runtime, PERSON()) }).create({ identity_id: identityId }); return rootBindRecord(writes[0].identityBindContext); } },
+    // Section M: a personal pilotswarm auth login over stdio, confirmed by /auth/me (mcpPersonalMode's personalCaller).
+    { mode: "MCP in Web API mode, personal login", person: true, async picker() { const { runtime } = portal(); return choices((await mcpTools({ webMode: true, client: webClient(runtime, PERSON()), personalCaller: ALICE }).list()).identities); },
+        async record(identityId) { const { runtime, writes } = portal(); await mcpTools({ webMode: true, client: webClient(runtime, PERSON()), personalCaller: ALICE }).create({ identity_id: identityId }); return rootBindRecord(writes[0].identityBindContext); } },
+    // The same delegated claims over a static credential: no As Me listed, and an ordinary root it creates is not personal.
+    { mode: "MCP in Web API mode, static credential with the same delegated claims", person: false, async picker() { const { runtime } = portal(); return choices((await mcpTools({ webMode: true, client: webClient(runtime, STATIC_SAME_CLAIMS()) }).list()).identities); },
+        async record() { const { runtime, writes } = portal(); await mcpTools({ webMode: true, client: webClient(runtime, STATIC_SAME_CLAIMS()) }).create({ identity_id: "cluster" }); return rootBindRecord(writes[0].identityBindContext); } },
     { mode: "MCP in Web API mode, static service token", person: false, async picker() { const { runtime } = portal(); return choices((await mcpTools({ webMode: true, client: webClient(runtime, MCP_SERVICE()) }).list()).identities); },
         async record() { const { runtime, writes } = portal(); await mcpTools({ webMode: true, client: webClient(runtime, MCP_SERVICE()) }).create({ identity_id: "cluster" }); return rootBindRecord(writes[0].identityBindContext); } },
     { mode: "SDK direct-store, owner bound", person: false, async picker() { return choices((await new PilotSwarmManagementClient({ store: "postgres://unused.invalid/db" }).listBindableIdentities(ALICE)).identities); },
@@ -141,4 +152,24 @@ for (const m of MODES) {
             assert.deepEqual(revoked.current, ["user", "Your own sign-in."]);
         }
     });
+}
+
+test("REQ16 section M: the static path cannot create As Me even naming it, and the personal path can; same claims", async () => {
+    MAY_CHOOSE_ME.clear(); MAY_CHOOSE_ME.add(ALICE.subject);
+    const fixed = portal();
+    const refused = await handlersOf({ webMode: true, client: webClient(fixed.runtime, STATIC_SAME_CLAIMS()) }).create({ identity_id: "user" });
+    assert.equal(refused?.isError, true, JSON.stringify(refused));
+    assert.deepEqual(fixed.writes, [], "nothing written");
+    const own = portal();
+    await mcpTools({ webMode: true, client: webClient(own.runtime, PERSON()), personalCaller: ALICE }).create({ identity_id: "user" });
+    assert.equal(own.writes.length, 1);
+    assert.deepEqual(rootBindRecord(own.writes[0].identityBindContext), { surface: "portal", personSignedIn: true });
+});
+
+/** The raw MCP tool results (errors included). */
+function handlersOf({ webMode, client, personalCaller = null }) {
+    const handlers = new Map();
+    registerSessionTools({ registerTool: (name, _spec, handler) => handlers.set(name, handler) },
+        { webMode, identityCaller: false, client, mgmt: { getSession: async () => null, renameSession: async () => {} }, personalCaller, registeredAgents: [], systemAgentIds: new Set() });
+    return { create: (args) => handlers.get("create_session")(args, {}), list: () => handlers.get("list_bindable_identities")({}, {}) };
 }
