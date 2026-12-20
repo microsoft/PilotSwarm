@@ -32,6 +32,7 @@ import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
 import path from "node:path";
 import { NativeTaskObserver, nativeTaskAgentMarks } from "./native-task-observer.js";
@@ -382,7 +383,8 @@ const LOAD_SKILL_TOOL_SPEC = {
         "Load a skill's full instructions on demand. The system prompt lists the available skills by name with a "
         + "one-line description; call this with a name when the task at hand matches one (e.g. canvas-apps before building "
         + "an interactive canvas, html-visuals before a dashboard). The body is returned once as this tool's result — "
-        + "do not call it again for the same skill in one session.",
+        + "do not call it again for the same skill in one session, except to get the current skill folder after a "
+        + "package update or worker move.",
     parameters: {
         type: "object",
         properties: {
@@ -1003,7 +1005,7 @@ export class ManagedSession {
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
     /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
+    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -1012,13 +1014,13 @@ export class ManagedSession {
         this.factsAccessor = accessor;
     }
 
-    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.skillCatalog = Array.isArray(list) ? list : [];
     }
 
     /** Section 4.12: the skills this session loaded by path, read again this turn. load_skill by name serves them first. */
-    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
-    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
+    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.loadedSkillCatalog = Array.isArray(list) ? list : [];
     }
 
@@ -3123,11 +3125,22 @@ export class ManagedSession {
                     return `[SKILL: ${loaded.name}]\n${loaded.description ? `${loaded.description}\n\n` : ""}${loaded.body}\n\n`
                         + `(Loaded from ${loaded.absolute}. It stays loaded in this session and wins over a repo or personal skill of the same name.)`;
                 }
+                const includeSkillDir = this.config.canReadWorkerDisk ?? sessionCanReadWorkerDisk({
+                    excludedTools: this.config.excludedTools,
+                    availableTools: this.config.workflowToolLimit ?? null,
+                });
                 const name = String(args?.name ?? "").trim();
                 if (name.startsWith("cap1.")) {
                     if (!this.config.capabilityServices) return "Error: capability service unavailable.";
                     try {
-                        return JSON.stringify(await this.config.capabilityServices.load(name, "skill"));
+                        const loaded = await this.config.capabilityServices.load(name, "skill");
+                        if (!includeSkillDir && loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+                            const copy = { ...(loaded as Record<string, unknown>) };
+                            delete copy.dir;
+                            if (copy.notice === SKILL_FOLDER_CAPABILITY_NOTICE) delete copy.notice;
+                            return JSON.stringify(copy);
+                        }
+                        return JSON.stringify(loaded);
                     } catch (error) {
                         return failureToolResult(error);
                     }
@@ -3141,7 +3154,7 @@ export class ManagedSession {
                     const names = catalog.map((s) => s.name).sort().join(", ");
                     return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`;
                 }
-                return `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
+                return formatLoadSkillResult(skill, { includeSkillDir });
             },
         });
 
@@ -6330,6 +6343,7 @@ export class ManagedSession {
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
+        if (config.canReadWorkerDisk !== undefined) this.config.canReadWorkerDisk = config.canReadWorkerDisk;
     }
 
     requiresInheritedPolicyRebind(config: ManagedSessionConfig): boolean {

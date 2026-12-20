@@ -47,7 +47,7 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
-import { clipDescription } from "./skills.js";
+import { clipDescription, sessionCanReadWorkerDisk } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -325,6 +325,10 @@ export interface AgentCopyEntry {
     prompt: string;
     /** V2 declared-skill composition excludes unrelated published packages. */
     baseV2Prompt?: string;
+    /** Preloaded-skill prompt variant without skill folder paths for disk-restricted sessions. */
+    promptWithoutSkillDirs?: string;
+    /** V2 preloaded-skill prompt variant without skill folder paths for disk-restricted sessions. */
+    baseV2PromptWithoutSkillDirs?: string;
     /** Current named-agent declarations; [] explicitly means no additional tools. */
     toolNames?: string[];
     initialRequiredTool?: string;
@@ -3448,7 +3452,7 @@ export class SessionManager {
         // must not survive a clear.
         if (!effectiveSerializableConfig.workspace) delete config.workspace;
         for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "workflowAgentChild", "workflowInsideWorkflow",
-            "workflowToolLimit", "workflowContextTrigger"] as const) {
+            "workflowToolLimit", "workflowContextTrigger", "canReadWorkerDisk"] as const) {
             if (!(effectiveSerializableConfig as ManagedSessionConfig)[key]) delete config[key];
         }
         if (effectiveSerializableConfig.toolCeiling) {
@@ -4028,6 +4032,15 @@ export class SessionManager {
             } };
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
+        const canReadWorkerDisk = sessionCanReadWorkerDisk({
+            excludedTools: options?.workflowTools
+                ? [...(config.excludedTools ?? []), ...options.workflowTools.excludedTools]
+                : config.excludedTools,
+            availableTools: options?.workflowTools
+                ? options.workflowTools.tools.map((tool) => tool.namespacedName ?? tool.name)
+                : workflowAgentToolAllowlist(config),
+        });
+        config.canReadWorkerDisk = canReadWorkerDisk;
         config.capabilityFingerprint = attached.fingerprint;
         config.capabilityServices = {
             search: async args => {
@@ -4053,7 +4066,7 @@ export class SessionManager {
                 if (hits.length === 0) return result;
                 return { ...result, capabilities: [...hits, ...result.capabilities].slice(0, limit), coverage: { ...result.coverage, workspace: "available" } };
             },
-            load: async (ref, kind) => capabilityCatalog.load(await getOwner(), sessionId, ref, kind),
+            load: async (ref, kind) => capabilityCatalog.load(await getOwner(), sessionId, ref, kind, { includeSkillDir: canReadWorkerDisk }),
             list: async () => {
                 const state = await readState();
                 const result = bindCapabilities(getSources(), await getOwner(), state.selections, originalTools, originalMcp, capabilityAgent);
@@ -4200,6 +4213,11 @@ export class SessionManager {
         const resolvedLoads = workspaceAttach && desiredCapabilities.loads?.length
             ? await resolveWorkspaceLoads(desiredCapabilities.loads, attachedFoldersOf(workspaceAttach))
             : { skipped: [], skillCatalog: [] as Array<{ name: string; description: string; prompt: string }> };
+        const loadedSkillDirs = new Map((("source" in resolvedLoads ? resolvedLoads.source?.skillFolders : undefined) ?? []).map((entry) => [entry.name, entry.path]));
+        const loadedSkillCatalog = resolvedLoads.skillCatalog.map((skill) => {
+            const dir = loadedSkillDirs.get(skill.name);
+            return dir ? { ...skill, dir } : skill;
+        });
         // Sources, winner first on a name clash: loaded files, the working
         // folder (the repo, or the person's own folder when that is the
         // working folder), then the person's folder as an extra folder (4.11).
@@ -4511,7 +4529,7 @@ export class SessionManager {
                 if (agentBindingRefusal) existing.closeWorkflowTools();
                 existing.setWorkflowDelegationRefusal(agentBindingRefusal);
                 existing.setWorkflowUnavailableTools(workflowUnavailableToolMessages(workflowSnapshot));
-                existing.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
+                existing.setLoadedSkillCatalog(loadedSkillCatalog);
                 if (config.baseAgentPolicy?.version === "v2") {
                     existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
                 }
@@ -4651,7 +4669,7 @@ export class SessionManager {
         // plus this session owner's own private ones.
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla OpenFail
         managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
-        managed.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
+        managed.setLoadedSkillCatalog(loadedSkillCatalog);
         // The facts accessor a worker-registered tool sees as
         // `invocation.facts`. Built HERE, next to the fact tools, because the
         // store lives on this manager; the session config is serialisable
@@ -6962,9 +6980,18 @@ export class SessionManager {
                 const activeAgentCopy = (this.sessionAgentCopies.has(sessionId)
                     ? this.sessionAgentCopies.get(sessionId)
                     : initialAgentCopy);
+                const canReadDisk = latest.canReadWorkerDisk !== false;
                 const activeAgentPrompt = latest.baseAgentPolicy?.version === "v2"
-                    ? activeAgentCopy?.baseV2Prompt ?? activeAgentCopy?.prompt
-                    : activeAgentCopy?.prompt;
+                    ? (activeAgentCopy?.baseV2Prompt !== undefined
+                        ? (canReadDisk
+                            ? activeAgentCopy.baseV2Prompt
+                            : (activeAgentCopy.baseV2PromptWithoutSkillDirs ?? activeAgentCopy.baseV2Prompt))
+                        : (canReadDisk
+                            ? activeAgentCopy?.prompt
+                            : (activeAgentCopy?.promptWithoutSkillDirs ?? activeAgentCopy?.prompt)))
+                    : (canReadDisk
+                        ? activeAgentCopy?.prompt
+                        : (activeAgentCopy?.promptWithoutSkillDirs ?? activeAgentCopy?.prompt));
                 // Orchestration ≥1.0.71 delivers the per-turn note inside the
                 // user turn (see prompt-system-context.ts) and flags it. For
                 // those turns the note must NOT land here: this section is
@@ -7333,12 +7360,17 @@ export class SessionManager {
                 const rank = (source: CapabilitySource) => source.source === "static" ? 2 : source.scope === "user" ? 0 : 1;
                 return rank(a) - rank(b) || a.id.localeCompare(b.id);
             });
-            const catalog: Array<{ name: string; description: string; prompt: string }> = [];
+            const catalog: Array<{ name: string; description: string; prompt: string; dir?: string }> = [];
             const names = new Set<string>();
             for (const source of candidates) for (const artifact of source.artifacts) {
                 if (artifact.kind !== "skill" || typeof artifact.body !== "string" || names.has(artifact.name)) continue;
                 names.add(artifact.name);
-                catalog.push({ name: artifact.name, description: artifact.description, prompt: artifact.body });
+                catalog.push({
+                    name: artifact.name,
+                    description: artifact.description,
+                    prompt: artifact.body,
+                    ...(artifact.dir ? { dir: artifact.dir } : {}),
+                });
             }
             return catalog;
         }

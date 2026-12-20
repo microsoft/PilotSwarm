@@ -230,6 +230,30 @@ description: House style for responses.
   short; use progressive discovery for methods that are only sometimes needed.
 - Every subdirectory of `skills/` must contain a parseable `SKILL.md`;
   stray directories fail validation.
+- A skill folder may hold other files alongside `SKILL.md`, such as reference
+  guides (`references/guide.md`), scripts, or templates. Both convention mode
+  and manifest mode pack every regular file and subdirectory inside the skill
+  folder (symlinks are rejected).
+- When a skill folder contains supporting files alongside `SKILL.md` (and
+  optional `tools.json`) and a session can read the worker disk, loading the
+  skill with `load_skill` by name appends `(Skill folder: <absolute path>. ...)`.
+  Loading the skill through a `cap1.` reference returns the same folder in its
+  JSON `dir` field (with a `notice` field). When an agent declares the skill
+  in `skills:`, the preloaded `[PRELOADED SKILL: <name>]` block in the agent
+  prompt ends with the same `(Skill folder: <absolute path>. ...)` line.
+  Relative paths mentioned in `SKILL.md` start at that folder. Folders holding
+  only `SKILL.md` (and optional `tools.json`) omit the folder note. Because
+  the folder note adds about 300 bytes, keep `SKILL.md` comfortably under
+  20 KiB when shipping supporting files so `load_skill` stays inline.
+- Because unpacked package folders include the package version and content hash,
+  the folder path can change when the package is updated or the session moves to
+  another worker. Sessions should call `load_skill` again for the current folder
+  rather than storing it (Base V2 and shared skills refresh automatically;
+  legacy warm Base V1 sessions with user-scope packages keep their creation-time
+  catalog and folder). Keep the package cache and plugin directory paths
+  identical across workers in a fleet so preloaded agent prompts stay identical
+  on every worker. Sessions without worker disk-read tools do not receive the
+  folder path.
 
 ## 5. Worker tools — `tools/worker-module.js`
 
