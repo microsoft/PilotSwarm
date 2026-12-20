@@ -14,7 +14,8 @@ def cc(v=3, person="none", stop=True, cancel=True, stopfail=False, failagentsess
        withdraw=False, outbox=False, carry=False, carrydelete="none",
        turnguard=False, markcreating=False, carrynotfound=False, turnfail=False, failreport="none", tofair=True, tfrecover=False,
        splitturn=False, nostopondone=False, sessionendstop=False, allowstall=False, replylimit=False,
-       asyncabort=False, acklost=False, reconcile=False, allowloss=False, noteloss=False):
+       asyncabort=False, acklost=False, reconcile=False, allowloss=False, noteloss=False,
+       childwf=False, childwfcancel="none"):
     return dict(V=v, Person=q(person), AllowStop=b(stop), AllowCancel=b(cancel), AllowStopFail=b(stopfail), FailAgentSession=failagentsession,
                 RecoverFair=b(recover), SpawnRecheck=b(recheck), RecheckSeesEnding=b(seesending), EndMark=b(endmark), StopBeforeSpawn=b(stopspawn), PerAgentSessionEnd=b(peragentsession),
                 StopAtRunEnd=b(stopend), Fault=q(fault), SplitSpawn=b(split), CheckAll=b(checkall), Fence=q(fence),
@@ -24,7 +25,7 @@ def cc(v=3, person="none", stop=True, cancel=True, stopfail=False, failagentsess
                 AllowTurnFail=b(turnfail), FailReport=q(failreport), TimeoutFair=b(tofair), AllowRecover=b(tfrecover),
                 SplitTurn=b(splitturn), NoStopOnDone=b(nostopondone), SessionEndStop=b(sessionendstop), AllowStall=b(allowstall),
                 ReplyLimit=b(replylimit), AsyncAbort=b(asyncabort), AckLost=b(acklost), Reconcile=b(reconcile), AllowLoss=b(allowloss),
-                NoteLoss=b(noteloss))
+                NoteLoss=b(noteloss), AllowChildWf=b(childwf), ChildWfCancel=q(childwfcancel))
 M = "WfContinuedSession"
 CORE = ["TypeOK", "Inv_OneLive", "Inv_ResultOwnVisit", "Inv_ReplaceOnlyEnded", "Inv_NoTurnForDecided", "Inv_EndOnce"]
 ALL = CORE + ["Inv_PromptNotDropped", "Inv_NoLoudFail", "Inv_NoPromptBehindStaleTurn", "Inv_StopAtRunEnd"]
@@ -371,13 +372,38 @@ CASES = [
  ("wit.owed-end", "reviewed", "witness", "Spec", cc(stop=False), ["W_NoOwedEnd"], [], "safety", True, "An agent session not visible yet at the run's end is owed."),
  ("wit.cycle-stop", "reviewed", "witness", "Spec", cc(), ["W_NoCycleStop"], [], "safety", True, "A cycle Stop ends a decided visit's running turn."),
  ("wit.skip-decided", "reviewed", "witness", "Spec", cc(), ["W_NoSkip"], [], "safety", True, "A queued prompt of a decided visit is skipped at turn start."),
+ # Issue #570 (Option A): aborted session: continue visit cancels active direct child Workflows before markAgentEndSent
+ ("c570.fix-safety", "proposal", "proposed-fix", "Spec",
+  cc(v=2, **I1F, stopfail=True, childwf=True, childwfcancel="fix"),
+  ALL + I1INV + ["Inv_NoLeakedChildWfOnAbort"], [], "PASS", False,
+  "Issue #570 safety: aborted continued visit cancels active direct child Workflows before markAgentEndSent; G2 and I1 invariants hold."),
+ ("c570.fix-live", "proposal", "proposed-fix", "LiveSpec",
+  cc(v=2, **I1F, stopfail=True, childwf=True, childwfcancel="fail-once"),
+  ALL + I1INV + ["Inv_NoLeakedChildWfOnAbort"], LIVE, "PASS", False,
+  "Issue #570 liveness: transient child-Workflow cancel failure leaves end owed; G2 retry and run-end clear all owed ends and child Workflows."),
+ ("c570.fault-no-cancel", "deliberate", "deliberate", "Spec",
+  cc(v=2, **I1F, stopfail=False, childwf=True, childwfcancel="none"),
+  ["TypeOK", "Inv_NoLeakedChildWfOnAbort"], [], "safety", False,
+  "Issue #570 pre-fix / fault: EndVisit without cancelDirectChildWorkflows leaves a live child Workflow after aborted visit settles."),
+ ("c570.fault-after-mark", "deliberate", "deliberate", "Spec",
+  cc(v=2, **I1F, stopfail=True, childwf=True, childwfcancel="after-mark"),
+  ["TypeOK", "Inv_NoLeakedChildWfOnAbort"], [], "safety", False,
+  "Issue #570 deliberate fault: marking end_sent_at before child-Workflow cancel fails silently and leaks the child Workflow."),
+ ("c570.wit-abort-cancels", "proposal", "witness", "Spec",
+  cc(v=2, **I1F, stopfail=False, childwf=True, childwfcancel="fix"),
+  ["W_NoChildWfCancelledOnAbort"], [], "safety", False,
+  "Issue #570 non-vacuity witness: aborted visit reaches cancelDirectChildWorkflows on a live child Workflow."),
+ ("c570.wit-cancel-fail-retry", "proposal", "witness", "Spec",
+  cc(v=2, **I1F, stopfail=True, childwf=True, childwfcancel="fail-once"),
+  ["W_NoChildWfCancelRetried"], [], "safety", False,
+  "Issue #570 non-vacuity witness: transient child-Workflow cancel failure leaves end owed and G2/run-end retry cancels it."),
 ]
 MB = "WfBranchContinuedSession"
-def i8c(branches=("A", "B"), forks=1, visits=2, cut=True, stopfail=False, personend=False, stop=True, cancel=True, failbranch="none", nodeordonly=False):
+def i8c(branches=("A", "B"), forks=1, visits=2, cut=True, stopfail=False, personend=False, stop=True, cancel=True, failbranch="none", nodeordonly=False, childwf=False, childwfcancel="fix"):
     br = "{" + ", ".join(q(x) for x in branches) + "}"
     return dict(Branches=br, MaxForks=forks, MaxBranchVisits=visits, AllowCut=b(cut), AllowStopFail=b(stopfail),
                 AllowPersonEnd=b(personend), AllowGracefulStop=b(stop), AllowRunCancel=b(cancel),
-                FailEndBranch=q(failbranch), OrderByNodeOrdinalOnly=b(nodeordonly))
+                FailEndBranch=q(failbranch), OrderByNodeOrdinalOnly=b(nodeordonly), AllowChildWf=b(childwf), ChildWfCancel=q(childwfcancel))
 I8_SAFE = ["TypeOK", "Inv_BranchIsolation", "Inv_CutPendingStopsVisit", "Inv_NoStopOnActiveDone",
            "Inv_NoPromptBehindStaleTurn", "Inv_MonotonicCycleOrder", "Inv_StoppingKeepsActiveVisit", "Inv_ReplacementDistinct"]
 I8_CASES = [
@@ -445,6 +471,22 @@ I8_CASES = [
   i8c(branches=("A",), forks=1, visits=1, cut=True, stopfail=True, personend=False, stop=False, cancel=False),
   ["W_OwedCutThenRunEnd"], [], "safety", True,
   "I8 witness: a cut's cycle Stop fails (owed), the run ends with no re-entry, and run-end session close stops and ends the session."),
+ ("i8.c570-fix-safety", "proposal", "proposed-fix", "Spec",
+  i8c(branches=("A",), forks=2, visits=1, cut=True, stopfail=True, personend=False, stop=True, cancel=True, childwf=True, childwfcancel="fix"),
+  I8_SAFE + ["Inv_NoLeakedChildWfOnCut"], [], "PASS", True,
+  "Issue #570 branch safety: cut/cancelled continued branch visit cancels active direct child Workflows before marking end sent."),
+ ("i8.c570-fix-live", "proposal", "proposed-fix", "LiveSpec",
+  i8c(branches=("A",), forks=2, visits=1, cut=True, stopfail=True, personend=False, stop=False, cancel=True, childwf=True, childwfcancel="fix"),
+  I8_SAFE + ["Inv_NoLeakedChildWfOnCut"], ["Prop_AllEnded"], "PASS", True,
+  "Issue #570 branch liveness: transient failure leaves end owed and all branch sessions and child Workflows settle cleanly."),
+ ("i8.c570-fault-no-cancel", "deliberate", "deliberate", "Spec",
+  i8c(branches=("A",), forks=1, visits=1, cut=True, stopfail=False, personend=False, stop=False, cancel=False, childwf=True, childwfcancel="none"),
+  ["TypeOK", "Inv_NoLeakedChildWfOnCut"], [], "safety", True,
+  "Issue #570 branch fault: omitting cancelDirectChildWorkflows on a cut branch leaves its child Workflow live."),
+ ("i8.c570-wit-cut-cancels", "proposal", "witness", "Spec",
+  i8c(branches=("A",), forks=1, visits=1, cut=True, stopfail=False, personend=False, stop=False, cancel=False, childwf=True, childwfcancel="fix"),
+  ["W_ChildWfCancelledOnCut"], [], "safety", True,
+  "Issue #570 branch non-vacuity witness: cut branch visit reaches cancelDirectChildWorkflows on a live child Workflow."),
 ]
 def cfg(cid, spec, consts, invs, props, dl, note, exp):
     l = [f"\\* {cid} (expected {exp}): {note}", f"SPECIFICATION {spec}", "CONSTANTS"] + [f"    {k} = {v}" for k, v in consts.items()]

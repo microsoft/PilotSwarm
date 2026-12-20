@@ -449,7 +449,7 @@ export async function startSessionWorkflowTest(host: WorkflowHost, request: {
     owner: () => Promise<SessionOwnerInfo | null>;
     binding: () => Promise<WorkflowToolBinding | null>;
 }): Promise<DefinitionTestBench & { runId: string; expect: DefinitionTestExpect | null }> {
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor });
     const benchId = systemChildAgentUUID(request.ownerSessionId, `workflow:test:${request.operationId}`);
     let storedBench: DefinitionTestBench | null = null;
     try {

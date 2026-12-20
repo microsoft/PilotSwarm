@@ -42,14 +42,14 @@ test("L1: every session that controls its Workflows is told a person's latest co
     assert.ok(!WORKFLOW_CONTEXT_STUB.includes("A person can pause"));
 });
 
-test("L1 (wiring): a session with Workflows on carries the sentence in its system message; one with them off or inside a Workflow does not", () => {
+test("L1 (wiring): a session with Workflows on (including inside a Workflow) carries the sentence in its system message; one with them off does not", () => {
     const manager = new SessionManager(undefined, null, { frameworkBasePrompt: "Legacy base." });
     const message = config => JSON.stringify(manager._buildSystemMessage("chat", { workflowMilestoneTurn: true, ...config }));
     for (const version of [{ version: "v1", fingerprint: "test", revision: null }, { version: "v2", fingerprint: "test", revision: null }]) {
         const shown = SENTENCE.replace(/"/g, '\\"');
         assert.ok(message({ baseAgentPolicy: version, workflowContext: "on" }).includes(shown), version.version);
         assert.ok(!message({ baseAgentPolicy: version, workflowContext: "off" }).includes(shown), version.version);
-        assert.ok(!message({ baseAgentPolicy: version, workflowContext: "on", workflowInsideWorkflow: true, workflowAgentChild: true }).includes(shown),
+        assert.ok(message({ baseAgentPolicy: version, workflowContext: "on", workflowInsideWorkflow: true, workflowAgentChild: true }).includes(shown),
             version.version);
     }
 });

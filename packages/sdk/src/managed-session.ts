@@ -32,6 +32,7 @@ import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
 import path from "node:path";
 import { NativeTaskObserver, nativeTaskAgentMarks } from "./native-task-observer.js";
@@ -47,7 +48,7 @@ import { RESPOND_SESSION_REQUEST_TOOL, RESPOND_SESSION_REQUEST_TOOL_SPEC, workfl
 import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC, workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { sanitizeWorkflowErrorText } from "./workflow/failure.js";
 import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText } from "./workflow/agent-reminder.js";
-import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
+import { WORKFLOW_ASK_USER_REFUSAL } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
 import type { WorkflowScriptInvocation } from "./types.js";
@@ -382,7 +383,8 @@ const LOAD_SKILL_TOOL_SPEC = {
         "Load a skill's full instructions on demand. The system prompt lists the available skills by name with a "
         + "one-line description; call this with a name when the task at hand matches one (e.g. canvas-apps before building "
         + "an interactive canvas, html-visuals before a dashboard). The body is returned once as this tool's result — "
-        + "do not call it again for the same skill in one session.",
+        + "do not call it again for the same skill in one session, except to get the current skill folder after a "
+        + "package update or worker move.",
     parameters: {
         type: "object",
         properties: {
@@ -1003,7 +1005,7 @@ export class ManagedSession {
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
     /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
+    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -1012,13 +1014,13 @@ export class ManagedSession {
         this.factsAccessor = accessor;
     }
 
-    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.skillCatalog = Array.isArray(list) ? list : [];
     }
 
     /** Section 4.12: the skills this session loaded by path, read again this turn. load_skill by name serves them first. */
-    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
-    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
+    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.loadedSkillCatalog = Array.isArray(list) ? list : [];
     }
 
@@ -1740,7 +1742,7 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: opts?.workflowInsideWorkflow !== true }), handler: async () => "stub",
+            ...readWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const sendWorkflowInputTool = defineTool("send_workflow_input", { ...SEND_WORKFLOW_INPUT_TOOL_SPEC, handler: async () => "stub" });
         // Stage 2.1: the session's definitions, with revisions (definition-tool.ts).
@@ -1755,10 +1757,10 @@ export class ManagedSession {
                 defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" }),
                 defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, { ...CHILD_WORKFLOWS_TOOL_SPEC, handler: async () => "stub" }),
             ] : [];
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; A5: every other
-        // tool stays. spawn_workflow is no longer declared (owner 2026-11-08T16:55Z, ruling 18:12Z): workflow_definition
-        // replaces it; its turn handler stays, so a stale call is still answered.
-        const definitionTools = opts?.workflowInsideWorkflow === true ? [] : [workflowDefinitionTool, updateWorkflowTool];
+        // Issue #570 (Option A): sessions inside a Workflow are declared workflow_definition and update_workflow for their
+        // own Workflows (enclosing/ancestor Workflows stay read-only via authorizeWorkflowAccess; depth and child budget still
+        // apply). spawn_workflow stays undeclared; its turn handler remains for stale calls.
+        const definitionTools = [workflowDefinitionTool, updateWorkflowTool];
         // Workflows on demand (owner 2026-11-08T16:55Z): while they are off in the session it is declared enable_workflows
         // instead of the Workflow tools; `none` declares neither. The CLI refuses a call of a tool it was not declared, so a
         // handler alone answers nothing: a session whose Workflows are on demand (`workflowOnDemand`) keeps enable_workflows
@@ -3123,11 +3125,22 @@ export class ManagedSession {
                     return `[SKILL: ${loaded.name}]\n${loaded.description ? `${loaded.description}\n\n` : ""}${loaded.body}\n\n`
                         + `(Loaded from ${loaded.absolute}. It stays loaded in this session and wins over a repo or personal skill of the same name.)`;
                 }
+                const includeSkillDir = this.config.canReadWorkerDisk ?? sessionCanReadWorkerDisk({
+                    excludedTools: this.config.excludedTools,
+                    availableTools: this.config.workflowToolLimit ?? null,
+                });
                 const name = String(args?.name ?? "").trim();
                 if (name.startsWith("cap1.")) {
                     if (!this.config.capabilityServices) return "Error: capability service unavailable.";
                     try {
-                        return JSON.stringify(await this.config.capabilityServices.load(name, "skill"));
+                        const loaded = await this.config.capabilityServices.load(name, "skill");
+                        if (!includeSkillDir && loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+                            const copy = { ...(loaded as Record<string, unknown>) };
+                            delete copy.dir;
+                            if (copy.notice === SKILL_FOLDER_CAPABILITY_NOTICE) delete copy.notice;
+                            return JSON.stringify(copy);
+                        }
+                        return JSON.stringify(loaded);
                     } catch (error) {
                         return failureToolResult(error);
                     }
@@ -3141,7 +3154,7 @@ export class ManagedSession {
                     const names = catalog.map((s) => s.name).sort().join(", ");
                     return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`;
                 }
-                return `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
+                return formatLoadSkillResult(skill, { includeSkillDir });
             },
         });
 
@@ -3892,14 +3905,21 @@ export class ManagedSession {
         const workflowMilestone = controlBridge?.workflowMilestone === true;
         // Workflow test mode is hidden unless the deployment flag is on (spec 16): the tools then describe stop only.
         const workflowSpecs = { milestone: workflowMilestone, testMode: workflowTestModeFromEnv() };
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; a stale declaration
-        // still gets an answer here, the refusal in words, before the bridge (which refuses them too).
+        // Issue #570 (Option A): sessions inside a Workflow may call built-in Workflow tools on their own definitions and
+        // Workflows, while keeping the enclosing Workflow's pinned workspace (explicit workspace overrides stay refused).
         const insideWorkflow = this.config.workflowInsideWorkflow === true;
+        const insideWorkflowWorkspaceRefusal = JSON.stringify({
+            ok: false,
+            error: {
+                code: "WORKFLOW_COMMAND_INVALID",
+                message: "A session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.",
+            },
+        });
         const spawnWorkflowTool = defineTool("spawn_workflow", {
             ...(workflowMilestone ? SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC : SPAWN_WORKFLOW_TOOL_SPEC),
             handler: async (args: SpawnWorkflowToolArgs, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.start === true && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
                 let workspaceInherited = false;
                 if (args.start === true && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
@@ -3920,14 +3940,13 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("update_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
                 if (!controlBridge?.updateWorkflow) return "Error: update_workflow is not available in this session.";
                 // A failure the bridge did not answer is still answered with its code and reason (batch 7, n-3).
                 try { return await controlBridge.updateWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: !insideWorkflow }),
+            ...readWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("read_workflow");
                 if (!controlBridge?.readWorkflow) return "Error: read_workflow is not available in this session.";
@@ -3935,14 +3954,13 @@ export class ManagedSession {
                 try { return await controlBridge.readWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
-        // Stage 2.1: the session's Workflow Definitions (definition-tool.ts): list, read, save and start. Refused inside a Workflow
-        // (A1), as the other definition tools are.
+        // Stage 2.1 / Issue #570 (Option A): the session's Workflow Definitions (definition-tool.ts).
         // Every turn's host runs a Workflow test, a frozen 1.0.82 turn's included.
         const workflowDefinitionTool = defineTool(WORKFLOW_DEFINITION_TOOL, {
             ...workflowDefinitionToolSpec({ milestone: workflowSpecs.milestone }),
             handler: async (args: Record<string, unknown>, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(WORKFLOW_DEFINITION_TOOL);
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.operation === "start" && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (!controlBridge?.workflowDefinition) return "Error: workflow_definition is not available in this session.";
                 let workspaceInherited = false;
                 if (args.operation === "start" && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
@@ -6330,6 +6348,7 @@ export class ManagedSession {
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
+        if (config.canReadWorkerDisk !== undefined) this.config.canReadWorkerDisk = config.canReadWorkerDisk;
     }
 
     requiresInheritedPolicyRebind(config: ManagedSessionConfig): boolean {

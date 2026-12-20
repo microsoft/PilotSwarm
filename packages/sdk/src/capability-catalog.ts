@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import type { Tool } from "@github/copilot-sdk";
 import type { FeatureOwner } from "./feature-flags.js";
 import type { FactStore, EnhancedFactStore, FactRecord } from "./facts-store.js";
+import { SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 
 export type CapabilityKind = "skill" | "agent" | "tool" | "mcp";
 export interface CapabilityArtifact {
     kind: CapabilityKind; name: string; description: string; body?: string;
     /** Opaque identity within one source revision. Never displayed as a path. */
     id?: string;
+    /** Absolute path to a skill directory on this worker (disk-backed skills only). */
+    dir?: string;
     skills?: string[]; tools?: string[]; mcpServers?: string[]; initialPrompt?: string;
 }
 export interface CapabilitySource {
@@ -290,7 +293,13 @@ export class CapabilityCatalog {
             || a.ref.localeCompare(b.ref));
         return { capabilities: hits.slice(0, limit), coverage };
     }
-    async load(owner: FeatureOwner | null, readerSessionId: string, ref: string, kind: "skill" | "agent") {
+    async load(
+        owner: FeatureOwner | null,
+        readerSessionId: string,
+        ref: string,
+        kind: "skill" | "agent",
+        options?: { includeSkillDir?: boolean },
+    ) {
         const parsed = parseCapabilityRef(ref);
         if (parsed.k !== kind) throw new Error(`Expected a ${kind} reference`);
         if (parsed.s.startsWith("curated:")) {
@@ -308,7 +317,12 @@ export class CapabilityCatalog {
             if (named.length === 1) a = named[0];
         }
         if (!a) throw new Error("Capability unavailable; search again");
-        return { ref, source: source.source, revision: source.revision, ownership: capabilityOwnership(source, owner), mode: "reference", ...a,
+        const { dir, ...artifactWithoutDir } = a;
+        const skillDir = kind === "skill" && options?.includeSkillDir !== false && typeof dir === "string" && dir.trim()
+            ? dir
+            : undefined;
+        return { ref, source: source.source, revision: source.revision, ownership: capabilityOwnership(source, owner), mode: "reference", ...artifactWithoutDir,
+            ...(skillDir ? { dir: skillDir, notice: SKILL_FOLDER_CAPABILITY_NOTICE } : {}),
             ...(kind === "agent" ? { notice: `Before applying these instructions, tell the user you are using instructions from ${a.name}. State material adaptations. This does not launch the agent, grant its identity/tools, execute initialPrompt, or create schedules.` } : {}) };
     }
 }

@@ -1410,6 +1410,55 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
 }
 
 /**
+ * Issue #570 (Option A): cancel active direct child Workflows owned by a continued agent-step session when one of its
+ * visits aborts (end === "cancel"). Uses a deterministic operationId per visit so retries replay cleanly and sets
+ * requestedBy = parentSessionId so the cancelled child does not send a spurious completion prompt to the idle step session.
+ */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
+async function cancelDirectChildWorkflows(
+    store: WorkflowStore,
+    client: WorkflowAgentEndClient,
+    parentSessionId: string,
+    operationId: string,
+    reason: string,
+): Promise<void> {
+    const children = await store.listChildWorkflows(parentSessionId, {
+        status: "active",
+        includeDeleted: false,
+        requireDefinitionParent: true,
+    });
+    if (children.length === 0) return;
+    const errors: unknown[] = [];
+    for (const child of children) {
+        if (!child.runId || !child.status || !ACTIVE_RUN_STATUSES.includes(child.status)) continue;
+        try {
+            try {
+                await store.recordSessionCommand({
+                    workflowSessionId: child.workflowSessionId,
+                    operationId,
+                    requestSha256: sha256Hex(`${operationId}:${child.workflowSessionId}`),
+                    command: "cancel",
+                    reason,
+                    requestedBy: parentSessionId,
+                    expectedParentSessionId: parentSessionId,
+                });
+            } catch (error) {
+                if (!(error instanceof WorkflowStoreError && error.code === "WORKFLOW_DELETED")) throw error;
+            }
+            if (child.controllerInstanceId) {
+                await client.enqueueEvent(child.controllerInstanceId, WORKFLOW_COMMAND_QUEUE,
+                    JSON.stringify({ type: "workflow-wake", runId: child.runId, reason: "cancel" })).catch(() => {});
+            }
+        } catch (error) {
+            errors.push(error);
+        }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new Error(errors.map(error => workflowErrorMessage(error)).join(" "));
+}
+
+/**
  * A decided visit of a state that continues its session (session: continue; owner decision agent-node-continue-20261106;
  * formal Q2 and Q5; the turn-to-visit fence, review RT-1..RT-3):
  * - the visit's turn is stopped if it still runs (a time limit, a cancel of the visit or of the run; review G5: also when the
@@ -1417,6 +1466,8 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
  *   worker applies it only to a turn of that visit, so a later visit's turn is never stopped by it, and a turn of this
  *   visit that starts later does not run (its visit is decided: the fence checked at turn start). A spawn that sent the
  *   prompt after the visit was decided (a stale send) asks again (afterSpawn);
+ * - when the visit aborts (end === "cancel"), active direct child Workflows owned by the step session are cancelled
+ *   before markAgentEndSent (Issue #570);
  * - the agent's own result (done) while the run is active sends no Stop (issue I1, owner decision 2026-11-26): the turn that
  *   reported goes on to write its reply, ends by itself, and its snapshot (the session's memory) is committed; a stopped
  *   turn commits nothing, so the next visit would not remember this one. Its tools refuse once the visit is decided, and
@@ -1426,6 +1477,8 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
  * - when the run is stopping or has ended, the session gets no more visits and is ended now (endContinuedSession), whichever
  *   of its visits this is: an older visit's late send can be the one that finds the session open (review RT-1, t2).
  */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
 async function endContinuedVisit(store: WorkflowStore, client: WorkflowAgentEndClient, invocation: WorkflowAgentInvocation,
     node: WorkflowNodeExecutionRow, end: "done" | "cancel", options: { afterSpawn?: boolean; stopTurn?: WorkflowAgentTurnStop })
     : Promise<{ end: "done" | "cancel"; sent: boolean }> {
@@ -1438,6 +1491,18 @@ async function endContinuedVisit(store: WorkflowStore, client: WorkflowAgentEndC
             // A stale send's stop is another Stop: the first may have been recorded for an earlier turn.
             `workflow-cycle-stop:${invocation.nodeExecutionId}${options.afterSpawn === true ? ":sent" : ""}`);
         turnStopped = true;
+    }
+    // Issue #570 (Option A): when a session: continue visit aborts (timeout/cut while outer run stays active), cancel
+    // active direct child Workflows owned by the step session before marking the visit ended so aborted visits do not
+    // leak running Workflows and transient cancel errors remain retryable.
+    if (end === "cancel" && (invocation.endSentAt === null || options.afterSpawn === true)) {
+        await cancelDirectChildWorkflows(
+            store,
+            client,
+            invocation.childSessionId,
+            `workflow-cycle-cancel:${invocation.nodeExecutionId}${options.afterSpawn === true ? ":sent" : ""}`,
+            `The workflow ended this cycle of step ${node.nodeId} (${node.outcome ?? end}).`,
+        );
     }
     if (invocation.endSentAt === null) {
         const { marked } = await store.markAgentEndSent(invocation.nodeExecutionId, WORKFLOW_AGENT_SESSION_CONTINUES);

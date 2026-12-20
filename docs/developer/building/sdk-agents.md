@@ -230,8 +230,7 @@ The worker supplies the actual agent definitions and tool handlers. The client o
 - an agent in a package may list Workflow Definitions to suggest
   (`workflows:` in its front matter); see
   [Workflow Definitions in a package](../../building-agent-packages.md#6a-workflow-definitions--workflowsname)
-- an agent that lists definitions cannot be an agent step's agent
-  (`AGENT_HAS_WORKFLOWS`)
+- an agent that lists definitions may run as an agent step's agent and start its own Workflows within the level-2 depth cap
 
 ### Tools
 
