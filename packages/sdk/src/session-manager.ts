@@ -47,6 +47,7 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
+import { DEFAULT_ENDPOINT_RATE_LIMIT_COOLDOWN_MS, ProviderEndpointPool, type SessionEndpointPin } from "./provider-endpoint-pool.js";
 import { clipDescription } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1508,6 +1509,8 @@ export class SessionManager {
     private _getLineageSessionIds: ((sessionId: string) => Promise<string[]>) | null = null;
     /** Per-session critical sections; protects the SDK session handle and local session.db. */
     private sessionLocks = new Map<string, Promise<void>>();
+    /** Session-sticky multi-endpoint pool for providers with `endpoints[]`. */
+    private readonly endpointPool = new ProviderEndpointPool();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
@@ -2394,14 +2397,18 @@ export class SessionManager {
                 const registry = this.workerDefaults.modelProviders;
                 const descriptor = registry?.getDescriptor(this.normalizeModelRef(config.model));
                 if (!descriptor?.toolCatalog || descriptor.modelName !== model) return undefined;
-                const resolved = registry?.resolve(descriptor.qualifiedName);
-                if (!resolved?.sdkProvider || !needsByokRequestCompatibility(resolved.sdkProvider)) return undefined;
-                const provider = applyReasoningEffortToProviderConfig(resolved.sdkProvider, descriptor, config.reasoningEffort);
-                const endpoint = new URL(provider.baseUrl);
+                const candidates = registry?.resolveEndpoints(descriptor.qualifiedName) ?? [];
                 const target = new URL(request.url);
-                if (target.origin !== endpoint.origin
-                    || !target.pathname.startsWith(endpoint.pathname.replace(/\/+$/, "") + "/")) return undefined;
-                return descriptor.toolCatalog;
+                for (const resolved of candidates) {
+                    if (!resolved?.sdkProvider || !needsByokRequestCompatibility(resolved.sdkProvider)) continue;
+                    const provider = applyReasoningEffortToProviderConfig(resolved.sdkProvider, descriptor, config.reasoningEffort);
+                    const endpoint = new URL(provider.baseUrl);
+                    if (target.origin === endpoint.origin
+                        && target.pathname.startsWith(endpoint.pathname.replace(/\/+$/, "") + "/")) {
+                        return descriptor.toolCatalog;
+                    }
+                }
+                return undefined;
             } catch {
                 return undefined;
             }
@@ -3568,7 +3575,7 @@ export class SessionManager {
         const registry = this.workerDefaults.modelProviders;
         const effectiveModel = this.normalizeModelRef(config.model) || "";
         const resolvedProvider = registry?.resolve(effectiveModel);
-        const baseProviderConfig = this._resolveProviderConfig(effectiveModel);
+        const baseProviderConfig = this._resolveProviderConfig(effectiveModel, sessionId, leases);
         const sdkModelName = effectiveModel && registry?.getDescriptor(effectiveModel)?.modelName
             ? registry.getDescriptor(effectiveModel)!.modelName
             : effectiveModel;
@@ -4515,6 +4522,9 @@ export class SessionManager {
                 if (config.baseAgentPolicy?.version === "v2") {
                     existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
                 }
+                if (baseProviderConfig.endpointReservation) {
+                    this.endpointPool.commitReservation(baseProviderConfig.endpointReservation);
+                }
                 return existing;
             }
         }
@@ -4663,6 +4673,9 @@ export class SessionManager {
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
         }));
         this._setWarmSession(sessionId, managed, client);
+        if (baseProviderConfig.endpointReservation) {
+            this.endpointPool.commitReservation(baseProviderConfig.endpointReservation);
+        }
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
         if (snapshotRecord) this.workflowSnapshots.set(sessionId, snapshotRecord);
         this.workflowParentConfigs.set(sessionId, workflowParentConfig);
@@ -4714,6 +4727,7 @@ export class SessionManager {
         this.workflowParentConfigs.delete(sessionId);
         this.workflowParentAgentTools.delete(sessionId);
         this.sessionAgentCopies.delete(sessionId);
+        this.endpointPool.releaseSession(sessionId);
         this.sessionBindingFingerprints.delete(sessionId);
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
@@ -6825,13 +6839,93 @@ export class SessionManager {
     }
 
     /**
+     * Record an upstream 429 rate-limit error for `sessionId`'s currently
+     * pinned endpoint. Places that endpoint into cooldown and releases the
+     * session's warm handle + pin so the next attempt can land on a healthy
+     * endpoint when the provider has multiple endpoints configured.
+     *
+     * Acquires the per-session lock unless `options.lockHeld` is true.
+     */
+    async noteSessionRateLimit(
+        sessionId: string,
+        cooldownMs: number = DEFAULT_ENDPOINT_RATE_LIMIT_COOLDOWN_MS,
+        options?: { lockHeld?: boolean },
+    ): Promise<SessionEndpointPin | null> {
+        if (!options?.lockHeld) {
+            return this._withSessionLock(
+                sessionId,
+                "noteSessionRateLimit",
+                () => this.noteSessionRateLimit(sessionId, cooldownMs, { lockHeld: true }),
+            );
+        }
+        const pin = this.endpointPool.recordRateLimit(sessionId, cooldownMs);
+        if (!pin) return null;
+        const existingWarm = this.sessions.get(sessionId);
+        if (existingWarm) {
+            try {
+                await this._cancelAndDisconnect(sessionId, existingWarm, "provider rate limit failover");
+            } catch {
+                // Best-effort disconnect; forget the warm handle regardless.
+            }
+            this._forgetWarmSession(sessionId);
+        }
+        return pin;
+    }
+
+    /** Inspect a session's current multi-endpoint pin (for observability/tests). */
+    getSessionEndpointPin(sessionId: string): SessionEndpointPin | null {
+        return this.endpointPool.getPin(sessionId);
+    }
+
+    /**
      * Resolve the provider config for a given model.
      * Prefers ModelProviderRegistry, falls back to legacy single provider.
+     * When `sessionId` is supplied and the provider declares multiple endpoints:
+     * - If `leases` is supplied (in-flight `getOrCreate`), reserves an endpoint
+     *   immediately so concurrent session opens spread evenly and releases the
+     *   reservation in `finally` unless committed via `commitReservation()`.
+     * - Otherwise performs a pure `pickForSession()` without mutating pool state.
      */
-    private _resolveProviderConfig(model?: string): Record<string, any> {
+    private _resolveProviderConfig(
+        model?: string,
+        sessionId?: string,
+        leases?: Array<() => void>,
+    ): Record<string, any> {
         // 1. Try the multi-provider registry
         const registry = this.workerDefaults.modelProviders;
         if (registry) {
+            const candidates = sessionId ? registry.resolveEndpoints(model) : [];
+            if (sessionId && candidates.length > 1) {
+                const sdkCandidates = candidates
+                    .filter((c): c is typeof c & { sdkProvider: NonNullable<typeof c.sdkProvider> } => !!c.sdkProvider)
+                    .map((c) => ({ resolved: c, baseUrl: c.sdkProvider.baseUrl }));
+                if (sdkCandidates.length > 0) {
+                    if (leases) {
+                        const { candidate, reservation } = this.endpointPool.reserveForSession(
+                            sessionId,
+                            sdkCandidates[0].resolved.providerId,
+                            sdkCandidates,
+                        );
+                        leases.push(() => this.endpointPool.releaseReservation(reservation));
+                        return {
+                            providerId: candidate.resolved.providerId,
+                            provider: attachWorkloadIdentity(candidate.resolved),
+                            endpointReservation: reservation,
+                        };
+                    }
+                    const { candidate, pin } = this.endpointPool.pickForSession(
+                        sessionId,
+                        sdkCandidates[0].resolved.providerId,
+                        sdkCandidates,
+                    );
+                    return {
+                        providerId: candidate.resolved.providerId,
+                        provider: attachWorkloadIdentity(candidate.resolved),
+                        endpointPin: pin,
+                        endpointPoolSize: sdkCandidates.length,
+                    };
+                }
+            }
             const resolved = registry.resolve(model);
             if (resolved) {
                 if (resolved.type === "github") {

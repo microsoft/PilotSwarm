@@ -158,6 +158,20 @@ export function toSdkProviderType(type: ProviderType): "openai" | "azure" | "ant
     return type as "openai" | "azure" | "anthropic";
 }
 
+/** A single backend endpoint entry inside `ModelProviderConfig.endpoints`. */
+export interface ModelProviderEndpointConfig {
+    /** API endpoint URL (same format as `ModelProviderConfig.baseUrl`). */
+    baseUrl: string;
+    /** Optional per-endpoint API key (`env:VAR_NAME` supported). Ignored on workload-identity providers. */
+    apiKey?: string;
+    /** Optional Azure API version override (type=azure only). */
+    apiVersion?: string;
+    /** Optional extra non-secret HTTP headers merged on top of provider-level headers. */
+    headers?: Record<string, string>;
+}
+
+export type ModelProviderEndpointEntry = string | ModelProviderEndpointConfig;
+
 /** A single provider entry in model_providers.json. */
 export interface ModelProviderConfig {
     /** Unique identifier for this provider (e.g. "azure-openai", "github-copilot"). */
@@ -170,12 +184,18 @@ export interface ModelProviderConfig {
      */
     githubToken?: string;
     /**
-     * API endpoint URL. Required for non-github providers.
+     * API endpoint URL. Required for non-github providers (unless `endpoints` is provided).
      * For Azure: base URL without /deployments/ (e.g. https://resource.openai.azure.com/openai)
      * For OpenAI: https://api.openai.com/v1
      * For Anthropic: https://api.anthropic.com
      */
     baseUrl?: string;
+    /**
+     * Optional list of backend endpoints for session-sticky load balancing
+     * across regions or accounts under one logical provider and budget.
+     * Backward-compatible: when omitted, `baseUrl` is used as the sole endpoint.
+     */
+    endpoints?: ModelProviderEndpointEntry[];
     /** API key. Supports `env:VAR_NAME` syntax. */
     apiKey?: string;
     /** Azure API version (type=azure only). Defaults to "2024-10-21". */
@@ -422,6 +442,37 @@ export function providerHeaders(provider: Pick<ModelProviderConfig, "headers">):
     return { ...provider.headers };
 }
 
+function mergeHeadersCaseInsensitive(
+    base?: Record<string, string>,
+    override?: Record<string, string>,
+): Record<string, string> | undefined {
+    if (!base && !override) return undefined;
+    const out: Record<string, string> = {};
+    const keyByLower = new Map<string, string>();
+    for (const src of [base, override]) {
+        if (!src) continue;
+        for (const [k, v] of Object.entries(src)) {
+            const lower = k.toLowerCase();
+            const existingKey = keyByLower.get(lower);
+            if (existingKey && existingKey !== k) {
+                delete out[existingKey];
+            }
+            keyByLower.set(lower, k);
+            out[k] = v;
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function validateTypeSafeUrl(rawUrl: string, label: string): void {
+    let url: URL | null = null;
+    try { url = new URL(String(rawUrl)); } catch { /* reported below */ }
+    const path = url ? url.pathname.replace(/\/$/, "") : "";
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !path.endsWith("/v1")) {
+        throw new Error(`Invalid baseUrl on ${label}: a typesafe provider needs an HTTPS base URL ending in /v1, such as https://api.typesafe.ai/v1.`);
+    }
+}
+
 /**
  * A `typesafe` type (TypeSafe's System One API, for example Jev) serves Workflow decisions only: it declares at least one
  * `decisionModels` entry and no chat `models`, and its `baseUrl` is HTTPS and ends in `/v1`. Adding it to the file is the
@@ -437,13 +488,126 @@ function validateTypeSafeProvider(provider: ModelProviderConfig): void {
         throw new Error(`Invalid ${label}: a typesafe provider needs at least one decisionModels entry.`);
     }
     if (provider.baseUrl !== undefined) {
-        let url: URL | null = null;
-        try { url = new URL(String(provider.baseUrl)); } catch { /* reported below */ }
-        const path = url ? url.pathname.replace(/\/$/, "") : "";
-        if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !path.endsWith("/v1")) {
-            throw new Error(`Invalid baseUrl on ${label}: a typesafe provider needs an HTTPS base URL ending in /v1, such as https://api.typesafe.ai/v1.`);
+        validateTypeSafeUrl(provider.baseUrl, label);
+    }
+    if (Array.isArray(provider.endpoints)) {
+        for (const [index, raw] of provider.endpoints.entries()) {
+            const url = typeof raw === "string" ? raw : raw?.baseUrl;
+            if (url !== undefined) {
+                validateTypeSafeUrl(url, `endpoint ${index} on ${label}`);
+            }
         }
     }
+}
+
+function validateProviderEndpoints(provider: ModelProviderConfig): void {
+    const endpoints: unknown = provider.endpoints;
+    if (endpoints === undefined) return;
+    const label = `provider ${JSON.stringify(provider.id)}`;
+    if (provider.type === "github") {
+        throw new Error(
+            `Invalid endpoints on ${label}: github providers use the native Copilot transport and do not accept endpoints.`,
+        );
+    }
+    if (!Array.isArray(endpoints) || endpoints.length === 0) {
+        throw new Error(`Invalid endpoints on ${label}: expected a non-empty array of endpoint URLs or endpoint objects.`);
+    }
+    for (const [index, raw] of endpoints.entries()) {
+        const entryLabel = `endpoint ${index} on ${label}`;
+        if (typeof raw === "string") {
+            const trimmed = raw.trim();
+            if (!trimmed) {
+                throw new Error(`Invalid ${entryLabel}: expected a non-empty baseUrl string.`);
+            }
+            let parsed: URL | null = null;
+            try { parsed = new URL(trimmed); } catch { /* reported below */ }
+            if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+                throw new Error(`Invalid ${entryLabel}: ${JSON.stringify(trimmed)} is not a valid HTTP(S) URL.`);
+            }
+            continue;
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            throw new Error(`Invalid ${entryLabel}: expected a URL string or an object with baseUrl.`);
+        }
+        const entry = raw as Record<string, unknown>;
+        for (const key of Object.keys(entry)) {
+            if (key !== "baseUrl" && key !== "apiKey" && key !== "apiVersion" && key !== "headers") {
+                throw new Error(`Invalid ${key} on ${entryLabel}: only baseUrl, apiKey, apiVersion, and headers are allowed.`);
+            }
+        }
+        if (typeof entry.baseUrl !== "string" || !entry.baseUrl.trim()) {
+            throw new Error(`Invalid baseUrl on ${entryLabel}: expected a non-empty string.`);
+        }
+        let parsed: URL | null = null;
+        try { parsed = new URL(entry.baseUrl.trim()); } catch { /* reported below */ }
+        if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+            throw new Error(`Invalid baseUrl on ${entryLabel}: ${JSON.stringify(entry.baseUrl)} is not a valid HTTP(S) URL.`);
+        }
+        if (entry.apiKey !== undefined && typeof entry.apiKey !== "string") {
+            throw new Error(`Invalid apiKey on ${entryLabel}: expected a string.`);
+        }
+        if (entry.apiVersion !== undefined && typeof entry.apiVersion !== "string") {
+            throw new Error(`Invalid apiVersion on ${entryLabel}: expected a string.`);
+        }
+        if (entry.headers !== undefined) {
+            validateProviderHeaders({
+                id: `${provider.id}[endpoint:${index}]`,
+                type: provider.type,
+                headers: entry.headers as Record<string, string>,
+            });
+        }
+    }
+}
+
+/**
+ * Normalize `provider.baseUrl` + `provider.endpoints` into an ordered,
+ * deduplicated list of endpoint configs. When only `baseUrl` is configured,
+ * returns a single-element array identical to legacy behavior.
+ */
+export function normalizeProviderEndpoints(
+    provider: Pick<ModelProviderConfig, "baseUrl" | "endpoints" | "apiKey" | "apiVersion" | "headers">,
+): ModelProviderEndpointConfig[] {
+    const result: ModelProviderEndpointConfig[] = [];
+    const indexByKey = new Map<string, number>();
+    const upsert = (ep: ModelProviderEndpointConfig) => {
+        const trimmed = ep.baseUrl.trim();
+        if (!trimmed) return;
+        const normKey = trimmed.replace(/\/+$/, "");
+        const existingIdx = indexByKey.get(normKey);
+        if (existingIdx !== undefined) {
+            const existing = result[existingIdx];
+            result[existingIdx] = {
+                baseUrl: existing.baseUrl,
+                ...(existing.apiKey !== undefined ? { apiKey: existing.apiKey } : {}),
+                ...(ep.apiKey !== undefined ? { apiKey: ep.apiKey } : {}),
+                ...(existing.apiVersion !== undefined ? { apiVersion: existing.apiVersion } : {}),
+                ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
+                ...(existing.headers || ep.headers ? { headers: mergeHeadersCaseInsensitive(existing.headers, ep.headers) } : {}),
+            };
+            return;
+        }
+        indexByKey.set(normKey, result.length);
+        result.push({
+            baseUrl: trimmed,
+            ...(ep.apiKey !== undefined ? { apiKey: ep.apiKey } : {}),
+            ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
+            ...(ep.headers ? { headers: { ...ep.headers } } : {}),
+        });
+    };
+
+    if (typeof provider.baseUrl === "string" && provider.baseUrl.trim()) {
+        upsert({ baseUrl: provider.baseUrl });
+    }
+    if (Array.isArray(provider.endpoints)) {
+        for (const raw of provider.endpoints) {
+            if (typeof raw === "string") {
+                upsert({ baseUrl: raw });
+            } else if (raw && typeof raw === "object" && typeof raw.baseUrl === "string") {
+                upsert(raw);
+            }
+        }
+    }
+    return result;
 }
 
 function validateDecisionModels(provider: ModelProviderConfig): void {
@@ -502,6 +666,7 @@ export class ModelProviderRegistry {
         // the load whether or not its key happens to be set.
         for (const p of config.providers) {
             validateProviderHeaders(p);
+            validateProviderEndpoints(p);
             validateDecisionModels(p);
             validateTypeSafeProvider(p);
         }
@@ -530,9 +695,18 @@ export class ModelProviderRegistry {
                 if (providerTypeUsesWorkloadIdentity(p.type)) {
                     return true;
                 }
-                return !!resolveEnvValue(p.apiKey);
+                if (resolveEnvValue(p.apiKey)) return true;
+                const eps = normalizeProviderEndpoints(p);
+                return eps.some((ep) => !!resolveEnvValue(ep.apiKey));
             }))
-            .map(p => ({ ...p, models: p.models ?? [] }));
+            .map(p => {
+                const eps = p.type === "github" ? [] : normalizeProviderEndpoints(p);
+                return {
+                    ...p,
+                    ...(p.baseUrl || eps.length === 0 ? {} : { baseUrl: eps[0].baseUrl }),
+                    models: p.models ?? [],
+                };
+            });
 
         // Build lookups
         for (const p of this.providers) {
@@ -688,7 +862,59 @@ export class ModelProviderRegistry {
         const desc = this.descriptors.get(q);
         if (!provider || !desc) return undefined;
 
+        if (provider.type !== "github" && Array.isArray(provider.endpoints) && provider.endpoints.length > 0) {
+            return this.resolveEndpoints(q)[0];
+        }
         return this.resolveCatalogProvider(provider, desc);
+    }
+
+    /**
+     * Resolve all configured backend endpoints for a model reference.
+     *
+     * For single-endpoint providers (and `github`), returns a 1-element array
+     * matching `resolve(ref)`. For providers with `endpoints[]`, returns one
+     * `ResolvedProvider` per usable endpoint in declaration order so callers
+     * can perform session-sticky endpoint placement.
+     */
+    resolveEndpoints(ref?: string): ResolvedProvider[] {
+        const q = this.normalize(ref);
+        if (!q) return [];
+
+        const provider = this.qualifiedToProvider.get(q);
+        const desc = this.descriptors.get(q);
+        if (!provider || !desc) return [];
+
+        if (provider.type === "github") {
+            const single = this.resolveCatalogProvider(provider, desc);
+            return single ? [single] : [];
+        }
+
+        const endpoints = normalizeProviderEndpoints(provider);
+        if (endpoints.length === 0) {
+            const single = this.resolveCatalogProvider(provider, desc);
+            return single ? [single] : [];
+        }
+
+        const usesWorkloadIdentity = providerTypeUsesWorkloadIdentity(provider.type);
+        const resolved: ResolvedProvider[] = [];
+        for (const ep of endpoints) {
+            const effectiveApiKey = usesWorkloadIdentity
+                ? undefined
+                : resolveEnvValue(ep.apiKey ?? provider.apiKey);
+            if (!usesWorkloadIdentity && !effectiveApiKey && (ep.apiKey !== undefined || provider.apiKey !== undefined)) {
+                continue;
+            }
+            const mergedHeaders = mergeHeadersCaseInsensitive(provider.headers, ep.headers);
+            const entry = this.resolveCatalogProvider({
+                ...provider,
+                baseUrl: ep.baseUrl,
+                ...(ep.apiKey !== undefined ? { apiKey: ep.apiKey } : {}),
+                ...(ep.apiVersion !== undefined ? { apiVersion: ep.apiVersion } : {}),
+                ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+            }, desc);
+            if (entry) resolved.push(entry);
+        }
+        return resolved;
     }
 
     private resolveCatalogProvider(provider: CatalogProviderConfig, desc: ModelDescriptor): ResolvedProvider | undefined {
