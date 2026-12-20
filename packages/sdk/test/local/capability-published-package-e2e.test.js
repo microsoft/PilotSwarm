@@ -232,7 +232,7 @@ async function exercisePublishedCapabilities(env, storedBaseV2) {
                 expect(opened).toHaveLength(2);
                 expect(opened[0].handle.disconnect).toHaveBeenCalledOnce();
                 expect(opened[1].config.mcpServers).toMatchObject({
-                    published_records: { command: "node", tools: ["*"] },
+                    published_records: { command: process.execPath, tools: ["published_mcp_lookup"] },
                 });
                 const attached = rebound.config.tools.find(tool => tool.name === "published_lookup");
                 await expect(attached.handler({ value: "record-7" }, {})).resolves.toEqual({
