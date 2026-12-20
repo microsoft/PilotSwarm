@@ -996,6 +996,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     featureToolFingerprint?: string;
     /** Internal runtime-only Copilot tool selectors to exclude for this session. */
     excludedTools?: string[];
+    /** Runtime-only: whether this session retains at least one tool able to read files on the worker disk. */
+    canReadWorkerDisk?: boolean;
     /** Internal hash of resolved provider endpoint/credential; never serialized or exposed. */
     providerFingerprint?: string;
     /** Internal exact model admitted for this turn; a later CMS change aborts before execution. */

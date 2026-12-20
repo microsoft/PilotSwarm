@@ -2461,8 +2461,8 @@ export class PilotSwarmWorker {
             for (const skillsDir of this.config.skillDirectories) {
                 this._loadedSkillDirs.push(skillsDir);
                 for (const skill of loadSkillsSync(skillsDir)) {
-                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
-                this._loadedSkills.set(skill.name, skill);
+                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
+                    this._loadedSkills.set(skill.name, skill);
                     this._loadedSkillsAll.push(skill);
                 }
             }
@@ -2493,7 +2493,7 @@ export class PilotSwarmWorker {
             this._directConfigMcpNames = Object.keys(this.config.mcpServers);
             for (const name of this._directConfigMcpNames) this._deploymentMcpNames.add(name);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
         this._appDefaultPrompt = mergePromptSections([
             this._appDefaultPrompt,
@@ -2904,11 +2904,22 @@ export class PilotSwarmWorker {
             // publishers remain discoverable but cannot enter a static or
             // unrelated agent's prompt through a declared name collision.
             const deploymentSkills = pool.filter(skill => !this._skillPackageOwner(skill));
-            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(agent.prompt, agent.skills,
-                [...deploymentSkills, ...ownSkills]).prompt;
-            // V1 retains its existing declared-skill composition exactly.
+            const v2Skills = [...deploymentSkills, ...ownSkills];
+            const v1Skills = [...pool, ...ownSkills];
+            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v2Skills, { includeSkillDir: true },
+            ).prompt;
+            (agent as any).baseV2PromptWithoutSkillDirs = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v2Skills,
+            ).prompt;
+            // V1 retains its existing declared-skill composition.
             // Own-package skills go last so they win a name collision.
-            const composed = composeDeclaredSkillsPrompt(agent.prompt, agent.skills, [...pool, ...ownSkills]);
+            const composed = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v1Skills, { includeSkillDir: true },
+            );
+            (agent as any).promptWithoutSkillDirs = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v1Skills,
+            ).prompt;
             // Compose onto the agent itself: each copy of a shadowed name
             // keeps its own composed prompt instead of fighting over one
             // name-keyed lookup entry.
@@ -2946,6 +2957,10 @@ export class PilotSwarmWorker {
             const copyOf = (agent: any): AgentCopyEntry => ({
                 prompt: agent.prompt,
                 ...(agent.baseV2Prompt ? { baseV2Prompt: agent.baseV2Prompt } : {}),
+                ...(agent.promptWithoutSkillDirs && agent.promptWithoutSkillDirs !== agent.prompt
+                    ? { promptWithoutSkillDirs: agent.promptWithoutSkillDirs } : {}),
+                ...(agent.baseV2PromptWithoutSkillDirs && agent.baseV2PromptWithoutSkillDirs !== agent.baseV2Prompt
+                    ? { baseV2PromptWithoutSkillDirs: agent.baseV2PromptWithoutSkillDirs } : {}),
                 toolNames: [...(agent.tools ?? [])],
                 ...(agent.initialRequiredTool ? { initialRequiredTool: agent.initialRequiredTool } : {}),
                 ...(Array.isArray(agent.workflows) && agent.workflows.length > 0 ? { workflows: [...agent.workflows] } : {}),
@@ -3068,12 +3083,20 @@ export class PilotSwarmWorker {
         const source: CapabilitySource = { id: `static:${capabilityHash(skillsDir).slice(0, 20)}`, name: sourceName,
             source: "static", scope: "shared", revision: "", artifacts: [], tools: new Map(), mcpServers: {}, unlisted: true };
         for (const skill of loadSkillsSync(skillsDir)) {
-            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
+            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
             this._loadedSkills.set(skill.name, skill);
             this._loadedSkillsAll.push(skill);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
+    }
+
+    /** Content-only revision for static capability sources (excludes worker-local skill dir paths). */
+    private _staticCapabilityRevision(source: CapabilitySource): string {
+        return capabilityHash({
+            artifacts: source.artifacts.map(({ dir: _dir, ...artifact }) => artifact),
+            mcp: source.mcpServers,
+        });
     }
 
     private _loadPluginDir(absDir: string, layer: "system" | "management" | "app"): void {
@@ -3103,7 +3126,7 @@ export class PilotSwarmWorker {
         if (fs.existsSync(skillsDir)) {
             if (!pinnedRevision) this._loadedSkillDirs.push(skillsDir);
             for (const skill of loadSkillsSync(skillsDir)) {
-                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
+                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
                 if (!pinnedRevision) this._loadedSkills.set(skill.name, skill);
                 // Keep every copy with provenance: same-named skills from two
                 // package copies must not collapse before per-agent compose.
@@ -3235,7 +3258,7 @@ export class PilotSwarmWorker {
             this._agentPackageMcpServersByPackage.set(mcpPackageProvenance.packageId, source.mcpServers);
         }
 
-        if (!source.revision) source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        if (!source.revision) source.revision = this._staticCapabilityRevision(source);
         if (!pinnedRevision) this._capabilitySources.push(source);
         else this._pinnedCapabilitySources.set(source.id, source);
 

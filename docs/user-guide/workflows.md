@@ -538,11 +538,19 @@ and an agent step sits at its Workflow's level.
    - an agent step whose Workflow is already at level 2 (such as a third nested
      Workflow, or a Workflow started by a level-2 sub-agent) sits at level 2
      and cannot delegate further.
-5. **Nothing inside a Workflow can start, change or save a Workflow.**
-   *Why:* a Workflow's shape comes from its definition, which you can read and
-   review before it runs. If agents could grow new Workflows from the inside,
-   the run would no longer match what you approved. Child Workflows are
-   declared in the definition, with `spawn` steps.
+5. **A session inside a Workflow may run only its own Workflows, within the same limits.**
+   An agent step and its sub-agents may save, test, start and control their own
+   Workflows with the built-in `workflow_definition` and `update_workflow`
+   tools, inside the level-2 depth limit and the 100-child budget. They cannot
+   change or control the enclosing Workflow or any ancestor Workflow
+   (`FORBIDDEN`), cannot answer `approval` states (`approval_respond` is
+   refused), cannot use person-mode MCP or HTTP definition routes
+   (`WORKFLOW_DEFINITION_TOOLS_REFUSED`), and keep the enclosing Workflow's
+   pinned workspace. A parent asked by its child to change a definition decides
+   on its own.
+   *Why:* a specialist agent works the same inside and outside a Workflow, while
+   the enclosing Workflow's pinned revision, depth cap, child budget and human
+   approval boundaries stay enforced.
 6. **An agent step's tool list applies to every sub-agent under it.**
    *Why:* delegating must not be a way around the limits that the Workflow's
    author set.
@@ -850,9 +858,9 @@ tool, `enable_workflows`. Turning them on adds the tools below and about
 | Tool | Who has it | Use it to |
 |---|---|---|
 | `enable_workflows` | A session with Workflows off | Turn Workflows on. |
-| `workflow_definition` | A session with Workflows on, not inside a Workflow | `list`, `read`, `save`, `start`, `test`, `card` and `delete` this session's definitions. |
+| `workflow_definition` | A session with Workflows on | `list`, `read`, `save`, `start`, `test`, `card` and `delete` this session's definitions. |
 | `read_workflow` | A session with Workflows on | Read one Workflow. |
-| `update_workflow` | A session with Workflows on, not inside a Workflow | Control one Workflow. |
+| `update_workflow` | A session with Workflows on | Control one Workflow (own Workflows; enclosing Workflow stays read-only, `approval_respond` refused inside a Workflow). |
 | `send_workflow_input` | A session with Workflows on | Give a waiting `receive` step a typed message. |
 | `respond_session_request` | A session with Workflows on | Answer a Workflow's request. |
 | `complete_workflow_node` | Only an agent step's own session | Finish that step. |
@@ -926,7 +934,9 @@ check is made when the command arrives: a command allowed then still finishes
 if a session in between is deleted while it runs. A session above the
 starter controls the live run only; a test run of the definition stays with
 the session that started the Workflow. A session inside a Workflow (an agent
-step or one of its sub-agents) has no `update_workflow` at all. A refusal of a live Workflow is `FORBIDDEN`, and its
+step or one of its sub-agents) may control its own Workflows with
+`update_workflow` (except `approval_respond`), while the enclosing Workflow and
+any ancestor Workflow remain read-only. A refusal of a live Workflow is `FORBIDDEN`, and its
 message names the rule. After a Workflow is cleaned up, the session that
 started it and the sessions above that one still read its outcome with
 `read_workflow`; anyone else gets `WORKFLOW_NOT_FOUND`. `send_workflow_input`

@@ -177,8 +177,7 @@ export interface WorkflowPublicationAgent extends WorkflowAgentDefinition {
      */
     workflowInterface?: JsonValue;
     /**
-     * Workflow Simplified stage 2.3 (A2): the agent names Workflow Definitions its session may start (its workflows list). An
-     * agent state may not use it: refused at save and at Start (AGENT_HAS_WORKFLOWS).
+     * The agent names Workflow Definitions to suggest to its session (its workflows list).
      */
     bringsWorkflows?: boolean;
 }
@@ -218,19 +217,10 @@ export function agentBringsWorkflowsRefusal(stateId: string, agentName: string, 
  * A2 at save (stage 2.3): each agent state whose agent this host resolves, and which brings definitions, refuses the save.
  * An agent that does not resolve here is not refused at save (Start pins every named agent and refuses it then).
  */
-export async function requireNoAgentBringsWorkflows(host: Pick<WorkflowHost, "resolveAgent">, ir: WorkflowIR | null, callerSessionId: string,
-    nothing: string): Promise<void> {
-    if (!ir || !host.resolveAgent) return;
-    for (const node of Object.values(ir.nodes)) {
-        if (node.type !== "agent" || !("agent" in node.invoke)) continue;
-        let resolved: WorkflowPublicationAgent | null = null;
-        try {
-            resolved = await host.resolveAgent(node.invoke.agent.name, callerSessionId, node.invoke.agent.package);
-        } catch {
-            continue;
-        }
-        if (resolved?.bringsWorkflows) throw agentBringsWorkflowsRefusal(node.id, node.invoke.agent.name, nothing);
-    }
+export async function requireNoAgentBringsWorkflows(_host: Pick<WorkflowHost, "resolveAgent">, _ir: WorkflowIR | null, _callerSessionId: string,
+    _nothing: string): Promise<void> {
+    // Issue #570 (Option A): AGENT_HAS_WORKFLOWS lifted so type: agent steps can invoke workflow-capable specialists directly.
+    // Kept exported as a no-op for SDK API compatibility.
 }
 
 /**
@@ -286,8 +276,6 @@ async function publicationAgentPins(host: Pick<WorkflowHost, "resolveAgent">, ir
         if (!resolved) refuse(`Agent "${named.name}" of state '${node.id}' is not available to this workflow's owner; publication pins every named agent.`);
         else {
             if (resolved.system && resolved.creatable === false) refuse(`Agent "${named.name}" of state '${node.id}' is a worker-managed system agent; a workflow cannot run it.`);
-            // A2 (stage 2.3): an agent that brings definitions is never an agent state's agent.
-            if (resolved.bringsWorkflows) throw agentBringsWorkflowsRefusal(node.id, named.name, "Nothing was changed.");
             if (named.package !== null && resolved.packageName !== named.package) {
                 refuse(`Agent "${named.name}" of state '${node.id}' is not available from package "${named.package}".`);
             }

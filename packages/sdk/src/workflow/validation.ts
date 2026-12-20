@@ -39,7 +39,7 @@ function toValidationDiagnostic(d: WorkflowDiagnostic): WorkflowValidationDiagno
 /**
  * Pure, no-write validation of a Workflow YAML document against the compiler and host-level
  * scripts / Decision capability posture. Session-bound checks (WORKFLOW_NAME_MISMATCH,
- * AGENT_HAS_WORKFLOWS, WORKFLOW_SPAWN_DEFINITION_MISSING, session tool grants, and REVISION_STALE)
+ * WORKFLOW_SPAWN_DEFINITION_MISSING, session tool grants, and REVISION_STALE)
  * run only at save or start on a specific session.
  */
 export async function validateWorkflowYaml(

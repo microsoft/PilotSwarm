@@ -36,37 +36,39 @@ test("the refusal in words: the tools' JSON refusal with its code", () => {
         { ok: false, error: { code: WORKFLOW_DEFINITION_TOOLS_REFUSED, message: WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT } });
 });
 
-test("spawn_workflow refuses before anything else when its caller is inside a Workflow; elsewhere it runs as before", async () => {
-    const deps = (refused) => ({
-        parentSessionId: "C", enabled: () => true, definitionToolsRefused: async () => refused,
+test("spawn_workflow runs without inside-Workflow refusal by default (production bridge), while keeping optional definitionToolsRefused for compatibility", async () => {
+    const baseDeps = {
+        parentSessionId: "C", enabled: () => true,
         resolveOwner: async () => { throw new Error("not reached"); },
         captureToolBinding: async () => { throw new Error("not reached"); },
         workflowHost: async () => { throw new Error("not reached"); },
-    });
+    };
+    const deps = (refused) => ({ ...baseDeps, definitionToolsRefused: async () => refused });
     const older = "apiVersion: example.com/other\nkind: Workflow\nmetadata: { name: x, version: 1.0.0 }\n";
     const yaml = "apiVersion: pilotswarm.dev/v1\nkind: Workflow\nmetadata: { name: x, version: \"1.0.0\" }\ninitial: done\nstates:\n  done: { type: terminal, outcome: succeeded }\n";
-    // Inside a Workflow every document gets the same refusal, whatever its apiVersion.
+    // Production session-proxy omits definitionToolsRefused (Issue #570 Option A): reaches apiVersion check.
+    assert.equal(JSON.parse(await spawnWorkflowFromTool({ yaml: older }, { toolCallId: "t" }, baseDeps)).error.code, "WORKFLOW_API_VERSION");
+    // Explicit opt-in compatibility callback still refuses when supplied.
     assert.equal(await spawnWorkflowFromTool({ yaml: older }, { toolCallId: "t" }, deps(true)), workflowDefinitionToolsRefusal());
     assert.equal(await spawnWorkflowFromTool({ yaml }, { toolCallId: "t" }, deps(true)), workflowDefinitionToolsRefusal());
     assert.equal(JSON.parse(await spawnWorkflowFromTool({ yaml: older }, { toolCallId: "t" }, deps(false))).error.code, "WORKFLOW_API_VERSION");
-    // A lineage that cannot be read refuses the call (fail closed), coded, with its sanitized reason.
-    const failing = { ...deps(false), definitionToolsRefused: async () => { throw new Error("connection refused"); } };
+    const failing = { ...baseDeps, definitionToolsRefused: async () => { throw new Error("connection refused"); } };
     const answer = JSON.parse(await spawnWorkflowFromTool({ yaml }, { toolCallId: "t" }, failing));
     assert.equal(answer.ok, false);
     assert.equal(typeof answer.error.code, "string");
 });
 
-test("the model is declared no definition tools inside a Workflow, and keeps every other tool (A5)", () => {
+test("the model is declared workflow_definition and update_workflow inside a Workflow, and keeps every other tool (Issue #570 Option A)", () => {
     const names = defs => defs.map(def => def.name);
     for (const opts of [{}, { workflowMilestone: true }, { workflowMilestone: true, workflowAgentChild: true }]) {
         const outside = names(ManagedSession.subAgentToolDefs(opts));
         const inside = names(ManagedSession.subAgentToolDefs({ ...opts, workflowInsideWorkflow: true }));
         for (const tool of WORKFLOW_DEFINITION_TOOLS) {
-            // spawn_workflow is no longer declared anywhere (owner 2026-11-08T16:55Z); its handler refuses inside a Workflow.
+            // spawn_workflow is no longer declared anywhere; workflow_definition and update_workflow are declared inside a Workflow too.
             assert.equal(outside.includes(tool), tool !== "spawn_workflow", tool);
-            assert.ok(!inside.includes(tool), tool);
+            assert.equal(inside.includes(tool), tool !== "spawn_workflow", tool);
         }
-        assert.deepEqual(inside, outside.filter(name => !WORKFLOW_DEFINITION_TOOLS.includes(name)));
+        assert.deepEqual(inside, outside);
         assert.ok(inside.includes("read_workflow") && inside.includes("send_workflow_input") && inside.includes("spawn_agent"));
     }
 });

@@ -130,9 +130,8 @@ export function effectiveChildLevel(
 }
 
 /**
- * A1 (Workflow Simplified, spec 14; owner decision E4): sessions inside a Workflow (an agent node's session and its
- * sub-agents: any session in an agent state's subtree) get no definition tools, and the server refuses the calls too.
- * Ordinary sub-agents outside every Workflow keep them (O3). The tools that create or change a definition:
+ * Workflow definition/control tool names filtered on person-mode MCP servers for sessions inside a Workflow
+ * (built-in scoped SDK tools are allowed on the session's own Workflows under Issue #570 Option A):
  */
 export const WORKFLOW_DEFINITION_TOOLS: readonly string[] = ["spawn_workflow", "update_workflow", "workflow_definition"];
 

@@ -256,12 +256,13 @@ describe("Workflows on demand: declarations and instructions", () => {
         expect((await standalone.turn(0)).config.workflowContext).toBe("on");
     });
 
-    it("inside a Workflow: the inside guidance, and cron and cron_at without the Workflow hint (no Workflow starts there)", async () => {
+    it("inside a Workflow: normal Workflow guidance, and cron and cron_at with the Workflow hint (Issue #570 Option A)", async () => {
         const f = fixture();
         const inside = await f.turn(0, { workflowInsideWorkflow: true, workflowAgentChild: true });
-        expect(inside.prompt).toContain(inPrompt(WORKFLOW_INSIDE_GUIDANCE));
+        expect(inside.prompt).not.toContain(inPrompt(WORKFLOW_INSIDE_GUIDANCE));
+        expect(inside.prompt).toContain("Definitions belong to this session");
         for (const name of ["cron", "cron_at"]) {
-            expect(described(inside.tools, name)).not.toContain(WORKFLOW_SCHEDULING_HINT);
+            expect(described(inside.tools, name)).toContain(WORKFLOW_SCHEDULING_HINT);
             expect(described(inside.tools, name)).not.toContain(WORKFLOW_SCHEDULING_HINT_OFF);
         }
         const ownerSession = await fixture().turn(0);

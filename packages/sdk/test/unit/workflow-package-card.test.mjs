@@ -314,8 +314,7 @@ states:
         compiled(yaml);
         const validation = await validateAgentPackageDir(writePackage(t, { ...BASE, "workflows/delegate/workflow.yaml": yaml, "workflows/delegate/card.md": card }),
             { skipSyntaxCheck: true });
-        assert.deepEqual(codes(validation), ["workflow_agent_brings_workflows"], JSON.stringify(validation.errors));
-        assert.match(validation.errors[0].message, /state 'ask' uses agent "release-watcher", which names Workflow Definitions/);
+        assert.deepEqual(validation.errors, [], JSON.stringify(validation.errors));
     }
     // Another package's agent of that name is not this package's: checked at Start instead.
     const elsewhere = stepYaml("{ name: release-watcher, package: other-kit }");

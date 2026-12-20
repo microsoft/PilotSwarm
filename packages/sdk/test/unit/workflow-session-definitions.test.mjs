@@ -134,14 +134,16 @@ test("the session definition tables (migration 0088 makes them, 0089 names them)
     assert.doesNotMatch(names, /CONCURRENTLY/);
 });
 
-test("declarations: workflow_definition is a definition tool, declared (spawn_workflow is not), and not inside a Workflow (A1)", () => {
+test("declarations: workflow_definition and update_workflow are declared inside a Workflow (spawn_workflow is not)", () => {
     assert.ok(WORKFLOW_DEFINITION_TOOLS.includes("workflow_definition"));
     const names = defs => defs.map(def => def.name);
     const outside = names(ManagedSession.subAgentToolDefs());
     assert.ok(outside.includes("workflow_definition"));
     assert.ok(!outside.includes("spawn_workflow"));
     const inside = names(ManagedSession.subAgentToolDefs({ workflowInsideWorkflow: true }));
-    for (const tool of ["workflow_definition", "spawn_workflow", "update_workflow"]) assert.ok(!inside.includes(tool), tool);
+    assert.ok(inside.includes("workflow_definition"));
+    assert.ok(inside.includes("update_workflow"));
+    assert.ok(!inside.includes("spawn_workflow"));
     assert.ok(inside.includes("read_workflow"));
 });
 

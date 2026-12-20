@@ -119,7 +119,7 @@ import { workflowDefinitionFromTool } from "./workflow/definition-tool.js";
 import { createPackageWorkflowSource, manifestAgentWorkflows } from "./workflow/session-packages.js";
 import { requireWorkflowScriptsInYaml } from "./workflow/scripts-gate.js";
 import { authorizeWorkflowTestNotice, workflowTestAgentScope, workflowTestAgentToolCall } from "./workflow/test-agent-tools.js";
-import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefusal, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
+import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
 import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from "./workflow/service.js";
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
@@ -3689,11 +3689,9 @@ export function registerActivities(
             }
             return { packageName: null, refs: [] };
         };
-        // A1 (Workflow Simplified, spec 14; E4): a session inside a Workflow (an agent node's session or one of its sub-agents)
-        // may not create or change workflow definitions. The server decides by the stored lineage, whatever this worker runs
-        // and whatever the session was declared; a lineage that cannot be read refuses the call (it throws).
-        const definitionToolsRefused = async (): Promise<boolean> => {
-            if (workflowLineage) return workflowDefinitionToolsRefused(workflowLineage);
+        // Stored-lineage inside-Workflow check (used for title-lock enforcement such as SESSION_TITLE_REFUSED).
+        const insideWorkflow = async (): Promise<boolean> => {
+            if (workflowLineage) return Boolean(workflowLineage.agentRoot);
             if (!catalog?.workflowStore) return false;
             return await sessionInsideWorkflow(catalog.workflowStore(), input.sessionId);
         };
@@ -4057,7 +4055,6 @@ export function registerActivities(
                 parentSessionId: input.sessionId,
                 nestingLevel: input.nestingLevel ?? 0,
                 enabled: () => sessionManager.workflowScriptsEnabled,
-                definitionToolsRefused,
                 resolveOwner: async () => catalog
                     ? resolveEffectiveSpawnOwner((id) => catalog!.getSession(id), input.sessionId)
                     : null,
@@ -4072,19 +4069,15 @@ export function registerActivities(
              * never as a failed tool call.
              */
             updateWorkflow: async (args: Record<string, unknown>) => {
-                // A1: refused inside a Workflow, before anything else is read.
-                try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return updateWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
             },
             /**
-             * Stage 2.1: workflow_definition, this session's own definitions (definition-tool.ts). The calling session is the session;
-             * refused inside a Workflow (A1, by the stored lineage).
+             * Stage 2.1 / Issue #570 (Option A): workflow_definition, this session's own definitions (definition-tool.ts).
              */
             workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }) => {
-                try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 // A save's scripts gate from its YAML alone, before the host is made (e02ec6f8 run); a start's is decided on the
                 // stored revision it starts, before its binding is captured (session-definitions.ts).
                 if (args.operation === "save") {
@@ -4756,7 +4749,7 @@ export function registerActivities(
                         );
                         if (!row) return failure("session no longer exists.");
                         if (row.isSystem) return failure("SESSION_TITLE_REFUSED: system sessions cannot rename themselves.");
-                        if (row.sessionKind === "workflow" || await definitionToolsRefused()) {
+                        if (row.sessionKind === "workflow" || await insideWorkflow()) {
                             return failure("SESSION_TITLE_REFUSED: Workflow sessions and their agent children cannot rename themselves.");
                         }
                         if (args.title === "") {

@@ -299,6 +299,34 @@ one `<server>-` prefix. It uses that method to check grants, declared tools,
 tool ceilings and restrictions on changing Workflow definitions. No settings,
 events, public signatures or orchestration versions change.
 
+### Mobile composer caret and visual-viewport layout on phones
+
+On mobile Safari, keyboard pans and Dynamic Island viewport drift could leave a
+blinking cursor below the composer and a black gap above the keyboard (#567).
+`useVisualViewportHeight` now clamps negative pan offsets, reconciles layout
+shrink under `interactive-widget=resizes-content`, and stretches to
+`innerHeight` when the keyboard is closed. `body.ps-kb-takeover` runs before
+paint, folds `.portal-mobile-status`, and resyncs the focused composer caret.
+
+### Skill folder paths in `load_skill` and preloaded skills
+
+When a skill folder ships supporting files alongside `SKILL.md` (and optional
+`tools.json`), `load_skill` by name and preloaded `skills:` prompt blocks now
+append `(Skill folder: <dir>. ...)` (#569). Capability `cap1.` skill loads
+return the same path in `dir` with a `notice` field. Metadata-only skill
+folders and sessions without worker disk-read tools omit the folder path.
+
+### Sessions inside a Workflow can run their own Workflows
+
+Agent step sessions and their sub-agents now receive built-in
+`workflow_definition` and `update_workflow` for their own definitions and child
+Workflows (#570).
+`type: agent` steps can also invoke packaged agents declaring `workflows:`
+(`AGENT_HAS_WORKFLOWS` lifted). Enclosing Workflows stay read-only, and depth
+(`<= 2`), child-limit (`100`), approval, workspace, title, and person-route
+guards stay enforced. Aborted `session: continue` visits cancel active direct
+child Workflows.
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

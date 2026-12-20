@@ -9313,6 +9313,124 @@ export function evaluateKeyboardTakeover(baseline, viewportWidth, viewportHeight
 }
 
 /**
+ * Re-align iOS WebKit native UIKit caret (UITextSelectionView, WebKit Bugs
+ * 179927 / 181821) after keyboard takeover or fixed-shell viewport shifts,
+ * without blurring, mutating value, or collapsing the user selection.
+ *
+ * For non-empty text, a 1-char setSelectionRange nudge forces WebKit's
+ * FrameSelection to emit a fresh caretRect to UIKit while restoring the exact
+ * (start, end, direction). For empty text (len === 0), there is no distinct
+ * offset to move to without mutating value or blurring; alignment there relies
+ * on reconciled viewport geometry and synchronous useLayoutEffect takeover,
+ * backed by a layout read and selection reaffirmation.
+ */
+export function resyncComposerCaret(element, { isComposing = false, focusSelector = ".ps-prompt-input" } = {}) {
+    if (!element || element.disabled) return false;
+    if (typeof document !== "undefined" && document.activeElement !== element) return false;
+    if (focusSelector && typeof element.matches === "function" && !element.matches(focusSelector)) return false;
+
+    const prevScrollTop = element.scrollTop;
+    const prevScrollLeft = element.scrollLeft;
+
+    void element.offsetHeight;
+
+    if (!isComposing && typeof element.setSelectionRange === "function") {
+        const start = typeof element.selectionStart === "number" ? element.selectionStart : 0;
+        const end = typeof element.selectionEnd === "number" ? element.selectionEnd : start;
+        const dir = element.selectionDirection || "none";
+        const len = typeof element.value === "string" ? element.value.length : 0;
+        try {
+            if (len === 0) {
+                element.setSelectionRange(0, 0, dir);
+            } else if (start !== end) {
+                const nudgeEnd = end > start ? end - 1 : end;
+                element.setSelectionRange(start, nudgeEnd, dir);
+                element.setSelectionRange(start, end, dir);
+            } else {
+                const alt = start > 0 ? start - 1 : 1;
+                element.setSelectionRange(alt, alt, dir);
+                element.setSelectionRange(start, end, dir);
+            }
+        } catch {
+            // Non-selectable control or detached element.
+        }
+    }
+
+    if (typeof prevScrollTop === "number") element.scrollTop = prevScrollTop;
+    if (typeof prevScrollLeft === "number") element.scrollLeft = prevScrollLeft;
+    return true;
+}
+
+// Single shared IME composition tracker used by both App and PilotSwarmWebApp.
+// Skipped caret resyncs during composition replay once compositionend fires;
+// focusout resets state so a missed compositionend cannot wedge the tracker.
+let activeComposerCompositionCount = 0;
+let pendingCaretResyncSelector = null;
+let compositionTrackerRefCount = 0;
+let compositionTrackerTarget = null;
+
+function handleComposerCompositionStart() {
+    activeComposerCompositionCount += 1;
+}
+
+function handleComposerCompositionEnd() {
+    activeComposerCompositionCount = Math.max(0, activeComposerCompositionCount - 1);
+    if (activeComposerCompositionCount === 0 && pendingCaretResyncSelector) {
+        const focusSelector = pendingCaretResyncSelector;
+        pendingCaretResyncSelector = null;
+        if (typeof document !== "undefined") {
+            resyncComposerCaret(document.activeElement, { isComposing: false, focusSelector });
+        }
+    }
+}
+
+function handleComposerCompositionFocusOut() {
+    activeComposerCompositionCount = 0;
+    pendingCaretResyncSelector = null;
+}
+
+export function attachComposerCompositionTracker(win = typeof window !== "undefined" ? window : null) {
+    if (!win || typeof win.addEventListener !== "function") return () => {};
+    if (compositionTrackerRefCount === 0) {
+        compositionTrackerTarget = win;
+        win.addEventListener("compositionstart", handleComposerCompositionStart, true);
+        win.addEventListener("compositionend", handleComposerCompositionEnd, true);
+        win.addEventListener("focusout", handleComposerCompositionFocusOut, true);
+    }
+    compositionTrackerRefCount += 1;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        compositionTrackerRefCount = Math.max(0, compositionTrackerRefCount - 1);
+        if (compositionTrackerRefCount === 0 && compositionTrackerTarget) {
+            compositionTrackerTarget.removeEventListener("compositionstart", handleComposerCompositionStart, true);
+            compositionTrackerTarget.removeEventListener("compositionend", handleComposerCompositionEnd, true);
+            compositionTrackerTarget.removeEventListener("focusout", handleComposerCompositionFocusOut, true);
+            compositionTrackerTarget = null;
+            activeComposerCompositionCount = 0;
+            pendingCaretResyncSelector = null;
+        }
+    };
+}
+
+export function requestComposerCaretResync(element, { focusSelector = ".ps-prompt-input" } = {}) {
+    if (activeComposerCompositionCount > 0) {
+        if (
+            element
+            && !element.disabled
+            && (typeof document === "undefined" || document.activeElement === element)
+            && (!focusSelector || typeof element.matches !== "function" || element.matches(focusSelector))
+        ) {
+            pendingCaretResyncSelector = focusSelector;
+        }
+        return resyncComposerCaret(element, { isComposing: true, focusSelector });
+    }
+    pendingCaretResyncSelector = null;
+    return resyncComposerCaret(element, { isComposing: false, focusSelector });
+}
+
+/**
  * True while the on-screen keyboard is up AND a matching control has focus.
  * Both conditions matter: height alone would fire for a modal's text field
  * and collapse the workspace behind the modal; focus alone would fire for
@@ -9320,9 +9438,10 @@ export function evaluateKeyboardTakeover(baseline, viewportWidth, viewportHeight
  * itself, so it reverts the moment the keyboard goes away — including the
  * iOS swipe-dismiss that closes the keyboard without blurring the input.
  */
+
 function useKeyboardTakeover(enabled, focusSelector = ".ps-prompt-input") {
     const [takeover, setTakeover] = React.useState(false);
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!enabled || typeof window === "undefined" || !window.visualViewport) {
             setTakeover(false);
             return undefined;
@@ -9331,24 +9450,28 @@ function useKeyboardTakeover(enabled, focusSelector = ".ps-prompt-input") {
         let baseline = { width: viewport.width, height: viewport.height };
         let frame = 0;
         const evaluate = () => {
-            frame = 0;
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
             const composerFocused = Boolean(document.activeElement?.matches?.(focusSelector));
             const next = evaluateKeyboardTakeover(baseline, viewport.width, viewport.height, composerFocused);
             baseline = next.baseline;
             setTakeover(next.takeover);
         };
-        // rAF-deferred: focusout fires while activeElement is mid-transition,
-        // and visualViewport resize storms during the keyboard animation.
-        const schedule = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
+        // focusout fires while activeElement is mid-transition; defer only it.
+        const scheduleFocusOut = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
         evaluate();
-        viewport.addEventListener("resize", schedule);
-        window.addEventListener("focusin", schedule);
-        window.addEventListener("focusout", schedule);
+        viewport.addEventListener("resize", evaluate);
+        window.addEventListener("resize", evaluate);
+        window.addEventListener("focusin", evaluate);
+        window.addEventListener("focusout", scheduleFocusOut);
         return () => {
             if (frame) cancelAnimationFrame(frame);
-            viewport.removeEventListener("resize", schedule);
-            window.removeEventListener("focusin", schedule);
-            window.removeEventListener("focusout", schedule);
+            viewport.removeEventListener("resize", evaluate);
+            window.removeEventListener("resize", evaluate);
+            window.removeEventListener("focusin", evaluate);
+            window.removeEventListener("focusout", scheduleFocusOut);
         };
     }, [enabled, focusSelector]);
     return enabled ? takeover : false;
@@ -18735,10 +18858,27 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // context strip (session title · status · model), and tapping anywhere
     // outside the composer dismisses the keyboard and restores everything.
     const keyboardTakeover = useKeyboardTakeover(mobile && mobilePane === "workspace" && !state.adminVisible);
-    React.useEffect(() => {
+    const prevKeyboardTakeoverRef = React.useRef(keyboardTakeover);
+    React.useEffect(() => attachComposerCompositionTracker(), []);
+    React.useLayoutEffect(() => {
         if (typeof document === "undefined") return undefined;
         document.body.classList.toggle("ps-kb-takeover", keyboardTakeover);
-        return () => document.body.classList.remove("ps-kb-takeover");
+        const changed = prevKeyboardTakeoverRef.current !== keyboardTakeover;
+        prevKeyboardTakeoverRef.current = keyboardTakeover;
+        let frame = 0;
+        if (changed) {
+            requestComposerCaretResync(document.activeElement);
+            if (typeof requestAnimationFrame === "function") {
+                frame = requestAnimationFrame(() => {
+                    frame = 0;
+                    requestComposerCaretResync(document.activeElement);
+                });
+            }
+        }
+        return () => {
+            if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+            document.body.classList.remove("ps-kb-takeover");
+        };
     }, [keyboardTakeover]);
     React.useEffect(() => {
         if (!keyboardTakeover) return;

@@ -32,7 +32,7 @@ import * as crypto from "crypto";
 import { spawn } from "child_process";
 import { agentFrontmatterProblem, loadAgentFiles, validateAgentDefinition, type AgentConfig } from "./agent-loader.js";
 import { exportWorkflowInterface, type WorkflowInterfaceExport } from "./workflow/package-interface.js";
-import { compileWorkflow, type WorkflowIR } from "./workflow/compiler.js";
+import { compileWorkflow } from "./workflow/compiler.js";
 import {
     parseWorkflowCard, parseWorkflowPackageRef, workflowCardDigest, workflowCardInterface, workflowCardMismatches, WORKFLOW_PACKAGE_DEFINITION_NAME,
     WORKFLOW_PACKAGE_MAX_DEFINITIONS, type WorkflowCard, type WorkflowCardInterface,
@@ -1203,7 +1203,6 @@ export async function validateAgentPackageDir(
     // its card against it, so a session can trust the card it reads.
     const workflowsDir = path.join(rootDir, "workflows");
     const workflowExports: AgentPackageWorkflowExport[] = [];
-    const workflowIrs = new Map<string, WorkflowIR>();
     // Every definition directory, valid or not: an agent's reference to one that fails its own checks is not reported twice.
     const definitionDirs = new Set<string>();
     if (fs.existsSync(workflowsDir)) {
@@ -1268,7 +1267,6 @@ export async function validateAgentPackageDir(
                     continue;
                 }
                 const face = workflowCardInterface(compiled.ir);
-                workflowIrs.set(name, compiled.ir);
                 workflowExports.push({
                     name, version: compiled.ir.version, description: parsed.card.description, yamlSha256: compiled.yamlSha256,
                     irSha256: compiled.irSha256, card: parsed.card, cardDigest: workflowCardDigest(parsed.card, face), interface: face,
@@ -1292,20 +1290,6 @@ export async function validateAgentPackageDir(
                 `${file}: workflows names "${ref}", but this package has no Workflow Definition ${parsed.name} (workflows/${parsed.name}/)`, file);
         }
     }
-    const bringers = agents.filter((agent) => (agent.workflows?.length ?? 0) > 0);
-    for (const [name, ir] of workflowIrs) {
-        for (const node of Object.values(ir.nodes)) {
-            if (node.type !== "agent" || !("agent" in node.invoke)) continue;
-            const named = node.invoke.agent;
-            if (named.package !== null && named.package !== ownPackageName) continue;
-            const agent = bringers.find((candidate) => normalizeAgentName(candidate.name) === normalizeAgentName(named.name));
-            if (!agent) continue;
-            err(errors, "workflow_agent_brings_workflows",
-                `workflows/${name}/workflow.yaml: state '${node.id}' uses agent "${named.name}", which names Workflow Definitions (its workflows list) — an agent step cannot use an agent that brings definitions (A2)`,
-                `workflows/${name}/workflow.yaml`);
-        }
-    }
-
     // .mcp.json — shape only; ${VAR} expansion happens at load, never here.
     // Two deployment-catalog fields are refused outright, because the worker
     // ignores them in packages and an author must not discover that at

@@ -100,10 +100,13 @@ CONSTANTS
                     \* visit is decided; fix review R2-1: it then ends without a commit and is not run again (fault
                     \* "replay-decided": the turn's prompt is run again)
     \* i1 design review D-2 (owner decision a-fixes, 2026-11-27).
-    NoteLoss        \* fix D-2: the turn of a visit its agent completed that ends without a commit (the reply limit, a
+    NoteLoss,       \* fix D-2: the turn of a visit its agent completed that ends without a commit (the reply limit, a
                     \* lost session, a Stop) while the run has not ended marks the visit `lost` before it ends; the next
                     \* cycle's prompt then says that cycle's conversation is not available. FALSE: the code before D-2,
                     \* where the next cycle's prompt always says the earlier cycles are above
+    \* Issue #570 (Option A): an aborted continued-session visit cancels active direct child Workflows before markAgentEndSent.
+    AllowChildWf,   \* TRUE: a running turn of a continued session may start a direct child Workflow
+    ChildWfCancel   \* "none" (pre-#570), "fix" (cancel before markAgentEndSent), "fail-once" (cancel can fail -> owed -> retry), "after-mark" (fault)
 
 ASSUME V \in 1..3 /\ Person \in {"none", "end", "delete", "any"}
 ASSUME {AllowStop, AllowCancel, AllowStopFail, RecoverFair, SpawnRecheck, RecheckSeesEnding, EndMark, StopBeforeSpawn, PerAgentSessionEnd, StopAtRunEnd} \subseteq BOOLEAN
@@ -118,6 +121,7 @@ ASSUME {TurnGuard, MarkCreating, CarryNotFound} \subseteq BOOLEAN
 ASSUME AllowTurnFail \in BOOLEAN /\ FailReport \in {"none", "fix", "binds-newest"} /\ TimeoutFair \in BOOLEAN
 ASSUME AllowRecover \in BOOLEAN
 ASSUME Fence \in {"none", "create", "both", "after"} /\ MarkFail \in {"none", "throw", "crash"}
+ASSUME AllowChildWf \in BOOLEAN /\ ChildWfCancel \in {"none", "fix", "fail-once", "after-mark"}
 
 Vis == 1..V
 Ses == 1..V
@@ -146,7 +150,7 @@ vars == <<marked, run, nv, vis, ses, readers, afterDone, acted, pend, reports, f
 (* none on its way); `ack`, the worker knows its running turn's result (AckLost only). Review D-2: `lost`, the visit  *)
 (* records that its conversation was lost after its report (NoteLoss only).                                        *)
 NoVisit == [node |-> "none", how |-> "none", s |-> 0, sent |-> FALSE, endReq |-> FALSE, stopOk |-> FALSE, gaveUp |-> FALSE,
-            ph |-> "idle", cr |-> FALSE, mem |-> FALSE, qb |-> FALSE, lost |-> FALSE]
+            ph |-> "idle", cr |-> FALSE, mem |-> FALSE, qb |-> FALSE, lost |-> FALSE, cwf |-> "none"]
 NoSes == [st |-> "none", turn |-> 0, q |-> {}, endState |-> "open", ends |-> 0, rep |-> FALSE, last |-> 0, ab |-> 0, ack |-> FALSE]
 
 Init == /\ marked = {} /\ run = "active" /\ nv = 0 /\ vis = [v \in Vis |-> NoVisit] /\ ses = [s \in Ses |-> NoSes]
@@ -505,35 +509,59 @@ Timeout(v) ==
 (* The session's worker applies a Stop only to a turn of the visit it      *)
 (* names (the turn-to-visit fence; Fault "stop-unfenced" applies it to any *)
 (* running turn).                                                          *)
+HasLiveChildWf(vmap, s) == \E w \in Vis : vmap[w].s = s /\ vmap[w].cwf = "live"
+CancelChildWfs(vmap, s) == [w \in Vis |-> IF vmap[w].s = s /\ vmap[w].cwf = "live" THEN [vmap[w] EXCEPT !.cwf = "cancelled"] ELSE vmap[w]]
+
+(* Issue #570 (Option A): a running turn of visit v starts a direct child Workflow owned by session s. *)
+StartChildWf(s) ==
+    /\ AllowChildWf
+    /\ ses[s].st = "live" /\ ses[s].turn # 0
+    /\ LET v == ses[s].turn IN
+        /\ vis[v].cwf = "none"
+        /\ vis' = [vis EXCEPT ![v].cwf = "live"]
+    /\ UNCHANGED <<marked, run, nv, ses, readers, afterDone, acted, pend, reports, failedV, gh>>
+
 EndVisit(v) ==
     /\ vis[v].node = "decided" /\ ~vis[v].endReq
     /\ LET s == vis[v].s
            active == run # "ended"
            sends == active \/ StopAtRunEnd
            stopping == sends /\ (~NoStopOnDone \/ vis[v].how # "result" \/ run # "active")
+           cancelsChild == vis[v].how # "result" /\ ChildWfCancel # "none"
+           hadLiveChild == HasLiveChildWf(vis, s)
            t == ses[s].turn
            hits == stopping /\ t # 0 /\ (t = v \/ Fault = "stop-unfenced")
-       IN \E ok \in (IF active /\ AllowStopFail /\ stopping THEN BOOLEAN ELSE {TRUE}) :
-            /\ LET ended == [vis EXCEPT ![v].endReq = TRUE, ![v].stopOk = stopping /\ ok, ![v].gaveUp = stopping /\ ~ok]
-               IN vis' = IF ok /\ hits THEN LoseMem(ended, t) ELSE ended
+           canFail == (active /\ AllowStopFail /\ (stopping \/ cancelsChild))
+                      \/ (active /\ ChildWfCancel = "fail-once" /\ cancelsChild /\ hadLiveChild)
+       IN \E ok \in (IF canFail THEN BOOLEAN ELSE {TRUE}) :
+            /\ LET owes == (stopping \/ (cancelsChild /\ ChildWfCancel # "after-mark")) /\ ~ok
+                   ended == [vis EXCEPT ![v].endReq = TRUE, ![v].stopOk = stopping /\ ok, ![v].gaveUp = owes]
+                   stopped == IF ok /\ hits THEN LoseMem(ended, t) ELSE ended
+               IN vis' = IF ok /\ cancelsChild THEN CancelChildWfs(stopped, s) ELSE stopped
             /\ ses' = IF ok /\ hits THEN [ses EXCEPT ![s].turn = 0, ![s].rep = FALSE] ELSE ses
             /\ gh' = gh \cup (IF ok /\ hits /\ t = v THEN {"cycleStop"} ELSE {})
                         \cup (IF ~sends /\ t = v THEN {"noStopAtEnd"} ELSE {})
                         \cup (IF ok /\ hits THEN StopLoss(t) ELSE {})
                         \cup (IF ok /\ hits /\ t # v THEN {"stopOther"} ELSE {})
                         \cup (IF SplitTurn /\ ok /\ stopping /\ t # 0 /\ t # v /\ ~hits THEN {"stopFenced"} ELSE {})
+                        \cup (IF ok /\ cancelsChild /\ hadLiveChild THEN {"childWfCancelled"} ELSE {})
     /\ UNCHANGED <<pend, marked, run, nv, readers, afterDone, acted, reports, failedV>>
 
-(* Fix G2: the next visit's spawn sends the Stop again until it lands; with *)
-(* the G5 fix, the run's end sends it again too (endWorkflowRunAgents).  *)
+(* Fix G2: the next visit's spawn sends the Stop (and #570 child-Workflow cancel) again until it lands; *)
+(* with the G5 fix, the run's end sends it again too (endWorkflowRunAgents).                           *)
 RetryStop(u) ==
     /\ vis[u].gaveUp
     /\ \/ StopBeforeSpawn /\ \E v \in Vis : v > u /\ vis[v].s = vis[u].s /\ vis[v].node = "pending" /\ ~vis[v].sent
        \/ StopAtRunEnd /\ run = "ended"
-    /\ LET retried == [vis EXCEPT ![u].gaveUp = FALSE, ![u].stopOk = TRUE]
-       IN vis' = IF ses[vis[u].s].turn = u THEN LoseMem(retried, u) ELSE retried
+    /\ LET s == vis[u].s
+           cancelsChild == vis[u].how # "result" /\ ChildWfCancel \in {"fix", "fail-once"}
+           hadLiveChild == HasLiveChildWf(vis, s)
+           retried == [vis EXCEPT ![u].gaveUp = FALSE, ![u].stopOk = TRUE]
+           stopped == IF ses[s].turn = u THEN LoseMem(retried, u) ELSE retried
+       IN /\ vis' = IF cancelsChild THEN CancelChildWfs(stopped, s) ELSE stopped
+          /\ gh' = gh \cup (IF ses[s].turn = u THEN StopLoss(u) ELSE {})
+                      \cup (IF cancelsChild /\ hadLiveChild THEN {"childWfRetryCancel"} ELSE {})
     /\ ses' = IF ses[vis[u].s].turn = u THEN [ses EXCEPT ![vis[u].s].turn = 0, ![vis[u].s].rep = FALSE] ELSE ses
-    /\ gh' = gh \cup (IF ses[vis[u].s].turn = u THEN StopLoss(u) ELSE {})
     /\ UNCHANGED <<pend, marked, run, nv, readers, afterDone, acted, reports, failedV>>
 
 (* The end of one agent session under its end lock (endContinuedSessionLocked). *)
@@ -664,7 +692,7 @@ Next ==
     \/ \E s \in Ses : Visible(s) \/ TurnStart(s) \/ TurnEnd(s) \/ LookLocked(s) \/ LookRead(s) \/ LookSend(s)
                       \/ Finish(s) \/ PersonEnd(s) \/ PersonMark(s) \/ PersonDelete(s) \/ RaceResolve(s) \/ OrphanTurn(s)
                       \/ TurnFails(s) \/ TurnReport(s) \/ TurnFinish(s) \/ ReplyExpire(s)
-                      \/ ReplyFire(s) \/ ReplyAbort(s) \/ SessionLost(s)
+                      \/ ReplyFire(s) \/ ReplyAbort(s) \/ SessionLost(s) \/ StartChildWf(s)
 
 Spec == Init /\ [][Next]_vars
 Fairness ==
@@ -683,7 +711,7 @@ LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------
 TypeOK == /\ run \in {"active", "stopping", "ended"} /\ nv \in 0..V
-          /\ \A v \in Vis : vis[v].node \in {"none", "pending", "decided"} /\ vis[v].s \in 0..V
+          /\ \A v \in Vis : vis[v].node \in {"none", "pending", "decided"} /\ vis[v].s \in 0..V /\ vis[v].cwf \in {"none", "live", "cancelled"}
           /\ \A s \in Ses : ses[s].st \in {"none", "row", "creating", "live", "ending", "ended", "deleted", "zombie", "revived", "tomb0", "orphan", "orphanq"}
                             /\ ses[s].turn \in 0..V /\ ses[s].q \subseteq Vis /\ ses[s].endState \in {"open", "owed", "ended"}
                             /\ ses[s].rep \in BOOLEAN /\ ses[s].last \in 0..V /\ ses[s].ab \in 0..V /\ ses[s].ack \in BOOLEAN
@@ -791,4 +819,11 @@ W_NoLostNotRun == "lostNotRun" \notin gh
 (* its report records nothing, so a later cycle is not told.               *)
 W_NoLossTold == "lossTold" \notin gh
 W_NoUntoldFailed == "untoldFailed" \notin gh
+(* Issue #570 (Option A): once an aborted visit's end is marked sent (not owed), *)
+(* any direct child Workflow started by that visit before its cancel is cancelled. *)
+Inv_NoLeakedChildWfOnAbort ==
+    \A v \in Vis : (vis[v].node = "decided" /\ vis[v].how # "result" /\ vis[v].endReq /\ ~vis[v].gaveUp)
+        => vis[v].cwf # "live"
+W_NoChildWfCancelledOnAbort == "childWfCancelled" \notin gh
+W_NoChildWfCancelRetried == "childWfRetryCancel" \notin gh
 =============================================================================
