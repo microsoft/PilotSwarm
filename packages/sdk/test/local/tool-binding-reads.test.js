@@ -5,9 +5,15 @@ import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, WorkflowToolAuthorityError } from 
 import { WorkflowPackageCheckError } from "../../src/workflow/package-pins.ts";
 import { PilotSwarmWorker } from "../../src/worker.ts";
 import { join } from "node:path";
+// IDENT-MANIFEST: a deployment tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
+// MCP_TOOL_UNDECLARED). The fixture declares the rows its deployment would, then binds them to its registered inventory
+// as a worker does at start.
+import { declareMcpToolIdentities, declareToolIdentity, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const fixtures = [];
 afterEach(async () => { while (fixtures.length) await fixtures.pop().close(); });
+afterEach(() => resetIdentityRegistryForTests());
 
 async function fixture({ named = false, published = false, step = false, mcp = false, policy, sibling = false,
     revision = "one" } = {}) {
@@ -26,6 +32,12 @@ async function fixture({ named = false, published = false, step = false, mcp = f
         h.catalog.getSessionCapabilities = async () => ({ revision: 1,
             selections: [{ sourceId: source.id, tools: [tool.name], mcpServers: ["lookup"] }] });
     }
+    for (const name of source.tools.keys()) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    if (mcp) declareMcpToolIdentities({ lookup: { tools: { read: { runAs: "inherit" } } } });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+        tools: [...source.tools.keys()] });
+    if (mcp) publishMcpToolPolicy({ catalog: { lookup: mcpTransportBindingOf(source.mcpServers.lookup) } });
     if (published) {
         const version = { semver: "1.0.0", sha256: source.revision };
         h.packages.set(source.id, { packageId: source.id, name: source.name, scope: "shared", enabled: true,
