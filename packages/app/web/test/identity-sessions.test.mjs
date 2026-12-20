@@ -94,7 +94,7 @@ function fixture() {
         getArtifactMetadata: async (...a) => { hit("getArtifactMetadata", ...a); return null; },
         readArtifactBase64: async (...a) => { hit("readArtifactBase64", ...a); return null; },
         resolveCanvasShareTokenHash: async () => ({ sessionId: runtime.__tokenSession, slot: 1 }),
-        createSession: async (opts) => { hit("createSession", opts); return { sessionId: "new-1" }; },
+        createSession: async (opts) => { hit("createSession", opts); return { sessionId: "new-1", ...(opts?.identityId ? { identityId: opts.identityId } : {}) }; },
         createSessionForWorkflow: async (ref, opts) => { hit("createSessionForWorkflow", ref, opts); return { sessionId: "new-wf" }; },
         mgmt: {
             getSession: async (id) => { hit("getSession", id); return SESSIONS[id] ? rowOf(id) : null; },
@@ -216,18 +216,20 @@ test("P10 artifact list/read/download are denied to non-owners", async () => {
 
 test("P11 createSession identityMode=user takes the owner from auth, never params; needs a principal", async () => {
     const { runtime, called } = fixture();
-    await runtime.call("createSession", {
-        model: "m", identityMode: "user", visibility: "shared_write",
-        owner: { provider: "dev", subject: "mallory" }, subject: "mallory", provider: "evil",
-    }, alice);
+    // START-ID: owner overrides in the request are refused before any write; the owner comes from auth only.
+    await assert.rejects(runtime.call("createSessionWithIdentity", {
+        model: "m", identity: "user", owner: { provider: "dev", subject: "mallory" }, subject: "mallory", provider: "evil",
+    }, alice), (err) => err.status === 400 && err.code === "IDENTITY_SELECTOR_INVALID");
+    assert.equal(called("createSession").length, 0);
+    await runtime.call("createSessionWithIdentity", { model: "m", identity: "user", visibility: "shared_write" }, alice);
     const [[, opts]] = called("createSession");
-    assert.equal(opts.identityMode, "user");
+    assert.equal(opts.identityId, "user");
     assert.equal(opts.owner.provider, ALICE.provider);
     assert.equal(opts.owner.subject, ALICE.subject);
     assert.equal(opts.visibility, "private");
 
     for (const auth of [null, { authorization: { role: "anonymous" } }, { principal: {}, authorization: { role: "user" } }]) {
-        await assert.rejects(runtime.call("createSession", { model: "m", identityMode: "user" }, auth), (err) => {
+        await assert.rejects(runtime.call("createSessionWithIdentity", { model: "m", identity: "user" }, auth), (err) => {
             assert.ok([401, 403].includes(err.status), `expected 401/403, got ${err.status} ${err.code}: ${err.message}`);
             return true;
         });
@@ -370,11 +372,13 @@ test("P17 REST over HTTP: the caller creates and talks to its identity session; 
     });
 
     // Create: the owner is the authenticated caller, never the body.
-    const created = await call("alice", "POST", "/sessions", { model: "m", identityMode: "user", owner: { provider: "dev", subject: "mallory" } });
+    assert.equal((await call("alice", "POST", "/sessions/with-identity", { model: "m", identity: "user", owner: { provider: "dev", subject: "mallory" } })).status, 400,
+        "START-ID: an owner in the body is refused before any write");
+    const created = await call("alice", "POST", "/sessions/with-identity", { model: "m", identity: "user" });
     assert.ok(created.ok, `create ${created.status}`);
     const [[, opts]] = called("createSession");
-    assert.deepEqual([opts.identityMode, opts.owner.provider, opts.owner.subject], ["user", ALICE.provider, ALICE.subject]);
-    assert.equal((await call(null, "POST", "/sessions", { model: "m", identityMode: "user" })).status, 401);
+    assert.deepEqual([opts.identityId, opts.owner.provider, opts.owner.subject], ["user", ALICE.provider, ALICE.subject]);
+    assert.equal((await call(null, "POST", "/sessions/with-identity", { model: "m", identity: "user" })).status, 401);
 
     // Owner talks to it.
     assert.ok((await call("alice", "POST", "/sessions/ida/messages", { prompt: "hi" })).ok);
@@ -553,7 +557,7 @@ const FENCE_OK = async () => ({ ok: true, reason: null, blockingWorkers: [] });
 function eligibilityFixture() {
     const fx = fixture();
     fx.agentCalls = [];
-    fx.runtime.transport.createSessionForAgent = async (name, opts) => { fx.agentCalls.push([name, opts]); return { sessionId: "new-agent" }; };
+    fx.runtime.transport.createSessionForAgent = async (name, opts) => { fx.agentCalls.push([name, opts]); return { sessionId: "new-agent", ...(opts?.identityId ? { identityId: opts.identityId } : {}) }; };
     fx.runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
     fx.runtime.transport.runAsMeCopyKey = async (name, owner) => copyKeyFor(name, owner);
     fx.runtime.transport.runAsMeWorkerFence = FENCE_OK;
@@ -568,39 +572,39 @@ const denied = (pattern) => (err) => {
 
 test("P25: an agent create as you follows the published eligibility of the copy it starts", async () => {
     const { runtime, called, agentCalls } = eligibilityFixture();
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "user" }, alice),
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "alpha", identity: "user" }, alice),
         denied(/^Run as me is not available for alpha\. Off as you: create_work_pod \(uses the cluster identity\)/));
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "unknown", identityMode: "user" }, alice),
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "unknown", identity: "user" }, alice),
         denied(/^Run as me is not available for unknown\. Run as me availability is not known for this agent$/));
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "other" }, alice),
-        (err) => err.status === 400 && err.code === "INVALID_REQUEST");
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, { principal: null, authorization: { role: "anonymous" } }),
+        (err) => err.status === 400 && err.code === "IDENTITY_SELECTOR_INVALID");
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, { principal: null, authorization: { role: "anonymous" } }),
         (err) => err.status === 401 || err.status === 403);
     assert.equal(agentCalls.length, 0);
     assert.equal(called("createSessionForWorkflow").length, 0);
 
-    await runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user", visibility: "shared_write" }, alice);
+    await runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user", visibility: "shared_write" }, alice);
     assert.equal(agentCalls.length, 1);
     assert.equal(agentCalls[0][0], "reader");
-    assert.equal(agentCalls[0][1].identityMode, "user");
+    assert.equal(agentCalls[0][1].identityId, "user");
     assert.equal(agentCalls[0][1].visibility, "private", "an identity session is always private");
     assert.deepEqual({ provider: agentCalls[0][1].owner?.provider, subject: agentCalls[0][1].owner?.subject }, ALICE);
 
     // Fail closed: no snapshot, an unreadable one, or no way to resolve the copy.
     for (const read of [async () => null, async () => { throw new Error("database unavailable"); }]) {
         runtime.transport.readRunAsMeEligibility = read;
-        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not published/));
+        await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/not published/));
     }
     runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
     delete runtime.transport.runAsMeCopyKey;
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not known for this agent/));
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/not known for this agent/));
     assert.equal(agentCalls.length, 1);
 
-    await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "default" }, alice);
+    await runtime.call("createSessionForAgent", { agentName: "alpha" }, alice);
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, alice);
     assert.equal(agentCalls.length, 2);
     // The selectors reach the writer exactly as sent (it resolves them again); a managed create runs no Run-as-me path.
-    assert.equal(agentCalls[1][1].identityMode, "default", "a managed agent create forwards its selector unchanged");
+    assert.equal(agentCalls[1][1].identityMode, undefined, "an omitted selector stays omitted (the writer binds the default)");
     assert.equal(agentCalls[1][1].identityId, undefined, "no identityId is added to what the caller sent");
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
@@ -690,14 +694,14 @@ test("P25b: with Run-as-me registered, each creatable agent row says whether its
 
 test("P25c: two owners with same-named copies each get their own answer; a name only another owner has reads as unknown", async () => {
     const { runtime, agentCalls } = eligibilityFixture();
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, alice),
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "helper", identity: "user" }, alice),
         denied(/alice-private-db/));
-    await runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, bob);
+    await runtime.call("createSessionForAgentWithIdentity", { agentName: "helper", identity: "user" }, bob);
     assert.equal(agentCalls.length, 1);
     const carol = as(CAROL);
     let unknownMessage, foreignMessage;
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "nobody-has-this", identityMode: "user" }, carol), (e) => { unknownMessage = e.message; return true; });
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, carol), (e) => { foreignMessage = e.message; return true; });
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "nobody-has-this", identity: "user" }, carol), (e) => { unknownMessage = e.message; return true; });
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "helper", identity: "user" }, carol), (e) => { foreignMessage = e.message; return true; });
     assert.equal(foreignMessage.replace("helper", "X"), unknownMessage.replace("nobody-has-this", "X"), "hidden and unknown read the same");
     assert.ok(!foreignMessage.includes("alice-private-db"));
 });
@@ -706,8 +710,8 @@ test("P25d: while a worker without the Run-as-me check serves, no Run-as-me sess
     {
         const { runtime, called, agentCalls } = eligibilityFixture();
         runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: ["old-1"] });
-        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/cannot check Run as me is still serving/));
-        await assert.rejects(runtime.call("createSession", { identityMode: "user" }, alice), denied(/cannot check Run as me is still serving/));
+        await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/cannot check Run as me is still serving/));
+        await assert.rejects(runtime.call("createSessionWithIdentity", { identity: "user" }, alice), denied(/cannot check Run as me is still serving/));
         assert.equal(agentCalls.length, 0);
         const before = called("createSession").length;
         runtime.transport.listCreatableAgents = async () => [{ name: "reader", source: "builtin" }];
@@ -715,16 +719,17 @@ test("P25d: while a worker without the Run-as-me check serves, no Run-as-me sess
         assert.deepEqual(rows[0].runAsMe, { eligible: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes." });
         assert.ok(!JSON.stringify(rows).includes("old-1"), "worker ids stay out of the answer");
         delete runtime.transport.runAsMeWorkerFence;
-        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/./), "a transport with no fence refuses named agents");
-        await runtime.call("createSession", { identityMode: "default" }, alice);
+        await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/./), "a transport with no fence refuses named agents");
+        await runtime.call("createSession", {}, alice);
         assert.equal(called("createSession").length, before + 1, "managed creates are not fenced");
     }
 });
 
 test("P26: the HTTP agent and Workflow create routes carry identityMode to the server, so the refusal is reachable", async () => {
     const { getOperation } = await import("pilotswarm-sdk/api");
-    for (const name of ["createSession", "createSessionForAgent", "createSessionForWorkflow"]) {
-        assert.equal(getOperation(name)?.params?.identityMode?.in, "body", name);
+    // START-ID: identityMode is retired (the raw body check refuses it); an explicit identity travels on the named routes.
+    for (const name of ["createSessionWithIdentity", "createSessionForAgentWithIdentity", "createSessionForWorkflowWithIdentity"]) {
+        assert.equal(getOperation(name)?.params?.identity?.in, "body", name);
     }
 });
 
@@ -930,10 +935,12 @@ test("R8-6 the legacy /api/rpc dispatch (runtime.call, raw params) refuses by ra
 test("R8-7 the create operations still take identityMode and identityId", async (t) => {
     const { runtime, called } = row8Fixture();
     const call = await row8Http(t, runtime);
-    const created = await call("alice", "POST", "/sessions", { model: "m", identityMode: "user", identityId: "user" });
+    // START-ID: identityMode is retired on create (400 before any write); identityId stays deprecated where accepted.
+    assert.equal((await call("alice", "POST", "/sessions", { model: "m", identityMode: "user", identityId: "user" })).status, 400);
+    assert.equal(called("createSession").length, 0);
+    const created = await call("alice", "POST", "/sessions", { model: "m", identityId: "user" });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     const [[, opts]] = called("createSession");
-    assert.equal(opts.identityMode, "user");
     assert.equal(opts.identityId, "user");
 });
 

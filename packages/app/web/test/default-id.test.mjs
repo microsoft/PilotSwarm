@@ -72,7 +72,13 @@ test("DIDW-02 createSession, createSessionForAgent and createSessionForWorkflow 
 });
 
 test("DIDW-03 an omitted identityMode and identityMode default create a default session", async () => {
-    for (const params of [{ model: "m" }, { model: "m", identityMode: "default" }]) {
+    // START-ID: identityMode is retired (refused by presence, "default" included); omission is the default session.
+    {
+        const { runtime, calls } = fixture();
+        await assert.rejects(runtime.call("createSession", { model: "m", identityMode: "default" }, alice), (err) => err.status === 400 && err.code === "IDENTITY_SELECTOR_INVALID");
+        assert.deepEqual(calls.filter(([name]) => name.startsWith("create")), []);
+    }
+    for (const params of [{ model: "m" }]) {
         const { runtime, calls } = fixture();
         await runtime.call("createSession", params, alice);
         const created = calls.filter(([name]) => name === "createSession");

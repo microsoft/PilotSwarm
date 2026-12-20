@@ -223,7 +223,9 @@ test("REQ-REG-05 bad, unknown, duplicate and disagreeing selectors refuse before
         assert.equal(code(() => reg.resolveCreate(selection, OWNER, REST)), want, JSON.stringify(selection));
         if (selection.identityMode === "user") continue; // the client checks the owner-bound root first (it reads the platform)
         const { catalog, touched } = touchCatalog();
-        assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, ...selection })), want, `client ${JSON.stringify(selection)}`);
+        // START-ID: the client refuses the retired identityMode by presence first; the registry's internal resolve is unchanged.
+        const wantClient = Object.hasOwn(selection, "identityMode") ? "IDENTITY_SELECTOR_INVALID" : want;
+        assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, ...selection })), wantClient, `client ${JSON.stringify(selection)}`);
         assert.deepEqual(touched, [], `client ${JSON.stringify(selection)}: no catalog read or write`);
     }
     // The same id agreeing with its mode is not a conflict.

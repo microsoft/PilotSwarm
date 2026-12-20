@@ -107,10 +107,14 @@ for (const transport of ["stdio", "http"]) {
         assert.equal(refused.isError, true, "managed is refused");
         assert.equal(JSON.parse(refused.content[0].text).code, "IDENTITY_SELECTOR_INVALID");
         assert.deepEqual(calls, [], "nothing created, queued or dispatched");
-        const enumValues = tools.get("create_session").spec.inputSchema.shape?.identity_mode?._def?.innerType?.options
-            ?? tools.get("create_session").spec.inputSchema.identity_mode?._def?.innerType?.options;
-        assert.deepEqual(enumValues, ["default", "user"], "the schema enum is default | user");
-        for (const args of [{ model: "m" }, { model: "m", identity_mode: "default" }]) {
+        // START-ID: identity_mode is retired, so every value (default and user too) is refused by presence; the schema
+        // keeps the key only to read it raw. Omission still means the default.
+        for (const value of ["default", "user"]) {
+            const retired = await call("create_session", { model: "m", identity_mode: value });
+            assert.equal(JSON.parse(retired.content[0].text).code, "IDENTITY_SELECTOR_INVALID", value);
+        }
+        assert.deepEqual(calls, [], "nothing created, queued or dispatched");
+        for (const args of [{ model: "m" }]) {
             calls.length = 0;
             const created = await call("create_session", args);
             assert.notEqual(created.isError, true, JSON.stringify(args));

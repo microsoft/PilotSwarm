@@ -49,7 +49,8 @@ test("every operation in the table is routable and dispatches by name", async ()
             const response = await fetch(`${baseUrl}/api/v1${path}`, {
                 method: op.method,
                 headers: { "content-type": "application/json" },
-                ...(op.method === "GET" || op.method === "DELETE" ? {} : { body: "{}" }),
+                // START-ID: a named create operation needs its identity before dispatch (the raw-body check).
+                ...(op.method === "GET" || op.method === "DELETE" ? {} : { body: op.name.endsWith("WithIdentity") ? '{"identity":"test-identity"}' : "{}" }),
             });
             assert.equal(response.status, 200, `${op.method} ${path} should bind (${op.name})`);
             const payload = await response.json();

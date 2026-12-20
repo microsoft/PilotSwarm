@@ -140,7 +140,7 @@ for (const [label, opts] of [
         assert.deepEqual(calls, [], "classification only; no downstream operation");
         const listed = (await call("list_sessions", {})).content[0].text;
         assert.ok(listed.includes(MANAGED) && !listed.includes(IDS) && !listed.includes(IDS_OWNER));
-        assert.notEqual((await call("create_session", { model: "m", identity_mode: "default" })).isError, true);
+        assert.notEqual((await call("create_session", { model: "m" })).isError, true); // START-ID: identity_mode is retired; omission is the default
         assert.equal(calls.filter(([_, op]) => op === "createSession").length, 1);
         assert.notEqual((await call("send_message", { session_id: MANAGED, message: "hello" })).isError, true);
         assert.equal(calls.filter(([_, op, args]) => op === "send" && args[0] === MANAGED && args[1] === "hello").length, 1);

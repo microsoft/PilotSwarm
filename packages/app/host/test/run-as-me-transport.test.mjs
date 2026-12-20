@@ -55,8 +55,10 @@ test("the fence reads the worker registry: a live worker without the check close
 test("an agent create as you forwards identityMode user to the SDK client", async () => {
     const { transport, calls } = makeTransport();
     transport.allowedAgentNames = ["reader"];
-    await transport.createSessionForAgent("reader", { owner: ALICE, identityMode: "user", visibility: "private" });
-    assert.equal(calls[0][1].identityMode, "user");
+    // START-ID: the runtime forwards the one normalized name as identityId; identityMode is retired and never forwarded.
+    await transport.createSessionForAgent("reader", { owner: ALICE, identityId: "user", visibility: "private" });
+    assert.equal(calls[0][1].identityId, "user");
+    assert.equal(calls[0][1].identityMode, undefined);
     await transport.createSessionForAgent("reader", { owner: ALICE });
     assert.equal(calls[1][1].identityMode, undefined);
 });

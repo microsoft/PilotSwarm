@@ -110,16 +110,25 @@ test("RC-I2 create: the unknown-identity 403 body for explicit, legacy, default-
     for (const token of RESTRICTED) {
         for (const [path, body] of [
             ["/sessions", { identityId: "user" }],
-            ["/sessions", { identityMode: "user" }],
-            ["/sessions", { identityId: "default", identityMode: "user" }],
-            ["/sessions/for-agent", { agentName: "reader", identityMode: "user" }],
+            ["/sessions/with-identity", { identity: "user" }],
+            ["/sessions/for-agent/with-identity", { agentName: "reader", identity: "user" }],
             ["/sessions/for-agent", { agentName: "reader", identityId: "user" }],
-            ["/sessions/for-workflow", { ref: "pkg/wf", identityMode: "user" }],
+            ["/sessions/for-workflow/with-identity", { ref: "pkg/wf", identity: "user" }],
             ["/sessions/for-workflow", { ref: "pkg/wf", identityId: "user" }],
         ]) {
             const got = await call(token, "POST", path, body);
             assert.equal(got.status, 403, `${token} ${path} ${JSON.stringify(body)}: ${JSON.stringify(got.body)}`);
             assert.deepEqual(got.body, unknown.body, `${token} ${path} ${JSON.stringify(body)}`);
+        }
+        // START-ID: a conflicting or retired selector is decided on the input alone (refusal-order step 2), the same 400
+        // body for every caller, before the connection class.
+        for (const [path, body, code] of [
+            ["/sessions/with-identity", { identity: "default", identityId: "user" }, "IDENTITY_SELECTOR_CONFLICT"],
+            ["/sessions", { identityId: "default", identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
+        ]) {
+            const got = await call(token, "POST", path, body);
+            assert.equal(got.status, 400, `${token} ${path} ${JSON.stringify(body)}: ${JSON.stringify(got.body)}`);
+            assert.equal(got.body.code, code);
         }
     }
     assert.deepEqual(writes, [], "no refused create reached the writer");

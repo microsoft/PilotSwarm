@@ -84,7 +84,7 @@ test("RC-4 a restricted caller's bind and create give the unknown-identity 403, 
     for (const [label, method, params] of [
         ["explicit owner-bound id", "createSession", { identityId: "user" }],
         ["omitted selector (owner-bound default)", "createSession", {}],
-        ["legacy selector", "createSession", { identityMode: "user" }],
+        ["named create operation", "createSessionWithIdentity", { identity: "user" }],
         ["named agent", "createSessionForAgent", { agentName: "reader", identityId: "user" }],
         ["named agent, omitted selector", "createSessionForAgent", { agentName: "reader" }],
         ["Workflow, omitted selector", "createSessionForWorkflow", { ref: "pkg/wf" }],
@@ -148,7 +148,7 @@ test("RC-8 a principal with no recorded client (another provider, a direct call)
     assert.deepEqual(await runtime.call("listBindableIdentities", {}, plain), { identities: [{ id: "cluster", label: "As Cluster", default: false }] });
     const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, plain));
     assert.deepEqual(await refusal(runtime.call("createSession", {}, plain)), unknown);
-    assert.deepEqual(await refusal(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, plain)), unknown,
+    assert.deepEqual(await refusal(runtime.call("createSessionForWorkflowWithIdentity", { ref: "pkg/wf", identity: "user" }, plain)), unknown,
         "the Workflow route withholds an owner-bound identity from a restricted client");
     assert.deepEqual(writes, []);
 });
@@ -157,8 +157,8 @@ test("RC-9 W3: an interactive portal caller's Workflow create binds the implicit
     const { runtime, writes } = fixture();
     runtime.transport.createSessionForWorkflow = async (ref, opts) => { writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3" }; };
     const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, mcp()));
-    for (const params of [{ ref: "pkg/wf" }, { ref: "pkg/wf", identityId: "user" }, { ref: "pkg/wf", identityMode: "user" }]) {
-        assert.deepEqual(await refusal(runtime.call("createSessionForWorkflow", params, mcp())), unknown, JSON.stringify(params));
+    for (const [method, params] of [["createSessionForWorkflow", { ref: "pkg/wf" }], ["createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }], ["createSessionForWorkflowWithIdentity", { ref: "pkg/wf", identity: "user" }]]) {
+        assert.deepEqual(await refusal(runtime.call(method, params, mcp())), unknown, JSON.stringify(params));
     }
     assert.deepEqual(writes, [], "no restricted create reached the writer");
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", visibility: "shared_write" }, portal());
@@ -213,7 +213,13 @@ test("RQ16-3 discovery: a person sees As Me; an app-only service token does not,
 test("RQ16-4 every portal create route stamps whether a verified person signed in; a request cannot set it", async () => {
     const { runtime, writes } = fixture();
     runtime.transport.createSessionForWorkflow = async (ref, opts) => { writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3" }; };
-    const forged = { personSignedIn: true, identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } };
+    const forged = { personSignedIn: true };
+    // START-ID: a bind context in the request is an override, refused before any write (it never sets the stamp).
+    for (const [method, params] of [["createSession", {}], ["createSessionForAgent", { agentName: "reader" }], ["createSessionForWorkflow", { ref: "pkg/wf" }]]) {
+        const got = await refusal(runtime.call(method, { ...params, identityId: "cluster", identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } }, appOnly()));
+        assert.equal(got?.code, "IDENTITY_SELECTOR_INVALID", method);
+    }
+    assert.deepEqual(writes, []);
     for (const [who, person] of [[portal(), true], [appOnly(), false], [mcp(), false]]) {
         writes.length = 0;
         await runtime.call("createSession", { identityId: "cluster", ...forged }, who);
@@ -232,7 +238,7 @@ test("RQ16-5 [R-Q1] an app-only service token cannot create an owner-bound root 
     for (const [label, method, params] of [
         ["explicit owner-bound id", "createSession", { identityId: "user" }],
         ["omitted selector (owner-bound default)", "createSession", {}],
-        ["legacy selector", "createSession", { identityMode: "user" }],
+        ["named create operation", "createSessionWithIdentity", { identity: "user" }],
         ["named agent", "createSessionForAgent", { agentName: "reader", identityId: "user" }],
         ["Workflow", "createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }],
     ]) {

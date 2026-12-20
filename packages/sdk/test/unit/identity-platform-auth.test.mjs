@@ -166,9 +166,9 @@ test("the SDK client refuses to create an identity session with managed identity
         client.duroxideClient = { startOrchestration: async (...args) => { created.push(args); }, enqueueEvent: async (...args) => { created.push(args); } };
         return client;
     };
-    await assert.rejects(fakeClient().createSession({ identityMode: "user", owner: ALICE }), disabledBy(/managed identity/));
+    await assert.rejects(fakeClient().createSession({ identity: "user", owner: ALICE }), disabledBy(/managed identity/));
     delete process.env[MI];
-    await assert.rejects(fakeClient({ platformUsesManagedIdentity: true }).createSession({ identityMode: "user", owner: ALICE }),
+    await assert.rejects(fakeClient({ platformUsesManagedIdentity: true }).createSession({ identity: "user", owner: ALICE }),
         disabledBy(/managed identity/));
     assert.deepEqual(created, [], "nothing was created or started");
 });

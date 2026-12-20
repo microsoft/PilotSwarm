@@ -66,8 +66,9 @@ function portal() {
     runtime._recordAudit = () => {};
     runtime._runAsMeWorkerFence = async () => ({ ok: true });
     const writes = [];
-    runtime.transport.createSession = async (opts) => { writes.push(opts); return { sessionId: "s1" }; };
-    runtime.transport.createSessionForAgent = async (_name, opts) => { writes.push(opts); return { sessionId: "s2" }; };
+    // The writer's view carries the bound identity (as the host transport's does).
+    runtime.transport.createSession = async (opts) => { writes.push(opts); return { sessionId: "s1", ...(opts?.identityId ? { identityId: opts.identityId } : {}) }; };
+    runtime.transport.createSessionForAgent = async (_name, opts) => { writes.push(opts); return { sessionId: "s2", ...(opts?.identityId ? { identityId: opts.identityId } : {}) }; };
     runtime.transport.createSessionForWorkflow = async (_ref, opts) => { writes.push(opts); return { sessionId: "s3" }; };
     return { runtime, writes };
 }
@@ -77,8 +78,9 @@ function webClient(runtime, auth) {
     const handle = (sessionId) => ({ sessionId, send: async () => {} });
     return {
         listBindableIdentities: () => runtime.call("listBindableIdentities", {}, auth),
-        createSession: async (opts) => handle((await runtime.call("createSession", opts, auth)).sessionId),
-        createSessionForAgent: async (agentName, opts) => handle((await runtime.call("createSessionForAgent", { agentName, ...opts }, auth)).sessionId),
+        // START-ID: like the web client, an explicit identity goes only on the named create operation.
+        createSession: async (opts) => handle((await runtime.call(opts?.identity !== undefined ? "createSessionWithIdentity" : "createSession", opts, auth)).sessionId),
+        createSessionForAgent: async (agentName, opts) => handle((await runtime.call(opts?.identity !== undefined ? "createSessionForAgentWithIdentity" : "createSessionForAgent", { agentName, ...opts }, auth)).sessionId),
     };
 }
 

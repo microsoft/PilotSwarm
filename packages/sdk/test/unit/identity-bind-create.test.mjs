@@ -239,7 +239,7 @@ test("legacy identityMode keeps its existing refusals first (no Run-as-me regist
     identityRegistryFor(t, false);
     const catalog = recordingCatalog();
     const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityMode: "user" }));
-    assert.equal(off.code, "IDENTITY_SESSIONS_DISABLED");
+    assert.equal(off.code, "IDENTITY_SELECTOR_INVALID", "START-ID: identityMode is retired, refused by presence before any other check");
     assert.equal(catalog.writes.length, 0);
 });
 
@@ -310,7 +310,7 @@ test("IDR-RC-1 the writer withholds owner-bound identities from a restricted cli
     assert.equal(unknown?.status, 403);
     for (const [label, config] of [
         ["explicit owner-bound id", { identityId: "user" }],
-        ["legacy selector", { identityMode: "user" }],
+        ["identity option", { identity: "user" }],
         ["agent route", { identityId: "user", identityBindContext: { surface: "portal", route: "agent", agentName: "analyst", restrictedClient: true } }],
     ]) {
         assert.deepEqual(await refusal(() => c.createSession({ owner: ANDREW, identityBindContext: restricted, ...config })), unknown, label);
@@ -334,7 +334,7 @@ test("IDR-MA-1 a managed named-agent create binds the ambient default with no Ru
     catalog.getIdentityGrant = async () => { reads.grants += 1; throw new Error("a managed create must not read a grant"); };
     const c = new PilotSwarmClient({ allowedAgentNames: ["analyst"] });
     c._catalog = catalog;
-    for (const [label, selector] of [["omitted selector", {}], ["legacy managed selector", { identityMode: "default" }], ["explicit ambient id", { identityId: "cluster" }]]) {
+    for (const [label, selector] of [["omitted selector", {}], ["identity option, ambient", { identity: "cluster" }], ["explicit ambient id", { identityId: "cluster" }]]) {
         binds.user = 0;
         binds.cluster = 0;
         const before = catalog.writes.length;

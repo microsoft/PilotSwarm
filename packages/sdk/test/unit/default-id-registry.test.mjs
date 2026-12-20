@@ -282,7 +282,7 @@ test("DID-09 an omitted mode still means default; identityMode default is accept
         async recordEvents() {},
     };
     await client(catalog).createSession({ owner: ANDREW });
-    await client(catalog).createSession({ owner: ANDREW, identityMode: "default" });
+    await client(catalog).createSession({ owner: ANDREW, identity: "default" }); // START-ID: identityMode is retired; the literal name
     assert.equal(writes.length, 2);
     for (const opts of writes) {
         assert.equal(opts.identityId, "default");
