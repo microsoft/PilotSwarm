@@ -1128,7 +1128,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0112)", () => {
             appPool = new pg.Pool({ connectionString: asApp(), max: 2 });
             await runMigrations(appPool, schema, CMS_MIGRATIONS(schema), 0x5135);
             const { rows: applied } = await admin.query(`SELECT max(version) AS v FROM ${F}.schema_migrations`);
-            expect(applied[0].v).toBe("0117");
+            expect(applied[0].v).toBe(CMS_MIGRATIONS(schema).at(-1).version);
             const { rows: fn } = await admin.query(
                 `SELECT p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'cms_identity_token_rows_on_delete'`, [schema]);
             expect(fn).toHaveLength(1);
