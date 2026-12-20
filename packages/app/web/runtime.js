@@ -2,7 +2,7 @@ import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
-import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError } from "pilotswarm-sdk";
+import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_SELECTOR_INVALID } from "pilotswarm-sdk";
 import { assertNoIdentityRebind } from "./identity-rebind-guard.js";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -1631,6 +1631,20 @@ export class PortalRuntime {
         return prepared;
     }
 
+    /**
+     * START-ID refusal order for a create (plan rev 3a): a connection with no signed-in person, or a restricted client,
+     * gets the one connection refusal for every create that did not bind — whatever the name class, flag state or
+     * indeterminate check — and a signed-in person gets the one generic selection refusal when identity sessions are off.
+     * Shape refusals and every other error pass unchanged. Runs around the whole create, the writer's own refusals included.
+     */
+    async _inRefusalOrder(restriction, create) {
+        try {
+            return await create();
+        } catch (error) {
+            throw identityCreateRefusal(error, { supported: restriction?.restrictedClient !== true }) ?? error;
+        }
+    }
+
     async _ensureCreatedPlacement(view, groupId, authContext, isAdmin) {
         const normalized = groupId == null ? null : String(groupId).trim() || null;
         if (!normalized || !view?.sessionId || view.viewerGroupId === normalized) return view;
@@ -2226,7 +2240,7 @@ export class PortalRuntime {
                 return this.transport.pruneDeletedSummaries(new Date(safeParams.olderThan));
             case "getExecutionHistory":
                 return this.transport.getExecutionHistory(safeParams.sessionId, safeParams.executionId);
-            case "createSession": {
+            case "createSession": return this._inRefusalOrder(restriction, async () => {
                 assertIdentityModeInput(safeParams.identityMode);
                 // Identity sessions: bound to the AUTHENTICATED caller
                 // (never to params). The identity is resolved here for every create, the default included, so its route
@@ -2245,13 +2259,13 @@ export class PortalRuntime {
                     identityBindContext: { surface: "portal", route: "generic", ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
-            }
+            });
             case "listBindableIdentities": {
                 // Display only: filtered by the sealed bind rule for the authenticated caller; create checks again.
                 const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
                 return identityRegistry().listBindable(principal, discoveryContext("portal", person));
             }
-            case "createSessionForAgent": {
+            case "createSessionForAgent": return this._inRefusalOrder(restriction, async () => {
                 assertIdentityModeInput(safeParams.identityMode);
                 // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
                 // decides; the worker checks again when it binds the agent. Every create resolves its identity here, the
@@ -2284,24 +2298,21 @@ export class PortalRuntime {
                     identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
-            }
+            });
             case "listCreatableAgents":
                 return this._withRunAsMeRows(await this.transport.listCreatableAgents(owner, resourceAdmin));
             // Stage 2.3 (P1, P2): the package Workflow Definitions the caller can make a session for, and making one. The caller's
             // own packages and the shared ones; the session is theirs.
             case "listCreatableWorkflows":
                 return this._withWorkflowRunAsMeRows(await this.transport.listCreatableWorkflows(owner));
-            case "createSessionForWorkflow": {
+            case "createSessionForWorkflow": return this._inRefusalOrder(restriction, async () => {
                 // A Workflow's coordinating session binds its identity as any create does (_prepareIdentityCreate): a
                 // restricted calling client reaches no owner-bound identity (the unknown-identity 403), and an owner-bound
                 // one needs a signed-in owner, the worker fence and Workflows on as you. The writer checks again.
                 const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "workflow", ...restriction });
                 // A Workflow root selects its identity with identityId only (after the restricted-client withholding above,
                 // so a restricted caller still gets the unknown-identity 403): the legacy identityMode selector is refused.
-                if (safeParams.identityMode === "user") {
-                    throw Object.assign(new Error("A Workflow session selects its identity with identityId; identityMode is not accepted."),
-                        { code: "IDENTITY_SELECTOR_INVALID", status: 400 });
-                }
+                if (safeParams.identityMode === "user") throw identityBindError(IDENTITY_SELECTOR_INVALID);
                 if (prepared.mode === "user" && this.userSessions?.workflows !== true) {
                     throw Object.assign(new Error(WORKFLOWS_NOT_AS_YOU), { code: "IDENTITY_SESSION_DENIED", status: 400 });
                 }
@@ -2325,7 +2336,7 @@ export class PortalRuntime {
                     identityBindContext: { surface: "portal", route: "workflow", ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
-            }
+            });
             case "getSessionCreationPolicy":
                 return this.transport.getSessionCreationPolicy();
 

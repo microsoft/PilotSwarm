@@ -128,6 +128,23 @@ export function assertIdentityModeInput(value: unknown): void {
     throw identityBindError(IDENTITY_SELECTOR_INVALID);
 }
 
+/**
+ * The fixed refusal an identity-selection error stands for, rebuilt from its code and named variant only (never its own
+ * text): the variant it carries, or the one whose fixed message it repeats (an error that crossed HTTP keeps its code
+ * and message only). Null for any other error.
+ */
+export function fixedIdentityRefusal(error: unknown): (IdentitySessionError & { fix?: string }) | null {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code !== "string" || !Object.hasOwn(IDENTITY_ERROR_MESSAGES, code)) return null;
+    const known = code as keyof typeof IDENTITY_ERROR_MESSAGES;
+    const variants = IDENTITY_ERROR_VARIANTS[known] ?? {};
+    const named = (error as { variant?: unknown }).variant;
+    if (typeof named === "string" && Object.hasOwn(variants, named)) return identityBindError(known, named);
+    const message = (error as { message?: unknown }).message;
+    const matched = Object.entries(variants).find(([, v]) => v.message === message)?.[0];
+    return identityBindError(known, matched);
+}
+
 /** True for one of the fixed identity-selection errors above. */
 export function isIdentityBindError(error: unknown): error is IdentitySessionError & { fix?: string } {
     return error instanceof IdentitySessionError && Object.hasOwn(IDENTITY_ERROR_MESSAGES, error.code);

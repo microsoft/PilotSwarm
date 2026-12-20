@@ -18,7 +18,13 @@
  * and "user" are ordinary registry names, never aliases.
  */
 import {
+    IDENTITY_BIND_CHECK_UNAVAILABLE,
     IDENTITY_ID_PATTERN,
+    IDENTITY_NOT_BINDABLE,
+    IDENTITY_OWNER_MISMATCH,
+    IDENTITY_UNAVAILABLE,
+    IDENTITY_USER_AUTH_SERVICE_ONLY,
+    IDENTITY_USER_AUTHENTICATION_REQUIRED,
     IDENTITY_OWNER_OVERRIDE,
     IDENTITY_SELECTOR_CHILD,
     IDENTITY_SELECTOR_CONFLICT,
@@ -27,6 +33,7 @@ import {
     IDENTITY_SELECTOR_RETIRED,
     identityBindError,
 } from "./identity-registry.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, type IdentitySessionError } from "./identity-base.js";
 
 /** The spellings a surface may accept. `identity` is the contract; the other two are deprecated where already accepted. */
 export type CreateSelectorKey = "identity" | "identityId" | "identity_id";
@@ -185,4 +192,25 @@ export function rawJsonTopLevelKeys(text: string): string[] | null {
     }
     ws();
     return i === n ? keys : null;
+}
+
+/** The outcomes of a create that did not bind: unavailable, denied, disabled or indeterminate (refusal-order steps 5-7). */
+const SELECTION_DENIALS: ReadonlySet<string> = new Set([
+    IDENTITY_NOT_BINDABLE, IDENTITY_UNAVAILABLE, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_SESSIONS_DISABLED,
+    IDENTITY_SESSION_DENIED, IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_OWNER_MISMATCH,
+]);
+
+/**
+ * The refusal order's answer for a create that did not bind (plan rev 3a, "Refusal order"), or null to keep the error
+ * as it is. An unsupported connection (no signed-in person, a restricted client, MCP that is not personal Web API mode)
+ * gets the one connection refusal for every such outcome, so no name class, flag state or indeterminate check shows. A
+ * supported connection keeps its outcome, except that the feature being off reads as the one generic selection refusal.
+ * Shape refusals (IDENTITY_SELECTOR_INVALID, IDENTITY_SELECTOR_CONFLICT) and every other error are never changed here.
+ */
+export function identityCreateRefusal(error: unknown, connection: { supported: boolean }): IdentitySessionError | null {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code !== "string" || !SELECTION_DENIALS.has(code)) return null;
+    if (!connection.supported) return identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_USER_AUTH_SERVICE_ONLY);
+    if (code === IDENTITY_SESSIONS_DISABLED) return identityBindError(IDENTITY_NOT_BINDABLE);
+    return null;
 }

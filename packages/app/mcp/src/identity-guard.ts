@@ -14,6 +14,9 @@ const LOOSE_ID_KEY = /^agent_id$|^agent_or_session_id$/;
 const LOOSE_IDS_KEY = /^agent_ids$/;
 // Arguments that ask for identity sessions themselves (create identity_mode "user", or an identity filter).
 const IDENTITY_REQUEST_KEY = /(^|_)identity(_mode|_only)?$|^include_identity(_sessions)?$/;
+// START-ID: tools that read their own identity selector in the refusal order; their selector values are names, never
+// "user" mode flags here (a registered name "user" is an ordinary name). Their session-id arguments are still guarded.
+const SELF_CHECKED_SELECTOR_TOOLS: ReadonlySet<string> = new Set(["create_session"]);
 
 interface SessionRef { id: string; loose: boolean }
 
@@ -89,8 +92,9 @@ export function guardIdentityContact(
             // Tools with an input schema get (args, extra); tools without one get (extra) only.
             const args = a.length >= 2 || !(a[0] as any)?.requestInfo ? a[0] : undefined;
             const refs = sessionRefsIn(args);
-            const caller = requestsIdentity(args) || refs.length > 0 ? await currentPersonalCaller(ctx) : null;
-            if (requestsIdentity(args) && !caller) return unreachableToolResult();
+            const asksIdentity = !SELF_CHECKED_SELECTOR_TOOLS.has(name) && requestsIdentity(args);
+            const caller = asksIdentity || refs.length > 0 ? await currentPersonalCaller(ctx) : null;
+            if (asksIdentity && !caller) return unreachableToolResult();
             for (const ref of refs) {
                 if (await guardAnswers(ref, caller)) return unreachableToolResult();
             }
