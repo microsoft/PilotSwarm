@@ -2,6 +2,7 @@ import type { ServerContext } from "./context.js";
 import { DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
 import { errorResult } from "./util/respond.js";
 import { SESSION_ID_SHAPE } from "./session-id.js";
+import { currentPersonalCaller } from "./personal.js";
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const SESSION_UNREACHABLE_MESSAGE = `${IDENTITY_SESSION_DENIED}: session not found or unavailable over MCP`;
 
@@ -50,22 +51,23 @@ const notFound = (err: any) => err?.status === 404 || err?.statusCode === 404 ||
 /** Apply the same pre-handler refusal on every transport. */
 export function guardIdentityContact(
     server: { registerTool: (...args: any[]) => any; registerResource?: (...args: any[]) => any },
-    ctx: Pick<ServerContext, "mgmt"> & { personalCaller?: { provider: string; subject: string } | null },
+    ctx: Pick<ServerContext, "mgmt"> & Parameters<typeof currentPersonalCaller>[0],
 ): void {
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
     // REQ16 section M, guard lift (a): a personal pilotswarm auth login in Web API mode, confirmed by the portal's
     // /auth/me personSignedIn, reaches its OWN As Me sessions. Nothing else changes: another person's As Me session,
     // any other identity and every non-personal connection stay unreachable here (the portal also checks each call).
-    const caller = ctx.personalCaller && typeof ctx.personalCaller.provider === "string" && typeof ctx.personalCaller.subject === "string"
-        ? { provider: ctx.personalCaller.provider, subject: ctx.personalCaller.subject } : null;
-    const ownAsMe = (row: any): boolean => Boolean(caller) && row?.identityMode === "user"
+    // Finding 1: the caller is decided per request (currentPersonalCaller): only while the credential is still on the
+    // account /auth/me confirmed. Any change, absence or error drops the lift for that request.
+    type Caller = { provider: string; subject: string } | null;
+    const ownAsMe = (row: any, caller: Caller): boolean => Boolean(caller) && row?.identityMode === "user"
         && row?.owner?.provider === caller!.provider && row?.owner?.subject === caller!.subject;
-    const visibleRow = (row: any): boolean => row?.identityMode === DEFAULT_IDENTITY_MODE || ownAsMe(row);
+    const visibleRow = (row: any, caller: Caller): boolean => row?.identityMode === DEFAULT_IDENTITY_MODE || ownAsMe(row, caller);
 
     // Whether the guard (not the tool) answers for this session: identity, missing or unreadable.
     // A loose argument (agent_id) that is not session-shaped is an agent name when missing.
-    const guardAnswers = async (ref: SessionRef): Promise<boolean> => {
+    const guardAnswers = async (ref: SessionRef, caller: Caller): Promise<boolean> => {
         let view: any;
         try {
             view = await getSession(ref.id);
@@ -75,7 +77,7 @@ export function guardIdentityContact(
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
         // "user", or any identity mode this server does not know (fail closed), except the personal caller's own As Me.
-        return !visibleRow(view);
+        return !visibleRow(view, caller);
     };
 
     const unreachableToolResult = () => errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
@@ -86,9 +88,11 @@ export function guardIdentityContact(
         const guarded = async (...a: any[]) => {
             // Tools with an input schema get (args, extra); tools without one get (extra) only.
             const args = a.length >= 2 || !(a[0] as any)?.requestInfo ? a[0] : undefined;
+            const refs = sessionRefsIn(args);
+            const caller = requestsIdentity(args) || refs.length > 0 ? await currentPersonalCaller(ctx) : null;
             if (requestsIdentity(args) && !caller) return unreachableToolResult();
-            for (const ref of sessionRefsIn(args)) {
-                if (await guardAnswers(ref)) return unreachableToolResult();
+            for (const ref of refs) {
+                if (await guardAnswers(ref, caller)) return unreachableToolResult();
             }
             return handler(...a);
         };
@@ -103,8 +107,10 @@ export function guardIdentityContact(
             if (typeof handler === "function") {
                 args[args.length - 1] = async (uri: unknown, variables?: Record<string, unknown>, ...rest: any[]) => {
                     const id = variables?.id;
-                    for (const sessionId of Array.isArray(id) ? id : id === undefined ? [] : [id]) {
-                        if (await guardAnswers({ id: String(sessionId), loose: false })) throw unreachableError();
+                    const ids = Array.isArray(id) ? id : id === undefined ? [] : [id];
+                    const caller = ids.length > 0 ? await currentPersonalCaller(ctx) : null;
+                    for (const sessionId of ids) {
+                        if (await guardAnswers({ id: String(sessionId), loose: false }, caller)) throw unreachableError();
                     }
                     return handler(uri, variables, ...rest);
                 };
@@ -118,18 +124,24 @@ export function guardIdentityContact(
     // one shared context, and the wrappers must not stack.
     if (hiddenListings.has(mgmt)) return;
     hiddenListings.add(mgmt);
-    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => visibleRow(r)) : rows;
+    const hide = (rows: any, caller: Caller) => Array.isArray(rows) ? rows.filter((r: any) => visibleRow(r, caller)) : rows;
     if (typeof mgmt.listSessions === "function") {
         const listSessions = mgmt.listSessions.bind(mgmt);
-        mgmt.listSessions = async (...a: any[]) => hide(await listSessions(...a));
+        mgmt.listSessions = async (...a: any[]) => {
+            const rows = await listSessions(...a);
+            return hide(rows, await currentPersonalCaller(ctx));
+        };
     }
     if (typeof mgmt.listSessionsPage === "function") {
         const listSessionsPage = mgmt.listSessionsPage.bind(mgmt);
-        mgmt.listSessionsPage = (opts?: any, ...rest: any[]) => visibleSessionsPage(
-            (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
-            opts,
-            (row: any) => visibleRow(row),
-        );
+        mgmt.listSessionsPage = async (opts?: any, ...rest: any[]) => {
+            const caller = await currentPersonalCaller(ctx);
+            return visibleSessionsPage(
+                (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
+                opts,
+                (row: any) => visibleRow(row, caller),
+            );
+        };
     }
 }
 

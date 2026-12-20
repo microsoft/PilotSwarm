@@ -79,7 +79,7 @@ export interface ApiClientOptions {
     apiUrl: string;
     getAccessToken?: () => Promise<string | null>;
     /** REQ16: a static or shared connection; every request sends x-pilotswarm-non-personal (the portal only restricts). */
-    nonPersonal?: boolean;
+    nonPersonal?: boolean | (() => boolean | Promise<boolean>);
     onUnauthorized?: () => void;
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;

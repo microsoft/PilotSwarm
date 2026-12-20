@@ -6,6 +6,7 @@ import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identity-guard.js";
 import { discoveryContext, identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
+import { currentPersonalCaller } from "../personal.js";
 
 /**
  * An identity-selection failure as an MCP tool error: the fixed code, message and fix only, rebuilt from the code (in
@@ -61,8 +62,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     // REQ16: direct mode has no signed-in person (discoveryContext), so no owner-bound identity.
                     : identityRegistry().listBindable(null, discoveryContext("mcp", false));
                 const rows = Array.isArray(result?.identities) ? result.identities : [];
-                // REQ16 section M: only a personal login (personalCaller) sees what the portal lists for the person.
-                const personal = ctx.webMode && Boolean(ctx.personalCaller);
+                // REQ16 section M: only a personal login, still on its confirmed account, sees what the portal lists.
+                const personal = ctx.webMode && Boolean(await currentPersonalCaller(ctx));
                 return jsonResult({ identities: personal ? rows : rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
             } catch (err: unknown) {
                 return identityBindResult(err) ?? identityBindResult(identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE"))!;
@@ -99,8 +100,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 if (identity_mode !== undefined && identity_mode !== DEFAULT_IDENTITY_MODE && identity_mode !== "user") {
                     return errorResult(IDENTITY_ERROR_MESSAGES[IDENTITY_SELECTOR_INVALID], { code: IDENTITY_SELECTOR_INVALID });
                 }
-                // REQ16 section M: a personal login lets the portal decide; every other connection refuses here.
-                const personal = ctx.webMode && Boolean(ctx.personalCaller);
+                // REQ16 section M: a personal login on its confirmed account lets the portal decide; anything else refuses.
+                const personal = ctx.webMode && Boolean(await currentPersonalCaller(ctx));
                 if (identity_mode === "user" && !personal) return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
                 if (!personal && mcpRefusesIdentity(identity_id)) return identityBindResult(identityBindError(IDENTITY_NOT_BINDABLE))!;
                 const identity = {

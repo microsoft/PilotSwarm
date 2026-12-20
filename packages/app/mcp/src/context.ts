@@ -26,7 +26,7 @@ import {
 import { sealIdentityRegistry } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
 import { createApiCredential } from "./auth.js";
-import { mcpPersonalMode } from "./personal.js";
+import { currentPersonalCaller, mcpPersonalMode } from "./personal.js";
 
 type AgentConfig = ReturnType<typeof loadAgentFiles>[number];
 
@@ -129,6 +129,10 @@ interface ServerContextBase {
      * portal's /auth/me personSignedIn (mcpPersonalMode).
      */
     personalCaller?: { provider: string; subject: string } | null;
+    /** Finding 1: the account /auth/me confirmed (oid.tid); the lift holds only while the credential is on it. */
+    personalAccountKey?: string | null;
+    /** Finding 1: the personal credential's current account, read on every request (currentPersonalCaller). */
+    credentialAccountKey?: (() => Promise<string | null>) | null;
     models: ModelProviderRegistry | null;
     skills: Array<{ name: string; description: string; prompt: string }>;
     /**
@@ -176,6 +180,8 @@ export interface CreateContextOptions {
     workflowCommands?: { testMode?: boolean } | null;
     /** The MCP transport this context serves ("stdio" when omitted). */
     transport?: string;
+    /** Tests only: the Web API credential instead of createApiCredential(apiUrl). */
+    apiCredential?: { getAccessToken: (() => Promise<string | null>) | null; personalLogin: boolean; accountKey?: () => Promise<string | null> };
 }
 
 /** The session an MCP server acts for (PILOTSWARM_ORIGINATING_SESSION_ID, trimmed), or null when it was not started for one. */
@@ -220,13 +226,20 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     let workflowsAdvert: Record<string, unknown> | null = null;
     let webAgents: AgentConfig[] | null = null;
     let personalCaller: { provider: string; subject: string } | null = null;
+    let personalAccountKey: string | null = null;
+    let credentialAccountKey: (() => Promise<string | null>) | null = null;
 
     if (opts.apiUrl) {
         // Web API mode (supported): no database credentials in this process.
-        const credential = await createApiCredential(opts.apiUrl);
+        const credential = opts.apiCredential ?? await createApiCredential(opts.apiUrl);
         const getAccessToken = credential.getAccessToken ?? undefined;
         // REQ16 section M: anything but a personal login over stdio asks the portal to treat it as no person.
-        const { nonPersonal } = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me: null });
+        const { nonPersonal: staticOrShared } = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me: null });
+        // Finding 1: a personal connection binds every request to the confirmed account. While the credential is not
+        // on it (before confirmation, after a change, or on any error) the request carries the downgrade, so the
+        // portal itself treats it as no person.
+        const personalState: Parameters<typeof currentPersonalCaller>[0] = {};
+        const nonPersonal = staticOrShared ? true : async () => !(await currentPersonalCaller(personalState));
         client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken, nonPersonal } as any);
         await client.start();
         // ONE connection and token pipeline for the whole process: the
@@ -252,11 +265,18 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         // admin role, or "anonymous" on a no-auth deployment (binary
         // admission = full access).
         try {
-            const me: any = await api.getAuthContext();
+            // The confirmation probe itself never carries the downgrade (it asks the portal who this token is).
+            const me: any = staticOrShared ? await api.getAuthContext() : await new ApiClient({ apiUrl: opts.apiUrl, getAccessToken }).getAuthContext();
             const role = me?.authorization?.role;
             admin = role === "admin" || role === "anonymous";
             ctxRole = typeof role === "string" ? role : null;
-            personalCaller = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me }).personalCaller;
+            // Finding 1: confirm the credential's pinned account itself; every request checks it is still that account.
+            let accountKey: string | null = null;
+            try { accountKey = credential.personalLogin && credential.accountKey ? await credential.accountKey() : null; } catch { accountKey = null; }
+            personalCaller = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, accountKey, me }).personalCaller;
+            personalAccountKey = personalCaller ? accountKey : null;
+            credentialAccountKey = personalCaller && credential.accountKey ? credential.accountKey : null;
+            Object.assign(personalState, { personalCaller, personalAccountKey, credentialAccountKey });
         } catch {
             admin = false;
         }
@@ -436,6 +456,8 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         ...(originatingSessionIdFromEnv() ? { originatingSessionId: originatingSessionIdFromEnv()! } : {}),
         webMode: Boolean(opts.apiUrl),
         personalCaller,
+        personalAccountKey,
+        credentialAccountKey,
         models,
         skills,
         registeredAgents,

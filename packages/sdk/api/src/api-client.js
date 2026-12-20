@@ -90,7 +90,8 @@ export class ApiClient {
     } = {}) {
         this.apiUrl = normalizeApiUrl(apiUrl);
         this.getAccessToken = typeof getAccessToken === "function" ? getAccessToken : async () => null;
-        this.nonPersonal = nonPersonal === true;
+        // true, or a function deciding per request (REQ16 Finding 1); a throwing function counts as non-personal.
+        this.nonPersonal = typeof nonPersonal === "function" ? nonPersonal : nonPersonal === true;
         this.onUnauthorized = typeof onUnauthorized === "function" ? onUnauthorized : () => {};
         this.onForbidden = typeof onForbidden === "function" ? onForbidden : () => {};
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
@@ -127,7 +128,11 @@ export class ApiClient {
         ]);
         const headers = { ...extra };
         if (token) headers.authorization = `Bearer ${token}`;
-        if (this.nonPersonal) headers[NON_PERSONAL_HEADER] = "1";
+        let nonPersonal = this.nonPersonal === true;
+        if (typeof this.nonPersonal === "function") {
+            try { nonPersonal = (await this.nonPersonal()) !== false; } catch { nonPersonal = true; }
+        }
+        if (nonPersonal) headers[NON_PERSONAL_HEADER] = "1";
         return headers;
     }
 
