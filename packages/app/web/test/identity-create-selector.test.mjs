@@ -13,7 +13,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoInteractionPolicy, sealIdentityRegistry, IdentitySessionError } from "pilotswarm-sdk";
+import { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoInteractionPolicy, sealIdentityRegistry, IdentitySessionError, RUN_AS_ME_SNAPSHOT_SCHEMA } from "pilotswarm-sdk";
 import { resetIdentityRegistryForTests } from "../../../sdk/dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../../sdk/dist/identity-base.js";
 import { normalizeEntraPrincipal } from "../auth/normalize/entra.js";
@@ -252,6 +252,9 @@ test("named create binds exactly the requested name; an explicit 'default' is th
     sealIdentityRegistry({ env: {} });
     for (const [ordinary, named, base] of PAIRS) {
         const { runtime, writes } = echoingFixture();
+        // The agent route also requires the workers' published Run-as-me eligibility for the agent's copy.
+        runtime._runAsMeCopyKey = async (agentName) => agentName;
+        runtime._readRunAsMeEligibility = async () => ({ schema: RUN_AS_ME_SNAPSHOT_SCHEMA, agents: { reader: { eligible: true, unsupported: [] } } });
         const literal = await runtime.call(named, { ...base, identity: "default" }, person());
         assert.equal(writes.at(-1).at(-1).identityId, "default", `${named}: the literal name reaches the writer`);
         assert.equal(literal.identityId, "default");
