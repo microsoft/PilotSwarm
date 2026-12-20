@@ -214,8 +214,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
             expect(await ledger(sessions.user)).toHaveLength(0);
             const fresh = await offers();
             for (const identity of ["user", "reader"]) {
-                const refused = await fresh[identity].handler({ question: CHOICE }, { toolCallId: `fresh-${identity}` });
-                expect(refused?.ok, `${identity}: ${JSON.stringify(refused)}`).not.toBe(true);
+                expect(fresh[identity], `${identity}: decide is not offered`).toBeNull();
                 expect(await ledger(sessions[identity])).toHaveLength(0);
             }
             expect(requests).toHaveLength(0);
