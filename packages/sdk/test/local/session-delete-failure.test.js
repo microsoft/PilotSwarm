@@ -366,7 +366,7 @@ describe("issue #193: orchestration cancelSession delete failure reporting", () 
 
 describe("issue #193: deleteSession proxy payload and activity behavior", () => {
     // The deleteSession activity checks session identity access first; every built-in catalog has this lookup.
-    const managedIdentity = { getSessionIdentity: async (id) => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
+    const managedIdentity = { getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id }) };
 
     function captureDeleteSessionActivity() {
         const handlers = new Map();
