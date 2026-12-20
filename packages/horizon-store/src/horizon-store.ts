@@ -198,6 +198,8 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     private queryEmbedder?: EmbeddingClient;
     /** Time of the last failed query embedding (ms since epoch), for the cooldown. */
     private queryEmbedFailedAt?: number;
+    /** Bumped by each reconfiguration, so a query embed still running under the old config cannot start the cooldown. */
+    private embedConfigGeneration = 0;
     /** Managed searches currently holding a connection for the query embed. */
     private managedQueryEmbedsInFlight = 0;
 
@@ -514,8 +516,9 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         if (!cfg) {
             throw new Error("semantic search requires a configured embedding endpoint — call configureEmbedder(endpoint) first.");
         }
-        if (isManagedEmbeddingConfig(cfg)) return this.managedSemanticCandidates(query, cfg, opts, access, poolN);
-        const queryVector = await this.embedQuery(query, cfg);
+        const generation = this.embedConfigGeneration;
+        if (isManagedEmbeddingConfig(cfg)) return this.managedSemanticCandidates(query, cfg, generation, opts, access, poolN);
+        const queryVector = await this.embedQuery(query, cfg, generation);
         return queryVector ? this.semanticCandidates(queryVector, opts, access, poolN) : null;
     }
 
@@ -531,12 +534,18 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         if (!this.inQueryEmbedCooldown()) this.queryEmbedFailedAt = undefined;
     }
 
-    private noteQueryEmbedFailure(err: any): void {
+    private noteQueryEmbedFailure(err: any, generation: number): void {
         const message = err?.message || String(err);
-        // A rejected input says nothing about the endpoint, so only this
-        // query falls back to lexical; other failures start the cooldown.
+        // A rejected input says nothing about the endpoint, and a failure
+        // under a config that has since been replaced says nothing about the
+        // new one, so only this query falls back to lexical; other failures
+        // start the cooldown.
         if (isEmbeddingInputRejection(err) || String(err?.code ?? "") === MANAGED_QUERY_INPUT_REJECTED) {
             console.warn(`[horizon-facts] query embedding rejected; serving lexical results for this query: ${message}`);
+            return;
+        }
+        if (generation !== this.embedConfigGeneration) {
+            console.warn(`[horizon-facts] query embedding under the replaced embedder config failed; serving lexical results for this query: ${message}`);
             return;
         }
         this.queryEmbedFailedAt = Date.now();
@@ -547,7 +556,11 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     }
 
     /** Embed a search query over HTTP, or return null when the endpoint fails. */
-    private async embedQuery(query: string, cfg: HttpEmbeddingEndpointConfig): Promise<{ vec: string; model: string } | null> {
+    private async embedQuery(
+        query: string,
+        cfg: HttpEmbeddingEndpointConfig,
+        generation: number,
+    ): Promise<{ vec: string; model: string } | null> {
         this.queryEmbedder ??= new EmbeddingClient({
             ...cfg,
             timeoutMs: Math.min(cfg.timeoutMs ?? QUERY_EMBED_TIMEOUT_MS, QUERY_EMBED_TIMEOUT_MS),
@@ -561,7 +574,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
             this.noteQueryEmbedSuccess();
             return { vec: toVectorLiteral(vec), model: cfg.model };
         } catch (err: any) {
-            this.noteQueryEmbedFailure(err);
+            this.noteQueryEmbedFailure(err, generation);
             return null;
         }
     }
@@ -600,6 +613,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     private async managedSemanticCandidates(
         query: string,
         cfg: ManagedEmbeddingEndpointConfig,
+        generation: number,
         opts: SearchOpts,
         access: AccessContext,
         poolN: number,
@@ -625,7 +639,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                     } catch (err: any) {
                         const code = String(err?.code ?? "");
                         if (code === MANAGED_QUERY_EMBED_FAILED || code === MANAGED_QUERY_INPUT_REJECTED || code === QUERY_CANCELED) {
-                            this.noteQueryEmbedFailure(err);
+                            this.noteQueryEmbedFailure(err, generation);
                             await client.query("ROLLBACK").catch(() => {});
                             return null;
                         }
@@ -911,6 +925,7 @@ export class HorizonDBFactStore implements EnhancedFactStore {
 
     private setEmbedConfig(config: EmbeddingEndpointConfig): void {
         this.embedConfig = config;
+        this.embedConfigGeneration++;
         this.queryEmbedder = undefined;
         this.queryEmbedFailedAt = undefined;
     }

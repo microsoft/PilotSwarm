@@ -279,6 +279,32 @@ test("a query embed already in flight when another fails does not cancel the coo
     assert.equal(next.degraded?.reason, "embedding_failed");
 });
 
+test("a query embed that fails under the replaced endpoint does not start the cooldown for the new one", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+    const store = await storeWith(db);
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
+    let release;
+    const slow = new Promise((resolve) => { release = resolve; });
+    const urls = [];
+    stubFetch(async (url) => {
+        urls.push(String(url));
+        if (String(url) !== EMBED.url) return vectorOf(DIM);
+        await slow;
+        return new Response("Access denied due to invalid subscription key", { status: 401 });
+    });
+
+    const inFlight = store.searchFacts("old", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(fetchCalls, 1));
+    await store.configureEmbedder(other);
+    release();
+    assert.equal((await inFlight).degraded?.reason, "embedding_failed", "the old endpoint's failure still degrades its own search");
+    assert.equal(store.queryEmbedFailedAt, undefined, "it does not start the cooldown");
+
+    const next = await store.searchFacts("new", { mode: "semantic" });
+    assert.equal(next.degraded, undefined, "the next search uses the new endpoint at once");
+    assert.deepEqual(urls, [EMBED.url, other.url]);
+});
+
 test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
     const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
     const store = await storeWith(db);
@@ -829,6 +855,27 @@ test("a managed search already in flight when another fails does not cancel the 
     const next = await store.searchFacts("q2", { mode: "semantic" });
     assert.equal(db.count("facts_search_semantic_text"), 2, "the failure's cooldown still skips the managed embed");
     assert.equal(next.degraded?.effectiveMode, "lexical");
+});
+
+test("a managed query embed that fails under the replaced config does not start the cooldown for the new one", async () => {
+    const db = fakeDb({ vars: MANAGED_VARS, lexicalRows: [factRow("a", { rank: 0.9 })], managedRows: [factRow("m", { sim: 0.7 })] });
+    let fail;
+    db.gate = new Promise((_, reject) => { fail = reject; });
+    const store = await storeWith(db);
+
+    const inFlight = store.searchFacts("q0", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(db.count("facts_search_semantic_text"), 1));
+    db.gate = undefined;
+    await store.configureEmbedder({ ...MANAGED, alias: "other-alias" });
+    fail(Object.assign(new Error("query embedding failed: model alias \"default-embedding\" does not exist"), { code: "HZE01" }));
+    assert.equal((await inFlight).degraded?.effectiveMode, "lexical", "the old alias's failure still degrades its own search");
+    assert.equal(store.queryEmbedFailedAt, undefined, "it does not start the cooldown");
+
+    const next = await store.searchFacts("q1", { mode: "semantic" });
+    assert.equal(next.degraded, undefined, "the next search embeds with the new alias at once");
+    const calls = db.callsOf("facts_search_semantic_text");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].params[1], "other-alias");
 });
 
 test("a managed search that waited for a connection skips the embed when a failure started the cooldown", async () => {
