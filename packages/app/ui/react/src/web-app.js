@@ -5667,7 +5667,7 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             React.createElement("span", { className: "ps-session-detail-label" }, "Access"),
             React.createElement("span", { className: "ps-session-detail-value", title: `${access} · ${sharingState.reason}` },
                 access, " · ",
-                React.createElement("span", { className: "ps-sharing-off-mark", role: "note" }, sharingState.reason)))
+                React.createElement("span", { className: "ps-sharing-off-mark", role: "note", title: sharingState.reason }, sharingState.reason)))
         : field("Access", access));
 
     // Groups have members rather than descendants; both answer "how many are
@@ -7890,7 +7890,10 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     // narrowing to private and removing grants stay open; widening controls are disabled with the server's reason inline.
     const sharingBlocked = sharingState?.state !== "allowed";
     const sharingNoteId = `ps-share-policy-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, "")}`;
-    const blockedAttrs = sharingBlocked ? { disabled: true, "aria-describedby": sharingNoteId } : {};
+    // Each disabled control shows the server's reason on hover (title) and names the visible reason text beside the
+    // controls (aria-describedby). Wrappers carry the title too: a disabled input shows no tooltip in every browser.
+    const blockedAttrs = sharingBlocked ? { disabled: true, "aria-describedby": sharingNoteId, title: sharingState.reason } : {};
+    const blockedTitle = sharingBlocked ? { title: sharingState.reason } : {};
     // initialTab/initialAccess/initialShares seed the first render only (the effects below load the live values).
     const [tab, setTab] = React.useState(initialTab);
     const [access, setAccess] = React.useState(initialAccess);
@@ -8194,7 +8197,6 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
 
             // ── Access (owner / admin only) ───────────────────────────
             (activeTab === "access" && canManage) ? React.createElement(React.Fragment, null,
-                sharingBlocked && !sharingRestricted ? React.createElement(SharingPolicyNote, { id: sharingNoteId, reason: sharingState.reason }) : null,
                 sharingRestricted ? React.createElement("div", { className: "ps-share-section-sub" },
                     "System session sharing is controlled by deployment policy. Existing individual grants are inactive and can be removed; after Apply, they cannot be added back while this remains a system session.") : null,
                 React.createElement("div", { className: "ps-share-section-label" }, "General access"),
@@ -8207,8 +8209,11 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                                 : "Effective access follows the deployment's system-session policy; the stored visibility is not used.")
                     : React.createElement(React.Fragment, null,
                         React.createElement("div", { className: "ps-share-section-sub" }, "The baseline level for everyone signed in to this workspace."),
+                        // Why the shared levels and new grants are off, beside the controls it explains.
+                        sharingBlocked ? React.createElement(SharingPolicyNote, { id: sharingNoteId, reason: sharingState.reason }) : null,
                         ["private", "shared_read", "shared_write"].map((value) =>
-                            React.createElement("label", { key: value, className: `ps-share-radio${visibility === value ? " is-active" : ""}` },
+                            React.createElement("label", { key: value, className: `ps-share-radio${visibility === value ? " is-active" : ""}`,
+                                ...(value !== "private" ? blockedTitle : {}) },
                                 React.createElement("input", {
                                     type: "radio", name: "visibility", checked: visibility === value,
                                     disabled: busy, onChange: () => setVisibility(value),
@@ -8243,7 +8248,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                             React.createElement("button", { className: "ps-mini-button", disabled: busy, onClick: () => stageRestore(row) }, "Undo")))),
                 !sharingRestricted && !shareStateUnverified ? React.createElement(React.Fragment, null,
                     React.createElement("div", { className: "ps-share-add-wrap" },
-                        React.createElement("div", { className: "ps-share-add-row" },
+                        React.createElement("div", { className: "ps-share-add-row", ...blockedTitle },
                             React.createElement("input", {
                                 className: "ps-share-add-input", placeholder: "Name, email, or id",
                                 value: granteeQuery, disabled: busy, autoComplete: "off",
@@ -9682,9 +9687,10 @@ function CanvasShareDialog({ controller, sessionId, slot, onClose, sharingState 
                                 : React.createElement("div", { className: "ps-canvas-share-sub" }, "No public link yet."),
                     linkBlocked ? React.createElement(SharingPolicyNote, { id: linkNoteId, reason: sharingState.reason }) : null,
                     React.createElement("div", { className: "ps-canvas-share-actions" },
-                        React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy || linkBlocked,
-                            ...(linkBlocked ? { "aria-describedby": linkNoteId } : { onClick: () => mint(info?.exists) }) },
-                            info?.exists ? "Reset link" : "Create link"),
+                        React.createElement("span", { className: "ps-canvas-share-blocked", ...(linkBlocked ? { title: sharingState.reason } : {}) },
+                            React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy || linkBlocked,
+                                ...(linkBlocked ? { "aria-describedby": linkNoteId, title: sharingState.reason } : { onClick: () => mint(info?.exists) }) },
+                                info?.exists ? "Reset link" : "Create link")),
                         info?.exists
                             ? React.createElement("button", { type: "button", className: "ps-mini-button", disabled: busy, onClick: remove }, "Remove link")
                             : null))),
