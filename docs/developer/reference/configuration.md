@@ -210,6 +210,15 @@ provider's personas are treated as an interactive portal client. With identity s
 on and the list unset, empty or holding an entry that is not a GUID, the portal does not
 start, and the error names the setting; with identity sessions off nothing changes.
 
+Pickers show As Me (an owner-bound identity) only where a person signed in: a delegated
+token (it carries `scp` and is not `idtyp` `app`) from a client the list does not name,
+such as the browser portal or MCP and the SDK in Web API mode after
+`pilotswarm auth login`, or a local `dev` persona. An app-only token (a service principal,
+for example a static `PILOTSWARM_API_TOKEN`) is no person, whatever its client, and sees
+what a restricted client sees. Direct-store SDK and MCP callers are never a person. A
+person's own delegated token used as a static bearer cannot be told apart from that
+person signing in.
+
 ```bash
 PORTAL_AUTH_RESTRICTED_CLIENT_IDS=<mcp-client-id>,<cli-client-id>
 ```

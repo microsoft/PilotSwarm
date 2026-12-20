@@ -12,10 +12,19 @@ session state on every call (the tree's owner and the session's binding), the sa
 scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
 descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
 change. The owner's picker context is the one the tree's root was created in: migration 0119 stores
-`{ surface, restrictedClient }` on the root (`sessions.identity_bind_context`) from the context the create boundary
-verified (the portal's surface and its client restriction, the SDK, MCP); it never changes, and children, Workflow
-sessions and steps read their root's. A root without one (created before 0119) refuses
-`LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or an unrestricted client.
+`{ surface, personSignedIn }` on the root (`sessions.identity_bind_context`) from the context the create boundary
+verified; it never changes, and children, Workflow sessions and steps read their root's. A root without one (created
+before 0119) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
+
+As Me (any owner-bound identity) is shown only where a person signed in: a portal Entra sign-in, or MCP or the SDK in
+Web API mode after `pilotswarm auth login`. It is hidden for direct-store SDK and MCP callers, the worker's
+agent-created roots and shared or service bearer tokens. The portal decides from the verified token only
+(`personSignedIn`): a delegated token (`scp`, not `idtyp` `app`) from a client that is not restricted, or a local `dev`
+persona; an app-only token, a restricted client, a proxy sign-in and any principal without that stamp are no person.
+Every picker and `list_logical_identities` use the same context (`discoveryContext(surface, personSignedIn)`), so the
+tool lists exactly what the picker of the caller kind that created the root lists. A direct-store
+`listBindableIdentities` never offers As Me, and an SDK or MCP caller cannot claim a person: only the portal's stamp
+is stored as one.
 
 ### Why a session cannot be shared: a typed 403 and a visible reason (row 9b)
 
