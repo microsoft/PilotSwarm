@@ -73,7 +73,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
         let profile="swarm-explore", revoked=false;
         await harness(body=>{
             if(parentRequest(body)) return body.messages.at(-1).role === "tool" ? {content:"DONE"} : {tools:[nativeTask({agent_type:profile})]};
-            const names=body.tools.map(t=>t.function.name);
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
             if (revoked) {
                 expect(names).not.toContain("repo_read");expect(names).not.toContain("repo_write");
                 return {content:"TOOLS_REVOKED"};
@@ -105,7 +105,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
         const policy={"swarm-explore":["notes/read_note"]};
         try { await harness(body=>{
             if(parentRequest(body)) return body.messages.at(-1).role === "tool" ? {content:"DONE"} : {tools:[nativeTask()]};
-            const names=body.tools.map(t=>t.function.name);
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
             const read=names.find(n=>n.includes('read_note'));
             expect(read).toBeTruthy();expect(names.some(n=>n.includes('write_note'))).toBe(false);
             return body.messages.at(-1).role==='tool' ? {content:body.messages.at(-1).content} : {tools:[{name:read,args:{}}]};
@@ -128,7 +128,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 if(parentStage===2) return {tools:[{name:'ps_marker',args:{}}]};
                 return {content:'DONE'};
             }
-            const names=body.tools.map(t=>t.function.name);
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
             expect(names).not.toContain('ps_marker');expect(names).not.toContain('spawn_agent');
             const name=['ps_marker','spawn_agent','manage_schedule'][childStage++];
             return name ? {tools:[{name,args:{task:'must not run',command:'must not run'}}]} : {content:'BLOCKED'};
