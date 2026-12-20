@@ -119,7 +119,7 @@ for (const [label, opts] of [
         const { tools, resources } = captureServer(ctx);
         const extra = opts.transport === "stdio" ? {} : { requestInfo: { headers: { authorization: "Bearer test" } } };
         const call = (name, args) => tools.get(name).handler(args, extra);
-        const denial = await call("create_session", { identity_mode: "user" });
+        const denial = await call("send_message", { identity_only: true });
         assert.equal(denial.isError, true);
         assert.equal(JSON.parse(denial.content[0].text).code, "IDENTITY_SESSION_DENIED");
         for (const [name, { spec }] of tools) {

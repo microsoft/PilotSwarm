@@ -211,15 +211,17 @@ test("W3: an implicit owner-bound default binds a Workflow root for its signed-i
     assert.deepEqual(catalog.writes.map((w) => w.id), ["wf-implicit"]);
 });
 
-test("a child inherits: an identityId there is only an equality assertion; a mismatch is IDENTITY_BINDING_IMMUTABLE, nothing written", async (t) => {
+test("a child inherits: any identityId there is refused (START-ID R2 = A), even the parent's own; nothing written", async (t) => {
     withFlag(t);
     deployment(t);
     const catalog = recordingCatalog({ root: { owner: null, identity: "cluster", mode: "default" } });
     const c = client(catalog);
+    const child = { code: "IDENTITY_SELECTOR_INVALID", status: 400, message: "Child sessions inherit their parent’s identity." };
     const mismatch = await refusal(() => c.createSession({ parentSessionId: "root", identityId: "user" }));
-    assert.deepEqual(mismatch, { code: "IDENTITY_BINDING_IMMUTABLE", status: 409, message: "The session identity cannot be changed." });
+    assert.deepEqual(mismatch, child);
+    assert.deepEqual(await refusal(() => c.createSession({ sessionId: "kid", parentSessionId: "root", identityId: "cluster" })), child);
     assert.equal(catalog.writes.length, 0);
-    await c.createSession({ sessionId: "kid", parentSessionId: "root", identityId: "cluster" });
+    await c.createSession({ sessionId: "kid", parentSessionId: "root" });
     assert.equal(catalog.writes.length, 1);
     assert.equal(catalog.writes[0].opts.identityId, undefined, "a child never asks for a name: the trigger copies its parent's");
 });

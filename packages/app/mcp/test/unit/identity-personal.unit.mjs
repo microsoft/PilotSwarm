@@ -115,7 +115,7 @@ test("REQ16-M6 a non-personal connection (static, shared, direct, or no /auth/me
     for (const personalCaller of [null, undefined]) {
         const { tools, reached, mgmt } = guarded(personalCaller);
         for (const id of [OWN, OTHERS]) assert.equal(denied(await tools.get("send_message")({ session_id: id, message: "hi" }, {})), true, id);
-        assert.equal(denied(await tools.get("create_session")({ identity_mode: "user" }, {})), true);
+        assert.equal(denied(await tools.get("send_message")({ identity_only: true }, {})), true, "an identity request flag");
         assert.equal(denied(await tools.get("send_message")({ session_id: SHARED, message: "hi" }, {})), false);
         assert.deepEqual(reached.map((a) => a.session_id), [SHARED]);
         assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [SHARED]);

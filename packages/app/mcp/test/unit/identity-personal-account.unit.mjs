@@ -115,7 +115,7 @@ test("REQ16-F1a the guard: confirmed A reaches its own As Me; after the account 
         reached.length = 0;
         assert.equal(await currentPersonalCaller(ctx), null, label);
         for (const id of [OWN, B_OWN]) assert.equal(denied(await tools.get("send_message")({ session_id: id }, {})), true, `${label}: ${id}`);
-        assert.equal(denied(await tools.get("create_session")({ identity_mode: "user" }, {})), true, `${label}: As Me request`);
+        assert.equal(denied(await tools.get("send_message")({ identity_only: true }, {})), true, `${label}: an identity request flag`);
         assert.equal(denied(await tools.get("send_message")({ session_id: SHARED }, {})), false, `${label}: default session as before`);
         assert.deepEqual(reached, [SHARED], `${label}: no handler ran for an As Me session or request`);
         assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [SHARED], `${label}: listing`);
@@ -179,7 +179,7 @@ for (const [label, meResponse] of [
             assert.equal(await currentPersonalCaller(ctx), null);
             const { tools, reached, mgmt } = guardedTools(ctx);
             assert.equal(denied(await tools.get("send_message")({ session_id: OWN }, {})), true);
-            assert.equal(denied(await tools.get("create_session")({ identity_mode: "user" }, {})), true);
+            assert.equal(denied(await tools.get("send_message")({ identity_only: true }, {})), true);
             assert.deepEqual(reached, []);
             assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [SHARED]);
         } finally {
