@@ -46,7 +46,7 @@ The worker already computes the absolute directory path for every disk-backed sk
 
 ## The fix
 
-Carry `dir` from `loadSkillsSync` through `CapabilityArtifact`, session skill catalogs, and `composeDeclaredSkillsPrompt` whenever a skill directory contains supporting files alongside `SKILL.md`. Omit the folder note for `SKILL.md`-only skills so 20 KiB bundled skills stay under Copilot CLI's inline cap. Also omit it for sessions without worker disk access. Sort skill directories deterministically in `loadSkillsSync` and normalize `Skill.dir` with `path.resolve` so every worker with the same cache and plugin layout produces byte-identical agent prompts. Add an exception to the `load_skill` tool description allowing a repeat call to refresh the current skill folder after a package update or worker move.
+Carry `dir` from `loadSkillsSync` through `CapabilityArtifact`, session skill catalogs, and `composeDeclaredSkillsPrompt` whenever a skill directory contains supporting files alongside `SKILL.md` and `tools.json`. Omit the folder note when a folder holds only `SKILL.md` (and optional `tools.json`) so 20 KiB bundled skills stay under Copilot CLI's inline cap. Also omit it for sessions without worker disk access. Sort skill directories deterministically in `loadSkillsSync` and normalize `Skill.dir` with `path.resolve` so every worker with the same cache and plugin layout produces byte-identical agent prompts. Add an exception to the `load_skill` tool description allowing a repeat call to refresh the current skill folder after a package update or worker move.
 
 ### Trace 1 — Session with disk-read tools (same repro)
 
@@ -92,7 +92,7 @@ Bob receives neither the skill body nor its folder path.
 | Case | Behavior | Example |
 |---|---|---|
 | Optional `file` argument on `load_skill` | Left out intentionally. Sessions without disk tools do not get a new file-read surface. | A session with `workflowToolLimit: ["load_skill"]` receives `SKILL.md` text only and cannot pass `file: "references/guide.md"`. |
-| `SKILL.md`-only skill folders | No supporting files exist in the folder, so no folder line or `dir` field is returned. | `workflow-authoring` ships only `SKILL.md` (20,387 bytes) and stays inline under the 20 KiB tool-output limit. |
+| Metadata-only skill folders (`SKILL.md` and optional `tools.json`) | No supporting files exist in the folder, so no folder line or `dir` field is returned. | `workflow-authoring` ships only `SKILL.md` (20,387 bytes) and stays inline under the 20 KiB tool-output limit. |
 | Curated skills in the facts store | No folder exists on disk, so no folder line or `dir` field is returned. | Loading `cap1.` for `skills/shared-lesson` returns `{ ref, source: "curated", revision, skill }` with no `dir`. |
 | Heterogeneous worker cache directories | Workers configured with different `cacheDir` or `pluginDirs` paths emit their own local paths in preloaded prompts. | Keep `SESSION_STATE_DIR`, `agentPackages.cacheDir`, and `pluginDirs` uniform across workers in a fleet so preloaded prompts stay identical. |
 | Sessions with custom non-native disk tools | `sessionCanReadWorkerDisk` inspects only built-in Copilot disk/shell tool names. | A session that disables all built-in tools but adds a custom worker tool receives no folder line. |
@@ -130,7 +130,7 @@ The optional `file` argument offered as an alternative in issue `#569` item 3 is
 | Export (`skills.ts`) | `formatLoadSkillResult(skill, options?)` | Formats `load_skill` text with optional folder footer. |
 | Export (`skills.ts`) | `sessionCanReadWorkerDisk(config?)` | Checks whether a session retains any native disk-read tool. |
 | Behavior (`skills.ts`) | Deterministic sort in `loadSkillsSync` | Sorts skill subdirectories by folder name for cross-worker determinism. |
-| Field (`Skill`) | `hasSupportingFiles?: boolean` | Populated by `loadSkillsSync`; omits folder notes for `SKILL.md`-only skills. |
+| Field (`Skill`) | `hasSupportingFiles?: boolean` | Populated by `loadSkillsSync`; omits folder notes when only `SKILL.md` (and optional `tools.json`) are present. |
 | Field (`CapabilityArtifact`) | `dir?: string` | Absolute skill directory path for skills with supporting files (excluded from static revision hashes). |
 | Field (`ManagedSessionConfig`) | `canReadWorkerDisk?: boolean` | Runtime-only flag computed per turn in `SessionManager.getOrCreate`. |
 | Fields (`AgentCopyEntry`) | `promptWithoutSkillDirs?`, `baseV2PromptWithoutSkillDirs?` | Preloaded-skill prompt variants without folder lines for disk-restricted sessions. |
