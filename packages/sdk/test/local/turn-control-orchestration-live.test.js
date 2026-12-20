@@ -10,6 +10,11 @@ import { stopTurnQueueName } from "../../src/types.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { handleTurnResult } from "../../src/orchestration/turn.ts";
 import { createInitialState, deriveOptions } from "../../src/orchestration/state.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
+
+// IDENT-MANIFEST: a registered deployment tool without an identity row is offered to nobody (TOOL_UNDECLARED). Declare
+// the row a deployment declares for the fixture's blocking tool; the worker binds it at start.
+declareToolIdentity("tool:tc_b_block", { runAs: "inherit" });
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
