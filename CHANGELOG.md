@@ -83,8 +83,8 @@ folders and sessions without worker disk-read tools omit the folder path.
 ### Sessions inside a Workflow can run their own Workflows
 
 Agent step sessions and their sub-agents now receive built-in
-`workflow_definition`, `update_workflow`, `send_workflow_input`, and
-`enable_workflows` for their own definitions and child Workflows (#570).
+`workflow_definition` and `update_workflow` for their own definitions and child
+Workflows (#570).
 `type: agent` steps can also invoke packaged agents declaring `workflows:`
 (`AGENT_HAS_WORKFLOWS` lifted). Enclosing Workflows stay read-only, and depth
 (`<= 2`), child-limit (`100`), approval, workspace, title, and person-route
