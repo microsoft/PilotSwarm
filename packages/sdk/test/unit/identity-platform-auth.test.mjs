@@ -166,12 +166,13 @@ test("the SDK client refuses to create an identity session with managed identity
         client.duroxideClient = { startOrchestration: async (...args) => { created.push(args); }, enqueueEvent: async (...args) => { created.push(args); } };
         return client;
     };
-    // START-ID: a named owner-bound identity with the feature off (env) is the one generic selection refusal (refusal
-    // order step 6), as an explicit identityId already was; the catalog-only signal still names the platform reason.
+    // START-ID: a named owner-bound identity with the feature off is the one generic selection refusal (refusal order
+    // step 6), as an explicit identityId already was for the env signal.
     await assert.rejects(fakeClient().createSession({ identity: "user", owner: ALICE }), (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403);
     delete process.env[MI];
+    // START-ID refusal order step 6: the caller hears the one generic selection refusal; the platform reason is not disclosed.
     await assert.rejects(fakeClient({ platformUsesManagedIdentity: true }).createSession({ identity: "user", owner: ALICE }),
-        disabledBy(/managed identity/));
+        (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403);
     assert.deepEqual(created, [], "nothing was created or started");
 });
 
