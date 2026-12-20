@@ -1,8 +1,8 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
-import { isRestrictedClient } from "./auth/client-restriction.js";
-import { identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError } from "pilotswarm-sdk";
+import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
+import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError } from "pilotswarm-sdk";
 import { assertNoIdentityRebind } from "./identity-rebind-guard.js";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -1794,6 +1794,9 @@ export class PortalRuntime {
         // From the verified token only (auth/client-restriction.js); forwarded to every identity decision and create.
         const restrictedClient = isRestrictedClient(authContext);
         const restriction = restrictedClient ? { restrictedClient: true } : {};
+        // REQ16 (team/owner/req/asme-visibility-rule): As Me shows only where a person signed in, from the verified
+        // credential only. Discovery uses it; every create stamps it for the root's stored record (migration 0119).
+        const person = personSignedIn(authContext);
         const resourceAdmin = this._resourceAdmin(isAdmin);
         if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
             throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
@@ -2238,14 +2241,14 @@ export class PortalRuntime {
                     visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "generic", ...restriction },
+                    identityBindContext: { surface: "portal", route: "generic", ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "listBindableIdentities": {
                 // Display only: filtered by the sealed bind rule for the authenticated caller; create checks again.
                 const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
-                return identityRegistry().listBindable(principal, { surface: "portal", route: "discovery", ...restriction });
+                return identityRegistry().listBindable(principal, discoveryContext("portal", person));
             }
             case "createSessionForAgent": {
                 assertIdentityModeInput(safeParams.identityMode);
@@ -2277,7 +2280,7 @@ export class PortalRuntime {
                     visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction },
+                    identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
@@ -2318,7 +2321,7 @@ export class PortalRuntime {
                     visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
                     ...prepared.selectors,
-                    identityBindContext: { surface: "portal", route: "workflow", ...restriction },
+                    identityBindContext: { surface: "portal", route: "workflow", ...restriction, personSignedIn: person },
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }

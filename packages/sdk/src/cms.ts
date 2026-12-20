@@ -1319,10 +1319,10 @@ export interface SessionCatalog {
          * Requirement 16 (migration 0119): a ROOT's identity picker context, the one its create boundary verified. Stored
          * once and never changed; a child stores none (it reads its root's).
          */
-        identityBindContext?: { surface: string; restrictedClient?: boolean } | null;
+        identityBindContext?: { surface: string; personSignedIn: boolean } | null;
     }): Promise<void>;
     /** Requirement 16 (migration 0119): the stored picker context of the session's tree root; null when it has none. */
-    getTreeBindContext?(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null>;
+    getTreeBindContext?(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; personSignedIn: boolean } | null>;
     /** Read the legacy pins (migration 0116), recording the missing ones once from the sealed registry. */
     pinLegacyIdentities?(): Promise<void>;
     /**
@@ -2332,7 +2332,7 @@ export class PgSessionCatalog implements SessionCatalog {
          */
         trustedBootstrap?: boolean;
         /** Requirement 16 (migration 0119); see the interface. */
-        identityBindContext?: { surface: string; restrictedClient?: boolean } | null;
+        identityBindContext?: { surface: string; personSignedIn: boolean } | null;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         const identityName = typeof opts?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identityId) ? opts.identityId : null;
@@ -2912,7 +2912,7 @@ export class PgSessionCatalog implements SessionCatalog {
         return rows.length > 0 ? rowToSessionRow(rows[0]) : null;
     }
 
-    async getTreeBindContext(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null> {
+    async getTreeBindContext(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; personSignedIn: boolean } | null> {
         const { rows } = await this.pool.query(
             `SELECT r.identity_bind_context
                FROM "${this.sql.schema}".sessions c

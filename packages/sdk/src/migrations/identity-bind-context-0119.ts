@@ -1,7 +1,8 @@
 /**
  * Migration 0119 — the owner's identity picker context of a session tree (requirement 16, option A).
  *
- * sessions.identity_bind_context holds { surface, restrictedClient } on a ROOT: the context its create boundary verified
+ * sessions.identity_bind_context holds { surface, personSignedIn } on a ROOT (REQ16 visibility rule): the surface its create
+ * boundary verified, and whether a person signed in there (true only on the portal, from the verified credential).
  * (the portal's surface and its client restriction from the verified credential, the SDK, MCP). list_logical_identities
  * lists the owner's choices in exactly that context, for the whole tree; children store nothing and read their root's.
  *
@@ -19,9 +20,10 @@ DO $$ BEGIN
     ALTER TABLE ${s}.sessions ADD CONSTRAINT sessions_identity_bind_context_shape CHECK (
         identity_bind_context IS NULL OR (
             jsonb_typeof(identity_bind_context) = 'object'
-            AND (identity_bind_context - 'surface' - 'restrictedClient') = '{}'::jsonb
+            AND (identity_bind_context - 'surface' - 'personSignedIn') = '{}'::jsonb
             AND identity_bind_context->>'surface' IN ('portal', 'rest', 'rpc', 'mcp', 'sdk', 'worker')
-            AND jsonb_typeof(identity_bind_context->'restrictedClient') = 'boolean'
+            AND jsonb_typeof(identity_bind_context->'personSignedIn') = 'boolean'
+            AND ((identity_bind_context->>'personSignedIn')::boolean = false OR identity_bind_context->>'surface' = 'portal')
         )
     );
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

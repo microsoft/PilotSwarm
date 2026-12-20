@@ -5,7 +5,7 @@ import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identity-guard.js";
-import { identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
+import { discoveryContext, identityRegistry, identityBindError, IDENTITY_ERROR_MESSAGES, IDENTITY_NOT_BINDABLE, IDENTITY_ID_PATTERN, IDENTITY_SELECTOR_INVALID, DEFAULT_IDENTITY_MODE } from "pilotswarm-sdk";
 
 /**
  * An identity-selection failure as an MCP tool error: the fixed code, message and fix only, rebuilt from the code (in
@@ -57,7 +57,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
             try {
                 const result: any = ctx.webMode
                     ? await (ctx.client as any).listBindableIdentities()
-                    : identityRegistry().listBindable(null, { surface: "mcp", route: "discovery" });
+                    // REQ16: direct mode has no signed-in person (discoveryContext), so no owner-bound identity.
+                    : identityRegistry().listBindable(null, discoveryContext("mcp", false));
                 const rows = Array.isArray(result?.identities) ? result.identities : [];
                 return jsonResult({ identities: rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
             } catch (err: unknown) {

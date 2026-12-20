@@ -46,7 +46,7 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, type IdentityBindContext } from "./identity-registry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
@@ -301,7 +301,7 @@ export class PilotSwarmClient {
         let identityMode: SessionIdentityMode | undefined = config?.identityMode === "user" ? "user" : undefined;
         let identityId: string | null = null;
         // Requirement 16: the root's verified picker context ({ surface, restrictedClient }), stored on its row once.
-        let rootBindContext: { surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null = null;
+        let rootBindContext: RootBindRecord | null = null;
         if (!isSubAgent) {
             const registry = identityRegistry();
             const owner = config?.owner;
@@ -316,7 +316,7 @@ export class PilotSwarmClient {
                 ...(legacyMode ? { identityMode: legacyMode } : {}),
             }, principal, ctx, { legacyPins: legacyIdentityPins() });
             identityId = bound.id;
-            rootBindContext = { surface: ctx.surface, restrictedClient: ctx.restrictedClient === true };
+            rootBindContext = rootBindRecord(ctx);
             if (registry.projectedMode(bound.id) === "user") {
                 // MCP asserts no signed-in person: an owner-bound identity is not bindable there.
                 if (ctx.surface === "mcp") throw identityBindError(IDENTITY_NOT_BINDABLE);

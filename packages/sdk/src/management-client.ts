@@ -11,7 +11,7 @@
  * @module
  */
 
-import { identityRegistry, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
+import { discoveryContext, identityRegistry, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
 import { resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
@@ -1702,7 +1702,8 @@ export class PilotSwarmManagementClient {
      * `principal` must come from authenticated ingress, never from a request.
      */
     async listBindableIdentities(principal?: IdentityBindPrincipal | null, ctx?: { surface?: IdentityBindContext["surface"] }): Promise<ListBindableIdentitiesResult> {
-        return identityRegistry().listBindable(principal ?? null, { surface: ctx?.surface ?? "sdk", route: "discovery" });
+        // REQ16: a direct-store caller is no signed-in person, so As Me is never offered here (discoveryContext).
+        return identityRegistry().listBindable(principal ?? null, discoveryContext(ctx?.surface ?? "sdk", false));
     }
 
     /** Identity sessions: identity bindings of many sessions (missing ids are absent from the map). */

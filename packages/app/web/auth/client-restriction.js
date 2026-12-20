@@ -10,6 +10,14 @@ import { identitySessionsEnabled } from "pilotswarm-sdk";
 export const RESTRICTED_CLIENT_IDS_SETTING = "PORTAL_AUTH_RESTRICTED_CLIENT_IDS";
 
 const CLIENT_RESTRICTION = Symbol("pilotswarm.portal.clientRestriction");
+// REQ16 (team/owner/req/asme-visibility-rule): a person signed in, recorded from the verified claims only.
+const PERSON_SIGNED_IN = Symbol("pilotswarm.portal.personSignedIn");
+
+/**
+ * REQ16-PROXY (Andrew's decision): whether a principal from the authenticating proxy (auth/providers/proxy.js) is a
+ * signed-in person. Pending the decision, no: As Me stays hidden behind the proxy, as before.
+ */
+export const PROXY_PRINCIPAL_IS_PERSON = false;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A client id in canonical form (a lowercase GUID), or null when the value is not a GUID. */
@@ -40,10 +48,19 @@ export function verifiedClientId(claims) {
     return null;
 }
 
-function stamp(principal, restricted) {
+function stamp(principal, restricted, person = false) {
     if (!principal || typeof principal !== "object") return principal;
     Object.defineProperty(principal, CLIENT_RESTRICTION, { value: restricted === true, enumerable: false });
+    Object.defineProperty(principal, PERSON_SIGNED_IN, { value: restricted !== true && person === true, enumerable: false });
     return principal;
+}
+
+/**
+ * A delegated user token: it carries a non-empty scp (delegated scopes) and is not marked app-only (idtyp "app"). An
+ * app-only token (client credentials, a service principal) carries roles and no scp.
+ */
+export function isDelegatedUserToken(claims) {
+    return typeof claims?.scp === "string" && claims.scp.trim() !== "" && claims?.idtyp !== "app";
 }
 
 /**
@@ -54,7 +71,7 @@ function stamp(principal, restricted) {
 export function stampClientRestriction(principal, claims, env = process.env) {
     const clientId = verifiedClientId(claims);
     const { ids, invalid } = parseRestrictedClientIds(env);
-    return stamp(principal, clientId === null || invalid.length > 0 || ids.has(clientId));
+    return stamp(principal, clientId === null || invalid.length > 0 || ids.has(clientId), isDelegatedUserToken(claims));
 }
 
 /**
@@ -62,12 +79,25 @@ export function stampClientRestriction(principal, claims, env = process.env) {
  * local personas). No other provider calls this; any principal without a record is restricted.
  */
 export function stampTrustedInteractiveClient(principal) {
-    return stamp(principal, false);
+    return stamp(principal, false, true);
 }
 
 /** True unless the request's verified credential recorded an unrestricted calling client (fail closed: no record restricts). */
 export function isRestrictedClient(authContext) {
     return authContext?.principal?.[CLIENT_RESTRICTION] !== false;
+}
+
+/**
+ * REQ16: a person is signed in for this request. True only for a principal stamped above from a verified delegated
+ * token of an unrestricted client (portal Entra login, MCP or SDK in Web API mode after pilotswarm auth login), or a dev
+ * provider persona. False for an app-only or listed-client token, an unstamped principal, no principal, and (REQ16-PROXY)
+ * a proxy principal. No request header, body or plain field can set it.
+ */
+export function personSignedIn(authContext) {
+    const principal = authContext?.principal;
+    if (!principal || typeof principal !== "object") return false;
+    if (principal.provider === "proxy") return PROXY_PRINCIPAL_IS_PERSON === true && Boolean(principal.subject);
+    return principal[PERSON_SIGNED_IN] === true && !isRestrictedClient(authContext);
 }
 
 /**

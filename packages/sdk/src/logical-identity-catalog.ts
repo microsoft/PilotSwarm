@@ -10,7 +10,7 @@
  * a policy threw. A missing owner, an unresolved binding, an unknown picker context and a policy failure each refuse
  * with a fixed code; nothing falls back to the default identity. Nothing here asks for a credential or writes anything.
  */
-import { identityRegistry, type IdentityBindContext, type SealedIdentityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE } from "./identity-registry.js";
+import { discoveryContext, identityRegistry, type IdentityBindContext, type RootBindRecord, type SealedIdentityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE } from "./identity-registry.js";
 
 export const LOGICAL_IDENTITY_OWNER_UNKNOWN = "LOGICAL_IDENTITY_OWNER_UNKNOWN";
 export const LOGICAL_IDENTITY_BINDING_UNRESOLVED = "LOGICAL_IDENTITY_BINDING_UNRESOLVED";
@@ -40,21 +40,24 @@ export interface LogicalIdentityCatalog {
     current: LogicalIdentityTuple;
 }
 
-/** The owner's picker context, without its route (the catalog always reads the discovery route). */
-export type LogicalIdentityPickerContext = Omit<IdentityBindContext, "route">;
+/** The tree root's stored record (migration 0119): the catalog lists in discoveryContext(surface, personSignedIn). */
+export type LogicalIdentityPickerContext = RootBindRecord;
 
 const PICKER_SURFACES: ReadonlySet<string> = new Set(["portal", "rest", "rpc", "mcp", "sdk", "worker"]);
 
 /**
- * The stored form of a tree's picker context (migration 0119): exactly { surface, restrictedClient }, from a create
- * boundary's verified context. null for anything else (an unknown surface, a non-object), which fails closed.
+ * The stored form of a tree's picker context (migration 0119, REQ16): exactly { surface, personSignedIn }, from a create
+ * boundary's verified context (rootBindRecord). A person only on the portal, the one surface that verifies one. null
+ * for anything else (another key, a missing or non-boolean personSignedIn, an unknown surface), which fails closed.
  */
-export function storedPickerContext(value: unknown): { surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null {
+export function storedPickerContext(value: unknown): RootBindRecord | null {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    const { surface, restrictedClient } = value as { surface?: unknown; restrictedClient?: unknown };
-    if (typeof surface !== "string" || !PICKER_SURFACES.has(surface)) return null;
-    if (restrictedClient !== undefined && typeof restrictedClient !== "boolean") return null;
-    return { surface: surface as IdentityBindContext["surface"], restrictedClient: restrictedClient === true };
+    const keys = Object.keys(value);
+    if (keys.length !== 2 || !keys.includes("surface") || !keys.includes("personSignedIn")) return null;
+    const { surface, personSignedIn } = value as { surface?: unknown; personSignedIn?: unknown };
+    if (typeof surface !== "string" || !PICKER_SURFACES.has(surface) || typeof personSignedIn !== "boolean") return null;
+    if (personSignedIn && surface !== "portal") return null;
+    return { surface: surface as IdentityBindContext["surface"], personSignedIn };
 }
 
 export interface LogicalIdentityCatalogInput {
@@ -62,7 +65,7 @@ export interface LogicalIdentityCatalogInput {
     readonly owner: { readonly provider?: unknown; readonly subject?: unknown } | null | undefined;
     /** The session's bound identity id, from persisted session state. */
     readonly currentIdentityId: string | null | undefined;
-    /** The owner's picker context for this session; null when it cannot be established. */
+    /** The tree root's stored record (storedPickerContext); null when it cannot be established. */
     readonly pickerContext: LogicalIdentityPickerContext | null | undefined;
 }
 
@@ -81,13 +84,11 @@ export function listLogicalIdentities(input: LogicalIdentityCatalogInput, regist
     try { sealed = registry ?? identityRegistry(); } catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED); }
     const current = typeof input?.currentIdentityId === "string" ? sealed.get(input.currentIdentityId) : null;
     if (!current) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
-    const picker = input?.pickerContext;
-    if (!picker || typeof picker !== "object" || typeof picker.surface !== "string") {
-        throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE);
-    }
+    const picker = storedPickerContext(input?.pickerContext);
+    if (!picker) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE);
     let rows: ReturnType<SealedIdentityRegistry["listBindable"]>["identities"];
     try {
-        rows = sealed.listBindable({ provider, subject }, { ...picker, route: "discovery" }).identities;
+        rows = sealed.listBindable({ provider, subject }, discoveryContext(picker.surface, picker.personSignedIn)).identities;
     } catch {
         throw new LogicalIdentityCatalogError(IDENTITY_BIND_CHECK_UNAVAILABLE);
     }

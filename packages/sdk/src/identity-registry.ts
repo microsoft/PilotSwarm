@@ -175,6 +175,30 @@ export interface IdentityBindContext {
      * an owner-bound identity: discovery omits them without a trace, and bind and create give the unknown-identity 403.
      */
     readonly restrictedClient?: boolean;
+    /**
+     * REQ16 (team/owner/req/asme-visibility-rule): a person signed in for this request. Only the portal sets it, from the
+     * verified credential (auth/client-restriction.js personSignedIn); every other surface leaves it unset (no person).
+     */
+    readonly personSignedIn?: boolean;
+}
+
+/**
+ * REQ16: the one picker context, for every picker and for list_logical_identities. As Me (any owner-bound identity) is
+ * shown only where a person signed in: anything but a signed-in person is a restricted caller here.
+ */
+export function discoveryContext(surface: IdentityBindContext["surface"], personSignedIn: unknown): IdentityBindContext {
+    return { surface, route: "discovery", restrictedClient: personSignedIn !== true };
+}
+
+/** REQ16: a root's stored record (migration 0119): its surface, and a person only where the portal verified one. */
+export interface RootBindRecord {
+    readonly surface: IdentityBindContext["surface"];
+    readonly personSignedIn: boolean;
+}
+
+/** The record a root's create stores from its verified create context. Only the portal can say a person signed in. */
+export function rootBindRecord(ctx: Pick<IdentityBindContext, "surface" | "personSignedIn">): RootBindRecord {
+    return { surface: ctx.surface, personSignedIn: ctx.surface === "portal" && ctx.personSignedIn === true };
 }
 
 export type IdentityBindPrerequisiteResult = { ok: true } | { ok: false; code: typeof BIND_SETUP_REQUIRED };
