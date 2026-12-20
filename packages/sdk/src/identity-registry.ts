@@ -1094,9 +1094,25 @@ const PACKAGE_TOOL_ORIGIN = Symbol("pilotswarm.packageToolOrigin");
  */
 export function markPackageTool<T extends object>(tool: T, packageId: string): T {
     if (!PACKAGE_ID_PATTERN.test(String(packageId ?? ""))) throw invalid(`package tool origin ${JSON.stringify(packageId)} is not a package id.`);
+    // A refresh re-imports a package's cached module: an unchanged export is the same object, and keeps its marked copy
+    // (its identity across reloads), as long as none of its own fields changed.
+    const byPackage = markedPackageTools.get(tool);
+    const cached = byPackage?.get(packageId);
+    if (cached && sameOwnFields(tool, cached)) return cached as T;
     const copy = { ...tool } as T;
     Object.defineProperty(copy, PACKAGE_TOOL_ORIGIN, { value: packageId, enumerable: true, configurable: false, writable: false });
+    if (byPackage) byPackage.set(packageId, copy);
+    else markedPackageTools.set(tool, new Map([[packageId, copy]]));
     return copy;
+}
+
+const markedPackageTools = new WeakMap<object, Map<string, object>>();
+
+function sameOwnFields(source: object, copy: object): boolean {
+    const keys = Reflect.ownKeys(source).filter((key) => key !== PACKAGE_TOOL_ORIGIN);
+    const copied = Reflect.ownKeys(copy).filter((key) => key !== PACKAGE_TOOL_ORIGIN);
+    return keys.length === copied.length
+        && keys.every((key) => Object.hasOwn(copy, key) && (source as Record<PropertyKey, unknown>)[key] === (copy as Record<PropertyKey, unknown>)[key]);
 }
 
 /** @internal The package id of a tool markPackageTool marked, else null. */
