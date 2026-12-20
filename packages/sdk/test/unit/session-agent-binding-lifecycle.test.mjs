@@ -236,13 +236,13 @@ test("unnamed delegated child drops package tools but retains ordinary inherited
     assert.ok(handler(second, "app_tool"));
 });
 
-test("explicit application tool precedence is preserved without retaining removed registry handlers", async t => {
+test("a worker-registered name keeps its tool over an explicit application tool; once dropped, the application tool binds without retaining the removed handler", async t => {
     const h = fixture(t);
     h.publish({ extraStatic: [tool("application_tool", "registry-version")] });
     h.manager.setConfig("generic", { tools: [tool("application_tool", "caller-version")] });
     const config = { toolNames: ["application_tool"], detachedPackageToolPolicy: "drop" };
     let session = await h.manager.getOrCreate("generic", config, { turnIndex: 0 });
-    assert.equal(await handler(session, "application_tool")(), "caller-version");
+    assert.equal(await handler(session, "application_tool")(), "registry-version");
     h.publish();
     session = await h.manager.getOrCreate("generic", config, { turnIndex: 1 });
     assert.equal(await handler(session, "application_tool")(), "caller-version");
