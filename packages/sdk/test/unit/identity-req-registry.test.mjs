@@ -148,16 +148,15 @@ test("REQ-REG-02 table 1/2/5: an explicit id round-trips create -> stored row ->
             assert.equal(written.identityMode, wantMode, `${row.name}: ${id} mode projection`);
             const stored = await catalog.getSessionIdentity(session.sessionId);
             assert.equal(sessions.resolveSessionIdentityId(stored.identity, stored.mode), id, `${row.name}: ${id} resolves back`);
-            // A child inherits: an equal selector is accepted, any other refuses before it is written.
+            // A child inherits: it names no selector (START-ID R2 = A); any selector, even an equal one, refuses before it is written.
             // The parent session spawns (its owner, inside its own tree), so an owner-bound parent admits the spawn.
             const access = { owner: OWNER, sessionId: session.sessionId };
-            const childOk = await client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: id, identityAccess: access });
+            const childOk = await client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityAccess: access });
             assert.equal(rows.get(childOk.sessionId).identityId, undefined, `${row.name}: ${id} child writes no own binding`);
-            const other = row.ids.find((candidate) => candidate !== id);
-            if (other) {
+            for (const named of row.ids) {
                 const before = rows.size;
-                assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: other, identityAccess: access })),
-                    "IDENTITY_BINDING_IMMUTABLE", `${row.name}: ${id} child cannot rebind to ${other}`);
+                assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, parentSessionId: session.sessionId, identityId: named, identityAccess: access })),
+                    "IDENTITY_SELECTOR_INVALID", `${row.name}: ${id} child cannot name ${named}`);
                 assert.equal(rows.size, before, "nothing written");
             }
         }
