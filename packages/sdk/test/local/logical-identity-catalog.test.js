@@ -285,7 +285,8 @@ describe("list_logical_identities refusals", () => {
     it("a policy that throws refuses IDENTITY_BIND_CHECK_UNAVAILABLE with no partial list and no token request", { timeout: TIMEOUT }, async () => {
         const { client, worker } = await setup();
         const root = randomUUID();
-        await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { surface: "portal", route: "generic" } });
+        // A person's root: only there is the owner-bound policy consulted (REQ16: no person never sees As Me).
+        await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } });
         await worker.manager.getOrCreate(root, { model: "gpt-test" }, { turnIndex: 0 });
         // The registry's providers are frozen; no provider is reachable from here but through fetch, which is watched.
         const fetchSpy = vi.spyOn(globalThis, "fetch");
