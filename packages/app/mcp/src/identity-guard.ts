@@ -50,10 +50,18 @@ const notFound = (err: any) => err?.status === 404 || err?.statusCode === 404 ||
 /** Apply the same pre-handler refusal on every transport. */
 export function guardIdentityContact(
     server: { registerTool: (...args: any[]) => any; registerResource?: (...args: any[]) => any },
-    ctx: Pick<ServerContext, "mgmt">,
+    ctx: Pick<ServerContext, "mgmt"> & { personalCaller?: { provider: string; subject: string } | null },
 ): void {
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
+    // REQ16 section M, guard lift (a): a personal pilotswarm auth login in Web API mode, confirmed by the portal's
+    // /auth/me personSignedIn, reaches its OWN As Me sessions. Nothing else changes: another person's As Me session,
+    // any other identity and every non-personal connection stay unreachable here (the portal also checks each call).
+    const caller = ctx.personalCaller && typeof ctx.personalCaller.provider === "string" && typeof ctx.personalCaller.subject === "string"
+        ? { provider: ctx.personalCaller.provider, subject: ctx.personalCaller.subject } : null;
+    const ownAsMe = (row: any): boolean => Boolean(caller) && row?.identityMode === "user"
+        && row?.owner?.provider === caller!.provider && row?.owner?.subject === caller!.subject;
+    const visibleRow = (row: any): boolean => row?.identityMode === DEFAULT_IDENTITY_MODE || ownAsMe(row);
 
     // Whether the guard (not the tool) answers for this session: identity, missing or unreadable.
     // A loose argument (agent_id) that is not session-shaped is an agent name when missing.
@@ -66,8 +74,8 @@ export function guardIdentityContact(
             return true;
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
-        // "user", or any identity mode this server does not know (fail closed).
-        return view.identityMode !== DEFAULT_IDENTITY_MODE;
+        // "user", or any identity mode this server does not know (fail closed), except the personal caller's own As Me.
+        return !visibleRow(view);
     };
 
     const unreachableToolResult = () => errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
@@ -78,7 +86,7 @@ export function guardIdentityContact(
         const guarded = async (...a: any[]) => {
             // Tools with an input schema get (args, extra); tools without one get (extra) only.
             const args = a.length >= 2 || !(a[0] as any)?.requestInfo ? a[0] : undefined;
-            if (requestsIdentity(args)) return unreachableToolResult();
+            if (requestsIdentity(args) && !caller) return unreachableToolResult();
             for (const ref of sessionRefsIn(args)) {
                 if (await guardAnswers(ref)) return unreachableToolResult();
             }
@@ -110,7 +118,7 @@ export function guardIdentityContact(
     // one shared context, and the wrappers must not stack.
     if (hiddenListings.has(mgmt)) return;
     hiddenListings.add(mgmt);
-    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => r?.identityMode === DEFAULT_IDENTITY_MODE) : rows;
+    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => visibleRow(r)) : rows;
     if (typeof mgmt.listSessions === "function") {
         const listSessions = mgmt.listSessions.bind(mgmt);
         mgmt.listSessions = async (...a: any[]) => hide(await listSessions(...a));
@@ -120,7 +128,7 @@ export function guardIdentityContact(
         mgmt.listSessionsPage = (opts?: any, ...rest: any[]) => visibleSessionsPage(
             (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
             opts,
-            (row: any) => row?.identityMode === DEFAULT_IDENTITY_MODE,
+            (row: any) => visibleRow(row),
         );
     }
 }

@@ -25,7 +25,8 @@ import {
 } from "pilotswarm-sdk";
 import { sealIdentityRegistry } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
-import { createApiTokenProvider } from "./auth.js";
+import { createApiCredential } from "./auth.js";
+import { mcpPersonalMode } from "./personal.js";
 
 type AgentConfig = ReturnType<typeof loadAgentFiles>[number];
 
@@ -122,6 +123,12 @@ interface ServerContextBase {
     authz: { ownershipEnforced: boolean; defaultVisibility: string; systemVisibility: string; adminScope?: string; policyVersion?: number };
     /** True when running over the Web API (`--api-url`); false in direct mode. */
     webMode: boolean;
+    /**
+     * REQ16 section M: the verified caller whose own As Me sessions this server may reach, or null (MCP's As Me
+     * restriction stays). Set only for a personal `pilotswarm auth login` in Web API mode over stdio, confirmed by the
+     * portal's /auth/me personSignedIn (mcpPersonalMode).
+     */
+    personalCaller?: { provider: string; subject: string } | null;
     models: ModelProviderRegistry | null;
     skills: Array<{ name: string; description: string; prompt: string }>;
     /**
@@ -212,16 +219,20 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     let ctxAuthz = { ownershipEnforced: false, defaultVisibility: "private", systemVisibility: "read", adminScope: "unrestricted", policyVersion: 0 };
     let workflowsAdvert: Record<string, unknown> | null = null;
     let webAgents: AgentConfig[] | null = null;
+    let personalCaller: { provider: string; subject: string } | null = null;
 
     if (opts.apiUrl) {
         // Web API mode (supported): no database credentials in this process.
-        const getAccessToken = await createApiTokenProvider(opts.apiUrl) ?? undefined;
-        client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken } as any);
+        const credential = await createApiCredential(opts.apiUrl);
+        const getAccessToken = credential.getAccessToken ?? undefined;
+        // REQ16 section M: anything but a personal login over stdio asks the portal to treat it as no person.
+        const { nonPersonal } = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me: null });
+        client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken, nonPersonal } as any);
         await client.start();
         // ONE connection and token pipeline for the whole process: the
         // management client, the fact/graph stores, and ctx.api all share
         // this ApiClient.
-        const api = new ApiClient({ apiUrl: opts.apiUrl, getAccessToken });
+        const api = new ApiClient({ apiUrl: opts.apiUrl, getAccessToken, nonPersonal });
         const web = createManagementClient({ apiUrl: opts.apiUrl, getAccessToken, api });
         handles = { api, web };
         await web.start();
@@ -245,6 +256,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             const role = me?.authorization?.role;
             admin = role === "admin" || role === "anonymous";
             ctxRole = typeof role === "string" ? role : null;
+            personalCaller = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me }).personalCaller;
         } catch {
             admin = false;
         }
@@ -423,6 +435,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         // The session this server acts for, when it was started for one (review SF-2).
         ...(originatingSessionIdFromEnv() ? { originatingSessionId: originatingSessionIdFromEnv()! } : {}),
         webMode: Boolean(opts.apiUrl),
+        personalCaller,
         models,
         skills,
         registeredAgents,

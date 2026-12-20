@@ -1,6 +1,7 @@
 /** Typed surface for pilotswarm-sdk/api (implementation is plain ESM JS). */
 
 export declare const API_PREFIX: string;
+export declare const NON_PERSONAL_HEADER: "x-pilotswarm-non-personal";
 export declare const API_VERSION: number;
 export declare const WS_PATH: string;
 export declare const WS_CLIENT_MESSAGES: string[];
@@ -77,6 +78,8 @@ export declare function operationRequiresManagementMethod(operationName: string)
 export interface ApiClientOptions {
     apiUrl: string;
     getAccessToken?: () => Promise<string | null>;
+    /** REQ16: a static or shared connection; every request sends x-pilotswarm-non-personal (the portal only restricts). */
+    nonPersonal?: boolean;
     onUnauthorized?: () => void;
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;

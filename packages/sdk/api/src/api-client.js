@@ -72,10 +72,17 @@ function errorExtras(error) {
  * Isomorphic: runs in browsers and Node. `fetch` and `WebSocket` come from
  * the global environment unless injected (`fetchImpl` / `WebSocketImpl`).
  */
+/**
+ * REQ16: a static or shared connection asks the portal to treat it as no signed-in person (As Me neither listed nor
+ * created, no root marked personal). The portal honours it only in that restrictive direction.
+ */
+export const NON_PERSONAL_HEADER = "x-pilotswarm-non-personal";
+
 export class ApiClient {
     constructor({
         apiUrl,
         getAccessToken,
+        nonPersonal,
         onUnauthorized,
         onForbidden,
         fetchImpl,
@@ -83,6 +90,7 @@ export class ApiClient {
     } = {}) {
         this.apiUrl = normalizeApiUrl(apiUrl);
         this.getAccessToken = typeof getAccessToken === "function" ? getAccessToken : async () => null;
+        this.nonPersonal = nonPersonal === true;
         this.onUnauthorized = typeof onUnauthorized === "function" ? onUnauthorized : () => {};
         this.onForbidden = typeof onForbidden === "function" ? onForbidden : () => {};
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
@@ -119,6 +127,7 @@ export class ApiClient {
         ]);
         const headers = { ...extra };
         if (token) headers.authorization = `Bearer ${token}`;
+        if (this.nonPersonal) headers[NON_PERSONAL_HEADER] = "1";
         return headers;
     }
 

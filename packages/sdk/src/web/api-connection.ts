@@ -9,6 +9,8 @@ export interface PilotSwarmWebOptions {
     apiUrl: string;
     /** Bearer-token supplier for authenticated deployments; omit for no-auth. */
     getAccessToken?: () => Promise<string | null>;
+    /** REQ16: a static or shared connection; every request asks the portal to treat it as no signed-in person. */
+    nonPersonal?: boolean;
     /** Invoked on HTTP 401 / WS 4401. */
     onUnauthorized?: () => void;
     /** Invoked on HTTP 403 / WS 4403 with the server's reason. */
@@ -40,6 +42,7 @@ export function createApiClientFromOptions(options: PilotSwarmWebOptions): ApiCl
     return new ApiClient({
         apiUrl: options.apiUrl,
         getAccessToken: options.getAccessToken,
+        nonPersonal: options.nonPersonal === true,
         onUnauthorized: options.onUnauthorized,
         onForbidden: options.onForbidden,
     });

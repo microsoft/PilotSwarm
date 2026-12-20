@@ -50,7 +50,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         {
             title: "List Bindable Identities",
             description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default, description? }] }, default first. "
-                + "Display only: create_session checks again. Owner-bound identities are not available over MCP.",
+                + "Display only: create_session checks again. Owner-bound identities (As Me) are available only to a personal "
+                + "`pilotswarm auth login` in Web API mode; never over a static credential, a shared connection or direct mode.",
             inputSchema: {},
         },
         async () => {
@@ -60,7 +61,9 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     // REQ16: direct mode has no signed-in person (discoveryContext), so no owner-bound identity.
                     : identityRegistry().listBindable(null, discoveryContext("mcp", false));
                 const rows = Array.isArray(result?.identities) ? result.identities : [];
-                return jsonResult({ identities: rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
+                // REQ16 section M: only a personal login (personalCaller) sees what the portal lists for the person.
+                const personal = ctx.webMode && Boolean(ctx.personalCaller);
+                return jsonResult({ identities: personal ? rows : rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
             } catch (err: unknown) {
                 return identityBindResult(err) ?? identityBindResult(identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE"))!;
             }
@@ -85,7 +88,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-                identity_mode: z.enum([DEFAULT_IDENTITY_MODE, "user"]).optional().describe("MCP supports default-identity sessions only"),
+                identity_mode: z.enum([DEFAULT_IDENTITY_MODE, "user"]).optional().describe("\"user\" (As Me) only for a personal pilotswarm auth login in Web API mode"),
                 identity_id: z.string().min(1).max(40).regex(IDENTITY_ID_PATTERN).optional()
                     .describe("A registered identity to bind the new session to (list_bindable_identities); omitted: the default. Owner-bound identities are not available over MCP"),
             },
@@ -96,11 +99,17 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 if (identity_mode !== undefined && identity_mode !== DEFAULT_IDENTITY_MODE && identity_mode !== "user") {
                     return errorResult(IDENTITY_ERROR_MESSAGES[IDENTITY_SELECTOR_INVALID], { code: IDENTITY_SELECTOR_INVALID });
                 }
-                if (identity_mode === "user") return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
-                if (mcpRefusesIdentity(identity_id)) return identityBindResult(identityBindError(IDENTITY_NOT_BINDABLE))!;
-                const identity = identity_id !== undefined
-                    ? { identityId: identity_id, ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }) }
-                    : (ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } });
+                // REQ16 section M: a personal login lets the portal decide; every other connection refuses here.
+                const personal = ctx.webMode && Boolean(ctx.personalCaller);
+                if (identity_mode === "user" && !personal) return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
+                if (!personal && mcpRefusesIdentity(identity_id)) return identityBindResult(identityBindError(IDENTITY_NOT_BINDABLE))!;
+                const identity = {
+                    ...(identity_id !== undefined
+                        ? { identityId: identity_id, ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }) }
+                        : (ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } })),
+                    // A personal login's legacy As Me selector goes to the portal, which decides.
+                    ...(personal && identity_mode === "user" && identity_id === undefined ? { identityMode: "user" } : {}),
+                };
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
                 }

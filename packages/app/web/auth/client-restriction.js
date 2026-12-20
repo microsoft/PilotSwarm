@@ -18,6 +18,23 @@ const PERSON_SIGNED_IN = Symbol("pilotswarm.portal.personSignedIn");
  * signed-in person. Pending the decision, no: As Me stays hidden behind the proxy, as before.
  */
 export const PROXY_PRINCIPAL_IS_PERSON = false;
+
+/** REQ16 section M: the self-downgrade a static or shared connection sends (sdk/api ApiClient nonPersonal). */
+export const NON_PERSONAL_HEADER = "x-pilotswarm-non-personal";
+const NON_PERSONAL = Symbol("pilotswarm.portal.nonPersonal");
+
+/**
+ * Honour a request's self-downgrade: present with any value, the principal is no signed-in person for this request.
+ * Only ever restricts (it can set the mark, never clear it, and never makes anyone a person). Returns the principal.
+ */
+export function honourNonPersonalRequest(principal, req) {
+    if (!principal || typeof principal !== "object") return principal;
+    const headers = req?.headers;
+    if (headers && typeof headers === "object" && headers[NON_PERSONAL_HEADER] !== undefined) {
+        Object.defineProperty(principal, NON_PERSONAL, { value: true, enumerable: false });
+    }
+    return principal;
+}
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A client id in canonical form (a lowercase GUID), or null when the value is not a GUID. */
@@ -96,6 +113,7 @@ export function isRestrictedClient(authContext) {
 export function personSignedIn(authContext) {
     const principal = authContext?.principal;
     if (!principal || typeof principal !== "object") return false;
+    if (principal[NON_PERSONAL] === true) return false;
     if (principal.provider === "proxy") return PROXY_PRINCIPAL_IS_PERSON === true && Boolean(principal.subject);
     return principal[PERSON_SIGNED_IN] === true && !isRestrictedClient(authContext);
 }

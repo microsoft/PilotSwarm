@@ -75,18 +75,30 @@ async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: 
  * deployment has no usable credential.
  */
 export async function createApiTokenProvider(apiUrl: string): Promise<(() => Promise<string | null>) | null> {
+    return (await createApiCredential(apiUrl)).getAccessToken;
+}
+
+/**
+ * The Web API credential and which path it came from. `personalLogin` is true only for the cached user token of
+ * `pilotswarm auth login` (REQ16 section M): a static PILOTSWARM_API_TOKEN wins first and is never personal, whatever
+ * its claims, and a no-auth deployment has no person. `deps` is for tests.
+ */
+export async function createApiCredential(
+    apiUrl: string,
+    deps: { silentTokenProviderFromCache?: typeof silentTokenProviderFromCache } = {},
+): Promise<{ getAccessToken: (() => Promise<string | null>) | null; personalLogin: boolean }> {
     const api = new ApiClient({ apiUrl });
     const authConfig: any = await api.getAuthConfig();
 
     if (!authConfig?.enabled || authConfig?.provider === "none") {
-        return null;
+        return { getAccessToken: null, personalLogin: false };
     }
 
     // A static bearer is provider-agnostic: it must win before the provider
     // gate, or the binary cannot target dev-auth deployments at all.
     const staticToken = String(process.env.PILOTSWARM_API_TOKEN || "").trim();
     if (staticToken) {
-        return async () => staticToken;
+        return { getAccessToken: async () => staticToken, personalLogin: false };
     }
 
     if (authConfig.provider !== "entra") {
@@ -95,11 +107,11 @@ export async function createApiTokenProvider(apiUrl: string): Promise<(() => Pro
 
     const client = authConfig.client;
     if (client?.clientId && client?.authority) {
-        const provider = await silentTokenProviderFromCache(apiUrl, client);
+        const provider = await (deps.silentTokenProviderFromCache ?? silentTokenProviderFromCache)(apiUrl, client);
         if (provider) {
             // Verify the cache actually yields a token; fail fast otherwise.
             const token = await provider();
-            if (token) return provider;
+            if (token) return { getAccessToken: provider, personalLogin: true };
         }
     }
 
