@@ -157,3 +157,45 @@ test("the check order is fixed: 0 duplicates, then retired, then override, then 
     assert.deepEqual(refusal(() => read({ identity: "BAD", identityId: "b" }, { accepted: ["identity", "identityId"] })), MIXED);
     assert.deepEqual(refusal(() => read({ identity: "BAD", identityName: "b" })), MALFORMED);
 });
+
+// ─── The paired operations (architect ruling 20:20Z): explicit names only on the named create; omission on the ordinary one ─────
+
+const ORDINARY_OP = { status: 400, code: "IDENTITY_SELECTOR_INVALID", error: "The identity selector is not accepted on this operation.", fix: "Use the named create operation with identity." };
+
+test("the ordinary create carries omission only: identity on it is refused by presence; identityId stays where accepted; retired and overrides refuse first", () => {
+    const read = fn("readOrdinaryCreateSelector");
+    assert.deepEqual(read({}), {});
+    assert.deepEqual(read({ model: "m" }), {});
+    assert.deepEqual(read({ identityId: "work" }), { identityId: "work" }, "deprecated identityId, where accepted today");
+    for (const value of ["as-me", "default", undefined, null, ""]) {
+        assert.deepEqual(refusal(() => read({ identity: value })), ORDINARY_OP, JSON.stringify(value) ?? "undefined");
+    }
+    assert.deepEqual(refusal(() => read({ identity: "a", identityId: "a" })), ORDINARY_OP, "identity on the ordinary op, whatever else");
+    assert.deepEqual(refusal(() => read({ identityMode: "user", identity: "a" })), RETIRED);
+    assert.deepEqual(refusal(() => read({ owner: null, identity: "a" })), OVERRIDE);
+    assert.deepEqual(refusal(() => read({ identityId: "As-Me" })), MALFORMED);
+    const keys = fn("rawJsonTopLevelKeys");
+    const text = '{"identityId":"a","identityId":"b"}';
+    assert.deepEqual(refusal(() => read(JSON.parse(text), keys(text))), MIXED);
+});
+
+test("the named create requires one identity name: missing, null, undefined, empty or malformed is refused; identityId with it is a conflict", () => {
+    const read = fn("readNamedCreateSelector");
+    assert.deepEqual(read({ identity: "as-me" }), { identityId: "as-me" });
+    assert.deepEqual(read({ identity: "default" }), { identityId: "default" }, "an explicit 'default' is the literal name");
+    for (const raw of [{}, { identity: undefined }, { identity: null }, { identity: "" }, { identity: "As-Me" }, { model: "m" }, { identityId: "as-me" }]) {
+        assert.deepEqual(refusal(() => read(raw)), MALFORMED, JSON.stringify(raw));
+    }
+    assert.deepEqual(refusal(() => read({ identity: "a", identityId: "a" })), MIXED);
+    assert.deepEqual(refusal(() => read({ identity: "a", identityMode: "user" })), RETIRED);
+    assert.deepEqual(refusal(() => read({ identity: "a", owner: { provider: "p", subject: "s" } })), OVERRIDE);
+});
+
+test("rawJsonKeysAt reads the keys of a nested object in the raw text (an /api/rpc body's params), repeats included", () => {
+    const at = fn("rawJsonKeysAt");
+    const text = '{"method":"createSessionWithIdentity","params":{"identity":"a","model":"m","identity":"b"}}';
+    assert.deepEqual(at(text, ["params"]), ["identity", "model", "identity"]);
+    assert.deepEqual(at(text, []), ["method", "params"]);
+    assert.equal(at(text, ["missing"]), null);
+    assert.equal(at('{"params":[1]}', ["params"]), null);
+});
