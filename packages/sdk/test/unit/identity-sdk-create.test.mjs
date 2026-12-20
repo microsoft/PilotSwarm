@@ -12,7 +12,9 @@ import assert from "node:assert/strict";
 import { PilotSwarmClient } from "../../dist/client.js";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
+    ownerTokenBrokerProvider,
 } from "../../dist/identity-registry.js";
+import { IdentitySessionError } from "../../dist/identity-sessions.js";
 
 function deployment(t) {
     resetIdentityRegistryForTests();
@@ -99,5 +101,25 @@ test("SDK create: an explicit name binds literally ('default' is that registrati
             assert.equal(cat.writes[0].opts.identityId, bound, `${name} ${JSON.stringify(sel)}`);
             assert.equal(Object.hasOwn(cat.writes[0].opts, "identityMode"), false, `${name}: no legacy mode written`);
         }
+    }
+});
+
+test("SDK create, refusal order step 6: an owner-bound name with identity sessions off is the one generic 403 NOT_BINDABLE, never IDENTITY_SESSIONS_DISABLED; nothing written", async (t) => {
+    resetIdentityRegistryForTests();
+    t.after(resetIdentityRegistryForTests);
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "as-me", label: "As Me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    const generic = { code: "IDENTITY_NOT_BINDABLE", status: 403, message: "This identity is not available for binding.", fix: undefined };
+    for (const [name, make] of Object.entries(create)) {
+        // The platform signal from the catalog (a managed identity database): the client's own check.
+        const managed = { ...catalog(), platformUsesManagedIdentity: true };
+        assert.deepEqual(await refusal(make(client(managed), { identity: "as-me" })), generic, `${name}: catalog signal`);
+        assert.deepEqual(managed.writes, [], `${name}: nothing written`);
+        // The writer's own check (defense in depth) answers the same to the caller.
+        const writer = catalog();
+        writer.createSession = async () => { throw new IdentitySessionError("Create refused: identity sessions are disabled: managed identity.", "IDENTITY_SESSIONS_DISABLED", 403); };
+        assert.deepEqual(await refusal(make(client(writer), { identity: "as-me" })), generic, `${name}: writer refusal`);
     }
 });
