@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry, isBuiltinToolDefinition, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { resolveSessionIdentityId } from "./identity-sessions.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -1639,6 +1639,13 @@ export class SessionManager {
     private workflowExecutorFailures = new Map<string, Set<WorkflowToolBarrier>>();
     /** Only application-supplied tools; resolved registry/platform handlers are never cached as inputs. */
     private sessionApplicationTools = new Map<string, Tool<any>[]>();
+    /**
+     * SESSION-TOOL-BIND: per session, the exact application tools setConfig bound by name, under one configuration
+     * version. Replaced as a whole by each setConfig, dropped when the session ends; never shared across sessions and
+     * never held on a tool object.
+     */
+    private sessionToolBindings = new Map<string, { readonly version: number; readonly tools: ReadonlyMap<string, object> }>();
+    private sessionToolBindingVersion = 0;
     /** One authorized agent snapshot per turn, also used by dynamic prompt callbacks. */
     private sessionAgentCopies = new Map<string, AgentCopyEntry | undefined>();
     /** CLI declarations and MCP grants require a new SDK handle when they change. */
@@ -1734,6 +1741,44 @@ export class SessionManager {
         this.clientSessionConfigs.set(sessionId, config);
         if (config.tools?.length) this.sessionApplicationTools.set(sessionId, [...config.tools]);
         else this.sessionApplicationTools.delete(sessionId);
+        this._bindSessionTools(sessionId, config.tools ?? []);
+    }
+
+    /**
+     * SESSION-TOOL-BIND: bind a session's application tools, replacing its previous binding at once. A built-in or a
+     * package tool is never bound here (it keeps its own origin's row), and a name given twice binds neither copy. The
+     * binding only says which exact object this session offers under a name; its "tool:<name>" row decides every offer
+     * and call, live.
+     */
+    private _bindSessionTools(sessionId: string, tools: readonly unknown[]): void {
+        const bound = new Map<string, object>();
+        const repeated = new Set<string>();
+        for (const tool of tools) {
+            if (!tool || typeof tool !== "object") continue;
+            const name = (tool as { name?: unknown }).name;
+            if (typeof name !== "string" || !name || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) continue;
+            if (bound.has(name) || repeated.has(name)) {
+                bound.delete(name);
+                repeated.add(name);
+                continue;
+            }
+            bound.set(name, tool);
+        }
+        if (bound.size) this.sessionToolBindings.set(sessionId, Object.freeze({ version: ++this.sessionToolBindingVersion, tools: bound }));
+        else this.sessionToolBindings.delete(sessionId);
+    }
+
+    /** SESSION-TOOL-BIND: a turn's view of the session's binding, valid only while that exact binding is in force. */
+    private _sessionToolView(sessionId: string): SessionToolBindingView {
+        const taken = this.sessionToolBindings.get(sessionId);
+        return {
+            bound: (name, tool) => {
+                const live = this.sessionToolBindings.get(sessionId);
+                if (!taken || live !== taken) return false;
+                const object = live.tools.get(name);
+                return object !== undefined && (tool === undefined || tool === object);
+            },
+        };
     }
 
     private async _allowedModelProviderIds(sessionId: string): Promise<Set<string> | null> {
@@ -4644,8 +4689,11 @@ export class SessionManager {
         // rule as its offers and calls. Discovery shows a tool only when the caller's row admits it and it is not denied;
         // use_package and the binding of stored selections also need a route that runs it as the caller. Anything else
         // (no such tool included, so a hidden tool cannot be told from a missing one) is TOOL_CALLER_DENIED.
+        // SESSION-TOOL-BIND: this turn's view of the session's per-session tools; every offer below and every call checks it.
+        const sessionToolBinding = this._sessionToolView(sessionId);
+        config.sessionToolBinding = sessionToolBinding;
         const capabilityToolVisible = (tool: any): boolean => {
-            const binding = toolIdentityBinding(tool);
+            const binding = toolIdentityBinding(tool, sessionToolBinding);
             return evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool?.name,
                 undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok && identityToolOffered(tool?.name);
         };
@@ -4997,7 +5045,7 @@ export class SessionManager {
         // guards), so a stale offer or a direct call is refused too.
         const identityHiddenTools = [
             ...allTools.filter((tool: any) => {
-                const binding = toolIdentityBinding(tool);
+                const binding = toolIdentityBinding(tool, sessionToolBinding);
                 return !evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool.name,
                     undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok;
             }).map((tool: any) => tool.name),
@@ -6510,6 +6558,7 @@ export class SessionManager {
         } finally {
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
+            this.sessionToolBindings.delete(sessionId);
             this.clientSessionConfigs.delete(sessionId);
             this._forgetTurnState(sessionId);
             // A destroyed session's STDIO server processes are reaped before the destroy completes.
@@ -6748,6 +6797,7 @@ export class SessionManager {
         this.sessionAgentCopies.clear();
         this.sessionBindingFingerprints.clear();
         this.sessionApplicationTools.clear();
+        this.sessionToolBindings.clear();
         this.sessionConfigs.clear();
         this.clientSessionConfigs.clear();
         this.workflowBindingRecords.clear();

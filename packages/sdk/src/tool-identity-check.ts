@@ -19,7 +19,8 @@
  * (mcpToolIdentityDecision), with this same evaluator; a method without a row is MCP_TOOL_UNDECLARED for every caller.
  */
 import {
-    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, toolIdentityDeclaration,
+    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, sessionToolIdentityDeclaration,
+    toolIdentityDeclaration,
     type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
 import { identityToolRefusal, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
@@ -91,17 +92,35 @@ export function evaluateToolIdentity(input: ToolIdentityCheckInput): ToolIdentit
  * "tool:<name>". A deployment tool without a declaration has none: null, and the guard refuses it (TOOL_UNDECLARED).
  * null too when the name cannot form a binding or the registry cannot be read.
  */
-export function toolIdentityBinding(tool: { name?: unknown } | null | undefined): EffectiveToolIdentityDeclaration | null {
+export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
+    session?: SessionToolBindingView | null): EffectiveToolIdentityDeclaration | null {
     const name = typeof tool?.name === "string" ? tool.name : "";
     if (!name) return null;
     try {
         if (isBuiltinToolDefinition(tool)) return toolIdentityDeclaration(`builtin:${name}`);
         // A package's tool is bound by its own origin: it never takes a deployment row by its name.
         const pkg = packageToolOrigin(tool);
-        return toolIdentityDeclaration(pkg ? `package:${pkg}/${name}` : `tool:${name}`);
+        if (pkg) return toolIdentityDeclaration(`package:${pkg}/${name}`);
+        const declared = toolIdentityDeclaration(`tool:${name}`);
+        if (declared) return declared;
+        // SESSION-TOOL-BIND: a per-session application tool takes its "tool:" row only while this session's live binding
+        // holds that name (and, where the object is known, that exact object), at the version the turn was built with.
+        return session?.bound(name, tool ?? undefined) === true ? sessionToolIdentityDeclaration(name) : null;
     } catch {
         return null;
     }
+}
+
+/**
+ * SESSION-TOOL-BIND: one session's live binding of its per-session application tools (SessionManager.setConfig). It is
+ * held by the session, never by a tool object: two sessions sharing one tool object each check their own.
+ */
+export interface SessionToolBindingView {
+    /**
+     * True only while the session's binding is the one this view was taken from (no replacement, removal or session end
+     * since) and it binds `name`; when `tool` is given, to that exact object.
+     */
+    bound(name: string, tool?: object): boolean;
 }
 
 const CLI_BUILTIN_NAMES: ReadonlySet<string> = new Set(COPILOT_CLI_BUILTIN_TOOL_NAMES);
@@ -258,6 +277,8 @@ export function toolIdentityRefusal(result: Extract<ToolIdentityCheckResult, { o
 export interface ToolIdentityGuardOptions {
     /** The trusted caller X; resolved per call (callers cache it per session). */
     readonly resolveCaller: () => Promise<string | null>;
+    /** SESSION-TOOL-BIND: the session's per-session tool binding, rechecked on every call. */
+    readonly sessionTools?: SessionToolBindingView | null;
 }
 
 /**
@@ -267,6 +288,10 @@ export interface ToolIdentityGuardOptions {
 export function guardToolIdentityHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[], opts: ToolIdentityGuardOptions,
 ): T[] {
+    // The dispatched handlers are wrapped copies of the composed tools, so a call rechecks the session's binding by name
+    // at the version the turn was built with; the exact object was checked when the turn's tools were composed.
+    const live = opts.sessionTools;
+    const sessionTools: SessionToolBindingView | null = live ? { bound: (name) => live.bound(name) } : null;
     return tools.map((tool) => {
         const handler = tool?.handler;
         if (typeof handler !== "function") return tool;
@@ -278,7 +303,7 @@ export function guardToolIdentityHandlers<T extends { name: string; handler?: (.
                 // Every session alike: a built-in is visible to every configured identity unless overridden; a deployment
                 // tool without a declaration is refused for everyone (TOOL_UNDECLARED); a registry that cannot be read
                 // fails closed.
-                const binding = toolIdentityBinding(tool);
+                const binding = toolIdentityBinding(tool, sessionTools);
                 const undeclared = binding === null && !isBuiltinToolDefinition(tool) && registryReadable();
                 const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name, undeclared });
                 if (!decision.ok) return toolIdentityRefusal(decision);

@@ -602,7 +602,7 @@ node --env-file=.env scripts/db-reset.js
 The simplest setup — client and worker in the same process:
 
 ```typescript
-import { PilotSwarmClient, PilotSwarmWorker, defineTool } from "pilotswarm-sdk";
+import { PilotSwarmClient, PilotSwarmWorker, declareToolIdentity, defineTool } from "pilotswarm-sdk";
 
 const store = process.env.DATABASE_URL;
 
@@ -618,11 +618,22 @@ const session = await client.createSession({
     systemMessage: "You are a helpful assistant.",
 });
 
+// myTool is named "my_tool": declare its identity row (once per deployment)
+declareToolIdentity("tool:my_tool", { runAs: "inherit" });
+
 // Must forward tools to co-located worker
 worker.setSessionConfig(session.sessionId, { tools: [myTool] });
 
 const response = await session.sendAndWait("Hello!");
 ```
+
+A per-session tool needs a `tool:<name>` identity row, like any deployment tool: without one it is offered to nobody
+and every call is refused (`TOOL_UNDECLARED`). `setSessionConfig` binds the exact tool objects it is given to that one
+session. The binding is replaced as a whole by the next `setSessionConfig` (a removed tool loses it at once, cached
+handlers included) and is dropped when the session ends. It is never shared with another session that uses the same
+tool object or name, and a child session does not inherit it. Every offer and every call is checked against the
+session's current binding and the row's `visibleTo` and `runAs`. A built-in or agent package tool passed here keeps its
+own row; a name given twice binds neither copy.
 
 This is great for development and testing. The worker runs LLM turns in-process.
 

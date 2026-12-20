@@ -980,6 +980,11 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityTreeCanvasApps?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
+    /**
+     * SESSION-TOOL-BIND: this turn's view of the session's per-session tool binding (SessionManager.setConfig); the
+     * identity guard rechecks it on every call. Set by the session manager, never by a caller.
+     */
+    sessionToolBinding?: import("./tool-identity-check.js").SessionToolBindingView | null;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
     nativeFeatureAllowed?: () => boolean;
     /** Internal feature tool declaration fingerprint; never a durable setting. */

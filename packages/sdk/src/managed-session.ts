@@ -4483,7 +4483,7 @@ export class ManagedSession {
 
     /** Wrap handlers with the tool identity check (tool-identity-check.ts); it runs before every other guard and the handler. */
     private guardToolIdentity<T extends { name: string; handler?: (...args: any[]) => any }>(tools: T[]): T[] {
-        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller() });
+        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller(), sessionTools: this.config.sessionToolBinding ?? null });
     }
 
     getWorkflowToolSession(): CopilotSession {
@@ -6390,6 +6390,8 @@ export class ManagedSession {
         if (Object.prototype.hasOwnProperty.call(config, "contextTier")) this.config.contextTier = config.contextTier;
         if (config.providerFingerprint !== undefined) this.config.providerFingerprint = config.providerFingerprint;
         if (config.tools !== undefined) this.config.tools = config.tools;
+        // SESSION-TOOL-BIND: the turn's tools and the view they were composed with move together.
+        if (Object.prototype.hasOwnProperty.call(config, "sessionToolBinding")) this.config.sessionToolBinding = config.sessionToolBinding ?? null;
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;

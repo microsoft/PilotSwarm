@@ -66,7 +66,9 @@ names its executor (`runAsIdentityId` is never null). The identity MCP relay no 
 **Breaking:** every PilotSwarm and Copilot CLI built-in is visible to every configured identity unless
 `toolScopeOverrides` replaces its list; `read_agent`, `list_agents` and `write_agent` are ordinary overridable built-ins.
 A deployment or package tool without a row is no longer default-only: it is offered to nobody and refused for every
-caller (`TOOL_UNDECLARED`), and the worker logs it. A tool whose row does not admit a session's caller is not offered to
+caller (`TOOL_UNDECLARED`), and the worker logs it. A per-session tool (`setSessionConfig`) takes its `tool:<name>` row only for
+that session: its exact objects are bound per session and per configuration, rechecked on every offer and call,
+invalidated when the session's tools are replaced or removed or the session ends, and never inherited by a child. A tool whose row does not admit a session's caller is not offered to
 that session. Workflow script owner-token tool calls are checked on the tool's row before consent. The Copilot CLI shell
 and file tools run in Run-as-me sessions when their rows admit it.
 

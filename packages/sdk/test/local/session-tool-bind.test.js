@@ -15,6 +15,7 @@ import {
     resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+import { toolIdentityBinding } from "../../src/tool-identity-check.ts";
 
 const fixtures = [];
 afterEach(async () => {
@@ -176,6 +177,17 @@ describe("SESSION-TOOL-BIND: per-session application tools", () => {
         expect(offered(child, "memory_note")).toBe(false);
         expect(resultText(await child["guardToolIdentity"]([tool])[0].handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
         expect(tool.handler).not.toHaveBeenCalled();
+    });
+
+    it("an offer binds only the exact object the session's config gave, never another object of that name", async () => {
+        deployment({ memory_note: { runAs: "inherit" } });
+        const h = fixture();
+        const tool = sessionTool(), lookalike = sessionTool();
+        await session(h, "a", [tool]);
+        const view = h.manager["_sessionToolView"]("a");
+        expect(toolIdentityBinding(tool, view)?.binding).toBe("tool:memory_note");
+        expect(toolIdentityBinding(lookalike, view)).toBeNull();
+        expect(toolIdentityBinding(tool, h.manager["_sessionToolView"]("b"))).toBeNull();
     });
 
     it("a package tool of the same name in the session config is never bound through the session row", async () => {

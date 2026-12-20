@@ -1157,6 +1157,22 @@ export function toolIdentityDeclaration(binding: string): EffectiveToolIdentityD
 }
 
 /**
+ * SESSION-TOOL-BIND: the effective "tool:<name>" row of a per-session application tool that the session manager bound to
+ * one session (its exact handler, one configuration version). The row is read live, so a changed or removed row applies
+ * at once. It is not limited to the worker's registered inventory, which never lists session tools: the session
+ * manager's binding is that tool's validation. null without a row.
+ */
+export function sessionToolIdentityDeclaration(name: string): EffectiveToolIdentityDeclaration | null {
+    const binding = `tool:${name}`;
+    parseBinding(binding);
+    const registry = identityRegistry();
+    const row = toolIdentityRows.get(binding);
+    if (!row) return null;
+    const visibleTo = row.visibleTo ?? Object.freeze([...registry.ids()]);
+    return Object.freeze({ binding, origin: "tool" as ToolBindingOrigin, name, visibleTo, runAs: row.runAs, source: "declared" as const });
+}
+
+/**
  * The worker's real inventory against the declared rows: `undeclared` lists the registered deployment and package tools
  * that have no row (each is offered to nobody and every call is refused, TOOL_UNDECLARED); `unknownRows` lists the
  * "tool:" rows that name no registered tool (they grant nothing). PilotSwarm built-ins are not listed (they are
