@@ -371,10 +371,14 @@ test("U8: composeDeclaredSkillsPrompt is opt-in for folder notes, loadSkillsSync
     // Deterministic sorted order in loadSkillsSync, including duplicate frontmatter names.
     const dupSkillsDir = path.join(root, "dup-skills");
     writeFile(dupSkillsDir, "z-dir/SKILL.md", "---\nname: dup-skill\ndescription: Z copy\n---\nZ_BODY\n");
+    writeFile(dupSkillsDir, "z-dir/references/guide.md", "Z_GUIDE");
     writeFile(dupSkillsDir, "a-dir/SKILL.md", "---\nname: dup-skill\ndescription: A copy\n---\nA_BODY\n");
+    writeFile(dupSkillsDir, "a-dir/references/guide.md", "A_GUIDE");
     writeFile(dupSkillsDir, "m-dir/SKILL.md", "---\nname: mid-skill\ndescription: M copy\n---\nM_BODY\n");
     const loadedSorted = skillsMod.loadSkillsSync(dupSkillsDir);
     assert.deepEqual(loadedSorted.map((s) => path.basename(s.dir)), ["a-dir", "m-dir", "z-dir"]);
+    assert.equal(loadedSorted.find((s) => path.basename(s.dir) === "m-dir").hasSupportingFiles, false);
+    assert.equal(loadedSorted.find((s) => path.basename(s.dir) === "z-dir").hasSupportingFiles, true);
     const dupComposed = skillsMod.composeDeclaredSkillsPrompt("Agent", ["dup-skill"], loadedSorted, { includeSkillDir: true });
     assert.equal(extractSkillFolder(dupComposed.prompt), path.join(dupSkillsDir, "z-dir"), "sorted last-wins is deterministic");
     assert.match(dupComposed.prompt, /Z_BODY/);
@@ -504,7 +508,9 @@ test("U10: static capability source revisions exclude skill dir and stay identic
     const inlineA = path.join(root, "inline-a");
     const inlineB = path.join(root, "inline-b");
     writeFile(inlineA, "inline-check/SKILL.md", "---\nname: inline-check\ndescription: Inline\n---\nINLINE_BODY\n");
+    writeFile(inlineA, "inline-check/references/guide.md", "INLINE_GUIDE");
     writeFile(inlineB, "inline-check/SKILL.md", "---\nname: inline-check\ndescription: Inline\n---\nINLINE_BODY\n");
+    writeFile(inlineB, "inline-check/references/guide.md", "INLINE_GUIDE");
 
     const workerA = new PilotSwarmWorker({
         sessionStateDir: path.join(root, "state-a"),
@@ -534,4 +540,36 @@ test("U10: static capability source revisions exclude skill dir and stay identic
     const inlineSrcB = findByName(workerB, "Deployment configuration");
     assert.ok(inlineSrcA && inlineSrcB);
     assert.equal(inlineSrcA.revision, inlineSrcB.revision, "static inline skillDirectories revision must not depend on directory path");
+    assert.notEqual(inlineSrcA.artifacts[0].dir, inlineSrcB.artifacts[0].dir);
+});
+
+test("U11: SKILL.md-only skills omit the folder note and keep bundled 20 KiB workflow skills under Copilot CLI's inline cap", async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-skill-dir-u11-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    const soloPlugin = makeSkillPlugin(root, "solo-kit", "solo-skill", "No extra files here.");
+    writeFile(soloPlugin, "skills/solo-skill/tools.json", JSON.stringify({ tools: [] }));
+    const worker = new PilotSwarmWorker({
+        sessionStateDir: path.join(root, "state"),
+        disableManagementAgents: true,
+        pluginDirs: [soloPlugin],
+        workerNodeId: "test-skill-dir-u11",
+    });
+    t.after(() => worker.sessionManager.shutdown());
+
+    worker.sessionManager.sessionConfigs.set("s-u11", { baseAgentPolicy: { version: "v2" } });
+    const v2Catalog = await worker.sessionManager._skillCatalogForSession("s-u11", ALICE);
+    const solo = v2Catalog.find((s) => s.name === "solo-skill");
+    assert.ok(solo);
+    assert.equal(solo.dir, undefined, "SKILL.md + tools.json only omits dir from V2 catalog");
+    assert.equal(extractSkillFolder(skillsMod.formatLoadSkillResult(solo)), null);
+
+    // Bundled 20 KiB workflow skills must stay <= 20,480 bytes (no spill to /tmp in Copilot CLI).
+    for (const name of ["workflow-authoring", "workflow-reference", "workflow-tools"]) {
+        const entry = v2Catalog.find((s) => s.name === name);
+        assert.ok(entry, `${name} is in V2 catalog`);
+        const formatted = skillsMod.formatLoadSkillResult(entry);
+        assert.equal(extractSkillFolder(formatted), null, `${name} has no supporting files`);
+        assert.ok(Buffer.byteLength(formatted, "utf8") <= 20 * 1024, `${name} result exceeds 20 KiB (${Buffer.byteLength(formatted, "utf8")} bytes)`);
+    }
 });

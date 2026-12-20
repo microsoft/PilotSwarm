@@ -2124,7 +2124,7 @@ export class PilotSwarmWorker {
             for (const skillsDir of this.config.skillDirectories) {
                 this._loadedSkillDirs.push(skillsDir);
                 for (const skill of loadSkillsSync(skillsDir)) {
-                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir ? { dir: skill.dir } : {}) });
+                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
                     this._loadedSkills.set(skill.name, skill);
                     this._loadedSkillsAll.push(skill);
                 }
@@ -2673,7 +2673,7 @@ export class PilotSwarmWorker {
         const source: CapabilitySource = { id: `static:${capabilityHash(skillsDir).slice(0, 20)}`, name: sourceName,
             source: "static", scope: "shared", revision: "", artifacts: [], tools: new Map(), mcpServers: {}, unlisted: true };
         for (const skill of loadSkillsSync(skillsDir)) {
-            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir ? { dir: skill.dir } : {}) });
+            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
             this._loadedSkills.set(skill.name, skill);
             this._loadedSkillsAll.push(skill);
         }
@@ -2716,7 +2716,7 @@ export class PilotSwarmWorker {
         if (fs.existsSync(skillsDir)) {
             if (!pinnedRevision) this._loadedSkillDirs.push(skillsDir);
             for (const skill of loadSkillsSync(skillsDir)) {
-                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir ? { dir: skill.dir } : {}) });
+                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
                 if (!pinnedRevision) this._loadedSkills.set(skill.name, skill);
                 // Keep every copy with provenance: same-named skills from two
                 // package copies must not collapse before per-agent compose.

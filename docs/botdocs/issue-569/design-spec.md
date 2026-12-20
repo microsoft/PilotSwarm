@@ -46,7 +46,7 @@ The worker already computes the absolute directory path for every disk-backed sk
 
 ## The fix
 
-Carry `dir` from `loadSkillsSync` through `CapabilityArtifact`, session skill catalogs, and `composeDeclaredSkillsPrompt`, returning the same `(Skill folder: ...)` note whenever the session can read the worker disk. Sort skill directories deterministically in `loadSkillsSync` and normalize `Skill.dir` with `path.resolve` so every worker with the same cache and plugin layout produces byte-identical agent prompts. Add an exception to the `load_skill` tool description allowing a repeat call to refresh the current skill folder after a package update or worker move.
+Carry `dir` from `loadSkillsSync` through `CapabilityArtifact`, session skill catalogs, and `composeDeclaredSkillsPrompt` whenever a skill directory contains supporting files alongside `SKILL.md`. Omit the folder note for `SKILL.md`-only skills so 20 KiB bundled skills stay under Copilot CLI's inline cap. Also omit it for sessions without worker disk access. Sort skill directories deterministically in `loadSkillsSync` and normalize `Skill.dir` with `path.resolve` so every worker with the same cache and plugin layout produces byte-identical agent prompts. Add an exception to the `load_skill` tool description allowing a repeat call to refresh the current skill folder after a package update or worker move.
 
 ### Trace 1 — Session with disk-read tools (same repro)
 
@@ -92,6 +92,7 @@ Bob receives neither the skill body nor its folder path.
 | Case | Behavior | Example |
 |---|---|---|
 | Optional `file` argument on `load_skill` | Left out intentionally. Sessions without disk tools do not get a new file-read surface. | A session with `workflowToolLimit: ["load_skill"]` receives `SKILL.md` text only and cannot pass `file: "references/guide.md"`. |
+| `SKILL.md`-only skill folders | No supporting files exist in the folder, so no folder line or `dir` field is returned. | `workflow-authoring` ships only `SKILL.md` (20,387 bytes) and stays inline under the 20 KiB tool-output limit. |
 | Curated skills in the facts store | No folder exists on disk, so no folder line or `dir` field is returned. | Loading `cap1.` for `skills/shared-lesson` returns `{ ref, source: "curated", revision, skill }` with no `dir`. |
 | Heterogeneous worker cache directories | Workers configured with different `cacheDir` or `pluginDirs` paths emit their own local paths in preloaded prompts. | Keep `SESSION_STATE_DIR`, `agentPackages.cacheDir`, and `pluginDirs` uniform across workers in a fleet so preloaded prompts stay identical. |
 | Sessions with custom non-native disk tools | `sessionCanReadWorkerDisk` inspects only built-in Copilot disk/shell tool names. | A session that disables all built-in tools but adds a custom worker tool receives no folder line. |
@@ -115,7 +116,7 @@ The optional `file` argument offered as an alternative in issue `#569` item 3 is
 | Additive result shape | `load_skill({ name })` keeps `[SKILL: <name>]` and body unchanged, appending one parenthetical note when readable. `CapabilityCatalog.load` adds optional `dir` and `notice` only for readable disk-backed skills. |
 | Public SDK exports | `composeDeclaredSkillsPrompt` defaults `includeSkillDir` to `false`, preserving existing output for external callers. `loadSkillsSync` sorts subdirectories by folder name for cross-worker determinism. |
 | Staleness | Both the folder footer and the `load_skill` description tell sessions not to store the folder. Warm Base V2 turns refresh the catalog on every turn. |
-| Static revision stability | Static source revisions exclude `dir` from `capabilityHash`. Stored `use_package` selections and `cap1.` refs stay valid across upgrades and directory moves. |
+| Static revision stability | Static source revisions exclude `dir` from `capabilityHash`, so directory moves never change revisions. A multi-skill static source whose prior disk order differed from name order can compute one deterministic revision change at upgrade. |
 | Tenant isolation | `dir` never appears in `search_capabilities` or prompt indexes. Disk-restricted Base V2 sessions never fall back to V1 preloaded prompt compositions. |
 
 ## What this adds
@@ -124,11 +125,13 @@ The optional `file` argument offered as an alternative in issue `#569` item 3 is
 |---|---|---|
 | Export (`skills.ts`) | `WORKER_DISK_READ_TOOLS` | Constant list of native Copilot disk/shell read tool names. |
 | Export (`skills.ts`) | `SKILL_FOLDER_CAPABILITY_NOTICE` | Staleness and relative-path notice for `cap1.` skill loads. |
+| Export (`skills.ts`) | `skillDirHasSupportingFiles(dir)` | Returns true when a skill folder holds files or subdirectories besides `SKILL.md` and `tools.json`. |
 | Export (`skills.ts`) | `formatSkillFolderNote(dir)` | Formats the parenthetical `(Skill folder: ...)` footer. |
 | Export (`skills.ts`) | `formatLoadSkillResult(skill, options?)` | Formats `load_skill` text with optional folder footer. |
 | Export (`skills.ts`) | `sessionCanReadWorkerDisk(config?)` | Checks whether a session retains any native disk-read tool. |
 | Behavior (`skills.ts`) | Deterministic sort in `loadSkillsSync` | Sorts skill subdirectories by folder name for cross-worker determinism. |
-| Field (`CapabilityArtifact`) | `dir?: string` | Absolute skill directory path for disk-backed skills (excluded from static revision hashes). |
+| Field (`Skill`) | `hasSupportingFiles?: boolean` | Populated by `loadSkillsSync`; omits folder notes for `SKILL.md`-only skills. |
+| Field (`CapabilityArtifact`) | `dir?: string` | Absolute skill directory path for skills with supporting files (excluded from static revision hashes). |
 | Field (`ManagedSessionConfig`) | `canReadWorkerDisk?: boolean` | Runtime-only flag computed per turn in `SessionManager.getOrCreate`. |
 | Fields (`AgentCopyEntry`) | `promptWithoutSkillDirs?`, `baseV2PromptWithoutSkillDirs?` | Preloaded-skill prompt variants without folder lines for disk-restricted sessions. |
 | Parameter (`composeDeclaredSkillsPrompt`) | `options?: { includeSkillDir?: boolean }` | Optional fourth parameter (defaults to `false`; worker passes `true` for preloaded prompts). |

@@ -38,6 +38,8 @@ export interface Skill {
     toolNames: string[];
     /** Absolute path to the skill directory. */
     dir: string;
+    /** True when the skill directory holds files or subdirectories besides SKILL.md and tools.json. */
+    hasSupportingFiles?: boolean;
 }
 
 // ─── Frontmatter Parser ─────────────────────────────────────────
@@ -178,6 +180,7 @@ export function loadSkillsSync(skillsDir: string): Skill[] {
             prompt: body,
             toolNames,
             dir: skillDir,
+            hasSupportingFiles: skillDirHasSupportingFiles(skillDir),
         });
     }
 
@@ -205,12 +208,27 @@ export function formatSkillFolderNote(dir: string): string {
         + "Call load_skill again for the current path; do not store it.)";
 }
 
+const SKILL_METADATA_FILES = new Set(["SKILL.md", "tools.json"]);
+
+export function skillDirHasSupportingFiles(skillDir: string): boolean {
+    try {
+        return fs.readdirSync(skillDir).some((name) => !SKILL_METADATA_FILES.has(name));
+    } catch {
+        return false;
+    }
+}
+
 export function formatLoadSkillResult(
-    skill: { name: string; description?: string; prompt: string; dir?: string },
+    skill: { name: string; description?: string; prompt: string; dir?: string; hasSupportingFiles?: boolean },
     options?: { includeSkillDir?: boolean },
 ): string {
     const base = `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
-    if (options?.includeSkillDir !== false && typeof skill.dir === "string" && skill.dir.trim()) {
+    if (
+        options?.includeSkillDir !== false
+        && skill.hasSupportingFiles !== false
+        && typeof skill.dir === "string"
+        && skill.dir.trim()
+    ) {
         return `${base}\n\n${formatSkillFolderNote(skill.dir)}`;
     }
     return base;
@@ -251,7 +269,10 @@ export function composeDeclaredSkillsPrompt(
             missing.push(name);
             continue;
         }
-        const dir = includeSkillDir && typeof skill.dir === "string" && skill.dir.trim()
+        const dir = includeSkillDir
+            && skill.hasSupportingFiles !== false
+            && typeof skill.dir === "string"
+            && skill.dir.trim()
             ? path.resolve(skill.dir)
             : null;
         const body = dir ? `${skill.prompt}\n\n${formatSkillFolderNote(dir)}` : skill.prompt;

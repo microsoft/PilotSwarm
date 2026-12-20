@@ -234,17 +234,21 @@ description: House style for responses.
   guides (`references/guide.md`), scripts, or templates. Both convention mode
   and manifest mode pack every regular file and subdirectory inside the skill
   folder (symlinks are rejected).
-- When a session that can read the worker disk loads a skill with `load_skill`
-  by name, the result ends with `(Skill folder: <absolute path>. ...)`.
-  Loading a skill through a `cap1.` reference returns the same folder in its
-  JSON `dir` field (with a `notice` field). When an agent declares the skill
-  in `skills:`, the preloaded `[PRELOADED SKILL: <name>]` block in the agent
-  prompt ends with the same `(Skill folder: <absolute path>. ...)` line.
-  Relative paths mentioned in `SKILL.md` start at that folder.
+- When a skill folder contains supporting files alongside `SKILL.md` and a
+  session can read the worker disk, loading the skill with `load_skill` by
+  name appends `(Skill folder: <absolute path>. ...)`. Loading the skill
+  through a `cap1.` reference returns the same folder in its JSON `dir` field
+  (with a `notice` field). When an agent declares the skill in `skills:`, the
+  preloaded `[PRELOADED SKILL: <name>]` block in the agent prompt ends with
+  the same `(Skill folder: <absolute path>. ...)` line. Relative paths
+  mentioned in `SKILL.md` start at that folder. `SKILL.md`-only skill folders
+  omit the folder note.
 - Because unpacked package folders include the package version and content hash,
   the folder path can change when the package is updated or the session moves to
   another worker. Sessions should call `load_skill` again for the current folder
-  rather than storing it. Keep the package cache and plugin directory paths
+  rather than storing it (Base V2 and shared skills refresh automatically;
+  legacy warm Base V1 sessions with user-scope packages keep their creation-time
+  catalog and folder). Keep the package cache and plugin directory paths
   identical across workers in a fleet so preloaded agent prompts stay identical
   on every worker. Sessions without worker disk-read tools do not receive the
   folder path.

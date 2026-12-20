@@ -24,6 +24,7 @@ Every new regression test must fail before the fix (RED) and pass after the fix 
 | U8 | `composeDeclaredSkillsPrompt` defaults to no folder line and appends `(Skill folder: <resolved dir>. ...)` when `includeSkillDir: true`. `loadSkillsSync` returns deterministic sorted order including duplicate frontmatter names. Two workers produce byte-identical prompts. | Composed prompt lacks `(Skill folder: ...)` when opted in. |
 | U9 | `SessionManager._buildLastInstructionsSection` includes the preloaded skill folder line for normal sessions and omits it when `canReadWorkerDisk` is false. Restricted Base V2 sessions never fall back to a foreign V1 skill. | Rendered prompt lacks `(Skill folder: ...)` or leaks foreign V1 skill into restricted V2. |
 | U10 | Static capability source revisions exclude `dir`, staying identical when the same plugin or inline skill directory sits at two different absolute paths. | Revisions differ between the two directory paths. |
+| U11 | `SKILL.md`-only folders (including bundled `workflow-authoring`) set `hasSupportingFiles: false` and omit the folder footer and `cap1.` `dir`. Bundled 20 KiB skills stay under Copilot CLI's inline cap. | `workflow-authoring` exceeds 20,480 bytes or emits a folder note with no supporting files. |
 
 ### 2. Local integration test — `packages/sdk/test/local/load-skill-folder.test.js`
 

@@ -47,7 +47,7 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
-import { clipDescription, sessionCanReadWorkerDisk } from "./skills.js";
+import { clipDescription, sessionCanReadWorkerDisk, skillDirHasSupportingFiles } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -4216,7 +4216,7 @@ export class SessionManager {
         const loadedSkillDirs = new Map((("source" in resolvedLoads ? resolvedLoads.source?.skillFolders : undefined) ?? []).map((entry) => [entry.name, entry.path]));
         const loadedSkillCatalog = resolvedLoads.skillCatalog.map((skill) => {
             const dir = loadedSkillDirs.get(skill.name);
-            return dir ? { ...skill, dir } : skill;
+            return dir && skillDirHasSupportingFiles(dir) ? { ...skill, dir, hasSupportingFiles: true } : skill;
         });
         // Sources, winner first on a name clash: loaded files, the working
         // folder (the repo, or the person's own folder when that is the

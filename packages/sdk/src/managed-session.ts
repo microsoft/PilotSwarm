@@ -1005,7 +1005,7 @@ export class ManagedSession {
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
     /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string }> = [];
+    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -1014,13 +1014,13 @@ export class ManagedSession {
         this.factsAccessor = accessor;
     }
 
-    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string }>): void {
+    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.skillCatalog = Array.isArray(list) ? list : [];
     }
 
     /** Section 4.12: the skills this session loaded by path, read again this turn. load_skill by name serves them first. */
-    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string }> = [];
-    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string }>): void {
+    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
+    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.loadedSkillCatalog = Array.isArray(list) ? list : [];
     }
 

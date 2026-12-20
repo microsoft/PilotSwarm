@@ -12,7 +12,7 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 
 | Step | File | Functions / Symbols Changed |
 |---|---|---|
-| 1 | `packages/sdk/src/skills.ts` | Sort `loadSkillsSync` entries; add `WORKER_DISK_READ_TOOLS`, `SKILL_FOLDER_CAPABILITY_NOTICE`, `formatSkillFolderNote`, `formatLoadSkillResult`, `sessionCanReadWorkerDisk`; update `composeDeclaredSkillsPrompt`. |
+| 1 | `packages/sdk/src/skills.ts` | Sort `loadSkillsSync` entries and set `hasSupportingFiles`; add `skillDirHasSupportingFiles`, `WORKER_DISK_READ_TOOLS`, `SKILL_FOLDER_CAPABILITY_NOTICE`, `formatSkillFolderNote`, `formatLoadSkillResult`, `sessionCanReadWorkerDisk`; update `composeDeclaredSkillsPrompt`. |
 | 2 | `packages/sdk/src/types.ts` | Add runtime-only `canReadWorkerDisk?: boolean` on `ManagedSessionConfig`. |
 | 3 | `packages/sdk/src/capability-catalog.ts` | Add `dir?: string` on `CapabilityArtifact`; update `CapabilityCatalog.load` to return `dir` and `notice` for disk-backed skills when `includeSkillDir !== false`. |
 | 4 | `packages/sdk/src/worker.ts` | Attach `dir: skill.dir` on skill `CapabilityArtifact` entries; compose folder-free preloaded prompt variants in `_applyDeclaredAgentSkills` and expose them in `_finalizeAgentPromptLookup`. |
@@ -32,20 +32,21 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 (Skill folder: <dir>. Relative paths in this skill start there. The folder can change when the package is updated or the session moves to another worker. Call load_skill again for the current path; do not store it.)
 ```
 
-4. Export `formatLoadSkillResult(skill, options?)`:
+4. Export `skillDirHasSupportingFiles(skillDir: string): boolean` returning `true` when `skillDir` contains any entry other than `SKILL.md` and `tools.json`.
+5. Export `formatLoadSkillResult(skill, options?)`:
    - Build `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`.
-   - If `options?.includeSkillDir !== false` and `skill.dir` is a non-empty string, append `\n\n${formatSkillFolderNote(skill.dir)}`.
+   - If `options?.includeSkillDir !== false`, `skill.hasSupportingFiles !== false`, and `skill.dir` is a non-empty string, append `\n\n${formatSkillFolderNote(skill.dir)}`.
    - Otherwise return the base string unchanged.
-5. Export `sessionCanReadWorkerDisk(config?)`:
+6. Export `sessionCanReadWorkerDisk(config?)`:
    - Read `excludedTools` and `allowlist` (`availableTools` when defined, else `workflowToolLimit`).
    - Treat a tool as excluded if `excludedTools` contains `*`, `builtin:*`, `<tool>`, or `builtin:<tool>`.
    - Treat a tool as allowed if `allowlist` is not an array, or contains `*`, `builtin:*`, `<tool>`, or `builtin:<tool>`.
    - Return `true` iff at least one entry in `WORKER_DISK_READ_TOOLS` is allowed and not excluded.
-6. In `loadSkillsSync`, sort `entries` deterministically by `entry.name` using code-unit comparison so multi-worker skill loading never depends on filesystem directory order.
-7. Update `composeDeclaredSkillsPrompt(agentPrompt, declaredSkillNames, skills, options?)`:
+7. In `loadSkillsSync`, sort `entries` deterministically by `entry.name` using code-unit comparison and set `hasSupportingFiles: skillDirHasSupportingFiles(skillDir)` on each loaded `Skill`.
+8. Update `composeDeclaredSkillsPrompt(agentPrompt, declaredSkillNames, skills, options?)`:
    - Accept optional `options?: { includeSkillDir?: boolean }` (defaults to `false` so existing SDK callers keep identical output).
-   - When `includeSkillDir` is `true` and `skill.dir` is a non-empty string, normalize `dir = path.resolve(skill.dir)` and append `\n\n${formatSkillFolderNote(dir)}` after `skill.prompt` inside `[PRELOADED SKILL: ${name}]`.
-   - When `includeSkillDir` is omitted/false or `skill.dir` is empty, emit `[PRELOADED SKILL: ${name}]\n${skill.prompt}` unchanged.
+   - When `includeSkillDir` is `true`, `skill.hasSupportingFiles !== false`, and `skill.dir` is a non-empty string, normalize `dir = path.resolve(skill.dir)` and append `\n\n${formatSkillFolderNote(dir)}` after `skill.prompt` inside `[PRELOADED SKILL: ${name}]`.
+   - Otherwise emit `[PRELOADED SKILL: ${name}]\n${skill.prompt}` unchanged.
 
 ### Step 2 — Runtime config field (`types.ts`)
 
@@ -64,12 +65,10 @@ Implement skill-folder reporting across six files in small, ordered steps. Each 
 
 ### Step 4 — Preserve `skill.dir` and preloaded prompt variants (`worker.ts`)
 
-1. In `_loadPluginDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
-2. In `_loadSdkSkillDir`, add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
-3. In `_loadPlugins` Tier 5 (`this.config.skillDirectories`), add `...(skill.dir ? { dir: skill.dir } : {})` when pushing each skill artifact.
-4. Compute static capability source revisions via a helper that strips `dir` before calling `capabilityHash`, keeping revisions content-only and unchanged across upgrades or directory moves.
-5. In `_applyDeclaredAgentSkills`, call `composeDeclaredSkillsPrompt(..., { includeSkillDir: true })` for `baseV2Prompt` and `prompt`, and default (`includeSkillDir: false`) for `baseV2PromptWithoutSkillDirs` and `promptWithoutSkillDirs`.
-6. In `_finalizeAgentPromptLookup`, include `promptWithoutSkillDirs` and `baseV2PromptWithoutSkillDirs` on `AgentCopyEntry` whenever they differ from `prompt` / `baseV2Prompt`.
+1. In `_loadPluginDir`, `_loadSdkSkillDir`, and `_loadPlugins` Tier 5 (`this.config.skillDirectories`), add `...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {})` when pushing each skill artifact.
+2. Compute static capability source revisions via a helper that strips `dir` before calling `capabilityHash`, keeping revisions content-only and unchanged across directory moves.
+3. In `_applyDeclaredAgentSkills`, call `composeDeclaredSkillsPrompt(..., { includeSkillDir: true })` for `baseV2Prompt` and `prompt`, and default (`includeSkillDir: false`) for `baseV2PromptWithoutSkillDirs` and `promptWithoutSkillDirs`.
+4. In `_finalizeAgentPromptLookup`, include `promptWithoutSkillDirs` and `baseV2PromptWithoutSkillDirs` on `AgentCopyEntry` whenever they differ from `prompt` / `baseV2Prompt`.
 
 ### Step 5 — Session manager wiring (`session-manager.ts`)
 
