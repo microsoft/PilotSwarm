@@ -614,7 +614,7 @@ test("P25w: a Workflow create as you binds the signed-in owner on the writer's o
         assert.equal(ref, "pkg/wf");
         assert.deepEqual({ provider: opts.owner?.provider, subject: opts.owner?.subject }, ALICE, "the owner is the signed-in caller");
         assert.equal(opts.visibility, "private", "an identity session is always private");
-        assert.deepEqual(opts.identityBindContext, { surface: "portal", route: "workflow" });
+        assert.deepEqual(opts.identityBindContext, { surface: "portal", route: "workflow", personSignedIn: true });
         for (const [key, value] of Object.entries(selector)) assert.equal(opts[key], value, "the selector reaches the writer unchanged");
     }
     assert.equal(workflowCalls().length, 1);
