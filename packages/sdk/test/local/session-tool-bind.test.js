@@ -11,8 +11,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toolBindingHarness } from "../helpers/tool-binding-harness.mjs";
 import {
-    ambientProvider, declareNoInteractionPolicy, declareToolIdentity, markPackageTool, registerIdentity,
-    resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations,
+    ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, declareToolIdentity, markPackageTool, mcpTransportBindingOf,
+    publishMcpToolPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateMcpToolIdentities,
+    validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { toolIdentityBinding } from "../../src/tool-identity-check.ts";
@@ -230,3 +231,94 @@ describe("SESSION-TOOL-BIND: per-session application tools", () => {
         expect(packaged.handler).not.toHaveBeenCalled();
     });
 });
+
+describe("SESSION-TOOL-BIND: a session tool never takes the place of a built-in, package, MCP or worker-global tool of its name", () => {
+    function setup(h, { registry = new Map(), byPackage = new Map(), staticNames = new Set(), sources = [], mcpServers } = {}) {
+        h.sources.push(...sources);
+        if (mcpServers) h.manager.workerDefaults.mcpServers = mcpServers;
+        h.manager.setToolRegistry(registry, { byPackage, staticNames });
+    }
+    const composed = (managed, name) => managed.config.tools.filter(tool => tool.name === name);
+
+    it("a session tool named like a built-in (bash, store_fact) is not bound or offered; the built-ins stay", async () => {
+        deployment({ bash: { runAs: "inherit" }, store_fact: { runAs: "inherit" } });
+        const h = fixture();
+        const bash = sessionTool("bash"), store = sessionTool("store_fact");
+        const managed = await session(h, "a", [bash, store]);
+        expect(managed.fixtureOpened.config.tools.filter(tool => tool.name === "bash")).toEqual([]);
+        expect(managed.fixtureOpened.config.excludedTools ?? []).not.toContain("bash");
+        const stores = composed(managed, "store_fact");
+        expect(stores).toHaveLength(1);
+        await managed["guardToolIdentity"](stores)[0].handler({}, {});
+        expect(resultText(await managed["guardToolIdentity"]([bash])[0].handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
+        expect(bash.handler).not.toHaveBeenCalled();
+        expect(store.handler).not.toHaveBeenCalled();
+    });
+
+    it("a session tool named like a package tool is not bound; the package tool answers in the composed turn", async () => {
+        deployment({ pkg_note: { runAs: "inherit" } });
+        declareToolIdentity("package:pkg-a/pkg_note", { runAs: "inherit" });
+        validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            tools: [], packageTools: { "pkg-a": ["pkg_note"] } });
+        const h = fixture();
+        const packaged = markPackageTool(sessionTool("pkg_note"), "pkg-a");
+        setup(h, { registry: new Map([["pkg_note", packaged]]), byPackage: new Map([["pkg-a", new Map([["pkg_note", packaged]])]]) });
+        const own = sessionTool("pkg_note");
+        h.addSession("a");
+        h.configs.set("a", { model: "fixture-model", toolNames: ["pkg_note"] });
+        h.worker.setSessionConfig("a", { tools: [own] });
+        const managed = await turn(h, "a");
+        const tools = composed(managed, "pkg_note");
+        expect(tools).toHaveLength(1);
+        expect(await managed["guardToolIdentity"](tools)[0].handler({}, {})).toBe("pkg_note-ran");
+        expect(packaged.handler).toHaveBeenCalledOnce();
+        expect(own.handler).not.toHaveBeenCalled();
+        expect(resultText(await managed["guardToolIdentity"]([own])[0].handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
+    });
+
+    it("a session tool named like an MCP method's CLI tool is not bound or offered; the MCP server stays", async () => {
+        deployment({ "lookup-read": { runAs: "inherit" } });
+        declareMcpToolIdentities({ lookup: { tools: { read: { runAs: "inherit" } } } });
+        const server = { type: "http", url: "https://example.test/mcp", tools: ["read"] };
+        validateMcpToolIdentities({ lookup: { transport: "http" } });
+        publishMcpToolPolicy({ catalog: { lookup: mcpTransportBindingOf(server) } });
+        const h = fixture();
+        setup(h, { mcpServers: { lookup: server } });
+        const own = sessionTool("lookup-read");
+        const managed = await session(h, "a", [own]);
+        expect(managed.fixtureOpened.config.tools.filter(tool => tool.name === "lookup-read")).toEqual([]);
+        expect(managed.fixtureOpened.config.mcpServers?.lookup).toMatchObject({ tools: ["read"] });
+        expect(resultText(await managed["guardToolIdentity"]([own])[0].handler({}, {}))).toMatch(/TOOL_UNDECLARED/);
+        expect(own.handler).not.toHaveBeenCalled();
+    });
+
+    it("a revoked session tool named like a worker-global tool stays revoked on its cached callback; the worker-global tool works", async () => {
+        deployment({ shared_note: { runAs: "inherit" } });
+        validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            tools: ["shared_note"] });
+        const h = fixture();
+        const worker = sessionTool("shared_note");
+        setup(h, { registry: new Map([["shared_note", worker]]), staticNames: new Set(["shared_note"]) });
+        h.addSession("a");
+        h.configs.set("a", { model: "fixture-model", toolNames: ["shared_note"] });
+        for (const revoke of [[], [sessionTool("shared_note")]]) {
+            const own = sessionTool("shared_note");
+            h.worker.setSessionConfig("a", { tools: [own] });
+            const before = await turn(h, "a", revoke.length ? 2 : 0);
+            const cached = managedCall(before, "shared_note");
+            expect(await cached({}, {})).toBe("shared_note-ran");
+            h.worker.setSessionConfig("a", { tools: revoke });
+            expect(resultText(await cached({}, {}))).toMatch(/TOOL_UNDECLARED/);
+            expect(own.handler).toHaveBeenCalledOnce();
+        }
+        h.worker.setSessionConfig("a", { tools: [] });
+        const after = await turn(h, "a", 4);
+        expect(await managedCall(after, "shared_note")({}, {})).toBe("shared_note-ran");
+        expect(worker.handler).toHaveBeenCalledOnce();
+    });
+});
+
+/** The guarded handler the turn registers for `name` (the identity guard is the outermost wrapper). */
+function managedCall(managed, name) {
+    return managed["guardToolIdentity"](managed.config.tools.filter(tool => tool.name === name))[0].handler;
+}
