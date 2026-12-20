@@ -45,7 +45,7 @@ function fakeContext({ webMode = true, transport = "stdio", personal = false, fl
     const calls = [];
     const state = { account: key(A), fail: false };
     const decide = (opts) => {
-        const id = opts?.identityId ?? (opts?.identityMode === "user" ? "as-me" : (ownerBoundDefault ? "as-me" : "work"));
+        const id = opts?.identity ?? opts?.identityId ?? (ownerBoundDefault ? "as-me" : "work");
         if (id === "work") return;
         if (id === "as-me") {
             if (flagOff) throw new IdentitySessionError("Create refused: identity sessions are disabled: managed identity.", "IDENTITY_SESSIONS_DISABLED", 403);
@@ -120,7 +120,6 @@ test("T8 a connection that is not personal gets one connection refusal for every
             ["unknown name", { identity_id: "never-registered" }],
             ["owner-bound name, named agent", { identity_id: "as-me", agent: "reader" }],
             ["unknown name, named agent", { identity_id: "never-registered", agent: "reader" }],
-            ["legacy As Me selector", { identity_mode: "user" }],
             ["owner-bound name with system_message", { identity_id: "as-me", agent: "reader", system_message: "s" }],
             ...(ownerBoundDefault ? [["omitted owner-bound default", {}], ["omitted owner-bound default, named agent", { agent: "reader" }]] : []),
         ];
@@ -145,7 +144,7 @@ test("T8 a connection that is not personal gets one connection refusal for every
 test("T8 a permitted non-user create still succeeds on a connection that is not personal: an allowed name, and omission with a non-owner-bound default", async () => {
     deploy({ ownerBoundDefault: false });
     for (const [mode, opts] of Object.entries(NOT_PERSONAL)) {
-        for (const args of [{ identity_id: "work" }, {}, { agent: "reader" }, { identity_mode: "default" }]) {
+        for (const args of [{ identity_id: "work" }, { identity: "work" }, {}, { agent: "reader" }]) {
             const { ctx } = fakeContext(opts);
             const result = await createCall(ctx, args);
             assert.notEqual(result?.isError, true, `${mode}: ${JSON.stringify(args)}: ${result?.content?.[0]?.text}`);
@@ -236,4 +235,60 @@ test("T4 control: the confirmed caller still holding gets the reference, the ren
     assert.equal(parsed(result).session_id, NEW_ID);
     assert.equal(calls.filter(([, op]) => op === "renameSession").length, 1);
     assert.equal(calls.filter(([, op]) => op === "send").length, 1);
+});
+
+// ─── The `identity` parameter (START-ID): read raw, before the connection class; Web mode forwards it unchanged ──
+
+const RETIRED = { error: "identityMode is not supported.", code: "IDENTITY_SELECTOR_INVALID", fix: "Send identity instead." };
+const CONFLICT = { error: "Multiple identity selectors were supplied.", code: "IDENTITY_SELECTOR_CONFLICT", fix: "Send identity alone." };
+
+test("identity_mode is retired: refused by presence on every connection (any value), before the connection class and before any create", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [mode, opts] of Object.entries({ ...NOT_PERSONAL, personal: { personal: true } })) {
+        for (const value of ["user", "default", "anything"]) {
+            const { ctx, calls } = fakeContext(opts);
+            const result = await createCall(ctx, { identity_mode: value });
+            assert.deepEqual(parsed(result), RETIRED, `${mode} ${value}`);
+            assert.deepEqual(calls.filter(([, op]) => /^createSession/.test(op)), [], `${mode} ${value}: no create`);
+        }
+    }
+});
+
+test("identity with identity_id is a conflict; null, malformed or another spelling is refused; nothing is created", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [args, expected] of [
+        [{ identity: "work", identity_id: "work" }, CONFLICT],
+        [{ identity: null }, "IDENTITY_SELECTOR_INVALID"],
+        [{ identity: "Work" }, "IDENTITY_SELECTOR_INVALID"],
+        [{ identityId: "work" }, "IDENTITY_SELECTOR_INVALID"],
+        [{ logical_identity: "work" }, "IDENTITY_SELECTOR_INVALID"],
+        [{ owner: "someone-else", identity: "work" }, "IDENTITY_SELECTOR_INVALID"],
+    ]) {
+        for (const opts of [{ personal: true }, { webMode: false }]) {
+            const { ctx, calls } = fakeContext(opts);
+            const result = await createCall(ctx, args);
+            assert.equal(result?.isError, true, JSON.stringify(args));
+            if (typeof expected === "string") assert.equal(parsed(result).code, expected, JSON.stringify(args));
+            else assert.deepEqual(parsed(result), expected);
+            assert.deepEqual(calls.filter(([, op]) => /^createSession/.test(op)), [], `${JSON.stringify(args)}: no create`);
+        }
+    }
+});
+
+test("identity reaches the client as identity (Web mode: the web client sends it only on the named create); omission sends no selector", async () => {
+    deploy({ ownerBoundDefault: false });
+    for (const [args, op] of [[{ identity: "as-me" }, "createSession"], [{ identity: "as-me", agent: "reader" }, "createSessionForAgent"], [{ identity_id: "work" }, "createSession"]]) {
+        const { ctx, calls } = fakeContext({ personal: true });
+        const result = await createCall(ctx, args);
+        assert.equal(parsed(result).session_id, NEW_ID, JSON.stringify(args));
+        const [[, called, callArgs]] = calls.filter(([, o]) => /^createSession/.test(o));
+        assert.equal(called, op);
+        const opts = callArgs.at(-1);
+        assert.equal(opts.identity, args.identity ?? args.identity_id, "the one name, as identity");
+        for (const key of ["identityId", "identityMode", "identityBindContext"]) assert.equal(Object.hasOwn(opts, key), false, `Web mode sends no ${key}`);
+    }
+    const { ctx, calls } = fakeContext({ personal: true });
+    await createCall(ctx, {});
+    const opts = calls.find(([, o]) => o === "createSession")[2][0];
+    for (const key of ["identity", "identityId", "identityMode"]) assert.equal(Object.hasOwn(opts, key), false, `omission sends no ${key}`);
 });
