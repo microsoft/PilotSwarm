@@ -43,6 +43,20 @@ export interface LogicalIdentityCatalog {
 /** The owner's picker context, without its route (the catalog always reads the discovery route). */
 export type LogicalIdentityPickerContext = Omit<IdentityBindContext, "route">;
 
+const PICKER_SURFACES: ReadonlySet<string> = new Set(["portal", "rest", "rpc", "mcp", "sdk", "worker"]);
+
+/**
+ * The stored form of a tree's picker context (migration 0119): exactly { surface, restrictedClient }, from a create
+ * boundary's verified context. null for anything else (an unknown surface, a non-object), which fails closed.
+ */
+export function storedPickerContext(value: unknown): { surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const { surface, restrictedClient } = value as { surface?: unknown; restrictedClient?: unknown };
+    if (typeof surface !== "string" || !PICKER_SURFACES.has(surface)) return null;
+    if (restrictedClient !== undefined && typeof restrictedClient !== "boolean") return null;
+    return { surface: surface as IdentityBindContext["surface"], restrictedClient: restrictedClient === true };
+}
+
 export interface LogicalIdentityCatalogInput {
     /** The session owner, from persisted session state; never the viewer, the triggering user or the tool executor. */
     readonly owner: { readonly provider?: unknown; readonly subject?: unknown } | null | undefined;

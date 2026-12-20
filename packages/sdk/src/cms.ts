@@ -55,11 +55,15 @@ import {
     identityBindError,
     identityRegistry,
     isAdmittedIdentityRoot,
+    type IdentityBindContext,
     type LegacyIdentityPins,
 } from "./identity-registry.js";
+import { storedPickerContext } from "./logical-identity-catalog.js";
 
 /** Transaction-local request for the identity name of one new root (read by the 0116 BEFORE INSERT trigger). */
 const IDENTITY_NAME_GUC = "pilotswarm.identity_id";
+/** Read by the 0119 BEFORE INSERT trigger: <session_id> chr(31) <stored picker context JSON>; transaction-local. */
+const IDENTITY_BIND_CONTEXT_GUC = "pilotswarm.identity_bind_context";
 import { workflowEventActorView } from "./workflow/actor-view.js";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -1311,7 +1315,14 @@ export interface SessionCatalog {
         identityAdmission?: unknown;
         /** An explicit trusted bootstrap of an owner-bound root by a platform-owned writer; never from a request. */
         trustedBootstrap?: boolean;
+        /**
+         * Requirement 16 (migration 0119): a ROOT's identity picker context, the one its create boundary verified. Stored
+         * once and never changed; a child stores none (it reads its root's).
+         */
+        identityBindContext?: { surface: string; restrictedClient?: boolean } | null;
     }): Promise<void>;
+    /** Requirement 16 (migration 0119): the stored picker context of the session's tree root; null when it has none. */
+    getTreeBindContext?(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null>;
     /** Read the legacy pins (migration 0116), recording the missing ones once from the sealed registry. */
     pinLegacyIdentities?(): Promise<void>;
     /**
@@ -2320,11 +2331,15 @@ export class PgSessionCatalog implements SessionCatalog {
          * boundary (never set from a request). Only for an owner-bound parentless create.
          */
         trustedBootstrap?: boolean;
+        /** Requirement 16 (migration 0119); see the interface. */
+        identityBindContext?: { surface: string; restrictedClient?: boolean } | null;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         const identityName = typeof opts?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identityId) ? opts.identityId : null;
         if (opts?.identityId != null && !identityName) throw identityBindError(IDENTITY_SELECTOR_INVALID);
         assertAdmittedRoot(sessionId, opts ?? {}, identityName);
+        const bindContext = !opts?.parentSessionId && opts?.identityBindContext ? storedPickerContext(opts.identityBindContext) : null;
+        if (!opts?.parentSessionId && opts?.identityBindContext && !bindContext) throw identityBindError(IDENTITY_SELECTOR_INVALID);
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -2394,6 +2409,10 @@ export class PgSessionCatalog implements SessionCatalog {
                 // Read by the 0116 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
                 await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${identityName}\x1f${sessionId}`]);
             }
+            if (bindContext) {
+                // Read by the 0119 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
+                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BIND_CONTEXT_GUC, `${sessionId}\x1f${JSON.stringify(bindContext)}`]);
+            }
             if (useVisibilityCreate) {
                 await client.query(
                     `SELECT ${this.sql.fn.createSession}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -2411,6 +2430,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
 
+            if (bindContext) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BIND_CONTEXT_GUC]);
             if (identityName) {
                 await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
                 // An existing row with this id keeps its identity: a retry of the same binding is accepted, any other refused.
@@ -2890,6 +2910,17 @@ export class PgSessionCatalog implements SessionCatalog {
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
         );
         return rows.length > 0 ? rowToSessionRow(rows[0]) : null;
+    }
+
+    async getTreeBindContext(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null> {
+        const { rows } = await this.pool.query(
+            `SELECT r.identity_bind_context
+               FROM "${this.sql.schema}".sessions c
+               JOIN "${this.sql.schema}".sessions r ON r.session_id = COALESCE(c.root_session_id, c.session_id)
+              WHERE c.session_id = $1 AND c.deleted_at IS NULL AND r.parent_session_id IS NULL`,
+            [sessionId],
+        );
+        return rows.length > 0 ? storedPickerContext(rows[0].identity_bind_context) : null;
     }
 
     async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {

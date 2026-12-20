@@ -11,8 +11,11 @@ shows them (rows the picker shows disabled are left out), and the session's boun
 session state on every call (the tree's owner and the session's binding), the same in sub-agents, Workflow steps and
 scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
 descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
-change. The worker supplies the owner's picker context per session tree (`logicalIdentityPickerContext`); without one
-the tool refuses (`LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`) and never assumes a surface or an unrestricted client.
+change. The owner's picker context is the one the tree's root was created in: migration 0119 stores
+`{ surface, restrictedClient }` on the root (`sessions.identity_bind_context`) from the context the create boundary
+verified (the portal's surface and its client restriction, the SDK, MCP); it never changes, and children, Workflow
+sessions and steps read their root's. A root without one (created before 0119) refuses
+`LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or an unrestricted client.
 
 ### Why a session cannot be shared: a typed 403 and a visible reason (row 9b)
 

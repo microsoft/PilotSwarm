@@ -48,6 +48,7 @@ import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runas
 import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0116.js";
 import { identitySharingMigration } from "./migrations/identity-sharing-0117.js";
 import { identitySharingCreateMigration } from "./migrations/identity-sharing-create-0118.js";
+import { identityBindContextMigration } from "./migrations/identity-bind-context-0119.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -476,6 +477,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0116", name: "identity_names", sql: identityListingFilterMigration(schema) },
         { version: "0117", name: "identity_sharing", sql: identitySharingMigration(schema) },
         { version: "0118", name: "identity_sharing_create", sql: identitySharingCreateMigration(schema) },
+        { version: "0119", name: "identity_bind_context", sql: identityBindContextMigration(schema) },
     ];
 }
 

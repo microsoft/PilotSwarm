@@ -300,6 +300,8 @@ export class PilotSwarmClient {
         // The identity binding: resolved and bind-checked here, at the authoritative create boundary, on every attempt.
         let identityMode: SessionIdentityMode | undefined = config?.identityMode === "user" ? "user" : undefined;
         let identityId: string | null = null;
+        // Requirement 16: the root's verified picker context ({ surface, restrictedClient }), stored on its row once.
+        let rootBindContext: { surface: IdentityBindContext["surface"]; restrictedClient: boolean } | null = null;
         if (!isSubAgent) {
             const registry = identityRegistry();
             const owner = config?.owner;
@@ -314,6 +316,7 @@ export class PilotSwarmClient {
                 ...(legacyMode ? { identityMode: legacyMode } : {}),
             }, principal, ctx, { legacyPins: legacyIdentityPins() });
             identityId = bound.id;
+            rootBindContext = { surface: ctx.surface, restrictedClient: ctx.restrictedClient === true };
             if (registry.projectedMode(bound.id) === "user") {
                 // MCP asserts no signed-in person: an owner-bound identity is not bindable there.
                 if (ctx.surface === "mcp") throw identityBindError(IDENTITY_NOT_BINDABLE);
@@ -452,6 +455,7 @@ export class PilotSwarmClient {
             ...(identityMode === "user" ? { identityMode: "user" as const } : {}),
             ...(identityId ? { identityId } : {}),
             ...(identityId && !isSubAgent ? { identityAdmission: admitIdentityRoot(sessionId, identityId) } : {}),
+            ...(rootBindContext && !isSubAgent ? { identityBindContext: rootBindContext } : {}),
             creationConfig: configForRow
                 ? {
                     ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),

@@ -479,13 +479,6 @@ export interface WorkerDefaults {
      */
     ensurePinnedAgentPackageRevision?: (packageId: string) => Promise<boolean>;
     getCapabilitySources?: () => CapabilitySource[];
-    /**
-     * Requirement 16: the session owner's identity picker context for a session tree (its surface and client
-     * restriction), from trusted persisted state. Absent, or null for a tree: list_logical_identities refuses with
-     * LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE; it never assumes a surface or an unrestricted client.
-     */
-    logicalIdentityPickerContext?: (tree: { sessionId: string; rootSessionId: string }) =>
-        LogicalIdentityPickerContext | null | undefined | Promise<LogicalIdentityPickerContext | null | undefined>;
     getWorkflowCapabilitySnapshot?: (binding: WorkflowToolBinding, labels?: WorkflowToolLabels, load?: boolean,
         checked?: WorkflowCapabilitySnapshot) => Promise<WorkflowCapabilitySnapshot>;
     getAgentPackagesEpoch?: () => number;
@@ -3819,6 +3812,17 @@ export class SessionManager {
      * The current identity is the session's stored binding, read again here and equal to the trusted tool caller. No
      * viewer, triggering user, invocation field or executor is read. Every failure is a fixed refusal, never default.
      */
+    /**
+     * Requirement 16, option A: the owner's picker context of the session's tree, as its root stored it at create
+     * (migration 0119). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
+     * refuses LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE.
+     */
+    private async _logicalIdentityPickerContext(sessionId: string): Promise<LogicalIdentityPickerContext | null> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getTreeBindContext !== "function") return null;
+        try { return await catalog.getTreeBindContext(sessionId); } catch { return null; }
+    }
+
     private async _logicalIdentityCatalog(sessionId: string): Promise<LogicalIdentityCatalog> {
         const catalog = this.sessionCatalog;
         if (!catalog || typeof catalog.getSessionIdentity !== "function") throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
@@ -3843,12 +3847,7 @@ export class SessionManager {
             && (stored.provider !== owner.provider || stored.subject !== owner.subject)) {
             throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
         }
-        const rootSessionId = typeof stored.rootSessionId === "string" && stored.rootSessionId
-            ? stored.rootSessionId : typeof row.rootSessionId === "string" && row.rootSessionId ? row.rootSessionId : sessionId;
-        let pickerContext: LogicalIdentityPickerContext | null | undefined;
-        try { pickerContext = await this.workerDefaults.logicalIdentityPickerContext?.({ sessionId, rootSessionId }); }
-        catch { pickerContext = null; }
-        return listLogicalIdentities({ owner, currentIdentityId: current, pickerContext });
+        return listLogicalIdentities({ owner, currentIdentityId: current, pickerContext: await this._logicalIdentityPickerContext(sessionId) });
     }
 
     /**
