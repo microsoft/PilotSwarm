@@ -10,8 +10,11 @@
  * reached. Synthetic values and canaries only.
  *
  * Knobs (fixtureVault): wrongKid (answer with another key version), redirect
- * (answer 302), fail (answer 500), onDek (sees each plaintext data key the
- * vault wraps, so a test can scan sinks for it).
+ * (answer 302), fail (answer 500), down (the vault host is unreachable: fetch
+ * rejects), onDek (sees each plaintext data key the vault wraps, so a test can
+ * scan sinks for it). Each key version has its own RSA key, as in a vault
+ * (a key wrapped by one version cannot be unwrapped by another); vaultCalls
+ * records each vault operation with the key version it named.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -72,17 +75,26 @@ export function fixtureProfileEnv() {
 }
 export const FIXTURE_VAULT_ACCESS = "fixture-vault-access";
 
-export const fixtureVault = { wrongKid: false, redirect: false, fail: false, onDek: null, calls: [] };
+export const fixtureVault = { wrongKid: false, redirect: false, fail: false, down: false, onDek: null, calls: [], vaultCalls: [] };
 
 export function resetFixtureVault() {
     fixtureVault.wrongKid = false;
     fixtureVault.redirect = false;
     fixtureVault.fail = false;
+    fixtureVault.down = false;
     fixtureVault.onDek = null;
     fixtureVault.calls.length = 0;
+    fixtureVault.vaultCalls.length = 0;
 }
 
-let rsa = null;
+/** One RSA key pair per key version (by the version segment of the key id), made on first use. */
+const versionKeys = new Map();
+function keyForVersion(version) {
+    let pair = versionKeys.get(version);
+    if (!pair) versionKeys.set(version, pair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }));
+    return pair;
+}
+let installed = false;
 let tokenFile = null;
 
 function json(status, body) {
@@ -90,8 +102,8 @@ function json(status, body) {
 }
 
 function install() {
-    if (rsa) return;
-    rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    if (installed) return;
+    installed = true;
     const original = globalThis.fetch;
     globalThis.fetch = async (input, init = {}) => {
         const url = String(typeof input === "string" ? input : input?.url ?? input);
@@ -105,12 +117,16 @@ function install() {
         if (parsed.hostname === FIXTURE_VAULT_HOST) {
             const op = parsed.pathname.split("/").pop();
             fixtureVault.calls.push(op);
+            const version = parsed.pathname.split("/").at(-2);
+            fixtureVault.vaultCalls.push({ op, version });
+            if (fixtureVault.down) throw new TypeError("fetch failed");
             if (fixtureVault.redirect) return new Response(null, { status: 302, headers: { location: "https://example.invalid/" } });
             if (fixtureVault.fail) return json(500, { error: { code: "Fixture", message: "fixture vault failure" } });
             const kid = `${parsed.origin}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/"))}`;
             const answerKid = fixtureVault.wrongKid ? kid.replace(/[0-9a-f]{32}$/, "0".repeat(32)) : kid;
             const value = Buffer.from(JSON.parse(String(init.body ?? "{}")).value ?? "", "base64url");
             const oaep = { padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" };
+            const rsa = keyForVersion(version);
             if (op === "wrapkey") {
                 if (typeof fixtureVault.onDek === "function") fixtureVault.onDek(Buffer.from(value));
                 return json(200, { kid: answerKid, value: crypto.publicEncrypt({ key: rsa.publicKey, ...oaep }, value).toString("base64url") });
