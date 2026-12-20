@@ -28,7 +28,7 @@ describe("unchanged package tool across real registry watcher reload", () => {
             ["ordinary two turns", "ordinary one turn", "script two calls"].map(path => [kind, path, "unrelated reload", null])),
         ["factory", "ordinary one turn", "new A revision", "Package tool changed or access was revoked; refresh session capabilities"],
         ["factory", "ordinary one turn", "selection removed", "Package tool selection was removed"],
-        ["factory", "ordinary one turn", "package disabled", "Package tool changed or access was revoked; refresh session capabilities"],
+        ["factory", "ordinary one turn", "package disabled", "TOOL_UNDECLARED"],
     ])("%s: %s: %s", { timeout: 120_000 }, async (kind, path, mutation, expectedRefusal) => {
         const env = getEnv();
         const tag = randomUUID();
