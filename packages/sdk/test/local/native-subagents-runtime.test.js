@@ -581,7 +581,8 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
             await harness((body, index, home) => {
                 if (index > 8) throw new Error("Unexpected tool loop");
                 if (parentRequest(body)) return body.messages.at(-1).role === "tool" ? { content: "PARENT_DONE" } : { tools: [nativeTask({ agent_type: "swarm-task" })] };
-                const code = `require('fs').writeFileSync(${JSON.stringify(join(home, "child.pid"))},String(process.pid));setTimeout(()=>{},20000)`;
+                // The child outlives the test unless it is killed: it never exits on its own within the 40 s test timeout.
+                const code = `require('fs').writeFileSync(${JSON.stringify(join(home, "child.pid"))},String(process.pid));setTimeout(()=>{},300000)`;
                 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
                 return body.messages.at(-1).role === "tool" ? { content: "CHILD_DONE" }
                     : { tools: [{ name: "bash", args: { command: `${quote(process.execPath)} -e ${quote(code)}`, description: "Run cancellation fixture", mode: "sync" } }] };
