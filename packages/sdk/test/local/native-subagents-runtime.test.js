@@ -8,6 +8,7 @@ import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
+import { waitForProcessGone } from "../helpers/process-gone.mjs";
 import { createServer } from "node:http";
 import {
     ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, declareToolIdentity, mcpTransportBindingOf,
@@ -599,8 +600,10 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 await managed.getCopilotSession().abort();
                 expect((await turn).type).toBe("stopped");
                 expect((await managed.getCopilotSession().rpc.tasks.list()).tasks.filter(t => t.type === "agent")).toEqual([]);
-                // The process must be gone, not merely absent from task metadata.
-                expect(() => process.kill(pid, 0)).toThrow();
+                // The process must be gone, not merely absent from task metadata. A killed child its parent has not
+                // collected yet is a zombie: it runs nothing, though kill(pid, 0) still succeeds on it (ZOMBIE-603).
+                const probe = await waitForProcessGone(pid, 2_000);
+                expect(probe.gone, `child ${pid} is still running after stop (last /proc state ${probe.state})`).toBe(true);
                 pid = undefined;
             });
         } finally { if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} } }
