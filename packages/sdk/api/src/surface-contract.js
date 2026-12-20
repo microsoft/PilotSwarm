@@ -8,6 +8,11 @@
 export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     createSession: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSession", reason: "session creation handle" },
     createSessionForAgent: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSessionForAgent", reason: "agent-bound session creation handle" },
+    // START-ID: the named create operations are reached through the same methods' `identity` option (the web clients send
+    // an explicit name only on these operations).
+    createSessionWithIdentity: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSession", reason: "session creation handle, with identity" },
+    createSessionForAgentWithIdentity: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSessionForAgent", reason: "agent-bound session creation handle, with identity" },
+    createSessionForWorkflowWithIdentity: { owner: "PilotSwarmManagementClient", file: "packages/sdk/src/management-client.ts", className: "PilotSwarmManagementClient", method: "createSessionForWorkflow", reason: "Workflow coordinating session create, with identity" },
     sendSessionEvent: { owner: "PilotSwarmSession", file: "packages/sdk/src/client.ts", className: "PilotSwarmSession", method: "sendEvent", reason: "session event write" },
 
     listArtifacts: { owner: "HttpApiTransport", file: "packages/sdk/api/src/http-api-transport.js", className: "HttpApiTransport", method: "listArtifacts", reason: "session artifact data plane" },
