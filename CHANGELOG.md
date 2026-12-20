@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Independent session creation by logical identity name (`identity`)
+
+A new root names its identity with one free-form `identity` logical name, on dedicated named create operations:
+`createSessionWithIdentity` (`POST /api/v1/sessions/with-identity`), `createSessionForAgentWithIdentity`
+(`/sessions/for-agent/with-identity`) and `createSessionForWorkflowWithIdentity` (`/sessions/for-workflow/with-identity`).
+The ordinary create operations carry omission only: `identity` there is refused before any write
+(`400 IDENTITY_SELECTOR_INVALID`). The name is literal (`"default"` is the registration named default); omission binds
+the configured default. `identityMode` is retired and refused by presence everywhere; `identityId` stays deprecated
+where it was accepted. Selectors are read on the raw input (a repeated key is `400 IDENTITY_SELECTOR_CONFLICT`; owner,
+credential and bind-context overrides are refused), and children (spawn_agent, spawn_workflow and every other child
+path) accept no selector: they inherit. The SDK (`identity` option), the web clients, the portal, MCP `create_session`
+(`identity`) and the new `pilotswarm sessions create [--identity <name>]` send an explicit name only on the named
+operation, once, and release the session only when it echoes exactly that name; an older server's refusal or any
+unconfirmed outcome is `503 IDENTITY_BIND_CHECK_UNAVAILABLE` with no fallback, retry or delete. New codes:
+`IDENTITY_OWNER_MISMATCH` (403) and `IDENTITY_USER_AUTHENTICATION_REQUIRED` (401/403). See
+[Choosing the identity of a new session](docs/api/reference.md#choosing-the-identity-of-a-new-session).
+
 ### `list_logical_identities`: a read-only logical identity catalog
 
 A new PilotSwarm built-in, `list_logical_identities({})`, returns `{ selectable, current }`: the logical identities the

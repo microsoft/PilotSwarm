@@ -403,11 +403,30 @@ declareMcpToolIdentities({
 `GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the
 identities the caller may bind, default first: `{ identities: [{ id, label, default, description? }] }`. `description`
 is present only when the registration gave one. A row whose bind prerequisite fails adds `available: false`,
-`unavailableReason: "BIND_SETUP_REQUIRED"` and the fixed `fix` text. Create requests take `identityId`; an
-unknown or unauthorized id is the same `403 IDENTITY_NOT_BINDABLE`. Session views carry `identityId`, `identityLabel`
+`unavailableReason: "BIND_SETUP_REQUIRED"` and the fixed `fix` text. A create names its identity with one
+`identity` logical name on the named create operations (below); an unknown or unauthorized name is the same
+`403 IDENTITY_NOT_BINDABLE`. Session views carry `identityId`, `identityLabel`
 and `identityImmutable: true`. Rows written before CMS migration 0116 keep a legacy name that maps, once, to the
 compatible registered identity (`identity_legacy_pins`); if that identity is later removed or changes provider, those
 sessions refuse instead of rebinding.
+
+### Migrating to `identity` on create
+
+Use the named operation instead of adding `identity` to the old route: `createSessionWithIdentity`
+(`POST /api/v1/sessions/with-identity`), `createSessionForAgentWithIdentity` (`/sessions/for-agent/with-identity`) and
+`createSessionForWorkflowWithIdentity` (`/sessions/for-workflow/with-identity`); see
+[Choosing the identity of a new session](../../api/reference.md#choosing-the-identity-of-a-new-session). New servers
+reject `identity` on the ordinary route and reject missing or invalid `identity` on the named route
+(`400 IDENTITY_SELECTOR_INVALID`). Do not send `identityMode`. Legacy `identityId` remains deprecated only where
+previously accepted; never combine selectors. Children inherit and do not accept selectors. Success returns the same
+session view with `identityId`. An explicit `"default"` requests that literal name, not the configured default.
+
+The SDK clients take the same `identity` option (`createSession({ identity: "as-me" })`, `createSessionForAgent`,
+`createSessionForWorkflow`), MCP `create_session` takes `identity`, and the CLI takes
+`pilotswarm sessions create --identity <name>`. Older servers may return `404` for the named REST route or `400` for the
+unknown RPC method. The updated client reports unsupported or unconfirmed creation as
+`503 IDENTITY_BIND_CHECK_UNAVAILABLE`. This does not prove no write occurred. Do not retry, switch to the ordinary route,
+or delete a session. Preserve authentication challenges and documented selection errors.
 
 ### Default identity label
 
