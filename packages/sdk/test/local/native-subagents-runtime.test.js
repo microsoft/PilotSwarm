@@ -597,6 +597,8 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 while (!existsSync(join(home, "child.pid")) && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
                 expect(existsSync(join(home, "child.pid"))).toBe(true);
                 pid = Number(readFileSync(join(home, "child.pid"), "utf8"));
+                // The product's Stop: session-manager.ts abortTurn calls requestStop, then managed.abort() (copilotSession.abort).
+                const stoppedAt = Date.now();
                 managed.requestStop("user");
                 await managed.getCopilotSession().abort();
                 expect((await turn).type).toBe("stopped");
@@ -605,6 +607,9 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 // collected yet is a zombie: it runs nothing, though kill(pid, 0) still succeeds on it (ZOMBIE-603).
                 const probe = await waitForProcessGone(pid, 2_000);
                 expect(probe.gone, `child ${pid} is still running after stop (last /proc state ${probe.state})`).toBe(true);
+                // The Stop itself ends the child, well before the 25 s turn timeout would (whose timeout path also kills it).
+                const stopMs = Date.now() - stoppedAt;
+                expect(stopMs, `the stop took ${stopMs} ms to settle the turn and end the child`).toBeLessThan(5_000);
                 pid = undefined;
             });
         } finally { if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} } }
