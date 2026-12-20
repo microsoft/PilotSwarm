@@ -223,3 +223,22 @@ test("RQ16-4 every portal create route stamps whether a verified person signed i
         for (const write of writes) assert.equal(write.at(-1).identityBindContext.personSignedIn, person, `${write[0]} ${person}`);
     }
 });
+
+test("RQ16-5 [R-Q1] an app-only service token cannot create an owner-bound root either: the unknown-identity 403, nothing written; a person still can", async () => {
+    const { runtime, writes } = fixture();
+    runtime.transport.createSessionForWorkflow = async (ref, opts) => { writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3" }; };
+    const unknown = await refusal(runtime.call("createSession", { identityId: "never-registered" }, appOnly()));
+    assert.equal(unknown?.status, 403);
+    for (const [label, method, params] of [
+        ["explicit owner-bound id", "createSession", { identityId: "user" }],
+        ["omitted selector (owner-bound default)", "createSession", {}],
+        ["legacy selector", "createSession", { identityMode: "user" }],
+        ["named agent", "createSessionForAgent", { agentName: "reader", identityId: "user" }],
+        ["Workflow", "createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }],
+    ]) {
+        for (const who of [appOnly(), appOnly({ idtyp: "app" })]) assert.deepEqual(await refusal(runtime.call(method, params, who)), unknown, label);
+    }
+    assert.deepEqual(writes, [], "no refused create reached the writer");
+    await runtime.call("createSession", { identityId: "user" }, portal());
+    assert.equal(writes.length, 1, "a signed-in person still creates As Me");
+});
