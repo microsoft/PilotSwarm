@@ -1047,13 +1047,15 @@ button {
 
 /* ─── Keyboard takeover (phone) ──────────────────────────────────────
  * While the on-screen keyboard is up and the chat composer summoned it, the
- * conversation owns the visual viewport: the portal header, the toolbar and
- * the session list fold away, and the composer's growth cap tightens. The
+ * conversation owns the visual viewport: the portal header, the mobile status
+ * row, the toolbar and the session list fold away, and the composer's growth
+ * cap tightens. The
  * body class is driven by the keyboard state itself (visualViewport shrink +
  * composer focus, see useKeyboardTakeover) and vanishes with the keyboard —
  * there is no mode to get stuck in. The chat pane's own header stays,
  * carrying session title · status · model as context. */
 body.ps-kb-takeover .portal-header,
+body.ps-kb-takeover .portal-mobile-status,
 body.ps-kb-takeover .ps-toolbar.is-mobile {
   display: none;
 }
