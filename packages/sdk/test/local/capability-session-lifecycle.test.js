@@ -191,6 +191,31 @@ describe("durable package capability lifecycle", () => {
         expect(h.state).toEqual({ revision: 0, selections: [] });
     });
 
+    it("the CLI is given only a local gate address for an HTTP MCP server, never its upstream URL", async () => {
+        const h = await fixture();
+        // What the CLI itself receives, before any test-side mapping (cliMcpView is applied only to h.opened).
+        const raw = [];
+        const ensureClient = h.manager.ensureClient;
+        h.manager.ensureClient = async () => {
+            const client = await ensureClient();
+            return { ...client,
+                createSession: async config => { raw.push(structuredClone({ mcpServers: config.mcpServers ?? {} })); return client.createSession(config); },
+                resumeSession: async (id, config) => { raw.push(structuredClone({ mcpServers: config.mcpServers ?? {} })); return client.resumeSession(id, config); } };
+        };
+        const first = await h.turn(0);
+        await first.config.capabilityServices.use({ source_ref: capabilityRef(h.source.id, h.source.revision, "source"),
+            tools: ["package_lookup"], mcp_servers: ["package_mcp"], expected_revision: 0, request_id: "attach-gate" });
+        await h.turn(1);
+        const cli = raw.at(-1).mcpServers.package_mcp;
+        expect(cli).toMatchObject({ type: "http" });
+        const gate = new URL(cli.url);
+        expect(["127.0.0.1", "localhost", "[::1]"]).toContain(gate.hostname);
+        expect(JSON.stringify(raw)).not.toContain("example.test");
+        expect(cli).not.toHaveProperty("headers");
+        // Only the test-side view maps the gate address back to the published upstream.
+        expect(h.opened.at(-1).config.mcpServers.package_mcp.url).toBe("https://example.test/mcp");
+    });
+
     it("keeps discovery tools additive in V1 and rebinds the same session after an exact package selection", async () => {
         const h = await fixture();
         const first = await h.turn(0);
