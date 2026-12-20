@@ -1,5 +1,6 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
-import { declareBuiltinToolIdentities } from "./identity-registry.js";
+import { declareBuiltinToolIdentities, fixedIdentityRefusal } from "./identity-registry.js";
+import { readCreateSelector } from "./identity-selector.js";
 import { LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN } from "./logical-identity-catalog.js";
 import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
 import { defaultOnlyCallerIdentity, guardToolIdentityHandlers } from "./tool-identity-check.js";
@@ -955,6 +956,27 @@ function hasInvokedTool(events: CapturedEvent[], requiredTool: string): boolean 
                 : "";
         return toolName.trim() === requiredTool;
     });
+}
+
+/**
+ * START-ID, ruling R2 = A: a child never selects an identity. Any explicit selector on a child-creating tool's raw
+ * arguments (the parent's own name, null and undefined included) is the existing failed tool result with the fixed
+ * IDENTITY_SELECTOR_INVALID child text and fix, before any stripping or dispatch; null when there is none.
+ */
+function childSelectorRefusal(args: unknown) {
+    try {
+        readCreateSelector(args && typeof args === "object" ? args : {}, { child: true });
+        return null;
+    } catch (error) {
+        const fixed = fixedIdentityRefusal(error);
+        if (!fixed) throw error;
+        return {
+            textResultForLlm: JSON.stringify({ ok: false, code: fixed.code, error: fixed.message, ...(fixed.fix ? { fix: fixed.fix } : {}) }),
+            resultType: "failure",
+            error: fixed.message,
+            toolTelemetry: {},
+        };
+    }
 }
 
 function failureToolResult(error: unknown) {
@@ -3508,6 +3530,8 @@ export class ManagedSession {
             },
             handler: async (args: { agent_name?: string; task?: string; model?: string; reasoning_effort?: ReasoningEffort; context_tier?: ContextTier; system_message?: string; tool_names?: string[]; grant?: CapabilityToolGrant; tools?: ToolCeiling; title?: string; lock_title?: boolean; contract?: Record<string, unknown>; workspace?: unknown }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_agent");
+                const childRefusal = childSelectorRefusal(args);
+                if (childRefusal) return childRefusal;
                 if (this.config.toolCompositionTurn) {
                     if (Object.hasOwn(args, "tool_names") && (Object.hasOwn(args, "grant") || Object.hasOwn(args, "tools"))) {
                         return failureToolResult("deprecated tool_names cannot be combined with grant or tools.");
@@ -3978,6 +4002,8 @@ export class ManagedSession {
             ...(workflowMilestone ? SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC : SPAWN_WORKFLOW_TOOL_SPEC),
             handler: async (args: SpawnWorkflowToolArgs, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
+                const childRefusal = childSelectorRefusal(args);
+                if (childRefusal) return childRefusal;
                 if (insideWorkflow && args?.start === true && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
                 let workspaceInherited = false;

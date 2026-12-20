@@ -46,7 +46,8 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
 import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_BINDING_IMMUTABLE, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
+import { admitIdentityRoot, assertIdentityModeInput, IDENTITY_NOT_BINDABLE, IDENTITY_SELECTOR_INVALID, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
+import { readCreateSelector } from "./identity-selector.js";
 import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
@@ -160,6 +161,9 @@ export function projectSerializableSessionConfig(
     };
 }
 
+/** Trusted in-process create options that are not identity selectors (a child keeps them; START-ID R2). */
+const CHILD_TRUSTED_CREATE_KEYS: readonly string[] = Object.freeze(["identityAccess", "identityBindContext"]);
+
 export class PilotSwarmClient {
     private config!: PilotSwarmClientOptions & { waitThreshold: number };
     private _catalog!: SessionCatalog;
@@ -268,6 +272,11 @@ export class PilotSwarmClient {
         /** Set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
         [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<PilotSwarmSession> {
+        // START-ID, R2 = A: a child names no identity selector at all (the parent's own, null or undefined included); the
+        // typed refusal comes first, before any lookup or catalog write. Trusted in-process options are not selectors.
+        if (config?.parentSessionId) {
+            readCreateSelector(config, { child: true, publicInput: false, ignoreKeys: CHILD_TRUSTED_CREATE_KEYS });
+        }
         // The identity-mode input first: an old or unknown value refuses before any default, admission or lookup.
         assertIdentityModeInput(config?.identityMode);
         // ── Policy enforcement (client-side) ─────────────────
@@ -349,8 +358,6 @@ export class PilotSwarmClient {
                     `Create refused: the identity of session ${config!.parentSessionId} is no longer registered as it was; no child was created.`,
                     IDENTITY_LOOKUP_UNAVAILABLE, 503);
             }
-            // A selector is only an equality assertion and never rebinds.
-            if (config?.identityId !== undefined && (!inherited || inherited !== config.identityId)) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
         }
 
         const policy = this._sessionPolicy;
