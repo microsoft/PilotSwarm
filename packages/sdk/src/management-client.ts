@@ -261,6 +261,18 @@ function boundIdentityFields(row: { identityId?: string | null; identityMode?: s
     return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true, ...(sharing ? { sharing } : {}) } : {};
 }
 
+/** START-ID: the bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
+async function assertBoundIdentity(catalog: unknown, sessionId: string, requested: string): Promise<void> {
+    let bound: unknown = null;
+    try {
+        const read = (catalog as any)?.getSessionIdentity;
+        bound = typeof read === "function" ? (await read.call(catalog, sessionId))?.identity ?? null : null;
+    } catch {
+        bound = null;
+    }
+    if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+}
+
 export interface CreateSessionForWorkflowOptions {
     model?: string;
     reasoningEffort?: ReasoningEffort | string;
@@ -3219,22 +3231,6 @@ export class PilotSwarmManagementClient {
      * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
      */
     async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
-        return this._createSessionForWorkflow(ref, options);
-    }
-
-    /** The bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
-    private async _assertBoundIdentity(sessionId: string, requested: string): Promise<void> {
-        let bound: unknown = null;
-        try {
-            const read = (this._catalog as any)?.getSessionIdentity;
-            bound = typeof read === "function" ? (await read.call(this._catalog, sessionId))?.identity ?? null : null;
-        } catch {
-            bound = null;
-        }
-        if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
-    }
-
-    private async _createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions): Promise<CreatedWorkflowCoordinatingSession> {
         this._ensureStarted();
         // START-ID: the selector first, on the options as given (retired, mixed or malformed refuse before anything else).
         const selection = readCreateSelector(options, { accepted: ["identity", "identityId"], publicInput: false });
@@ -3292,7 +3288,7 @@ export class PilotSwarmManagementClient {
                 } as any);
                 // START-ID post-bind check: a named create's root is bound to exactly the requested name before the
                 // definition is attached or the kickoff dispatched; otherwise the fixed 503 and the root is left as written.
-                if (selection.identityId !== undefined) await this._assertBoundIdentity(session.sessionId, selection.identityId);
+                if (selection.identityId !== undefined) await assertBoundIdentity(this._catalog, session.sessionId, selection.identityId);
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
