@@ -11,6 +11,11 @@ import { resetSessionMessageRateLimitsForTests } from "../../src/session-message
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { WORKFLOW_ASK_USER_REFUSAL } from "../../src/workflow/input-policy.ts";
 import { SPAWN_WORKFLOW_TOOL_SPEC } from "../../src/workflow/tool-spec.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
+
+// IDENT-MANIFEST: a deployment tool without an identity row is offered to nobody and refused (TOOL_UNDECLARED). Declare
+// the rows a deployment declares for the fixture tools these sessions are given.
+for (const name of ["package_catalog", "regular_tool", "read_logs"]) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
 import {
     answerAsksParent, publishedScheduleActive, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText,
 } from "../../src/workflow/agent-reminder.ts";

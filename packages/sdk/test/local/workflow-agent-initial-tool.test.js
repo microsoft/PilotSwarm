@@ -13,6 +13,11 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
+
+// IDENT-MANIFEST: a registered tool without an identity row is offered to nobody (TOOL_UNDECLARED). Declare the row a
+// deployment declares for the startup agent's tool.
+declareToolIdentity("tool:startup_lookup", { runAs: "inherit" });
 import { workflowAgentChildSessionId, workflowAgentClientMessageId, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
