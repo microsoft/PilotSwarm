@@ -15,7 +15,9 @@ const web = new URL("../", import.meta.url);
 const PORTAL = "11111111-1111-1111-1111-111111111111";
 const MCP = "2222aaaa-2222-2222-2222-222222222222";
 const CLAIMS = {
-    portal: { azp: PORTAL },
+    // A portal sign-in is a delegated token (scp); REQ16: only a delegated token from an unrestricted client is a person.
+    portal: { azp: PORTAL, scp: "access_as_user" },
+    "app-only": { azp: "44444444-4444-4444-4444-444444444444" },
     "mcp-lower": { azp: MCP },
     "mcp-upper": { azp: MCP.toUpperCase() },
     "mcp-appid": { appid: ` ${MCP.toUpperCase()} ` },
@@ -78,6 +80,14 @@ async function call(token, method, path, body) {
 }
 
 const RESTRICTED = ["mcp-lower", "mcp-upper", "mcp-appid", "no-client", "not-a-guid", "proxy-like"];
+
+test("RQ16-I1 discovery over real ingress: an app-only service token (roles, no scp) sees what a restricted client sees", async () => {
+    const restricted = await call("mcp-lower", "GET", "/identities/bindable");
+    const service = await call("app-only", "GET", "/identities/bindable");
+    assert.equal(service.status, 200, JSON.stringify(service.body));
+    assert.deepEqual(service.body, restricted.body);
+    assert.doesNotMatch(JSON.stringify(service.body), /"user"|As Me/);
+});
 
 test("RC-I1 discovery: every restricted or unestablished client gets the same body, with no trace of the owner-bound identity", async () => {
     const shown = await call("portal", "GET", "/identities/bindable");

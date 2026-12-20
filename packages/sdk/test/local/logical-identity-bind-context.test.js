@@ -2,9 +2,10 @@
  * Requirement 16, option A: the owner's identity picker context is stored on the tree's root at create, from the same
  * verified sources the picker uses, and never changes. On the real PgSessionCatalog and the SDK create path.
  *
- * - Each create path stores { surface, restrictedClient } on the root: the portal's context (its restriction from the
- *   verified credential), the SDK's default ("sdk"), MCP ("mcp"), a named agent's route and a Workflow's coordinating
- *   root's route. Nothing else of the context (route, agent name) is stored.
+ * - Each create path stores { surface, personSignedIn } on the root (REQ16 visibility rule): personSignedIn is true only
+ *   when the portal stamped a verified signed-in person; the SDK's default ("sdk", with an owner too), MCP ("mcp"), the
+ *   worker's agent-created roots ("worker") and any context a direct-store caller supplies store false. Nothing else of
+ *   the context (route, agent name, client restriction) is stored.
  * - A child, a Workflow session and a Workflow step store nothing of their own and read the root's; a child created
  *   from another surface does not change what its tree reads.
  * - The stored value cannot change: an UPDATE of the column is refused, a create retry with another context leaves it.
@@ -62,17 +63,23 @@ describe("the root's stored identity picker context", () => {
         return { env, catalog, client, column };
     }
 
-    it("each create path stores the root's verified surface and restriction, and nothing else", { timeout: TIMEOUT }, async () => {
+    it("each create path stores the root's surface and whether a verified person signed in, and nothing else", { timeout: TIMEOUT }, async () => {
         const { catalog, client, column } = await setup();
         const cases = [
-            [{ identityBindContext: { surface: "portal", route: "generic", restrictedClient: true } }, { surface: "portal", restrictedClient: true }],
-            [{ identityBindContext: { surface: "portal", route: "generic" } }, { surface: "portal", restrictedClient: false }],
-            [{}, { surface: "sdk", restrictedClient: false }],
-            [{ identityBindContext: { surface: "mcp", route: "generic" } }, { surface: "mcp", restrictedClient: false }],
-            [{ identityBindContext: { surface: "sdk", route: "workflow" } }, { surface: "sdk", restrictedClient: false }],
-            [{ identityId: "me", identityBindContext: { surface: "portal", route: "generic" } }, { surface: "portal", restrictedClient: false }],
+            [{ identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } }, { surface: "portal", personSignedIn: true }],
+            [{ identityBindContext: { surface: "portal", route: "generic", restrictedClient: true } }, { surface: "portal", personSignedIn: false }],
+            [{ identityBindContext: { surface: "portal", route: "generic" } }, { surface: "portal", personSignedIn: false }],
+            // A direct-store SDK root bound to an owner: no person signed in.
+            [{}, { surface: "sdk", personSignedIn: false }],
+            // A direct-store caller cannot claim a person.
+            [{ identityBindContext: { surface: "sdk", route: "generic", personSignedIn: true } }, { surface: "sdk", personSignedIn: false }],
+            [{ identityBindContext: { surface: "mcp", route: "generic", personSignedIn: true } }, { surface: "mcp", personSignedIn: false }],
+            [{ identityBindContext: { surface: "sdk", route: "workflow" } }, { surface: "sdk", personSignedIn: false }],
+            [{ identityId: "me", identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } }, { surface: "portal", personSignedIn: true }],
             // A named agent's root (createSessionForAgent passes the SDK's agent route): the agent name is not stored.
-            [{ identityBindContext: { surface: "sdk", route: "agent", agentName: "researcher" } }, { surface: "sdk", restrictedClient: false }],
+            [{ identityBindContext: { surface: "sdk", route: "agent", agentName: "researcher" } }, { surface: "sdk", personSignedIn: false }],
+            // An agent-created root (the worker's spawn of a new root): no person is the caller.
+            [{ identityBindContext: { surface: "worker", route: "agent", agentName: "researcher", personSignedIn: true } }, { surface: "worker", personSignedIn: false }],
         ];
         for (const [extra, stored] of cases) {
             const id = randomUUID();
@@ -86,10 +93,10 @@ describe("the root's stored identity picker context", () => {
         { timeout: TIMEOUT }, async () => {
             const { catalog, client, column } = await setup();
             const root = randomUUID();
-            const restricted = { surface: "portal", restrictedClient: true };
+            const restricted = { surface: "portal", personSignedIn: true };
             await client.createSession({ sessionId: root, owner: ALICE, identityBindContext: { ...restricted, route: "generic" } });
             const child = randomUUID();
-            // A child created from an unrestricted SDK caller: its own context is not stored and never read.
+            // A child created from a direct-store SDK caller: its own context is not stored and never read.
             await client.createSession({ sessionId: child, parentSessionId: root, nestingLevel: 1, owner: ALICE,
                 identityAccess: { sessionId: root }, identityBindContext: { surface: "sdk", route: "generic" } });
             const workflowSessionId = randomUUID();
@@ -110,8 +117,8 @@ describe("the root's stored identity picker context", () => {
     it("the stored context cannot change: an update is refused and a create retry leaves it", { timeout: TIMEOUT }, async () => {
         const { env, catalog, client, column } = await setup();
         const root = randomUUID();
-        await client.createSession({ sessionId: root, owner: ALICE, identityBindContext: { surface: "portal", route: "generic", restrictedClient: true } });
-        for (const value of [{ surface: "portal", restrictedClient: false }, { surface: "sdk", restrictedClient: true }, null]) {
+        await client.createSession({ sessionId: root, owner: ALICE, identityBindContext: { surface: "portal", route: "generic", personSignedIn: true } });
+        for (const value of [{ surface: "portal", personSignedIn: false }, { surface: "sdk", personSignedIn: false }, null]) {
             const error = await caught(() => catalog.pool.query(
                 `UPDATE "${env.cmsSchema}".sessions SET identity_bind_context = $2::jsonb WHERE session_id = $1`,
                 [root, value === null ? null : JSON.stringify(value)]));
@@ -122,10 +129,10 @@ describe("the root's stored identity picker context", () => {
         await catalog.createSession(legacy, { model: "gpt-test", owner: ALICE });
         expect(String((await caught(() => catalog.pool.query(
             `UPDATE "${env.cmsSchema}".sessions SET identity_bind_context = $2::jsonb WHERE session_id = $1`,
-            [legacy, JSON.stringify({ surface: "portal", restrictedClient: false })])))?.message)).toMatch(/IDENTITY_SESSION_IMMUTABLE/);
+            [legacy, JSON.stringify({ surface: "portal", personSignedIn: true })])))?.message)).toMatch(/IDENTITY_SESSION_IMMUTABLE/);
         // A create retry with another context does not change it.
         await caught(() => client.createSession({ sessionId: root, owner: ALICE, identityBindContext: { surface: "sdk", route: "generic" } }));
-        expect(await column(root)).toEqual({ surface: "portal", restrictedClient: true });
+        expect(await column(root)).toEqual({ surface: "portal", personSignedIn: true });
     });
 
     it("a legacy root without a stored context answers null, for itself and its children", { timeout: TIMEOUT }, async () => {

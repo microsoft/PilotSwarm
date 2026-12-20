@@ -4,8 +4,9 @@
  *
  * The tool answers from the session's persisted state only: its tree owner and its bound identity. It never uses a
  * viewer or a turn sender, and it gives the same answer in a root, a sub-agent, a Workflow agent step and a resumed
- * (scheduled) turn. The owner's picker context is the one the tree's root was created in (stored at create, option A):
- * every case runs in each context and compares with the picker in that context. A missing owner, a root without a stored
+ * (scheduled) turn. The owner's picker context is the one the tree's root was created in (stored at create, option A,
+ * as { surface, personSignedIn } under the REQ16 visibility rule): every case creates its root as one caller kind and
+ * compares with the live picker of that caller kind (As Me only where a person signed in). A missing owner, a root without a stored
  * context (a legacy row) and a policy failure refuse with fixed codes. The call writes nothing and asks for no token.
  *
  * Run: npx vitest run test/local/logical-identity-catalog.test.js
@@ -23,7 +24,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { clientWorkflowAgentChildCreator } from "../../src/workflow/agent-host.ts";
 import { guardIdentitySessionToolHandlers } from "../../src/identity-sessions.ts";
 import {
-    ambientProvider, BIND_SETUP_REQUIRED, declareNoInteractionPolicy, identityRegistry, ownerTokenBrokerProvider, registerIdentity,
+    ambientProvider, BIND_SETUP_REQUIRED, declareNoInteractionPolicy, discoveryContext, identityRegistry, ownerTokenBrokerProvider, registerIdentity,
     resetIdentityRegistryForTests, sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
 
@@ -57,8 +58,9 @@ async function caught(call) {
 }
 
 /** The owner's picker for a context, projected as the contract says: the rows the picker offers, [id, description]. */
+/** The live picker of a caller kind ({ live: [surface, personSignedIn] }), as the portal and direct-store pickers call it. */
 function picker(owner, ctx) {
-    return identityRegistry().listBindable({ provider: owner.provider, subject: owner.subject }, { ...ctx, route: "discovery" })
+    return identityRegistry().listBindable({ provider: owner.provider, subject: owner.subject }, discoveryContext(...ctx.live))
         .identities.filter(row => row.available !== false).map(row => [row.id, row.description ?? row.label]);
 }
 
@@ -133,14 +135,15 @@ async function sdkClient(env) {
     return client;
 }
 
-// The picker contexts a root may be created in: each test creates its root in one and compares with the picker in it.
+// Caller kinds: the create context a root is created in, and the live picker of that caller kind (REQ16 rule).
 const CONTEXTS = [
-    { surface: "portal" },
-    { surface: "sdk" },
-    { surface: "portal", restrictedClient: true },
+    { kind: "portal person", create: { surface: "portal", personSignedIn: true }, live: ["portal", true] },
+    { kind: "portal, no person", create: { surface: "portal" }, live: ["portal", false] },
+    // A direct-store SDK root bound to an owner is no person, even when its caller claims one.
+    { kind: "direct-store sdk", create: { surface: "sdk", personSignedIn: true }, live: ["sdk", false] },
 ];
 
-describe.each(CONTEXTS)("list_logical_identities in picker context %j", (ctx) => {
+describe.each(CONTEXTS)("list_logical_identities for a root created by $kind", (ctx) => {
     const cleanup = [];
     const stateDirs = [];
     afterAll(async () => {
@@ -164,7 +167,7 @@ describe.each(CONTEXTS)("list_logical_identities in picker context %j", (ctx) =>
         { timeout: TIMEOUT }, async () => {
             const { client, worker } = await setup();
             const root = randomUUID();
-            await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { ...ctx, route: "generic" } });
+            await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { ...ctx.create, route: "generic" } });
             const child = randomUUID();
             await client.createSession({ sessionId: child, parentSessionId: root, nestingLevel: 1, owner: ALICE, identityAccess: { sessionId: root } });
             const workflowSessionId = randomUUID();
@@ -195,8 +198,8 @@ describe.each(CONTEXTS)("list_logical_identities in picker context %j", (ctx) =>
             expect(worker.contexts.length).toBeGreaterThanOrEqual(4);
             const names = expected.selectable.map(([name]) => name);
             expect(names).not.toContain("setup");
-            expect(names.includes("portal-only")).toBe(ctx.surface === "portal");
-            expect(names.includes("me")).toBe(ctx.restrictedClient !== true);
+            expect(names.includes("portal-only")).toBe(ctx.live[0] === "portal");
+            expect(names.includes("me")).toBe(ctx.live[1] === true);
             // Read only: nothing written, the binding unchanged.
             expect(worker.writes).toEqual([]);
             expect(await worker.catalog.getSessionIdentity(root)).toEqual(identityBefore);
@@ -205,7 +208,7 @@ describe.each(CONTEXTS)("list_logical_identities in picker context %j", (ctx) =>
     it("a session Bob views, or that Bob's message wakes, answers Alice's choices, never Bob's", { timeout: TIMEOUT }, async () => {
         const { client, worker } = await setup();
         const root = randomUUID();
-        await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { ...ctx, route: "generic" } });
+        await client.createSession({ sessionId: root, owner: ALICE, identityId: "default", identityBindContext: { ...ctx.create, route: "generic" } });
         await worker.manager.getOrCreate(root, { model: "gpt-test" }, { turnIndex: 0 });
         const answer = await worker.call(root);
         expect(answer.ok.selectable).toEqual(picker(ALICE, ctx));
@@ -216,10 +219,10 @@ describe.each(CONTEXTS)("list_logical_identities in picker context %j", (ctx) =>
     });
 
     // A restricted client cannot create an owner-bound root at all (the picker withholds it), so this case needs one that can.
-    it.skipIf(ctx.restrictedClient === true)("an owner-bound session whose owner lost the right keeps it as current only", { timeout: TIMEOUT }, async () => {
+    it.skipIf(ctx.create.restrictedClient === true)("an owner-bound session whose owner lost the right keeps it as current only", { timeout: TIMEOUT }, async () => {
         const { client, worker } = await setup();
         const root = randomUUID();
-        await client.createSession({ sessionId: root, owner: ALICE, identityId: "me", identityBindContext: { ...ctx, route: "generic" } });
+        await client.createSession({ sessionId: root, owner: ALICE, identityId: "me", identityBindContext: { ...ctx.create, route: "generic" } });
         await worker.manager.getOrCreate(root, { model: "gpt-test" }, { turnIndex: 0 });
         expect(await worker.call(root)).toMatchObject({ ok: { selectable: picker(ALICE, ctx), current: ["me", "Your own sign-in."] } });
         MAY_CHOOSE_ME.delete(ALICE.subject);

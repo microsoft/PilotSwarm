@@ -18,6 +18,7 @@ import * as policy from "../../dist/identity-tool-policy.js";
 import { PILOTSWARM_BUILTIN_TOOL_NAMES, COPILOT_CLI_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { READ_ONLY_IDEMPOTENT_TOOL_NAMES } from "../../dist/copilot-client.js";
 import { NATIVE_SYNCHRONOUS_TOOLS } from "../../dist/native-task-policy.js";
+import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 
 const { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoInteractionPolicy, sealIdentityRegistry,
     resetIdentityRegistryForTests, identityRegistry, validateToolIdentityDeclarations, toolIdentityDeclaration, BIND_SETUP_REQUIRED } = registry;
@@ -32,7 +33,8 @@ const SECRET = Object.freeze({
 });
 const ALICE = Object.freeze({ provider: `entra:${SECRET.tenant}`, subject: SECRET.object });
 const BOB = Object.freeze({ provider: "test", subject: "bob" });
-const CONTEXTS = [{ surface: "portal" }, { surface: "sdk" }, { surface: "portal", restrictedClient: true }];
+// Stored root records (migration 0119): { surface, personSignedIn }. As Me shows only where a person signed in.
+const CONTEXTS = [{ surface: "portal", personSignedIn: true }, { surface: "sdk", personSignedIn: false }, { surface: "portal", personSignedIn: false }];
 
 const state = { meAllowed: new Set([ALICE.subject, BOB.subject]), defaultAllowed: true, throwIn: null };
 const tokenCalls = [];
@@ -61,7 +63,7 @@ function seal() {
 function reset() { state.meAllowed = new Set([ALICE.subject, BOB.subject]); state.defaultAllowed = true; state.throwIn = null; tokenCalls.length = 0; }
 
 /** The owner's picker in a context, projected as the contract says. */
-const picker = (owner, ctx) => identityRegistry().listBindable(owner, { ...ctx, route: "discovery" }).identities
+const picker = (owner, ctx) => identityRegistry().listBindable(owner, registry.discoveryContext(ctx.surface, ctx.personSignedIn)).identities
     .filter((row) => row.available !== false).map((row) => [row.id, row.description ?? row.label]);
 const refusal = (fn) => { try { fn(); } catch (error) { return error; } assert.fail("expected a refusal"); };
 const assertNoSecret = (text) => { for (const value of Object.values(SECRET)) assert.ok(!text.includes(value), `leaked ${value}`); };
@@ -79,7 +81,7 @@ test("selectable is the owner's picker, in order, for two owners, in every picke
         const alice = listLogicalIdentities({ owner: ALICE, currentIdentityId: "default", pickerContext: ctx }).selectable.map(([n]) => n);
         assert.ok(!alice.includes("ops"), "Bob's choice is not in Alice's answer");
         assert.equal(alice.includes("portal-only"), ctx.surface === "portal", "the surface-dependent row follows the context");
-        assert.equal(alice.includes("me"), ctx.restrictedClient !== true, "a restricted client never sees an owner-bound row");
+        assert.equal(alice.includes("me"), ctx.personSignedIn === true, "As Me only where a person signed in");
     }
 });
 
@@ -104,7 +106,7 @@ test("current is reported in both fields when selectable, and kept as current on
     assert.ok(!revoked.selectable.some(([name]) => name === "me"));
     assert.deepEqual(revoked.selectable, picker(ALICE, ctx));
     state.defaultAllowed = false;
-    const none = listLogicalIdentities({ owner: ALICE, currentIdentityId: "me", pickerContext: { surface: "sdk" } });
+    const none = listLogicalIdentities({ owner: ALICE, currentIdentityId: "me", pickerContext: { surface: "sdk", personSignedIn: false } });
     assert.deepEqual(none, { selectable: [], current: ["me", "Your own sign-in."] });
     // Never another denied identity: ops (Bob's) and svc (not a choice) are absent even then.
     assert.deepEqual(Object.keys(none).sort(), ["current", "selectable"]);
@@ -113,7 +115,7 @@ test("current is reported in both fields when selectable, and kept as current on
 test("empty choices, no duplicates, exact two-string tuples and exactly two keys", () => {
     seal(); reset();
     state.defaultAllowed = false; state.meAllowed.clear();
-    assert.deepEqual(listLogicalIdentities({ owner: ALICE, currentIdentityId: "default", pickerContext: { surface: "sdk" } }),
+    assert.deepEqual(listLogicalIdentities({ owner: ALICE, currentIdentityId: "default", pickerContext: { surface: "sdk", personSignedIn: false } }),
         { selectable: [], current: ["default", "Shared environment."] });
     reset();
     for (const ctx of CONTEXTS) {
@@ -142,7 +144,10 @@ test("an unresolved binding, a missing context and a throwing policy refuse with
         assert.equal(refusal(() => listLogicalIdentities({ owner: ALICE, currentIdentityId: current, pickerContext: CONTEXTS[0] })).code,
             "LOGICAL_IDENTITY_BINDING_UNRESOLVED", String(current));
     }
-    for (const pickerContext of [null, undefined, {}, "portal"]) {
+    // Not exactly { surface, personSignedIn: boolean }, the old option A shape, or a person on a surface that cannot verify one.
+    for (const pickerContext of [null, undefined, {}, "portal", { surface: "sdk" }, { surface: "portal", restrictedClient: false },
+        { surface: "portal", personSignedIn: "true" }, { surface: "portal", personSignedIn: true, restrictedClient: false },
+        { surface: "sdk", personSignedIn: true }, { surface: "mcp", personSignedIn: true }, { surface: "worker", personSignedIn: true }]) {
         assert.equal(refusal(() => listLogicalIdentities({ owner: ALICE, currentIdentityId: "default", pickerContext })).code,
             "LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE", JSON.stringify(pickerContext));
     }
@@ -198,4 +203,47 @@ test("registration: a read-only, identity-free PilotSwarm built-in, offered like
     validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])], tools: [] });
     const row = toolIdentityDeclaration(`builtin:${name}`);
     assert.deepEqual([...row.visibleTo].sort(), identityRegistry().ids().sort());
+});
+
+// ─── REQ16 visibility rule (team/owner/req/asme-visibility-rule): As Me only where a person signed in ─────────────
+
+test("REQ16: discoveryContext is the one picker context: a signed-in person is the only unrestricted caller", () => {
+    for (const [surface, person, restricted] of [["portal", true, false], ["portal", false, true], ["sdk", false, true], ["mcp", false, true],
+        ["worker", false, true], ["portal", undefined, true], ["portal", "true", true], ["portal", 1, true]]) {
+        assert.deepEqual(registry.discoveryContext(surface, person), { surface, route: "discovery", restrictedClient: restricted },
+            `${surface} ${JSON.stringify(person)}`);
+    }
+});
+
+test("REQ16: the root record a create stores: personSignedIn only from the portal's verified stamp, false everywhere else", () => {
+    const { rootBindRecord } = registry;
+    const cases = [
+        [{ surface: "portal", route: "generic", personSignedIn: true }, { surface: "portal", personSignedIn: true }],
+        [{ surface: "portal", route: "workflow", personSignedIn: true, restrictedClient: false }, { surface: "portal", personSignedIn: true }],
+        [{ surface: "portal", route: "generic" }, { surface: "portal", personSignedIn: false }],
+        [{ surface: "portal", route: "generic", restrictedClient: true }, { surface: "portal", personSignedIn: false }],
+        // A direct-store caller cannot claim a person: only the portal verifies one.
+        [{ surface: "sdk", route: "generic", personSignedIn: true }, { surface: "sdk", personSignedIn: false }],
+        [{ surface: "mcp", route: "generic", personSignedIn: true }, { surface: "mcp", personSignedIn: false }],
+        [{ surface: "worker", route: "agent", agentName: "x", personSignedIn: true }, { surface: "worker", personSignedIn: false }],
+        [{ surface: "sdk", route: "workflow" }, { surface: "sdk", personSignedIn: false }],
+    ];
+    for (const [ctx, record] of cases) assert.deepEqual(rootBindRecord(ctx), record, JSON.stringify(ctx));
+    // The stored record reads back as itself; the catalog accepts exactly that shape.
+    for (const [, record] of cases) assert.deepEqual(catalog.storedPickerContext(record), record);
+});
+
+test("REQ16: the direct-store management picker never offers As Me, even to an owner; the default stays", async () => {
+    seal(); reset();
+    const mgmt = new PilotSwarmManagementClient({ store: "postgres://unused.invalid/db" });
+    for (const surface of [undefined, "sdk", "mcp"]) {
+        const rows = (await mgmt.listBindableIdentities(ALICE, surface ? { surface } : undefined)).identities;
+        const ids = rows.map((row) => row.id);
+        assert.ok(!ids.includes("me"), `direct-store ${surface ?? "default"} hides As Me`);
+        assert.equal(ids[0], "default");
+        // The same list the agent tool shows in a tree a direct-store caller created.
+        const record = registry.rootBindRecord({ surface: surface ?? "sdk", route: "generic" });
+        assert.deepEqual(listLogicalIdentities({ owner: ALICE, currentIdentityId: "default", pickerContext: record }).selectable.map(([n]) => n),
+            rows.filter((row) => row.available !== false).map((row) => row.id));
+    }
 });
