@@ -1,5 +1,5 @@
 /**
- * Migration 0112 — identity sessions (Run-as-me).
+ * Migration 0113 — identity sessions (Run-as-me).
  *
  * Creates the whole identity-session schema in its final form:
  *
@@ -9,7 +9,7 @@
  *    canvas share links, and never discovered through session groups.
  * 2. The user token broker store, keyed to an identity tree root and its bound owner:
  *    - identity_token_requests: approval or renewal requests; no token.
- *    - identity_token_handoffs: the portal's answer to one request; rows live at most two minutes (24 hours from migration 0113).
+ *    - identity_token_handoffs: the portal's answer to one request; rows live at most two minutes (24 hours from migration 0114).
  *    - identity_tokens: the encrypted access token per (tree, resource, owner).
  *    - identity_token_generations / identity_token_owner_generations: per-tree and per-owner counters. Revoke,
  *      cancel and delete bump them, and a row from an older generation is refused. revoke_seq counts revokes;

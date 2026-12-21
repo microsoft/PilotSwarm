@@ -33,7 +33,7 @@ const SECRET = Object.freeze({
 });
 const ALICE = Object.freeze({ provider: `entra:${SECRET.tenant}`, subject: SECRET.object });
 const BOB = Object.freeze({ provider: "test", subject: "bob" });
-// Stored root records (migration 0119): { surface, personSignedIn }. As Me shows only where a person signed in.
+// Stored root records (migration 0120): { surface, personSignedIn }. As Me shows only where a person signed in.
 const CONTEXTS = [{ surface: "portal", personSignedIn: true }, { surface: "sdk", personSignedIn: false }, { surface: "portal", personSignedIn: false }];
 
 const state = { meAllowed: new Set([ALICE.subject, BOB.subject]), defaultAllowed: true, throwIn: null };

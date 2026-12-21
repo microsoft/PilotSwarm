@@ -28,10 +28,10 @@ shows them (rows the picker shows disabled are left out), and the session's boun
 session state on every call (the tree's owner and the session's binding), the same in sub-agents, Workflow steps and
 scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
 descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
-change. The owner's picker context is the one the tree's root was created in: migration 0119 stores
+change. The owner's picker context is the one the tree's root was created in: migration 0120 stores
 `{ surface, personSignedIn }` on the root (`sessions.identity_bind_context`) from the context the create boundary
 verified; it never changes, and children, Workflow sessions and steps read their root's. A root without one (created
-before 0119) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
+before 0120) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
 
 As Me (any owner-bound identity) is shown only where a person signed in: a portal Entra sign-in, or MCP or the SDK in
 Web API mode after `pilotswarm auth login`. It is hidden for direct-store SDK and MCP callers, the worker's
@@ -202,12 +202,12 @@ approval for the same tree, owner, resource and target is pending, and otherwise
 
 Each registered identity's `policy.sharing` now decides sharing for its sessions, not the stored identity mode. A
 `"private"` identity's sessions cannot be shared, and their existing grants and shared visibility no longer give
-anyone access; an `"allowed"` identity shares normally. CMS migration 0117 adds `identity_sharing`, which each process
+anyone access; an `"allowed"` identity shares normally. CMS migration 0118 adds `identity_sharing`, which each process
 writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
 Nothing is revoked: a private identity's stored grants, shared visibility and public canvas links stay, give no
 non-owner a read (the access check, the session lists, the agent session list and every public canvas link read follow
 the current policy; the portal enforces it even with ownership enforcement off), and apply again if the identity is
-allowed later. CMS migration 0118 stores a new session of a private identity's tree as private, whatever visibility its
+allowed later. CMS migration 0119 stores a new session of a private identity's tree as private, whatever visibility its
 create names. A stored named identity that does not resolve is private; legacy rows follow their pinned identity, or
 their mode when the pin does not resolve.
 

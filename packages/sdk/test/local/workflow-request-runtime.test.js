@@ -312,7 +312,7 @@ function* requestInbox(ctx, input) {
  * A worker-equivalent registration with the request tag declared, and a responder observed at `version`.
  * `enabled` is the worker's scripts setting (PILOTSWARM_WORKFLOW_SCRIPTS), which only script states read (PRR-1).
  */
-async function harness(env, { version = "1.0.89", enabled = () => true } = {}) {
+async function harness(env, { version = "1.0.90", enabled = () => true } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -495,7 +495,7 @@ describe("workflow request runtime: the controller", () => {
     });
 
     // Identity model step A, Security round 6 (finding 2): a request's readable text is queued only for a responder that
-    // rechecks it at its release (1.0.89). A responder with the intake but not that recheck, or of unknown version, gets
+    // rechecks it at its release (1.0.90). A responder with the intake but not that recheck, or of unknown version, gets
     // no queue event. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
     for (const [label, version] of [["1.0.88 (intake, no release recheck)", "1.0.88"], ["unknown", null]]) {
         it(`R6-WFREQ fails a request unsupported_contract when its responder is ${label}: no queue event reaches it`, { timeout: REQUEST_TIMEOUT }, async () => {

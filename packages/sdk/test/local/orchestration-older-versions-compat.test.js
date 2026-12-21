@@ -196,7 +196,7 @@ describe("retained older orchestration versions (1.0.82..1.0.89 -> 1.0.90)", () 
                             `${version} still on ${version} after Turn 2`,
                         ).toBe(version);
 
-                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.89.
+                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.90.
                         // The new execution first runs a "Continue on <model>." turn. Wait until its
                         // reply is published, or Turn 3's sendAndWait takes that reply as its own.
                         const turn2Response = await readLatestResponse(duroxideClient, orchId);
@@ -226,7 +226,7 @@ describe("retained older orchestration versions (1.0.82..1.0.89 -> 1.0.90)", () 
                         const executions = await duroxideClient.listExecutions(orchId);
                         expect(executions.length, `${version} crossed continue-as-new boundary`).toBeGreaterThanOrEqual(2);
 
-                        // Turn 3: runs on 1.0.89 with history, facts, and CMS state intact
+                        // Turn 3: runs on 1.0.90 with history, facts, and CMS state intact
                         const turn3 = await session.sendAndWait(
                             `TURN3_AFTER_UPGRADE COMPAT_V=${version}`,
                             TURN_TIMEOUT,

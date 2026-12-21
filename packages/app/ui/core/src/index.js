@@ -39,3 +39,4 @@ export * from "./workflow-lifecycle.js";
 export * from "./workflow-error-words.js";
 export * from "./workflow-rerun.js";
 export * from "./fifo-overflow.js";
+export * from "./session-signals.js";

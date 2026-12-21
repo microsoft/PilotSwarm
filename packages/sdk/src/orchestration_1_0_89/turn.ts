@@ -38,7 +38,6 @@ import {
     wrapWithResumeContext,
     writeCommandResponse,
     writeLatestResponse,
-    queueRuntimeWake,
 } from "./lifecycle.js";
 import { describeCronAt } from "../cron-at.js";
 import { shouldWakeParentForChildUpdate } from "../child-notifications.js";
@@ -70,11 +69,16 @@ import {
     isCopilotConnectionClosedError,
     mergePrompt,
     updateContextUsageFromEvents,
-    validClientMessageIds,
 } from "./utils.js";
 import { intakeBeforeAttempt, intakeResultEvent, intakeReusesThrownTurnKey, noteIntakeAttempt, noteIntakeResult, noteIntakeThrew } from "./intake-wiring.js";
 import { dropWorkflowTurnFailure, oweWorkflowTurnFailure, settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
-import { hasSessionMessageAdmission, sessionMessageCheckNeeded } from "../session-message-admission.js";
+import {
+    armSignalWait,
+    cancelSignalWait,
+    rearmSignalWaitAfterTurn,
+    resolveSignalWaitTimeout,
+} from "./signals.js";
+import { systemSender } from "../message-sender.js";
 
 // ─── runTurn error / retry handling ─────────────────────────
 
@@ -474,13 +478,9 @@ export function* processPrompt(
     // against the versioned store; state.needsHydration survives only as
     // one-shot normalization of legacy (≤1.0.56) continue-as-new inputs.
 
-    // 1.0.89 (Security round 6): a session or Workflow message is decided as one item, its text and every note derived
-    // from it together. Independent notes (the pending note, the resume note, the runtime model notice) are kept apart,
-    // so a refusal at the final release keeps only them. Nothing of such an item is traced.
-    const queuedItem = !carriedOnlyTurn && sessionMessageCheckNeeded({ prompt: promptText, sender, clientMessageIds }, runtime.input.sessionId);
     let carriedResumeNote: string | undefined;
     if (state.needsHydration && state.blobEnabled && prompt) {
-        if (carriedOnlyTurn || queuedItem) {
+        if (carriedOnlyTurn) {
             // The marker must stay the whole prompt: deliver the resume note
             // (which consumes the pending rehydration message) as system context.
             carriedResumeNote = extractPromptSystemContext(wrapWithResumeContext(runtime, "")).systemPrompt;
@@ -498,23 +498,17 @@ export function* processPrompt(
     const ownedRetryMayAdopt = intakeReusesThrownTurnKey(state);
     let turnSystemPrompt = ownedRetryMayAdopt ? undefined : state.pendingSystemPrompt;
     if (!ownedRetryMayAdopt) state.pendingSystemPrompt = undefined;
-    let independentSystemPrompt = turnSystemPrompt;
     const extractedPrompt = extractPromptSystemContext(carriedOnlyTurn
         ? splitPrompt.prompt.slice(CARRIED_STEERS_WAKE_PROMPT.length)
         : prompt);
     prompt = extractedPrompt.prompt ?? "";
     turnSystemPrompt = mergePrompt(turnSystemPrompt, extractedPrompt.systemPrompt);
     if (carriedOnlyTurn) turnSystemPrompt = mergePrompt(mergePrompt(turnSystemPrompt, splitPrompt.note), carriedResumeNote);
-    if (queuedItem && carriedResumeNote) {
-        turnSystemPrompt = mergePrompt(turnSystemPrompt, carriedResumeNote);
-        independentSystemPrompt = mergePrompt(independentSystemPrompt, carriedResumeNote);
-    }
     if (prompt && state.runtimeModelNotice && !ownedRetryMayAdopt) {
         turnSystemPrompt = mergePrompt(turnSystemPrompt, state.runtimeModelNotice);
-        independentSystemPrompt = mergePrompt(independentSystemPrompt, state.runtimeModelNotice);
         state.runtimeModelNotice = undefined;
     }
-    let systemOnlyTurn = !carriedOnlyTurn && !prompt && !!turnSystemPrompt;
+    const systemOnlyTurn = !carriedOnlyTurn && !prompt && !!turnSystemPrompt;
     if (systemOnlyTurn) {
         prompt = INTERNAL_SYSTEM_TURN_PROMPT;
         promptIsBootstrap = true;
@@ -536,9 +530,7 @@ export function* processPrompt(
     state.config.systemContextInPrompt = true;
     prompt = appendSystemContextBlock(prompt, turnSystemPrompt);
 
-    ctx.traceInfo(queuedItem
-        ? `[turn ${state.iteration}] session=${runtime.input.sessionId} prompt=<queued message>`
-        : `[turn ${state.iteration}] session=${runtime.input.sessionId} prompt="${prompt.slice(0, 80)}"`);
+    ctx.traceInfo(`[turn ${state.iteration}] session=${runtime.input.sessionId} prompt="${prompt.slice(0, 80)}"`);
 
     if (state.needsHydration && state.blobEnabled) {
         let hydrateAttempts = 0;
@@ -595,77 +587,6 @@ export function* processPrompt(
             yield runtime.manager.loadKnowledgeIndex();
         } catch (knErr: any) {
             ctx.traceInfo(`[orch] loadKnowledgeIndex failed (non-fatal): ${knErr.message || knErr}`);
-        }
-    }
-
-    // 1.0.89 (Security rounds 5 and 6, finding 2): the final release, after the last wait of this turn's preparation and
-    // immediately before its dispatch. Every protected input this attempt would give the model (the turn's own prompt,
-    // and each prompt the budget or workspace gate held) is decided together, at one release boundary, in one fresh
-    // call; each keeps its own provenance and its own allow or deny (releaseSessionMessages). A refused held prompt
-    // leaves the stash. A refused own prompt is dropped with every note derived from it; the turn still runs for what is
-    // separately attributed (the independent notes, the held prompts, the invocation it carries), never with any of it.
-    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash, ReleasePending, KeepWake
-    const heldQueued = (state.budgetStash ?? []).filter((entry) => sessionMessageCheckNeeded(entry, runtime.input.sessionId));
-    // An older execution's held queued message may hold follow-ups merged into it: quarantined, never released
-    // (limit 4). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleaseStash (OlderComposite)
-    const heldQuarantined = new Set(heldQueued.filter((entry) => entry.olderCarry === true));
-    const heldToCheck = heldQueued.filter((entry) => !heldQuarantined.has(entry));
-    if (heldQuarantined.size > 0) {
-        const kept = (state.budgetStash ?? []).filter((entry) => !heldQuarantined.has(entry));
-        state.budgetStash = kept.length > 0 ? kept : null;
-        ctx.traceInfo(`[turn ${state.iteration}] ${heldQuarantined.size} held queued message(s) of an older execution quarantined`);
-    }
-    const ownToCheck = queuedItem && !systemOnlyTurn;
-    if (heldToCheck.length > 0 || ownToCheck) {
-        const items = [...(ownToCheck ? [{ prompt: promptText, sender, clientMessageIds }] : []), ...heldToCheck];
-        let decisions: any[] = [];
-        try {
-            const answer: any = yield runtime.manager.releaseSessionMessages({
-                recipientSessionId: runtime.input.sessionId,
-                items: items.map((item) => ({
-                    clientMessageIds: validClientMessageIds(item.clientMessageIds),
-                    sender: item.sender && typeof item.sender === "object" ? item.sender : null,
-                    prompt: typeof item.prompt === "string" ? item.prompt : null,
-                    provenOlder: !hasSessionMessageAdmission(item.clientMessageIds),
-                })),
-            });
-            decisions = Array.isArray(answer?.decisions) ? answer.decisions : [];
-        } catch {
-            decisions = [];
-        }
-        const allowed = (index: number) => decisions[index]?.allow === true;
-        if (heldToCheck.length > 0) {
-            const offset = ownToCheck ? 1 : 0;
-            const refused = new Set(heldToCheck.filter((_, index) => !allowed(offset + index)));
-            const kept = (state.budgetStash ?? []).filter((entry) => !refused.has(entry));
-            state.budgetStash = kept.length > 0 ? kept : null;
-            if (refused.size > 0) ctx.traceInfo(`[turn ${state.iteration}] ${refused.size} held queued message(s) refused at the final release`);
-        }
-        if (ownToCheck && !allowed(0)) {
-            clientMessageIds = undefined;
-            sender = undefined;
-            attachments = undefined;
-            cycleOrigin = undefined;
-            promptRecorded = false;
-            requiredTool = state.budgetStash?.find((entry) => entry.requiredTool)?.requiredTool;
-            // The refused attempt's work is gone: its retry count and thrown-turn key go with it.
-            state.retryCount = 0;
-            state.thrownTurnKey = null;
-            // Only separately attributed work remains; every note derived from the refused item is dropped with it.
-            turnSystemPrompt = independentSystemPrompt;
-            const remains = !!turnSystemPrompt || !!intakePayload || (state.budgetStash?.length ?? 0) > 0 || state.carriedSteers.length > 0;
-            if (!remains) {
-                state.config.turnSystemPrompt = undefined;
-                // No turn ran: the queue's settlement arms again any timer this item released.
-                runtime.turnsStarted = Math.max(0, (runtime.turnsStarted ?? 1) - 1);
-                ctx.traceInfo(`[turn ${state.iteration}] a queued message was refused at its release; no turn runs`);
-                return;
-            }
-            state.config.turnSystemPrompt = turnSystemPrompt;
-            prompt = appendSystemContextBlock(INTERNAL_SYSTEM_TURN_PROMPT, turnSystemPrompt);
-            promptIsBootstrap = true;
-            systemOnlyTurn = true;
-            ctx.traceInfo(`[turn ${state.iteration}] a queued message was refused at its release; the turn runs without it`);
         }
     }
 
@@ -1016,6 +937,12 @@ function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generato
         return;
     }
 
+    // 1.0.89: re-arm an interrupted wait_for_signal with its exact original deadline
+    // (or deliver a matching signal that arrived during the interrupting turn).
+    if (yield* rearmSignalWaitAfterTurn(runtime)) {
+        return;
+    }
+
     if (state.interruptedCronTimer && state.interruptedCronTimer.remainingMs > 0) {
         const saved = state.interruptedCronTimer;
         state.interruptedCronTimer = null;
@@ -1332,7 +1259,8 @@ function* applyAgentWorkspaceChange(runtime: DurableSessionRuntime, result: Turn
         eventType: "session.workspace_changed",
         data: { workspace: next, revision, path, ...(extraPaths && Object.keys(extraPaths).length > 0 ? { extraPaths } : {}), source: "agent" },
     }]);
-    queueRuntimeWake(runtime, WORKSPACE_CHANGED_CONTINUE_PROMPT);
+    state.pendingPrompt = mergePrompt(state.pendingPrompt, WORKSPACE_CHANGED_CONTINUE_PROMPT);
+    state.bootstrapPrompt = true;
     ctx.traceInfo(`[orch] agent ${next ? "set" : "cleared"} the workspace: revision ${revision}; continuing in the new folder`);
 }
 
@@ -1618,10 +1546,51 @@ export function* handleTurnResult(
             yield* applyCronAtAction(runtime, result, sourcePrompt);
             return;
 
+        case "signal_wait": {
+            state.retryCount = 0;
+            if (result.content) {
+                yield* writeLatestResponse(runtime, {
+                    iteration: state.iteration,
+                    type: "wait",
+                    content: result.content,
+                    waitReason: result.reason,
+                    ...(result.timeoutSeconds !== undefined ? { waitSeconds: result.timeoutSeconds } : {}),
+                    model: (result as any).model,
+                });
+            }
+            if (result.action === "cancel") {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: result.reason ?? "Cancelled by agent",
+                    publishIdle: false,
+                });
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
+                yield* schedulePostTurnContinuation(runtime);
+                return;
+            }
+            state.interruptedWaitTimer = null;
+            ensureTaskContext(runtime, sourcePrompt);
+            yield* armSignalWait(runtime, {
+                mode: result.mode,
+                names: result.names ?? [],
+                timeoutSeconds: result.timeoutSeconds,
+                reason: result.reason,
+            });
+            yield runtime.manager.updateCmsState(runtime.input.sessionId, "waiting");
+            return;
+        }
+
         case "wait": {
             if (gate === "workspace") {
                 yield* holdForWorkspace(runtime, result, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, sender, attachments);
                 return;
+            }
+            if (!budgetRefusal && state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait",
+                    publishIdle: false,
+                });
             }
             state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
@@ -1728,6 +1697,13 @@ export function* handleTurnResult(
         }
 
         case "input_required": {
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by ask_user",
+                    publishIdle: false,
+                });
+            }
             ctx.traceInfo(`[orch] waiting for user input: ${result.question}`);
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
@@ -1893,6 +1869,21 @@ export function* processTimer(
     const { ctx, state } = runtime;
     const timer = timerItem.timer;
     switch (timer.type) {
+        case "signal-timeout": {
+            const timeoutPrompt = yield* resolveSignalWaitTimeout(runtime, timerItem.firedAtMs, timer.waitId);
+            if (!timeoutPrompt) return;
+            runtime.intakeStimulus = "timer";
+            yield* processPrompt(
+                runtime,
+                flushPendingChildDigestIntoPrompt(runtime, timeoutPrompt) ?? timeoutPrompt,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                systemSender("signal"),
+            );
+            return;
+        }
         case "wait": {
             const seconds = Math.round(timer.originalDurationMs / 1000);
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{

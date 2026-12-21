@@ -1,5 +1,5 @@
 /**
- * Session messages queued for another session carry an admission (session orchestration 1.0.89): their real
+ * Session messages queued for another session carry an admission (session orchestration 1.0.90): their real
  * operation, the identity configuration that admitted them and their sending session, in a client message id. The
  * recipient's drain rechecks each one before its text is used. Pure helpers only: the orchestration imports them.
  *
@@ -7,7 +7,7 @@
  */
 
 /** The first session orchestration version whose drain rechecks each queued session message before its text is used. */
-export const SESSION_MESSAGE_CHECKED_MIN_VERSION = "1.0.89";
+export const SESSION_MESSAGE_CHECKED_MIN_VERSION = "1.0.90";
 export const SESSION_MESSAGE_ADMISSION_PREFIX = "ps-session-message:v1:";
 const SESSION_MESSAGE_KINDS = ["send", "request", "response"] as const;
 export type QueuedSessionMessageKind = typeof SESSION_MESSAGE_KINDS[number];
@@ -53,7 +53,7 @@ function senderKind(sender: unknown): "person" | "agent" | "system" | "none" {
 }
 
 /**
- * What a queued prompt is for the recipient's recheck (1.0.89; Security round 5, finding 2). Taken from the stored queue
+ * What a queued prompt is for the recipient's recheck (1.0.90; Security round 5, finding 2). Taken from the stored queue
  * item only: its stamped sender (a client cannot claim an agent or system sender) and its client message ids. A header
  * in the text never grants anything.
  * - admitted: it carries a session message admission (each one is rechecked against it).
@@ -102,7 +102,7 @@ export function queuedMessageClassOf(item: { prompt?: unknown; sender?: unknown;
 }
 
 /**
- * A queued prompt written by session messaging before 1.0.89 (no admission): see queuedMessageClassOf "legacy".
+ * A queued prompt written by session messaging before 1.0.90 (no admission): see queuedMessageClassOf "legacy".
  */
 export function legacySessionMessageOf(prompt: unknown, sender: unknown, recipientSessionId: string):
     { originSessionId: string; kinds: QueuedSessionMessageKind[] } | null {

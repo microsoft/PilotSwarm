@@ -963,7 +963,7 @@ describe("J3 robust joins, part 2: the store (no controller)", () => {
                 notifyParent: async () => { throw new Error("These workflows notify no parent."); },
                 deleteSession: async sessionId => base.catalog.softDeleteSession(sessionId),
                 wakeBackstopMs: 500, 
-                sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.89" },
+                sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.90" },
             });
             const ctx = { getClient: () => base.client, traceWarn: () => {}, traceInfo: () => {} };
             const call = (name, input) => handlers.get(name)(ctx, input);

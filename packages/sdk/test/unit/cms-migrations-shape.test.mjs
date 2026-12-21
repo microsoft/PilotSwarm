@@ -157,7 +157,7 @@ test("every CMS migration runs on every deployment, Run-as-me's included: no ide
     const all = migrations.map((m) => `${m.version}:${m.name}`);
     assert.ok(all.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs");
     assert.ok(all.includes("0110:session_events_after_seq_zero"), "main's 0110 runs");
-    for (const name of ["0112:identity_sessions", "0113:identity_signin_pending", "0114:identity_token_stop", "0115:identity_runasme_eligibility"]) {
+    for (const name of ["0113:identity_sessions", "0114:identity_signin_pending", "0115:identity_token_stop", "0116:identity_runasme_eligibility"]) {
         assert.ok(all.includes(name), `${name} runs on every deployment`);
     }
 });

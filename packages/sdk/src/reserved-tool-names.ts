@@ -20,6 +20,7 @@ const SESSION_ATTACHED_TOOL_NAMES = [
     "bulk_store_facts",
     "context_health",
     "create_agent_session",
+    "create_signal_webhook",
     "decide",
     "delete_fact",
     "diff_agent_versions",
@@ -74,6 +75,7 @@ const SESSION_ATTACHED_TOOL_NAMES = [
     "read_session_info",
     "read_session_metric_summary",
     "read_session_retrieval_usage",
+    "read_session_signals",
     "read_session_skill_usage",
     "read_session_tokens_by_model",
     "read_session_tree_facts_stats",
@@ -82,10 +84,15 @@ const SESSION_ATTACHED_TOOL_NAMES = [
     "read_session_tree_stats",
     "read_shared_facts_stats",
     "read_user_stats",
+    "read_webhook_metrics",
+    "read_webhook_receipt",
+    "read_webhook_receipts",
     "search_skills",
     "set_agent_package_enabled",
     "stage_agent_package_edit",
     "store_fact",
+    "wait_for_any",
+    "wait_for_signal",
 ] as const;
 
 /**

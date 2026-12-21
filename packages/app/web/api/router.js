@@ -56,6 +56,30 @@ const ERROR_STATUS_BY_CODE = {
     // (403 refusal, 400 bad create request); creating with the gate off is 403.
     IDENTITY_SESSIONS_DISABLED: 403,
     SHARING_DISABLED_BY_IDENTITY_POLICY: 403,
+    INVALID_SIGNAL: 400,
+    SIGNAL_TOO_LARGE: 413,
+    SIGNALS_UNSUPPORTED: 409,
+    SESSION_TERMINAL: 410,
+    WEBHOOK_INVALID_CONFIG: 400,
+    WEBHOOK_INVALID_PAYLOAD: 400,
+    WEBHOOK_UNSUPPORTED_EVENT: 400,
+    WEBHOOK_MISSING_DELIVERY_ID: 400,
+    WEBHOOK_REPLAY_CONFIRM_REQUIRED: 400,
+    WEBHOOK_HTTPS_REQUIRED: 400,
+    WEBHOOK_UNSAFE_URL: 400,
+    WEBHOOK_AUTH_FAILED: 401,
+    WEBHOOK_CONNECTOR_DISABLED: 403,
+    WEBHOOK_NOT_FOUND: 404,
+    WEBHOOKS_DISABLED: 404,
+    WEBHOOK_LIMIT_REACHED: 409,
+    WEBHOOK_REPLAY_EXPIRED: 410,
+    WEBHOOK_PAYLOAD_TOO_LARGE: 413,
+    WEBHOOK_CONTENT_TYPE: 415,
+    WEBHOOK_CONTENT_ENCODING: 415,
+    WEBHOOK_RATE_LIMITED: 429,
+    WEBHOOK_CONCURRENCY_LIMIT: 429,
+    WEBHOOKS_UNAVAILABLE: 501,
+    WEBHOOK_OVERLOADED: 503,
 };
 
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive
@@ -69,7 +93,7 @@ function statusForError(error) {
     if (byCode) return byCode;
     if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return error.status;
     const message = String(error?.message || "");
-    // A 0112 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
+    // A 0113 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
     if (/^IDENTITY_SESSION_(DENIED|IMMUTABLE):/.test(message)) return 403;
     if (/is not started|terminal orchestration|cannot accept new messages|already/i.test(message)) return 409;
     if (CLIENT_ERROR_MESSAGE.test(message)) return 400;
@@ -279,6 +303,9 @@ export function createApiRouter({ runtime, requireAuth }) {
                 const params = collectParams(op, req);
                 assertSafeIdParams(op, params);
                 const result = await runtime.call(op.name, params, req.auth);
+                if (op.name === "createSignalEndpoint") {
+                    res.setHeader("Cache-Control", "no-store, max-age=0");
+                }
                 res.json({ ok: true, result: result === undefined ? null : result });
             } catch (error) {
                 sendError(res, error);

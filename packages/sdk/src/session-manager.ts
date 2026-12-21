@@ -3818,7 +3818,7 @@ export class SessionManager {
      */
     /**
      * Requirement 16, option A: the owner's picker context of the session's tree, as its root stored it at create
-     * (migration 0119). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
+     * (migration 0120). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
      * refuses LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE.
      */
     private async _logicalIdentityPickerContext(sessionId: string): Promise<LogicalIdentityPickerContext | null> {
@@ -4242,7 +4242,7 @@ export class SessionManager {
         // attach result the stored config still holds from an earlier turn
         // must not survive a clear.
         if (!effectiveSerializableConfig.workspace) delete config.workspace;
-        for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "workflowAgentChild", "workflowInsideWorkflow",
+        for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "signalsTurn", "workflowAgentChild", "workflowInsideWorkflow",
             "workflowToolLimit", "workflowContextTrigger", "canReadWorkerDisk"] as const) {
             if (!(effectiveSerializableConfig as ManagedSessionConfig)[key]) delete config[key];
         }
@@ -4561,6 +4561,7 @@ export class SessionManager {
         const systemTools = ManagedSession.systemToolDefs({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             ...(workspaceTools ? { workspaceTools: true } : {}),
+            ...(config.signalsTurn === true ? { signals: true } : {}),
             sdkVersion,
         }).filter((tool: any) => (!isTunerSession || !mutatingSystemToolNames.has(tool.name))
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))

@@ -61,7 +61,7 @@ import { intakeActivityFixture } from "./workflow-intake-activities-fixture.js";
 import { makeSessionLayout } from "./snapshot-conformance.js";
 import {
     AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKFLOW_REQUEST_CAPABILITY, WORKSPACE_CAPABILITY,
-    TOOL_COMPOSITION_CAPABILITY,
+    TOOL_COMPOSITION_CAPABILITY, SIGNALS_CAPABILITY,
 } from "../../src/activity-routing.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
@@ -81,12 +81,12 @@ const { PostgresProvider, Runtime, Client } = createRequire(import.meta.url)("du
 
 export const INTAKE_NATIVE_TIMEOUT = 180_000;
 const VERSION = "1.0.83";
-const TAGS = [AGENT_HANDOFF_CAPABILITY, WORKSPACE_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKFLOW_REQUEST_CAPABILITY];
+const TAGS = [AGENT_HANDOFF_CAPABILITY, WORKSPACE_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKFLOW_REQUEST_CAPABILITY, TOOL_COMPOSITION_CAPABILITY, SIGNALS_CAPABILITY];
 export const INTAKE_NATIVE_VARIANTS = [
     { version: "1.0.83", turnName: "runTurnV5", epochTurnName: "runTurnEpochV5",
         contract: "workflow-intake-v1", turnTag: WORKFLOW_REQUEST_CAPABILITY },
-    { version: LIVE_VERSION, turnName: "runTurnV6", epochTurnName: "runTurnEpochV6",
-        contract: "tool-composition-v1", turnTag: TOOL_COMPOSITION_CAPABILITY },
+    { version: LIVE_VERSION, turnName: "runTurnV7", epochTurnName: "runTurnEpochV7",
+        contract: "signals-v1", turnTag: SIGNALS_CAPABILITY },
 ].map(variant => Object.freeze({
     ...variant,
     intakeNativeCase: (env, label, script, options, body) =>

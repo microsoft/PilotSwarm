@@ -11,6 +11,8 @@ import type {
     TurnAction,
     LateSteer,
 } from "../types.js";
+import type { PendingSignalWait, SignalRaceOutcome } from "../session-signals.js";
+import { SIGNAL_DEDUP_LIMIT } from "../session-signals.js";
 import { cloneContextUsage, validClientMessageIds } from "./utils.js";
 import {
     restoreIntakeArrivalPending, restoreIntakeRetryInvocationId, restoreIntakeState,
@@ -24,7 +26,7 @@ export interface ActiveTimer {
     deadlineMs: number;
     originalDurationMs: number;
     reason: string;
-    type: "wait" | "cron" | "cron_at" | "idle" | "agent-poll" | "input-grace" | "workspace_retry";
+    type: "wait" | "cron" | "cron_at" | "idle" | "agent-poll" | "input-grace" | "workspace_retry" | "signal-timeout";
     shouldRehydrate?: boolean;
     waitPlan?: { shouldDehydrate: boolean; resetAffinityOnDehydrate: boolean; preserveAffinityOnHydrate: boolean };
     content?: string;
@@ -36,6 +38,8 @@ export interface ActiveTimer {
     budget?: boolean;
     /** 1.0.80: the gate that created this wait. Read with timerGate(), which falls back to `budget`. */
     gate?: "budget" | "workspace";
+    /** 1.0.89: waitId bound to a signal-timeout timer so stale fires are ignored. */
+    waitId?: string;
 }
 
 export type ShutdownMode = NonNullable<OrchestrationInput["pendingShutdown"]>["mode"];
@@ -75,8 +79,6 @@ export interface BudgetStashedPrompt {
     attachments?: PromptAttachmentRef[];
     /** 1.0.80: who wrote the held prompt, also stamped on its stash-time user.message. */
     sender?: MessageSender;
-    /** 1.0.89: held by an older execution (input without queuedMessagesSeparated); a queued message among them is quarantined. */
-    olderCarry?: boolean;
 }
 
 /** Session workspaces (1.0.80): the retry state behind a held workspace wait. */
@@ -113,8 +115,6 @@ export interface DurableSessionState {
     /** 1.0.81: the client message ids and sender of the carried pendingPrompt. */
     pendingClientMessageIds?: string[];
     pendingSender?: MessageSender;
-    /** 1.0.89: the pending prompt was carried by an older execution (OrchestrationInput.queuedMessagesSeparated). */
-    pendingPromptOlderCarry?: boolean;
     pendingRequiredTool?: string;
     pendingSystemPrompt?: string;
     runtimeModelNotice?: string;
@@ -293,6 +293,16 @@ export interface DurableSessionState {
      * (workflow-turn-failure.ts): null when none is owed. Carried by every continue-as-new while owed.
      */
     workflowTurnFailure: WorkflowTurnFailureReport | null;
+
+    // ── Durable signals (1.0.89) ─────────────────────────────────
+    /** Active `wait_for_signal` or `wait_for_any` park. */
+    pendingSignalWait: PendingSignalWait | null;
+    /** True while `wait_for_signal` is suspended for an interrupting turn. */
+    signalWaitInterrupted: boolean;
+    /** Recently accepted signal IDs for idempotency deduplication (max 128). */
+    recentSignalIds: string[];
+    /** Most recent `wait_for_any` race resolution outcome. */
+    lastSignalRaceOutcome: SignalRaceOutcome | null;
 }
 
 /**
@@ -492,6 +502,8 @@ export interface DurableSessionRuntime {
     ownedRetryAttempt?: { retryCount: number; thrownTurnKey: string | null };
     /** 1.0.83 (design 5.5): the attempt in flight that carries the invocation, and what it reported so far; null when it carries none. */
     intakeAttempt?: { invocationId: string; dispatch: IntakeAttemptDispatch | null } | null;
+    /** 1.0.89: set by drain() when MAX_DRAIN_PER_TURN was hit during a signal wait, so decide() re-drains for queued Stop/cancel first. */
+    signalDrainPending?: boolean;
 }
 
 // ─── Constants ──────────────────────────────────────────────
@@ -515,13 +527,6 @@ export const WORKSPACE_RETRY_WAKE_PROMPT =
     "[SYSTEM: Retrying the workspace that held this session. The user did not send a new message. Continue with your task.]";
 
 /** The system-only turn after the agent's set_session_workspace; the worker adds the changed-cwd note. */
-/**
- * 1.0.89 (Security round 6): the one wake that runs in place of a queued message an older execution carried merged with
- * its follow-ups (it cannot be split, so it is quarantined). Fixed text: it names no message and holds none of its text.
- */
-export const OLDER_CARRY_WAKE_PROMPT =
-    "[SYSTEM: This session continues after an upgrade. Continue with your task.]";
-
 export const WORKSPACE_CHANGED_CONTINUE_PROMPT =
     "[SYSTEM: The working directory changed at your request. Continue your task in the new working directory.]";
 
@@ -753,7 +758,6 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? validClientMessageIds(input.clientMessageIds)
             : undefined,
         pendingSender: pendingPrompt ? normalizeMessageSender(input.sender) : undefined,
-        pendingPromptOlderCarry: Boolean(pendingPrompt) && (input.queuedMessagesSeparated !== true || input.pendingPromptOlderCarry === true),
         pendingRequiredTool: legacyRetry ? undefined : input.requiredTool,
         pendingSystemPrompt: input.systemPrompt,
         runtimeModelNotice: input.runtimeModelNotice,
@@ -776,9 +780,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         pendingInputQuestion: input.pendingInputQuestion ?? null,
         waitingForAgentIds: input.waitingForAgentIds ?? null,
         interruptedWaitTimer: input.interruptedWaitTimer ?? null,
-        budgetStash: input.budgetStash
-            ? input.budgetStash.map((entry) => (input.queuedMessagesSeparated === true || entry.olderCarry === true ? entry : { ...entry, olderCarry: true }))
-            : null,
+        budgetStash: input.budgetStash ?? null,
         carriedSteers: input.carriedSteers ? [...input.carriedSteers] : [],
         // 1.0.83: the key of a thrown attempt lives in the owed retry (ownedRetry), which its dispatch takes; no other turn reuses one.
         thrownTurnKey: null,
@@ -839,6 +841,15 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         ownedRetry,
         intakeArrivalPending: restoreIntakeArrivalPending((input as IntakeCarryingInput).intakeArrivalPending),
         workflowTurnFailure: restoreWorkflowTurnFailure((input as { workflowTurnFailure?: unknown }).workflowTurnFailure),
+
+        pendingSignalWait: input.pendingSignalWait
+            ? { ...input.pendingSignalWait, names: [...input.pendingSignalWait.names] }
+            : null,
+        signalWaitInterrupted: input.signalWaitInterrupted === true,
+        recentSignalIds: normalizeRecentClientMessageIds(input.recentSignalIds, SIGNAL_DEDUP_LIMIT),
+        lastSignalRaceOutcome: input.lastSignalRaceOutcome
+            ? { ...input.lastSignalRaceOutcome, losers: { ...input.lastSignalRaceOutcome.losers } }
+            : null,
     };
 }
 

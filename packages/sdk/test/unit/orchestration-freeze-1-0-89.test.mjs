@@ -1,14 +1,17 @@
 /**
- * Freezing 1.0.89 and opening 1.0.90 (item 17: the regeneration activities carry the request's mode).
+ * Freezing 1.0.89 and opening 1.0.90 (merge of main 770919024 into PR 457).
  *
- * 1.0.90 adds `requestedMode` to the inputs of runRegenSpawnDistiller and runRegenDistill. Duroxide compares the name
- * and input of every durable call on replay, so a 1.0.89 execution recorded before that change must keep replaying on
- * the 1.0.89 schedule: 1.0.89 is frozen in orchestration_1_0_89/ and in-flight 1.0.89 sessions keep replaying on it;
- * new executions start on 1.0.90.
+ * Main 770919024 opened 1.0.89: durable typed signals, O(1) KV signal buffering and deduplication, `wait_for_signal`,
+ * `wait_for_any` and explicit races (proxy contract "signals-v1"). PR 457 had numbered its own changes 1.0.89 and 1.0.90
+ * (the queued session-message recheck; item 17, the regeneration activities carry the request's mode). Main's numbers
+ * stay, so main's 1.0.89 is frozen here exactly as main left its live tree, and PR 457's changes are in the live 1.0.90
+ * together with main's 1.0.89 changes. Duroxide compares the name and input of every durable call on replay, so
+ * in-flight main 1.0.89 sessions keep replaying on this copy; new executions start on 1.0.90.
  *
- * The frozen copy is the tree deployed as 1.0.89, packages/sdk/src/orchestration/ at
- * 9ea21a35b1a94d2e7a71ec9eaa3c1a981cb8de36, with its version as a literal ("1.0.89") and that import dropped (the
- * same transform as 1.0.88). Each hash below is that file's content; every file but runtime.ts is the 9ea21a35b blob.
+ * The frozen copy is packages/sdk/src/orchestration/ at 770919024ee87aba7eb4a27f71765d550002adf2 with its version as a
+ * literal ("1.0.89") and that import dropped (the same transform as 1.0.88). Each hash below is that file's content;
+ * every file but runtime.ts is the 770919024 blob. PR 457's own 1.0.89 (deployed at 9ea21a35b) is not retained: its
+ * recorded executions would replay on this copy, so an environment that ran PR 457 builds drains before the upgrade.
  *
  * Run: node --test test/unit/orchestration-freeze-1-0-89.test.mjs (after npm run build).
  */
@@ -57,7 +60,7 @@ test("frozen 1.0.89 names its version as a literal and continues as new to the l
     assert.match(index, /export function\* durableSessionOrchestration_1_0_89\(/);
 });
 
-test("frozen 1.0.89 schedules the regeneration activities without a mode, as deployed; the live 1.0.90 sets one", () => {
+test("frozen 1.0.89 schedules the regeneration activities without a mode, as main left it; the live 1.0.90 sets one", () => {
     const frozen = read(`${FROZEN}/lifecycle.ts`);
     assert.doesNotMatch(frozen, /requestedMode/);
     const live = read("orchestration/lifecycle.ts");
@@ -66,7 +69,7 @@ test("frozen 1.0.89 schedules the regeneration activities without a mode, as dep
 });
 
 test("freeze obligation: frozen 1.0.89 routes every proxy with its own literal contract, never the live one", () => {
-    assert.equal(read(`${FROZEN}/proxy-contract.ts`), "export const LIVE_SESSION_PROXY_CONTRACT = \"tool-composition-v1\";\n");
+    assert.equal(read(`${FROZEN}/proxy-contract.ts`), "export const LIVE_SESSION_PROXY_CONTRACT = \"signals-v1\";\n");
     let proxies = 0;
     for (const name of tsFiles(FROZEN)) {
         const text = read(`${FROZEN}/${name}`);
@@ -91,20 +94,20 @@ test("freeze obligation: frozen 1.0.89 routes every proxy with its own literal c
     assert.equal(proxies, 8, "seven session proxies and one manager proxy");
 });
 
-// packages/sdk/src/orchestration/<file> at 9ea21a35b (runtime.ts with its version literal).
+// packages/sdk/src/orchestration/<file> at 770919024 (runtime.ts with its version literal).
 const frozenHashes = {
-    "agents.ts": "9688f9669b1854e0e96d68bbb19f7e9789d8c8efb89169b5ed2525a0c7c9801b",
-    "index.ts": "fed1d0604cd6cc564d6a3c8e1576c6c16567f29af29bccf0bb38ae1073a77a0c",
+    "agents.ts": "61fc49b358f703b5eef80184bb1b3c3df3c1dafb9b1037f01f84932b30e3b117",
+    "index.ts": "623de4115fee67c79d2f08de192b99fe4b86f1cc2918b72bedd1958483949a39",
     "intake-machine.ts": "9a9cd67f531620445bcb26e24d8af1818772acfcb714a677f782e35f99e4e4bf",
     "intake-state.ts": "ba4e7de0ca9b17a6c43aaf094b107c7ff82dcc1dab7604444254c50811c351bf",
     "intake-wiring.ts": "e0fb80e51261152803667c99c72f8797ada8693946b237c740315d4cd65ce23d",
-    "lifecycle.ts": "6555a168ee8e3bd6ff0d93d7f40da50e761eb6ac2cbe82b34672109e71956751",
-    "proxy-contract.ts": "ba30ecb4405e568da4de5ee171ae8e84d0f4ff9384386547934025ff0d82f851",
-    "queue.ts": "57db4eb59f5eb2a54916229df3ea752df7bd4fc0ef5b23ab98336349701ac2f9",
-    "runtime.ts": "96aa35f55dd31c18cd8c925af5cec82d4d7646fe094d712be91b83c0b75dd34a",
-    "session-message-gate.ts": "7ec211ad92cd7f0b92871bbd26ff762f07fb34ff1b2a197d7117b3b75001bcef",
-    "state.ts": "cd4600ad74a2c8da03ef1b95a2aabe1e54920f8196db58740949843a7738e3d1",
-    "turn.ts": "7acfe30be057b6022517fcc0e776ceb492f67ad27a830f975315d65c322d583c",
+    "lifecycle.ts": "6708dc265d7e3c4f15d4ecf6e4e5c52271681b6cc7b70e6a995b3cbd7136ad29",
+    "proxy-contract.ts": "2e72d6e598972c7fc2b6685bb9c8c431d987dfdd47221a79d03943fc36aaac4d",
+    "queue.ts": "b63da559a0c0f5bf2309c668bd29c7292d77ffbbefa2dc52e8ec3adfef7d6b3c",
+    "runtime.ts": "8fd60d82d163f1814a9e512b6c9948f63f14686725a0281e04ed7615ba0d0294",
+    "signals.ts": "e990a17a08cfce7c92fa0724bbf34f03511c912d17bac3cf7954b980a5677b41",
+    "state.ts": "12403e1763e7e59761eeab1256e560117fef8162cd773ddcc3eb920da9c1b46d",
+    "turn.ts": "67dd530522f10c2e9b1edd37c112ca5e3e7939a86a103c5a88dff28379b14035",
     "utils.ts": "c248854c11b5ef2a74a6b9371d1b8325cdb2ee87c6a9f2e92daaba714d21c0d2",
     "workflow-turn-failure.ts": "8f1f412f4caba5c7f3b5a4f688160d8425cd1548bcbb5b046066705824b7474a",
 };
@@ -114,18 +117,18 @@ test("frozen 1.0.89 has exactly its files", () => {
 });
 
 for (const [name, hash] of Object.entries(frozenHashes)) {
-    test(`frozen 1.0.89 ${name} remains the deployed 9ea21a35b content`, () => {
+    test(`frozen 1.0.89 ${name} remains main's 770919024 content`, () => {
         assert.equal(createHash("sha256").update(read(`${FROZEN}/${name}`)).digest("hex"), hash);
     });
 }
 
 const frozenImports = [
     "../activity-routing.js", "../child-notifications.js", "../cron-at.js", "../message-sender.js", "../orchestration-version.js",
-    "../prompt-system-context.js", "../provider-budgets.js", "../session-list-timestamps.js", "../session-message-admission.js",
-    "../session-proxy.js", "../turn-control-contract.js", "../types.js", "../wait-affinity.js", "../workflow/agent-ids.js",
+    "../prompt-system-context.js", "../provider-budgets.js", "../session-list-timestamps.js", "../session-proxy.js",
+    "../session-signals.js", "../turn-control-contract.js", "../types.js", "../wait-affinity.js", "../workflow/agent-ids.js",
     "../workflow/intake.js", "../workspace-check.js", "../workspace.js",
     "./agents.js", "./intake-machine.js", "./intake-state.js", "./intake-wiring.js", "./lifecycle.js", "./proxy-contract.js",
-    "./queue.js", "./runtime.js", "./session-message-gate.js", "./state.js", "./turn.js", "./utils.js", "./workflow-turn-failure.js",
+    "./queue.js", "./runtime.js", "./signals.js", "./state.js", "./turn.js", "./utils.js", "./workflow-turn-failure.js",
     "node:crypto",
 ];
 

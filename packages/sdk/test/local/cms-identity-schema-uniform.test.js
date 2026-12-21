@@ -1,10 +1,10 @@
 /**
- * One CMS schema for every deployment: Run-as-me's migrations 0112-0115 run whether PILOTSWARM_IDENTITY_SESSIONS is on
+ * One CMS schema for every deployment: Run-as-me's migrations 0113-0116 run whether PILOTSWARM_IDENTITY_SESSIONS is on
  * or off, and they are inert while it is off.
  *
  * 1. Golden: with the flag off, the managed-session results of cms_list_session_groups (both overloads),
  *    cms_list_group_sessions and cms_place_sessions_in_group on the full schema equal those on the pre-Run-as-me schema
- *    (core migrations through 0111 only, byte-identical to main's). Both schemas get the same managed sessions, owners,
+ *    (core migrations through 0112 only, byte-identical to main's). Both schemas get the same managed sessions, owners,
  *    shares, groups, placements and deletions; timestamps are then set to the same values so rows compare exactly.
  * 2. Empty: after migration and ordinary managed-session activity through the catalog with the flag off, every identity
  *    table exists and holds nothing (the emergency-stop table holds only its seeded "not stopped" row), the token tables
@@ -25,7 +25,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
-const IDENTITY_VERSIONS = ["0112", "0113", "0114", "0115", "0116", "0117", "0118", "0119"];
+const IDENTITY_VERSIONS = ["0113", "0114", "0115", "0116", "0117", "0118", "0119", "0120"];
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
 const P = "uniform";
 const USERS = {
@@ -46,8 +46,8 @@ async function outcome(fn) {
 }
 
 async function migrateBase(pool, schema) {
-    const core = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0111");
-    expect(core.at(-1).version).toBe("0111");
+    const core = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112");
+    expect(core.at(-1).version).toBe("0112");
     await runMigrations(pool, schema, core, SEED);
 }
 
@@ -189,7 +189,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         await pool.end();
     });
 
-    it("golden: managed results of the group listings and placement equal main's (core through 0111)", { timeout: 300_000 }, async () => {
+    it("golden: managed results of the group listings and placement equal main's (core through 0112)", { timeout: 300_000 }, async () => {
         const base = newSchema("base");
         const full = newSchema("full");
         await migrateBase(pool, base);

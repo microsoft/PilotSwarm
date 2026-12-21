@@ -277,7 +277,7 @@ async function harness(env) {
         notifyParent: async (parentSessionId, text, meta, clientMessageId) => { notified.push({ parentSessionId, clientMessageId }); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     await runtime.start();
     const held = [];

@@ -1,5 +1,5 @@
 /**
- * Identity model step A, Security round 6 (finding 2; orchestration 1.0.89):
+ * Identity model step A, Security round 6 (finding 2; orchestration 1.0.90):
  * - R6-TOGETHER: every protected input of one dispatch is decided together at one release boundary, each with its own
  *   allow or deny; a party that loses permission, or is deleted, while a later item is checked is refused, and an
  *   unsettled boundary refuses every checked item, never the turn;
@@ -200,7 +200,7 @@ test("R6-OLDER: a queued message an older execution carried is quarantined, neve
     assert.equal(ran.length, 1);
     assert.match(sent(ran[0].args[0]), new RegExp(OLDER_CARRY_WAKE_PROMPT.slice(9, 40)));
     assert.equal(sent(ran[0].args).includes("OLDER-TEXT"), false);
-    // A 1.0.89 continue-as-new marks its carry, so the same prompt is rechecked as usual.
+    // A 1.0.90 continue-as-new marks its carry, so the same prompt is rechecked as usual.
     const current = fakeRuntime({ sessionId: SELF, config: {}, iteration: 3, prompt: message.prompt, sender: message.sender, queuedMessagesSeparated: true });
     assert.equal(current.runtime.state.pendingPromptOlderCarry, false);
     assert.equal(releases(drive(decide(current.runtime), () => ALLOW)).length, 1);

@@ -13,6 +13,13 @@ import {
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
+import {
+    buildSignalEnvelope,
+    createSignalError,
+    isSignalSupportedOrchestrationVersion,
+    type RaiseSignalOptions,
+    type RaiseSignalReceipt,
+} from "./session-signals.js";
 import type {
     PilotSwarmClientOptions,
     ManagedSessionConfig,
@@ -530,6 +537,7 @@ export class PilotSwarmClient {
      * @throws If the agent is not found, is a system agent, or policy rejects it.
      */
     async createSessionForAgent(agentName: string, opts?: {
+        sessionId?: string;
         model?: string;
         reasoningEffort?: ManagedSessionConfig["reasoningEffort"];
         contextTier?: ManagedSessionConfig["contextTier"];
@@ -563,6 +571,7 @@ export class PilotSwarmClient {
         }
 
         const session = await this.createSession({
+            ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
             model: opts?.model,
             reasoningEffort: opts?.reasoningEffort,
             contextTier: opts?.contextTier,
@@ -1489,6 +1498,127 @@ export class PilotSwarmClient {
     }
 
     /** @internal */
+    async _raiseSignal(
+        sessionId: string,
+        name: string,
+        opts?: RaiseSignalOptions,
+    ): Promise<RaiseSignalReceipt> {
+        const signalId = opts?.signalId ?? crypto.randomUUID();
+        const { envelope } = buildSignalEnvelope({
+            name,
+            signalId,
+            source: opts?.source ?? { kind: "api" },
+            data: opts?.data,
+            payloadRef: opts?.payloadRef,
+            wake: opts?.wake === true,
+        });
+
+        await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
+
+        const orchestrationId = `session-${sessionId}`;
+        const cmsRow = await this._catalog.getSession(sessionId).catch(() => null);
+        if (!cmsRow) {
+            throw createSignalError("NOT_FOUND", 404, `Session ${sessionId.slice(0, 8)} was not found.`);
+        }
+        if ((cmsRow as any).serviceKind) {
+            throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a service session and cannot receive signals.`);
+        }
+        if (cmsRow.sessionKind === "workflow") {
+            throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
+        }
+        await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "raiseSignal");
+
+        if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || cmsRow.state === "completed") {
+            throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal (${cmsRow.state}) and cannot accept signals.`);
+        }
+
+        let existingStatus: string | undefined;
+        try {
+            existingStatus = (await this.duroxideClient.getStatus(orchestrationId))?.status;
+        } catch {
+            existingStatus = undefined;
+        }
+        if (existingStatus === "Completed" || existingStatus === "Failed" || existingStatus === "Terminated") {
+            throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal and cannot accept signals.`);
+        }
+
+        if (existingStatus === "Running") {
+            const existingVersion = await this._readOrchestrationVersion(orchestrationId);
+            if (existingVersion && !isSignalSupportedOrchestrationVersion(existingVersion)) {
+                throw createSignalError(
+                    "SIGNALS_UNSUPPORTED",
+                    409,
+                    `Session ${sessionId.slice(0, 8)} runs orchestration ${existingVersion}; durable signals require 1.0.89+.`,
+                );
+            }
+        } else if (!this.activeOrchestrations.has(sessionId)) {
+            const startVersion = this.sessionStartVersion ?? DURABLE_SESSION_LATEST_VERSION;
+            if (!isSignalSupportedOrchestrationVersion(startVersion)) {
+                throw createSignalError(
+                    "SIGNALS_UNSUPPORTED",
+                    409,
+                    `Session ${sessionId.slice(0, 8)} is configured to start at orchestration ${startVersion}; durable signals require 1.0.89+.`,
+                );
+            }
+            const serializableConfig: SerializableSessionConfig = {
+                ...((this.sessionConfigs.get(sessionId) ?? {}) as SerializableSessionConfig),
+                ...(cmsRow.model ? { model: cmsRow.model } : {}),
+                ...(cmsRow.reasoningEffort ? { reasoningEffort: cmsRow.reasoningEffort as any } : {}),
+                ...(cmsRow.contextTier ? { contextTier: cmsRow.contextTier as any } : {}),
+                ...(this.config.waitThreshold != null ? { waitThreshold: this.config.waitThreshold } : {}),
+            };
+            if (cmsRow.isSystem) this.systemSessions.add(sessionId);
+            const { parentSessionId, nestingLevel } = await this._restoreLineageForStart(sessionId, cmsRow);
+            const agentId = this.sessionAgentIds.get(sessionId) ?? cmsRow.agentId;
+            const input: OrchestrationInput = {
+                sessionId,
+                config: serializableConfig,
+                sourceOrchestrationVersion: startVersion,
+                iteration: 0,
+                blobEnabled: true,
+                dehydrateThreshold: this.config.dehydrateThreshold ?? 29,
+                idleTimeout: parentSessionId ? -1 : (this.config.dehydrateOnIdle ?? 1_800),
+                inputGracePeriod: parentSessionId ? -1 : (this.config.dehydrateOnInputRequired ?? 30),
+                checkpointInterval: this.config.checkpointInterval ?? -1,
+                rehydrationMessage: this.config.rehydrationMessage,
+                ...(parentSessionId ? { parentSessionId } : {}),
+                ...(nestingLevel != null ? { nestingLevel } : {}),
+                ...(this.systemSessions.has(sessionId) ? { isSystem: true } : {}),
+                ...(agentId ? { agentId } : {}),
+                ...(this._sessionPolicy ? { sessionPolicy: this._sessionPolicy } : {}),
+                ...(this._allowedAgentNames.length > 0 ? { allowedAgentNames: this._allowedAgentNames } : {}),
+            };
+            await this.duroxideClient.startOrchestrationVersioned(
+                orchestrationId,
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                input,
+                startVersion,
+            );
+            this.activeOrchestrations.set(sessionId, orchestrationId);
+            await this._catalog.updateSession(sessionId, {
+                orchestrationId,
+                ...(envelope.wake ? { state: "running" } : {}),
+                lastActiveAt: new Date(),
+            }).catch(() => {});
+        }
+
+        await this.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({ signal: envelope }),
+        );
+
+        return {
+            sessionId,
+            signalId: envelope.signalId,
+            name: envelope.name,
+            wake: envelope.wake,
+            raisedAt: envelope.raisedAt,
+            accepted: true,
+        };
+    }
+
+    /** @internal */
     _getDuroxideClient() {
         return this.duroxideClient;
     }
@@ -2061,23 +2191,41 @@ export class PilotSwarmSession {
     }
 
     /**
+     * Raise a typed durable signal (`SessionSignalV1`) into this session.
+     * Start-aware: starts a pending session at the latest orchestration version
+     * and enqueues the signal onto the durable `messages` queue.
+     */
+    async raiseSignal(name: string, opts?: RaiseSignalOptions): Promise<RaiseSignalReceipt> {
+        return this.client._raiseSignal(this.sessionId, name, opts);
+    }
+
+    /**
+     * @deprecated Use `raiseSignal()` for typed durable signals.
      * Enqueue a custom event on this session's message queue. F-FU9-2: the event's own `sender` is never trusted (a
      * client could label a person's prompt as an agent's or the runtime's and so merge it with one, FU-9): it is
      * dropped, and `opts.sender`, which the API edge stamps from the validated caller as for sendMessage, is used.
      */
     async sendEvent(eventName: string, data: unknown, opts?: { sender?: MessageSender }): Promise<void> {
-        // Durable workflow intake (design workflow-durable-intake.md section 3): `workflowIntake` is reserved on a
-        // session's message queue, where only a workflow's delivery puts it on a copy. This is the generic event
-        // ingress every transport reaches; it refuses the field (defense in depth: the recipient's claim verifies every
-        // envelope against the store), on the event as given and in its text: the event is serialized once, and that
-        // text, the one enqueued, is checked, so a toJSON cannot add the field after the check. A value JSON cannot
-        // serialize throws as before.
-        const reserved = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
-            && Object.hasOwn(value, "workflowIntake");
-        const refusal = () => Object.assign(new Error("A session event cannot carry the reserved field workflowIntake."), { code: "INVALID_REQUEST", status: 400 });
-        if (reserved(data)) throw refusal();
+        // Durable workflow intake & signals: `workflowIntake` and `signal` are reserved on a
+        // session's message queue. This generic event ingress refuses both fields (defense in depth),
+        // checked on the input object and again after JSON serialization so a toJSON cannot add them.
+        const reservedField = (value: unknown): string | null => {
+            if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+            if (Object.hasOwn(value, "workflowIntake")) return "workflowIntake";
+            if (Object.hasOwn(value, "signal")) return "signal";
+            return null;
+        };
+        const refusal = (field: string) => Object.assign(
+            new Error(`A session event cannot carry the reserved field ${field}.`),
+            { code: "INVALID_REQUEST", status: 400 },
+        );
+        const rawField = reservedField(data);
+        if (rawField) throw refusal(rawField);
         let serialized = JSON.stringify(data);
-        if (serialized !== undefined && reserved(JSON.parse(serialized))) throw refusal();
+        if (serialized !== undefined) {
+            const parsedField = reservedField(JSON.parse(serialized));
+            if (parsedField) throw refusal(parsedField);
+        }
         if (serialized !== undefined) {
             const parsed = JSON.parse(serialized);
             if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {

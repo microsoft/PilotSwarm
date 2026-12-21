@@ -254,7 +254,7 @@ function testQueue() {
  * state delivers through that test queue; without it, through the runtime's default (its activity's durable client).
  * With `wrapStore`, the runtime's store is the one it returns for that store.
  */
-async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true, recipientVersion = "1.0.89" } = {}) {
+async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 500, enabled = () => true, recipientVersion = "1.0.90" } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -276,7 +276,7 @@ async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 5
         deleteSession: async (sessionId) => catalog.softDeleteSession(sessionId),
         wakeBackstopMs,
         // The recipient test double stands for a session at `recipientVersion` (round 6: readable text is queued only for
-        // a recipient that rechecks it at its release, 1.0.89 or later).
+        // a recipient that rechecks it at its release, 1.0.90 or later).
         sessionQueue: { ...(queue ? queue.wrap(sessionQueueTransport(client)) : sessionQueueTransport(client)), version: async () => recipientVersion },
     });
     await runtime.start();
@@ -1244,7 +1244,7 @@ describe("workflow messaging send", () => {
     });
 
     // Identity model step A, Security round 6 (finding 2): outside the durable intake a send's readable text is queued
-    // only for a recipient that rechecks it at its release (1.0.89). An older or unknown recipient gets no queue event.
+    // only for a recipient that rechecks it at its release (1.0.90). An older or unknown recipient gets no queue event.
     // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
     for (const [label, recipientVersion] of [["1.0.88", "1.0.88"], ["unknown", null]]) {
         it(`R6-WFSEND fails a send unsupported_contract for a recipient at ${label}: no queue event reaches it`, { timeout: TIMEOUT }, async () => {

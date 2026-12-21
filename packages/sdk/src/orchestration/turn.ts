@@ -75,6 +75,13 @@ import {
 import { intakeBeforeAttempt, intakeResultEvent, intakeReusesThrownTurnKey, noteIntakeAttempt, noteIntakeResult, noteIntakeThrew } from "./intake-wiring.js";
 import { dropWorkflowTurnFailure, oweWorkflowTurnFailure, settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
 import { hasSessionMessageAdmission, sessionMessageCheckNeeded } from "../session-message-admission.js";
+import {
+    armSignalWait,
+    cancelSignalWait,
+    rearmSignalWaitAfterTurn,
+    resolveSignalWaitTimeout,
+} from "./signals.js";
+import { systemSender } from "../message-sender.js";
 
 // ─── runTurn error / retry handling ─────────────────────────
 
@@ -474,7 +481,7 @@ export function* processPrompt(
     // against the versioned store; state.needsHydration survives only as
     // one-shot normalization of legacy (≤1.0.56) continue-as-new inputs.
 
-    // 1.0.89 (Security round 6): a session or Workflow message is decided as one item, its text and every note derived
+    // 1.0.90 (Security round 6): a session or Workflow message is decided as one item, its text and every note derived
     // from it together. Independent notes (the pending note, the resume note, the runtime model notice) are kept apart,
     // so a refusal at the final release keeps only them. Nothing of such an item is traced.
     const queuedItem = !carriedOnlyTurn && sessionMessageCheckNeeded({ prompt: promptText, sender, clientMessageIds }, runtime.input.sessionId);
@@ -598,7 +605,7 @@ export function* processPrompt(
         }
     }
 
-    // 1.0.89 (Security rounds 5 and 6, finding 2): the final release, after the last wait of this turn's preparation and
+    // 1.0.90 (Security rounds 5 and 6, finding 2): the final release, after the last wait of this turn's preparation and
     // immediately before its dispatch. Every protected input this attempt would give the model (the turn's own prompt,
     // and each prompt the budget or workspace gate held) is decided together, at one release boundary, in one fresh
     // call; each keeps its own provenance and its own allow or deny (releaseSessionMessages). A refused held prompt
@@ -1013,6 +1020,12 @@ function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generato
             reason: saved.reason,
             type: "wait",
         };
+        return;
+    }
+
+    // 1.0.89: re-arm an interrupted wait_for_signal with its exact original deadline
+    // (or deliver a matching signal that arrived during the interrupting turn).
+    if (yield* rearmSignalWaitAfterTurn(runtime)) {
         return;
     }
 
@@ -1618,10 +1631,51 @@ export function* handleTurnResult(
             yield* applyCronAtAction(runtime, result, sourcePrompt);
             return;
 
+        case "signal_wait": {
+            state.retryCount = 0;
+            if (result.content) {
+                yield* writeLatestResponse(runtime, {
+                    iteration: state.iteration,
+                    type: "wait",
+                    content: result.content,
+                    waitReason: result.reason,
+                    ...(result.timeoutSeconds !== undefined ? { waitSeconds: result.timeoutSeconds } : {}),
+                    model: (result as any).model,
+                });
+            }
+            if (result.action === "cancel") {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: result.reason ?? "Cancelled by agent",
+                    publishIdle: false,
+                });
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
+                yield* schedulePostTurnContinuation(runtime);
+                return;
+            }
+            state.interruptedWaitTimer = null;
+            ensureTaskContext(runtime, sourcePrompt);
+            yield* armSignalWait(runtime, {
+                mode: result.mode,
+                names: result.names ?? [],
+                timeoutSeconds: result.timeoutSeconds,
+                reason: result.reason,
+            });
+            yield runtime.manager.updateCmsState(runtime.input.sessionId, "waiting");
+            return;
+        }
+
         case "wait": {
             if (gate === "workspace") {
                 yield* holdForWorkspace(runtime, result, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, sender, attachments);
                 return;
+            }
+            if (!budgetRefusal && state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait",
+                    publishIdle: false,
+                });
             }
             state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
@@ -1728,6 +1782,13 @@ export function* handleTurnResult(
         }
 
         case "input_required": {
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by ask_user",
+                    publishIdle: false,
+                });
+            }
             ctx.traceInfo(`[orch] waiting for user input: ${result.question}`);
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
@@ -1893,6 +1954,21 @@ export function* processTimer(
     const { ctx, state } = runtime;
     const timer = timerItem.timer;
     switch (timer.type) {
+        case "signal-timeout": {
+            const timeoutPrompt = yield* resolveSignalWaitTimeout(runtime, timerItem.firedAtMs, timer.waitId);
+            if (!timeoutPrompt) return;
+            runtime.intakeStimulus = "timer";
+            yield* processPrompt(
+                runtime,
+                flushPendingChildDigestIntoPrompt(runtime, timeoutPrompt) ?? timeoutPrompt,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                systemSender("signal"),
+            );
+            return;
+        }
         case "wait": {
             const seconds = Math.round(timer.originalDurationMs / 1000);
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{

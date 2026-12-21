@@ -41,7 +41,7 @@ export class LazySurfaceErrorBoundary extends React.Component {
                     "button",
                     {
                         type: "button",
-                        className: "ps-btn",
+                        className: "ps-mini-button",
                         onClick: () => {
                             if (typeof window !== "undefined" && window.location) {
                                 window.location.reload();
@@ -64,6 +64,7 @@ const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.j
 const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
 const RemoteIdentityToolCallsPane = React.lazy(() => import("./identity-tool-calls-pane.js").then((m) => ({ default: m.IdentityToolCallsPane })));
 const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
+const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -129,5 +130,13 @@ export function HtmlArtifactSourcePanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Source view" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteHtmlArtifactSourcePanel, props)),
+    );
+}
+
+export function WebhookPanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Webhooks" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWebhookPanel, props)),
     );
 }

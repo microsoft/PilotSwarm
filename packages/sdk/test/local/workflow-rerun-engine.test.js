@@ -336,7 +336,7 @@ async function withFakeAgentRuntime(env, fn) {
         notifyParent: async () => {},
         deleteSession: async id => catalog.softDeleteSession(id),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         agentNodes: {
             async spawn(req) {
                 if (spawnControl.refuseNext) {
@@ -721,7 +721,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             notifyParent: async () => {},
             deleteSession: async id => catalog.softDeleteSession(id),
             wakeBackstopMs: 500,
-            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
             agentNodes: {
                 async spawn(req) {
                     promptsSeen.push(req);

@@ -8,7 +8,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -17198,6 +17198,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showPackages = view.section === "packages";
     const showWorkers = view.section === "workers";
     const showFeatures = view.section === "features";
+    const showWebhooks = view.section === "webhooks";
     const showAppearance = view.section === "appearance";
     const showConnected = view.section === "connected";
     const showMotd = view.section === "motd";
@@ -17209,6 +17210,13 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
         ? React.createElement(FeatureFlagsPanel, { controller, features, mobile,
             workers: featureWorkers?.list || [], workersError: featureWorkers?.error,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
+        : null;
+    const webhookSection = showWebhooks
+        ? React.createElement(WebhookPanel, {
+            controller,
+            isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous"),
+            activeSessionId: controller?.getState?.()?.activeSessionId ?? null,
+        })
         : null;
     const [providerSheet, setProviderSheet] = React.useState(null);
     const [providerSheetBusy, setProviderSheetBusy] = React.useState(false);
@@ -17346,7 +17354,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     if (mobile) {
         const section = mobilePath[1]?.section;
         const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TITLE, providers: "Model Providers", features: "Feature flags",
-            packages: "Packages", workers: "Workers", motd: "Message of the day" };
+            webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
             : mobilePath.length > 1 ? sectionTitles[section] : view.isAdmin ? "Admin Console" : "Settings";
@@ -17367,7 +17375,10 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
                 : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true, buildSessionLink: buildSessionLinkUrl })
-                : section === "motd" ? motdSection : section === "features" ? featureSection : providerSection;
+                : section === "motd" ? motdSection
+                : section === "features" ? featureSection
+                : section === "webhooks" ? webhookSection
+                : providerSection;
         }
         return React.createElement("div", { className: "ps-admin-console is-mobile" },
             React.createElement("header", { className: "ps-admin-mobile-header" },
@@ -17421,7 +17432,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                             ? React.createElement(AppearanceSettingsPane, { controller })
                             : showConnected
                                 ? React.createElement(ConnectedSessionsPane, { controller, buildSessionLink: buildSessionLinkUrl })
-                                : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
+                                : showMotd ? motdSection : showFeatures ? featureSection : showWebhooks ? webhookSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
@@ -17520,7 +17531,8 @@ function highlightPackageQuery(text, query) {
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
     const summaries = { appearance: "Touch size and theme", connected: "Sessions that act as you, and revoke", providers: "Your model connections and defaults",
-        features: "Deployment capabilities", agents: "Browse and manage published packages",
+        features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
+        agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
     const rows = (view.settingsTree || []).filter(row => row.kind === "section");
     const deployment = row => view.isAdmin && ["features", "workers"].includes(row.id);
@@ -17572,6 +17584,8 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                     controller.setAdminModelProviderPage("shared");
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
+                } else if (row.id === "webhooks") {
+                    controller.setAdminSection("webhooks");
                 } else if (row.id === "appearance" || row.id === "connected") {
                     controller.setAdminSection(row.id);
                 } else if (row.id === "motd") {

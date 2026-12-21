@@ -657,7 +657,7 @@ function shouldPreserveSessionStatus(previousSession, nextSession) {
 // pause reason with a newer status can change composer routing and controls.
 const SESSION_STATUS_FIELDS = new Set([
     "status", "statusVersion", "updatedAt", "orchestrationStatus",
-    "pendingQuestion", "waitReason", "pauseState", "error", "result",
+    "pendingQuestion", "waitReason", "waitKind", "signalWait", "pauseState", "error", "result",
 ]);
 
 function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
@@ -687,6 +687,12 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             merged = { ...(previousSession || {}) };
         }
         merged[key] = value;
+    }
+    if (!preserveStatus && nextSession?.status && nextSession.status !== "waiting"
+        && (merged.waitKind !== undefined || merged.signalWait != null)) {
+        if (merged === previousSession) merged = { ...(previousSession || {}) };
+        merged.waitKind = undefined;
+        merged.signalWait = null;
     }
     return merged;
 }
@@ -4212,7 +4218,7 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
             if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };

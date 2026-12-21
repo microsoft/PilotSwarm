@@ -1,12 +1,12 @@
 /**
- * Migration 0116 — set-based identity filters in the session-group listings.
+ * Migration 0117 — set-based identity filters in the session-group listings.
  *
- * 0112 left identity sessions out of cms_list_session_groups (both overloads) with a per-row call of
+ * 0113 left identity sessions out of cms_list_session_groups (both overloads) with a per-row call of
  * cms_is_identity_session(): a SQL function the planner cannot inline (its body is an EXISTS subquery), so every
  * candidate row ran a separate two-lookup query. With 3,000 managed sessions and no identity session at all, the group
  * listings ran several times slower than main's bodies; cms_list_group_sessions paid two key lookups per listed row.
  *
- * Same bodies as 0112, same results and isolation. Only the form of the identity filter changes; the root's identity is
+ * Same bodies as 0113, same results and isolation. Only the form of the identity filter changes; the root's identity is
  * read in the query, where the planner can join it, hash it, or read it from the partial index
  * idx_sessions_identity_owner (WHERE identity_mode = 'user'), which holds only identity sessions:
  *
@@ -20,7 +20,7 @@
  * Each rewrite is cms_is_identity_session(sess.session_id) taken apart: for a managed row it is true exactly when the
  * row named by its root_session_id has identity_mode 'user'.
  *
- * cms_place_sessions_in_group (0112) reads the identity of the resolved root row it already fetches, with no extra
+ * cms_place_sessions_in_group (0113) reads the identity of the resolved root row it already fetches, with no extra
  * query, and cms_session_incarnation_bu fires only on an UPDATE that names the incarnation column; neither changes.
  * cms_is_identity_session stays for the single-row share and canvas-link guards. No index is added.
  *
@@ -31,7 +31,7 @@
  * and never remaps it while rows carry it. Names never change (trigger). Workflow runs copy their session's name and
  * owner binding at insert.
  *
- * Runs on every deployment, after 0112-0115. Idempotent (CREATE OR REPLACE, IF NOT EXISTS, guarded constraints).
+ * Runs on every deployment, after 0113-0116. Idempotent (CREATE OR REPLACE, IF NOT EXISTS, guarded constraints).
  */
 export function identityListingFilterMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
@@ -417,7 +417,7 @@ CREATE TRIGGER cms_identity_sessions_name_bu
     FOR EACH ROW
     EXECUTE FUNCTION ${s}.cms_identity_sessions_name_bu();
 
--- Pin once: the registered identity each legacy sentinel maps to, recorded at the first startup after 0116. A pin is
+-- Pin once: the registered identity each legacy sentinel maps to, recorded at the first startup after 0117. A pin is
 -- never changed; it is removed only when no row carries its sentinel any more.
 CREATE TABLE IF NOT EXISTS ${s}.identity_legacy_pins (
     sentinel      TEXT PRIMARY KEY CHECK (sentinel IN ('@legacy-default', '@legacy-user')),
@@ -483,7 +483,7 @@ CREATE TRIGGER cms_workflow_runs_identity_biu
     EXECUTE FUNCTION ${s}.cms_workflow_runs_identity_biu();
 
 -- Each Workflow message carries the identity-configuration fingerprint of the process that admitted it; a delivering
--- process with another configuration does not deliver it (messages admitted before 0116 carry none).
+-- process with another configuration does not deliver it (messages admitted before 0117 carry none).
 ALTER TABLE ${s}.workflow_outbox ADD COLUMN IF NOT EXISTS admission_fingerprint TEXT;
 `;
 }

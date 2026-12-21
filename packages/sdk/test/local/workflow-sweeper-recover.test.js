@@ -121,7 +121,7 @@ async function harness(env) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     // The owner's session orchestration, as the Sweeper reads it: running until the test ends it.
     runtime.registerOrchestration(OWNER_STAND_IN, function* (ctx) {

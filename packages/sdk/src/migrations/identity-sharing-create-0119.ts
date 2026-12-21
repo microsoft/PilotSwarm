@@ -1,13 +1,13 @@
 /**
- * Migration 0118 — no shared visibility at create for a session of a no-sharing identity.
+ * Migration 0119 — no shared visibility at create for a session of a no-sharing identity.
  *
- * 0117 refuses a visibility change away from 'private' on a tree whose identity is recorded 'private' in
+ * 0118 refuses a visibility change away from 'private' on a tree whose identity is recorded 'private' in
  * identity_sharing (or an owner-bound tree), but only on UPDATE. A row inserted with a shared visibility (a child created
  * with a deployment's default visibility, or any writer that names one) skipped it. A BEFORE INSERT trigger now stores
- * such a row 'private', as 0112 does for an owner-bound row. It runs after the 0112 and 0116 insert triggers (name order),
+ * such a row 'private', as 0113 does for an owner-bound row. It runs after the 0113 and 0117 insert triggers (name order),
  * so the row's identity name and root are known: the tree's identity is the root's name, else the row's own.
  *
- * 0117 is not edited. Existing rows are not changed. Idempotent.
+ * 0118 is not edited. Existing rows are not changed. Idempotent.
  */
 export function identitySharingCreateMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;

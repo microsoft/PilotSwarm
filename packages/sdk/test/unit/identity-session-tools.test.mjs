@@ -171,7 +171,7 @@ test("K01 send_session_message to an identity session from another tree is refus
         catalog: fakeCatalog(),
         duroxideClient: {
             async getStatus() { return { status: "Running" }; },
-            async getInstanceInfo() { return { orchestrationVersion: "1.0.89" }; },
+            async getInstanceInfo() { return { orchestrationVersion: "1.0.90" }; },
             async enqueueEvent(...args) { enqueued.push(args); },
         },
     };
@@ -194,7 +194,7 @@ test("K01b no session message or reply crosses between a Run-as-me tree and a cl
         catalog: fakeCatalog(),
         duroxideClient: {
             async getStatus() { return { status: "Running" }; },
-            async getInstanceInfo() { return { orchestrationVersion: "1.0.89" }; },
+            async getInstanceInfo() { return { orchestrationVersion: "1.0.90" }; },
             async enqueueEvent(...args) { enqueued.push(args); },
         },
     };

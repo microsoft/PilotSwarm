@@ -152,7 +152,7 @@ async function validateSessionMessageTarget(
     return targetRow;
 }
 
-// ── Queued-message admission (session orchestration 1.0.89) ────────────────────────────────────────────────────────
+// ── Queued-message admission (session orchestration 1.0.90) ────────────────────────────────────────────────────────
 // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Take, Dispatch)
 
 /**
@@ -199,7 +199,7 @@ function decideOnParties(subject: { origin: string; kinds: QueuedSessionMessageK
 /**
  * Recheck one queued session message for its recipient, now: the admitting configuration (fingerprint), both sessions
  * live, and the interaction rule for each operation it can be. Never reuses an earlier answer. Returns the fixed refusal,
- * or null to release it. A legacy (pre-1.0.89) message is rechecked only when proven older (carried by an older
+ * or null to release it. A legacy (pre-1.0.90) message is rechecked only when proven older (carried by an older
  * execution); a fresh one without an admission is refused.
  */
 export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined,
@@ -231,7 +231,7 @@ type ReleaseCatalog = {
 const RELEASE_ROUNDS = 3;
 
 /**
- * Every protected input of one dispatch, decided together at one release boundary (1.0.89; identity model step A,
+ * Every protected input of one dispatch, decided together at one release boundary (1.0.90; identity model step A,
  * Security round 6). Each item keeps its own provenance and its own allow or deny; one refusal never denies another
  * item or the turn. Each round reads every party once in one statement and the configuration fingerprint, checks the
  * Workflow messages against their outbox rows, then reads the parties and the fingerprint again: a change in between
@@ -317,7 +317,7 @@ export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parame
 }
 
 /**
- * A Workflow send's message or a request state's request, at the recipient (1.0.89; Security round 5, finding 2): its
+ * A Workflow send's message or a request state's request, at the recipient (1.0.90; Security round 5, finding 2): its
  * outbox row must name this run, this recipient and this mode, and the delivery must still be allowed now
  * (store.deliveryReleaseRefusal: both sessions live, admitted under this configuration, the pair allowed). Every call
  * decides anew. Null releases it.

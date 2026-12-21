@@ -40,13 +40,13 @@ export interface LogicalIdentityCatalog {
     current: LogicalIdentityTuple;
 }
 
-/** The tree root's stored record (migration 0119): the catalog lists in discoveryContext(surface, personSignedIn). */
+/** The tree root's stored record (migration 0120): the catalog lists in discoveryContext(surface, personSignedIn). */
 export type LogicalIdentityPickerContext = RootBindRecord;
 
 const PICKER_SURFACES: ReadonlySet<string> = new Set(["portal", "rest", "rpc", "mcp", "sdk", "worker"]);
 
 /**
- * The stored form of a tree's picker context (migration 0119, REQ16): exactly { surface, personSignedIn }, from a create
+ * The stored form of a tree's picker context (migration 0120, REQ16): exactly { surface, personSignedIn }, from a create
  * boundary's verified context (rootBindRecord). A person only on the portal, the one surface that verifies one. null
  * for anything else (another key, a missing or non-boolean personSignedIn, an unknown surface), which fails closed.
  */

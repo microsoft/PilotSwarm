@@ -275,7 +275,7 @@ async function harness(env) {
         notifyParent: async () => { throw new Error("no notify"); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         agentNodes,
     });
     await runtime.start();

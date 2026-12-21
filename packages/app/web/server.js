@@ -16,6 +16,7 @@ import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { createApiRouter } from "./api/router.js";
 import { createRequireAuth, installCredentialIngressErrorBoundary, installPreRouteErrorBoundary } from "./pre-route-boundary.js";
+import { createWebhookRouter } from "./api/webhooks.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
@@ -210,6 +211,12 @@ export async function startServer(opts = {}) {
 
     const app = express();
     app.set("trust proxy", true);
+    // Mount public webhook ingress BEFORE compression, CORS, and JSON body parsers so
+    // HMAC signatures are verified over exact raw request bytes with route-scoped caps.
+    app.use("/hooks", createWebhookRouter({
+        getWebhookRuntime: () => runtime.getWebhookRuntime(),
+        getWebhookConfig: () => runtime.getWebhookConfig(),
+    }));
     app.use(createCompressionMiddleware({
         staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
     }));

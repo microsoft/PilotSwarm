@@ -8,6 +8,7 @@ import { advanceRegenPipeline,
     versionedContinueAsNew,
 } from "./lifecycle.js";
 import { decide, drain, settleQueuedWorkAfterDecide, turnsStarted } from "./queue.js";
+import { restoreSignalWaitTimer } from "./signals.js";
 import { intakeDueAtMs } from "./intake-machine.js";
 import { settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
 import { LIVE_SESSION_PROXY_CONTRACT } from "./proxy-contract.js";
@@ -178,6 +179,7 @@ export function* createRuntime(
     const runtime: DurableSessionRuntime = { ctx, input, versions, manager, session, state, options };
 
     yield* restoreActiveTimer(runtime);
+    restoreSignalWaitTimer(runtime);
     applyLegacyPendingMessage(runtime);
 
     ctx.traceInfo(
@@ -307,6 +309,7 @@ export function* runLoop(runtime: DurableSessionRuntime): Generator<any, string,
         if (state.activeTimer) continue;        // drain will race the timer next iteration
         if (intakeDueAtMs(state.intake) !== null) continue; // 1.0.83: drain will race the intake's due write
         if (state.pendingInputQuestion) continue; // drain will block on dequeue for an answer
+        if (state.pendingSignalWait && !state.signalWaitInterrupted) continue; // 1.0.89: indefinite wait blocks on dequeue
 
         ctx.traceInfo(`[orch] no buffered work, continuing as new`);
         yield* versionedContinueAsNew(runtime, continueInput(runtime));

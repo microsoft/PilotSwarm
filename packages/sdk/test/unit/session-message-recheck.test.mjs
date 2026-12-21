@@ -1,5 +1,5 @@
 /**
- * Identity model step A, Security finding 2 (queued session messages; orchestration 1.0.89):
+ * Identity model step A, Security finding 2 (queued session messages; orchestration 1.0.90):
  * - a session message carries its admission (operation, configuration fingerprint, sending session) and is sent only
  *   to a recipient whose session version rechecks queued messages; an older or unknown one gets nothing;
  * - the recheck refuses a changed configuration, a deleted or missing party, a refused pair, a malformed admission, a
@@ -63,7 +63,7 @@ test("the sender attaches the admission and refuses a recipient whose version do
     }
     resetSessionMessageRateLimitsForTests();
     const enqueued = [];
-    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
         enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
     await sendInternalSessionMessage({ catalog: catalog(), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b", expectsResponse: true });
     await replyInternalSessionMessage({ catalog: catalog(), duroxideClient }, { requestId: "r", fromSessionId: B, toSessionId: A, body: "b" });
@@ -287,7 +287,7 @@ test("row 10: a cross-tree message is decided at send and again at release after
     const asX = id => ({ ...managed(id), identity: "x" });
     const live = { [A]: asX(A), [B]: asX(B) };
     const enqueued = [];
-    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
         enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
     resetSessionMessageRateLimitsForTests();
     await sendInternalSessionMessage({ catalog: catalog(live), duroxideClient }, { fromSessionId: A, toSessionId: B, subject: "s", body: "b" });

@@ -559,7 +559,7 @@ export function intakeCapableVersion(version: string | null | undefined): boolea
 
 /**
  * The first session orchestration version that rechecks a queued Workflow message (a send's message outside the
- * durable intake, a request state's request) at its release (1.0.89; identity model step A, Security round 6).
+ * durable intake, a request state's request) at its release (1.0.90; identity model step A, Security round 6).
  */
 export const WORKFLOW_RELEASE_CHECKED_MIN_RECIPIENT_VERSION = SESSION_MESSAGE_CHECKED_MIN_VERSION;
 
@@ -4917,7 +4917,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const status = await queue.status(responder);
         const ended = ENDED_SESSION_STATUSES.includes(status);
         const version = ended ? null : await queue.version?.(responder) ?? null;
-        // Round 6: a request's text is queued only for a responder that rechecks it at its release (1.0.89).
+        // Round 6: a request's text is queued only for a responder that rechecks it at its release (1.0.90).
         // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
         const capable = ended ? true : releaseCheckedVersion(version)
             && (deps.respondToolAvailable ? await deps.respondToolAvailable(responder) : true);

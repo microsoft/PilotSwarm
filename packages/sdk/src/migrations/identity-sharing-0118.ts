@@ -1,7 +1,7 @@
 /**
- * Migration 0117 — sharing per session identity.
+ * Migration 0118 — sharing per session identity.
  *
- * 0112's share and public canvas-link guards refuse only owner-bound trees (identity_mode = 'user'). Each registered
+ * 0113's share and public canvas-link guards refuse only owner-bound trees (identity_mode = 'user'). Each registered
  * identity now carries its own sharing policy (registerIdentity policy.sharing, "allowed" | "private"), so the guards
  * follow it:
  *
@@ -15,7 +15,7 @@
  *
  * Existing grants are kept (the owner may revoke them); the catalog's access snapshot and visible-id filter do not
  * apply them while the identity is private, and apply them again if the identity is allowed later. Owner and
- * same-tree access are unchanged. 0112 and 0116 are not edited. Idempotent.
+ * same-tree access are unchanged. 0113 and 0117 are not edited. Idempotent.
  */
 export function identitySharingMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;

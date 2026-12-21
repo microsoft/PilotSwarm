@@ -598,7 +598,7 @@ async function startRuntimeHarness(env, { wrapStore = null } = {}) {
         });
 
         const host = { catalog, store, duroxideClient: client, scripts: true };
-        const baseQueue = { ...sessionQueueTransport(client), version: async () => "1.0.89" };
+        const baseQueue = { ...sessionQueueTransport(client), version: async () => "1.0.90" };
         registerWorkflow(runtime, {
             store,
             catalog,

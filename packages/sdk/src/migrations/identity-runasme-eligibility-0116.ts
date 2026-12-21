@@ -1,5 +1,5 @@
 /**
- * Migration 0115 — the published Run-as-me eligibility of named agents.
+ * Migration 0116 — the published Run-as-me eligibility of named agents.
  *
  * At most one row (id 1): the last snapshot a worker computed when it loaded its agents
  * ({ schema, catalogHash, workerVersion, computedAt, agents }). Each write replaces the whole document, so a reader

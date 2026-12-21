@@ -315,14 +315,14 @@ model only for an explicit `"llm"`; an unmarked input, as every frozen handler (
 deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89 is
 frozen in `orchestration_1_0_89/` exactly as deployed and in-flight 1.0.89 sessions keep replaying on it.
 
-### Queued session messages are rechecked (1.0.89)
+### Queued session messages are rechecked (1.0.90)
 
 A session message (`send_session_message`, `reply_session_message`) is checked
 when it is sent, and it carries its admission in a client message id: its
 operation (`send`, `request` or `response`), the identity configuration
 fingerprint that admitted it, and the sending session
 (`session-message-admission.ts`). It is sent only to a session whose
-orchestration is 1.0.89 or later; an older or unknown version gets nothing, so
+orchestration is 1.0.90 or later; an older or unknown version gets nothing, so
 no worker drains it without the check. A Workflow send state's message and a
 request state's request are checked when they are queued
 (`store.deliveryReleaseRefusal`); their outbox row is their admission.
@@ -338,13 +338,13 @@ sender or two messages merged into one item by an older execution. A
 quarantined item is never released and never treated as ordinary input.
 
 Readable text is queued only for a recipient that rechecks it at its release: a
-session message is sent only to a 1.0.89 session, and a Workflow send outside
+session message is sent only to a 1.0.90 session, and a Workflow send outside
 the durable intake or a request state's request fails `unsupported_contract` for
 an older or unknown recipient, before anything is queued (`releaseCheckedVersion`).
 Nothing is added to such an item's text on arrival (no timer note, resume note or
 child digest), so the item's decision covers all of it.
 
-In 1.0.89 the recipient rechecks each such item in the `recheckSessionMessage`
+In 1.0.90 the recipient rechecks each such item in the `recheckSessionMessage`
 activity, each time a fresh call, so an earlier allow is never reused:
 
 - at its arrival (drain and the pre-dispatch sweep), before anything is taken

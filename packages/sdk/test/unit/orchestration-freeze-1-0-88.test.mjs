@@ -1,18 +1,18 @@
 /**
- * Freezing 1.0.88 and opening 1.0.89 (queued session messages are rechecked
- * before their text is used; identity model step A, Security finding 2).
+ * Freezing 1.0.88. Main (770919024) and PR 457 froze the same released tree, byte for byte; each opened its own
+ * next version, and the merge of main 770919024 into PR 457 keeps both:
+ * - main opened 1.0.89 (durable typed signals, O(1) KV signal buffering/deduplication, `wait_for_signal`,
+ *   `wait_for_any`); it is frozen in orchestration_1_0_89/ (orchestration-freeze-1-0-89.test.mjs);
+ * - PR 457 rechecks each queued session message for its recipient in an activity (recheckSessionMessage) at its
+ *   arrival, and again at its release (the FIFO dispatch, the carried pending prompt and every owed retry), each a
+ *   fresh call. A refused message is dropped with nothing recorded on the recipient. In the merged tree this is
+ *   live 1.0.90 (PR 457 had numbered it 1.0.89 before the merge).
+ * Duroxide compares the order and inputs of durable calls on replay, so 1.0.88 is frozen in orchestration_1_0_88/
+ * and in-flight 1.0.88 sessions keep replaying on it.
  *
- * 1.0.89 rechecks each queued session message for its recipient in an activity
- * (recheckSessionMessage) at its arrival, and again at its release (the FIFO
- * dispatch, the carried pending prompt and every owed retry), each a fresh
- * call. A refused message is dropped with nothing recorded on the recipient.
- * Duroxide compares the order and inputs of durable calls on replay, so 1.0.88
- * is frozen in orchestration_1_0_88/ and in-flight 1.0.88 sessions keep
- * replaying on it.
- *
- * The frozen copy is the released tree (v0.8.26) with its version as a literal
- * ("1.0.88") and that import dropped. Its proxy routing contract is its own
- * copy, ./proxy-contract.ts, never the live orchestration/proxy-contract.ts.
+ * The frozen copy is the released tree (v0.8.26; main's live tree at a8a2e2fc3) with its version as a literal
+ * ("1.0.88") and that import dropped. Its proxy routing contract is its own copy, ./proxy-contract.ts
+ * ("tool-composition-v1"), never the live orchestration/proxy-contract.ts.
  *
  * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla
  * Run: node --test test/unit/orchestration-freeze-1-0-88.test.mjs (after npm run build).
@@ -152,7 +152,7 @@ test("only the registry imports the frozen 1.0.88 copy", () => {
     }
 });
 
-// ─── Replay: a queued session message (1.0.88 vs 1.0.89) ─────────────────────
+// ─── Replay: a queued session message (1.0.88 vs live 1.0.90) ─────────────────────
 
 const SELF = "recipient-session";
 const PEER = "11111111-2222-3333-4444-555555555555";
@@ -204,7 +204,7 @@ const rechecks = calls => calls.filter(call => call?.kind === "recheckSessionMes
 const recipientEvents = calls => calls.filter(call => call?.kind === "recordSessionEvent");
 const turns = calls => calls.filter(call => /^session\.runTurn/.test(call?.kind ?? ""));
 
-test("replay: 1.0.88 queues a session message with no recheck; 1.0.89 rechecks it on arrival and drops a refused one with nothing on the recipient", () => {
+test("replay: 1.0.88 queues a session message with no recheck; 1.0.90 rechecks it on arrival and drops a refused one with nothing on the recipient", () => {
     const message = { prompt: HEADER, sender: SENDER, clientMessageIds: [sessionMessageAdmissionId("request", PEER)] };
     const frozen = fakeRuntime(frozenState, frozenOptions, runtime => { runtime.state.legacyPendingMessage = message; });
     const frozenRun = drive(frozenDrain(frozen.runtime), answerWith(() => { throw new Error("1.0.88 never rechecks"); }));
@@ -224,7 +224,7 @@ test("replay: 1.0.88 queues a session message with no recheck; 1.0.89 rechecks i
     assert.deepEqual(queued.clientMessageIds, message.clientMessageIds, "the admission rides into the FIFO");
 });
 
-test("replay: 1.0.89 rechecks again at release with a fresh call (an arrival allow is never reused) and runs no turn for a refused one", () => {
+test("replay: 1.0.90 rechecks again at release with a fresh call (an arrival allow is never reused) and runs no turn for a refused one", () => {
     const message = { prompt: HEADER, sender: SENDER, clientMessageIds: [sessionMessageAdmissionId("send", PEER)] };
     const live = fakeRuntime(liveState, liveOptions, runtime => { runtime.state.legacyPendingMessage = message; });
     const arrival = drive(liveDrain(live.runtime), answerWith(() => ({ allow: true })));
@@ -238,7 +238,7 @@ test("replay: 1.0.89 rechecks again at release with a fresh call (an arrival all
     assert.deepEqual(fifoItems(live.values), [], "the refused item is gone");
 });
 
-test("replay: 1.0.89 rechecks every owed retry of a session message; a refused retry runs no turn", () => {
+test("replay: 1.0.90 rechecks every owed retry of a session message; a refused retry runs no turn", () => {
     const retry = {
         prompt: HEADER, bootstrap: false, requiredTool: null, clientMessageIds: [sessionMessageAdmissionId("send", PEER)], cycleOrigin: null,
         sender: SENDER, attachments: [], promptRecorded: false, retryCount: 1, thrownTurnKey: null,
@@ -250,7 +250,7 @@ test("replay: 1.0.89 rechecks every owed retry of a session message; a refused r
     assert.equal(live.runtime.state.ownedRetry, null);
 });
 
-test("replay: a message without an admission is refused on arrival at 1.0.89, and rechecked as proven older when an older execution carried it", () => {
+test("replay: a message without an admission is refused on arrival at 1.0.90, and rechecked as proven older when an older execution carried it", () => {
     const legacy = { prompt: HEADER, sender: SENDER };
     const arrival = fakeRuntime(liveState, liveOptions, runtime => { runtime.state.legacyPendingMessage = legacy; });
     const arrived = drive(liveDrain(arrival.runtime), answerWith(input => (input.provenOlder ? { allow: true } : { allow: false, reason: "SESSION_MESSAGE_ADMISSION_MISSING" })));

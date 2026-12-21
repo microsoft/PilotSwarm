@@ -1,5 +1,5 @@
 /**
- * Identity model step A, Security round 5 (finding 2 and residuals 3, 4; orchestration 1.0.89). Every release of a
+ * Identity model step A, Security round 5 (finding 2 and residuals 3, 4; orchestration 1.0.90). Every release of a
  * queued session or Workflow message rechecks it with a fresh call, and a refusal leaves the recipient nothing:
  * - the budget or workspace stash: each held message is rechecked before the dispatch that would fold it in;
  * - a Workflow send's message and a request state's request: rechecked on arrival and at release;

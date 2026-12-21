@@ -99,7 +99,7 @@ async function fixture(env) {
     const enqueued = [];
     const duroxideClient = {
         getStatus: async () => ({ status: "Running" }),
-        getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+        getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
         enqueueEvent: async (instance, queue, payload) => { enqueued.push({ instance, queue, ...JSON.parse(payload) }); },
     };
     const handlers = {};
@@ -183,7 +183,7 @@ async function signalHarness(fx) {
         store: view, catalog: fx.catalog, enabled: () => true,
         resolveToolBinding: async () => null, openToolExecutor: async () => { throw new Error("no tool runs here"); },
         authorizeParentNotification: async () => false, notifyParent: async () => {}, deleteSession: async () => {},
-        sessionQueue: { status: async () => "Running", version: async () => "1.0.89",
+        sessionQueue: { status: async () => "Running", version: async () => "1.0.90",
             enqueue: async (sessionId, message) => { recipientWakes.push({ sessionId, message }); } },
     });
     const deliver = (wf, exchangeId) => activities[WORKFLOW_ACTIVITIES.deliver]({ getClient: () => ({}) },

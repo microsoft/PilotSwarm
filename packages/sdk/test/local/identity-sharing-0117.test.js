@@ -1,5 +1,5 @@
 /**
- * Row 9 on a disposable PostgreSQL: sharing per session identity (migration 0117 and the catalog).
+ * Row 9 on a disposable PostgreSQL: sharing per session identity (migration 0118 and the catalog).
  *
  * Two ambient identities, "default" and "x", swap their policy.sharing across a restart (a reseal followed by a new
  * catalog's initialize(), which records the sealed settings in identity_sharing). Only an enabled, authorized share

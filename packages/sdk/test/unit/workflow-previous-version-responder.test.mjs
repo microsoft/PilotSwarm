@@ -1,5 +1,5 @@
 // A request whose responder still runs the previous session orchestration tells the person what to do instead
-// (release 1.0.83: the session moves to the new version after its next turn; since 1.0.89 (identity model step A,
+// (release 1.0.83: the session moves to the new version after its next turn; since 1.0.90 (identity model step A,
 // Security round 6) a responder must recheck a queued request at its release, so 1.0.83 to 1.0.88 is the previous version too).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,6 +21,6 @@ test("a responder without a readable version, or at the release-checked version,
         assert.ok(!message.includes("previous version"), String(version));
         assert.match(message, /needs the respond_session_request tool and a session orchestration at 1\.0\.89 or later\.$/);
     }
-    // At 1.0.89 or later the refusal can only be the missing response tool.
-    assert.ok(!unsupportedResponderMessage("s1", "1.0.89").includes("previous version"));
+    // At 1.0.90 or later the refusal can only be the missing response tool.
+    assert.ok(!unsupportedResponderMessage("s1", "1.0.90").includes("previous version"));
 });

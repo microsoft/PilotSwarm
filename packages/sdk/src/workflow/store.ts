@@ -285,7 +285,7 @@ export interface WorkflowRunRow {
     /** Private immutable shared-provider bindings for Decision states (migration 0100). */
     decisionProviderBindings?: string | null;
     /**
-     * The run's persisted identity binding (migration 0116): copied from its Workflow session at insert and immutable.
+     * The run's persisted identity binding (migration 0117): copied from its Workflow session at insert and immutable.
      * Undefined when the schema or the row source does not carry it.
      */
     identity?: string | null;
@@ -2092,7 +2092,7 @@ export class WorkflowStore {
     /**
      * A message is delivered only by a process with the identity configuration that admitted it (registry
      * fingerprint). Another configuration throws IDENTITY_REGISTRY_MISMATCH before any side effect: the delivery may be
-     * retried after the rollout and is never revived as allowed. A message admitted before 0116 carries none.
+     * retried after the rollout and is never revived as allowed. A message admitted before 0117 carries none.
      */
     private async assertAdmittedUnderThisConfiguration(client: PoolClient, exchangeId: string): Promise<void> {
         const { rows } = await client.query(`SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [exchangeId]);
@@ -7101,7 +7101,7 @@ export class WorkflowStore {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }
             // Admitted under another identity configuration (registry fingerprint): not delivered here; a retry after the
-            // rollout may deliver it, it is never revived as allowed. A message admitted before 0116 carries none.
+            // rollout may deliver it, it is never revived as allowed. A message admitted before 0117 carries none.
             const { rows: admitted } = await client.query(
                 `SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [envelope.exchangeId]);
             const fingerprint = admitted[0]?.admission_fingerprint ?? null;

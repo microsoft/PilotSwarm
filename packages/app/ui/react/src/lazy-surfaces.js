@@ -6,6 +6,7 @@ import { FeatureFlagsPanel } from "./feature-flags-panel.js";
 import { ConnectedSessionsPane } from "./connected-sessions-pane.js";
 import { IdentityToolCallsPane } from "./identity-tool-calls-pane.js";
 import { HtmlArtifactSourcePanel } from "./html-artifact-source-panel.js";
+import { WebhookPanel } from "./webhook-panel.js";
 
 export class LazySurfaceErrorBoundary extends React.Component {
     constructor(props) {
@@ -32,7 +33,7 @@ export class LazySurfaceErrorBoundary extends React.Component {
                     "button",
                     {
                         type: "button",
-                        className: "ps-btn",
+                        className: "ps-mini-button",
                         onClick: () => {
                             if (typeof window !== "undefined" && window.location) {
                                 window.location.reload();
@@ -49,4 +50,4 @@ export class LazySurfaceErrorBoundary extends React.Component {
 
 // Synchronous Node/SSR entry: keeps renderToStaticMarkup unit tests deterministic.
 // Vite browser builds alias this module to ./lazy-surfaces.browser.js.
-export { WorkflowTab, WorkspacePane, MotdSplash, MotdAdminPanel, FeatureFlagsPanel, ConnectedSessionsPane, IdentityToolCallsPane, HtmlArtifactSourcePanel };
+export { WorkflowTab, WorkspacePane, MotdSplash, MotdAdminPanel, FeatureFlagsPanel, ConnectedSessionsPane, IdentityToolCallsPane, HtmlArtifactSourcePanel, WebhookPanel };

@@ -1,5 +1,5 @@
 /**
- * Migration 0119 — the owner's identity picker context of a session tree (requirement 16, option A).
+ * Migration 0120 — the owner's identity picker context of a session tree (requirement 16, option A).
  *
  * sessions.identity_bind_context holds { surface, personSignedIn } on a ROOT (REQ16 visibility rule): the surface its create
  * boundary verified, and whether a person signed in there (true only on the portal, from the verified credential).

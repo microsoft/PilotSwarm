@@ -41,14 +41,15 @@ import { decisionPerformanceMigration } from "./migrations/decision-performance-
 import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
-import { identitySessionsMigration } from "./migrations/identity-sessions-0112.js";
-import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0113.js";
-import { identityTokenStopMigration } from "./migrations/identity-token-stop-0114.js";
-import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0115.js";
-import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0116.js";
-import { identitySharingMigration } from "./migrations/identity-sharing-0117.js";
-import { identitySharingCreateMigration } from "./migrations/identity-sharing-create-0118.js";
-import { identityBindContextMigration } from "./migrations/identity-bind-context-0119.js";
+import { webhooksMigration } from "./migrations/webhooks-0112.js";
+import { identitySessionsMigration } from "./migrations/identity-sessions-0113.js";
+import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0114.js";
+import { identityTokenStopMigration } from "./migrations/identity-token-stop-0115.js";
+import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0116.js";
+import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0117.js";
+import { identitySharingMigration } from "./migrations/identity-sharing-0118.js";
+import { identitySharingCreateMigration } from "./migrations/identity-sharing-create-0119.js";
+import { identityBindContextMigration } from "./migrations/identity-bind-context-0120.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -470,14 +471,15 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
-        { version: "0112", name: "identity_sessions", sql: identitySessionsMigration(schema) },
-        { version: "0113", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
-        { version: "0114", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
-        { version: "0115", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
-        { version: "0116", name: "identity_names", sql: identityListingFilterMigration(schema) },
-        { version: "0117", name: "identity_sharing", sql: identitySharingMigration(schema) },
-        { version: "0118", name: "identity_sharing_create", sql: identitySharingCreateMigration(schema) },
-        { version: "0119", name: "identity_bind_context", sql: identityBindContextMigration(schema) },
+        { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
+        { version: "0113", name: "identity_sessions", sql: identitySessionsMigration(schema) },
+        { version: "0114", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
+        { version: "0115", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
+        { version: "0116", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
+        { version: "0117", name: "identity_names", sql: identityListingFilterMigration(schema) },
+        { version: "0118", name: "identity_sharing", sql: identitySharingMigration(schema) },
+        { version: "0119", name: "identity_sharing_create", sql: identitySharingCreateMigration(schema) },
+        { version: "0120", name: "identity_bind_context", sql: identityBindContextMigration(schema) },
     ];
 }
 

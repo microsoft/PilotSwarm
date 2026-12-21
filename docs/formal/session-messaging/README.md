@@ -1,4 +1,4 @@
-# Queued session messages (session orchestration 1.0.89)
+# Queued session messages (session orchestration 1.0.90)
 
 `QueuedSessionMessage.tla` models one recipient session's queue of session
 messages (`send_session_message`, `reply_session_message`) and Workflow messages
@@ -8,7 +8,7 @@ identity configuration or a party's liveness changes between any two steps
 
 | Action | Code |
 |---|---|
-| `Send` | `session-messages.ts` `sendInternalSessionMessage`, `replyInternalSessionMessage`: checked at send; the admission rides in a client message id (`session-message-admission.ts`); a recipient below 1.0.89 is refused |
+| `Send` | `session-messages.ts` `sendInternalSessionMessage`, `replyInternalSessionMessage`: checked at send; the admission rides in a client message id (`session-message-admission.ts`); a recipient below 1.0.90 is refused |
 | `WfSend` | `workflow/runtime.ts` send and request delivery: checked when queued (`store.deliveryReleaseRefusal`); the outbox row is the admission |
 | `OldSend` | a writer before this version: no admission |
 | `Redeliver` | the same message (same id) arrives again |
@@ -43,7 +43,7 @@ files (git-ignored) and prints each case.
 
 | Case | Expected | Meaning |
 |---|---|---|
-| `main`, `main_legacy` | PASS | the 1.0.89 code; `main_legacy` with an item a 1.0.88 execution left in the FIFO, a carried item with no trusted origin and an older composite pending prompt |
+| `main`, `main_legacy` | PASS | the 1.0.90 code; `main_legacy` with an item a 1.0.88 execution left in the FIFO, a carried item with no trusted origin and an older composite pending prompt |
 | `main_old_recipient` | PASS | a recipient without the release recheck: nothing is queued for it |
 | `arrival_only` | VIOLATED | checked only on arrival: a change while it waits is not seen |
 | `v1088_nocheck` | VIOLATED | 1.0.88: no recheck at all |

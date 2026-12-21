@@ -67,7 +67,7 @@ async function realRuntime(env) {
         notifyParent: async () => {},
         deleteSession: async sessionId => h.catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.89" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     await runtime.start();
     return { h, client, async stop() { try { await runtime.shutdown(100); } finally { await h.stop(); } } };

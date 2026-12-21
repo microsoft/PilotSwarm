@@ -109,7 +109,7 @@ function sessionMessageRuntime() {
                 getSessionIdentity: async id => (rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: null } : null) },
             duroxideClient: {
                 getStatus: async () => ({ status: "Running" }),
-                getInstanceInfo: async () => ({ orchestrationVersion: "1.0.89" }),
+                getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
                 enqueueEvent: async (orchestrationId, queue, payload) => { enqueued.push({ orchestrationId, queue, payload: JSON.parse(payload) }); },
             },
         },
