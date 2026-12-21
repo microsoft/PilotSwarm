@@ -49,7 +49,7 @@ test("built index.html splits heavy lazy surfaces out of eager startup chunks", 
     }
 
     assert.ok(
-        totalRawBytes < 1_900_000,
-        `Expected eager startup JS raw bytes < 1,900,000 (down from 2,528,196 baseline; raised from 1,850,000 for the Run-as-me identity UI), got ${totalRawBytes} (${eagerFiles.join(", ")})`,
+        totalRawBytes < 1_925_000,
+        `Expected eager startup JS raw bytes < 1,925,000 (down from 2,528,196 baseline; raised from 1,850,000 for the Run-as-me identity UI and the webhooks admin UI), got ${totalRawBytes} (${eagerFiles.join(", ")})`,
     );
 });

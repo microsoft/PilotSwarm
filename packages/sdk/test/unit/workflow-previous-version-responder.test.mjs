@@ -19,7 +19,7 @@ test("a responder without a readable version, or at the release-checked version,
     for (const version of [null, undefined, "", "1.0.82\n", "01.0.82", "x"]) {
         const message = unsupportedResponderMessage("s1", version);
         assert.ok(!message.includes("previous version"), String(version));
-        assert.match(message, /needs the respond_session_request tool and a session orchestration at 1\.0\.89 or later\.$/);
+        assert.match(message, /needs the respond_session_request tool and a session orchestration at 1\.0\.90 or later\.$/);
     }
     // At 1.0.90 or later the refusal can only be the missing response tool.
     assert.ok(!unsupportedResponderMessage("s1", "1.0.90").includes("previous version"));
