@@ -511,7 +511,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // then does a session show a stored "Workflow · test waiting" card. Off until the server says so.
             workflowTestMode: false,
             // Whether the deployment lets Run as me canvas pages run their scripts (bootstrap userSessions.canvasScripts).
-            // Off until the server says so: such a page renders static.
+            // Off until the server says so: such a page is shown as source text, with no frame.
             userSessionCanvasScripts: false,
             // A Decision workflow model picker is conditional on the server's eligible Cluster Decision Default. Fail closed
             // until bootstrap answers; chat models never fill this catalog.

@@ -1,7 +1,7 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
 import { CONNECTED_SESSIONS_TITLE, sessionSharingState, SHARING_DISABLED_BY_IDENTITY_POLICY, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
     identityToolCallsTabVisible, inspectorTabsForSession, defaultBindableIdentityId } from "../../core/src/identity-ui.js";
-import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
+import { canvasFramePolicy } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
@@ -4093,8 +4093,9 @@ function HtmlArtifactPreviewPanel({
     // a pane resize changes only the SCALE — the document does not need to be
     // reloaded, and reloading would cost the reader their scroll position on
     // something as ordinary as rotating the phone.
-    // HTML from a session that is not loaded or has no known identity mode is never rendered: it is shown as source
-    // text, the same as its canvas, and no frame or object URL is made for it.
+    // HTML whose policy does not render (a session that is not loaded or has no known identity mode, or a user session
+    // without canvas-scripts permission) is shown as source text, the same as its canvas, and no frame or object URL is
+    // made for it.
     const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
     const restricted = !framePolicy.rendered;
     const viewMode = restricted ? "source" : mode;
@@ -4149,7 +4150,7 @@ function HtmlArtifactPreviewPanel({
 
     const body = viewMode === "source"
         ? React.createElement(HtmlArtifactSourcePanel, {
-            controller, sessionId, filename, theme, notice: restricted ? IDENTITY_HTML_SOURCE_NOTICE : null, SourceText: HtmlSourceText,
+            controller, sessionId, filename, theme, notice: restricted ? framePolicy.notice : null, SourceText: HtmlSourceText,
         })
         : error
             ? React.createElement("div", { className: "ps-html-preview-status" },
@@ -9000,7 +9001,7 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     }, shallowEqualObject);
 
     const descriptor = describeArtifact(view.filename);
-    // A Run as me page has no Rendered view, so it gets none of the rendering controls (Security F1).
+    // A page whose policy does not render has no Rendered view, so it gets none of the rendering controls (Security F1).
     const pageRenders = useControllerSelector(controller,
         (state) => canvasFramePolicy(state?.sessions?.byId?.[view.sessionId], state?.ui).rendered);
     const storedHtmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
@@ -9916,9 +9917,8 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-// A session with a known identity mode (managed or Run as me) gets a rendered canvas frame: scripted, or static for a Run
-// as me session when the deployment does not allow its canvas scripts. A canvas whose session is not loaded or has no
-// known identity mode is shown as source text.
+// A canvas whose policy renders gets the scripted frame. Any other canvas (its session not loaded or with no known
+// identity mode, or a user session without canvas-scripts permission) is shown as source text.
 function CanvasFrame(props) {
     const { controller, sessionId } = props;
     const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
@@ -9926,14 +9926,16 @@ function CanvasFrame(props) {
 }
 
 /**
- * An unknown-mode canvas as page source text. No frame, object URL, bridge or KV subscription: each revision and each
- * data tick reads the stored document again and shows it as text (React text nodes), so it is never parsed as HTML.
+ * A canvas whose policy does not render, as page source text. No frame, object URL, bridge or KV subscription: each
+ * revision and each data tick reads the stored document again and shows it as text (React text nodes), so it is never
+ * parsed as HTML. The notice is the policy's.
  */
 function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visible = true, dataRev = 0 }) {
     const [text, setText] = React.useState(null);
     const [error, setError] = React.useState(null);
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
+    const notice = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui).notice);
     React.useEffect(() => {
         setError(null);
         const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
@@ -9970,7 +9972,7 @@ function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visi
     if (text == null) {
         return React.createElement("div", { className: "ps-html-preview-status" }, React.createElement("p", null, "Loading canvas source…"));
     }
-    return React.createElement(HtmlSourceText, { text, theme, notice: IDENTITY_HTML_SOURCE_NOTICE });
+    return React.createElement(HtmlSourceText, { text, theme, notice });
 }
 
 const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "default" });
