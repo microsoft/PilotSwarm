@@ -108,6 +108,13 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 context_tier?: string; group_id?: string; splash?: string; workspace_root?: string; workspace_folder?: string;
             };
             try {
+                // START-ID refusal order, step 1 (SEC-3): a personal login whose pinned account is not confirmed — at start or
+                // now — gets the fixed missing-login refusal before anything else: no create, reference or follow-up. It never
+                // falls back to a nonpersonal create. A deliberately nonpersonal connection is not affected.
+                const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
+                if (ctx.personalConnection === true && !confirmed) {
+                    return identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED))!;
+                }
                 // START-ID refusal order, step 2: the selector on the raw arguments (retired identity_mode, override keys,
                 // identity with identity_id, a malformed name, any other spelling), before the connection class or any create.
                 let identity_id: string | undefined;
@@ -121,7 +128,6 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 // REQ16 section M: a personal login on its confirmed account lets the portal decide; anything else refuses.
                 // START-ID refusal order: a connection that is not personal gets the one connection refusal for every create
                 // that would not bind, whatever the name class (an owner-bound name or default, here before any call).
-                const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
                 const personal = Boolean(confirmed);
                 if (!personal && (mcpRefusesIdentity(identity_id) || (identity_id === undefined && defaultIsOwnerBound()))) {
                     return connectionRefusal();

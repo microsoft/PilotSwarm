@@ -79,6 +79,7 @@ function fakeContext({ webMode = true, transport = "stdio", personal = false, fl
         authz: { ownershipEnforced: true, defaultVisibility: "private", systemVisibility: "read" },
         webMode, transport, models: null, skills: [], registeredAgents: [], systemAgentIds: new Set(), async refreshSystemAgentIds() {},
         ...(personal ? {
+            personalConnection: true,
             personalCaller: { provider: "entra", subject: A.oid },
             personalAccountKey: key(A),
             credentialAccountKey: async () => { if (state.fail) throw new Error("cache unreadable"); return state.account; },

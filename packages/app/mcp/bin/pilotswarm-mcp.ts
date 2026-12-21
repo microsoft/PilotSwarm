@@ -6,6 +6,7 @@ import { Buffer } from "node:buffer";
 import { createContext } from "../src/context.js";
 import { createMcpServer } from "../src/server.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { guardStdin, rawHttpRefusal } from "../src/raw-input.js";
 
 const { values } = parseArgs({
     options: {
@@ -71,7 +72,8 @@ const ctx = await createContext({
 
 if (values.transport === "stdio") {
     const server = createMcpServer(ctx);
-    const transport = new StdioServerTransport();
+    // START-ID SEC-3: create_session's raw arguments are checked for repeated selectors before the SDK parses a line.
+    const transport = new StdioServerTransport(guardStdin(process.stdin, process.stdout), process.stdout);
     await server.connect(transport);
 
     const shutdown = async (signal: string) => {
@@ -227,6 +229,9 @@ if (values.transport === "stdio") {
     });
 
     app.post("/mcp", async (c) => {
+        // START-ID SEC-3: a create_session call whose raw arguments repeat a selector is answered before the transport parses it.
+        const refused = await rawHttpRefusal(c.req.raw);
+        if (refused) return refused;
         const sessionId = c.req.header("mcp-session-id");
 
         if (sessionId && sessions.has(sessionId)) {
