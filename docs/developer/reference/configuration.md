@@ -915,7 +915,8 @@ How it works:
 
 Every shared and personal instance of the type uses the type's value. A user
 with a personal instance of this type and of a plain `github` type, on the
-same GitHub token, gets two runtime processes, one per id.
+same GitHub token, gets two runtime processes, one per id. Two types that
+name the same id also get one runtime process each.
 
 The catalog load refuses `copilotIntegrationId` on a provider that is not
 `github`, and a value that is not 1 to 64 letters, digits, `.`, `_` or `-`

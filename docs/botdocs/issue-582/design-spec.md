@@ -43,27 +43,29 @@ The Source References table at the end gives the code evidence on `4541405a8`.
 
 ## (e) The fix
 
-A `github` provider type may set `copilotIntegrationId`. A session of that type gets a pool key with an extra id part, and its runtime starts with `GITHUB_COPILOT_INTEGRATION_ID` set to the id.
+A `github` provider type may set `copilotIntegrationId`. A session of that type gets a pool key with two extra parts: the id and the type. Its runtime starts with `GITHUB_COPILOT_INTEGRATION_ID` set to the id.
 
 The same repro with the fix. Type `copilot-cli` now sets `"copilotIntegrationId": "copilot-developer-cli"`.
 
 | Step | What happens | Value or state after it |
 |---|---|---|
 | 1 | A user starts a session on `copilot-cli:mai-code-2.1`. | The resolved provider carries `copilotIntegrationId: "copilot-developer-cli"`. |
-| 2 | **The pool key gets the id part.** | Pool key `"v2:\0copilot-integration:copilot-developer-cli"`. |
+| 2 | **The pool key gets the id part and the type part.** | Pool key `"v2:\0copilot-integration:copilot-developer-cli\0copilot-type:copilot-cli"`. |
 | 3 | **`ensureClient` starts a new runtime with the variable set.** | The runtime sends `copilot-developer-cli`. |
 | 4 | The runtime asks the Copilot API for the model. | The model list has `mai-code-2.1`. |
 | 5 | The session runs. | `assistant.usage.model` is `mai-code-2.1`. |
 | 6 | Another user starts a session on `copilot:gpt-5.3`. | Pool key stays `"v2:"`. That runtime keeps the default id. |
 
-On SDK v1 the key also holds the token: `"<token>\0copilot-integration:copilot-developer-cli"`. A plain `copilot` session on the same token keeps the key `"<token>"`.
+On SDK v1 the key also holds the token: `"<token>\0copilot-integration:copilot-developer-cli\0copilot-type:copilot-cli"`. A plain `copilot` session on the same token keeps the key `"<token>"`.
+
+The type part keeps types apart. If a second type `copilot-cli-b` names the same id, its sessions get their own runtime. Every shared and personal instance of `copilot-cli` still shares the type's runtime. A personal instance keeps its type id, because the runtime registry records it next to the instance name.
 
 Three other places pick a runtime for a session of the type, and all use the same rule:
 
 | Place | What it does with the id |
 |---|---|
 | Session resume | Rebuilds the same key, so a cold resume lands on a runtime with the id. |
-| `getModelVisionInfo` | Reads the model list through a runtime with the id. A started runtime with another id is never borrowed. |
+| `getModelVisionInfo` | Reads the model list through a runtime with the type's id. It never borrows a started runtime of another id or type. A key recorded on an earlier turn is checked against the type's current id first. |
 | Regen LLM distiller (opt-in) | Starts its one-shot runtime with the variable when the resolved distiller model is on such a type. |
 
 The catalog load checks the field. It refuses the field on a type that is not `github`. It refuses a value that is not 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit. The error names the provider.
@@ -72,7 +74,7 @@ The catalog load checks the field. It refuses the field on a type that is not `g
 
 | Case | Example |
 |---|---|
-| Session title summarizer | The summarizer uses the cluster default model. For a `github` default it uses the worker token and the runtime's default id. A default model that only the CLI id can reach falls back to the plain title. |
+| Session title summarizer | The summarizer does not ask for the configured `github` default model. For a `github` default it uses the worker token and the runtime's default id, with a utility model from the Copilot catalog or `gpt-4o-mini`. The type's id plays no part there. |
 | The `listModels` activity | It lists models with the worker token and the default id, as before. |
 | A worker that sets `GITHUB_COPILOT_INTEGRATION_ID` itself | Runtimes without a type id keep inheriting the worker value, as before. |
 | Known ids only | The check is on format. A wrong id such as `vscode-chatt` loads, and Copilot then refuses the model. |
@@ -94,11 +96,11 @@ The catalog load checks the field. It refuses the field on a type that is not `g
 |---|---|
 | Pool keys | A key without an id is spelled byte for byte as before. All key spelling now goes through one helper, `_buildPoolKey`. |
 | Runtime environment | A client without an id gets the same environment as before. |
-| Resolve output | Only a `github` type with the field gains `copilotIntegrationId`. Every other resolve output is unchanged. |
+| Resolve output | Only a `github` type with the field gains `copilotIntegrationId` and `copilotIntegrationTypeId`. Every other resolve output is unchanged. |
 | BYOK | A BYOK client never takes an id, even when a caller passes one. |
 | Older releases | An older release ignores the unknown field. Its sessions behave as today. |
 | Downstream patch | The field name `copilotIntegrationId` and its meaning match the reference. A downstream patch of the reference retires by a plain release import. |
-| Extra processes | Each id adds one runtime process per SDK line, token (v1 only) and workspace root. Only types with the field pay this. |
+| Extra processes | Each type with an id adds one runtime process per SDK line, token (v1 only) and workspace root. Only types with the field pay this. |
 | Claimed identity | The id tells Copilot which client calls. The configuration reference tells operators to use only an id whose use they may claim. |
 
 ### Changes compared with the reference (`b746cc455`)
@@ -110,7 +112,10 @@ The reference is kept in design and in every name. These changes were made:
 | The two new helpers are placed outside the existing doc comments. | In the reference, `validateCopilotIntegrationId` and `_copilotIntegrationIdFor` sat between an existing doc comment and its function, so the old comments described the wrong function. |
 | One helper, `copilotIntegrationEnv`, builds the environment part in both the session manager and the distiller. | One spelling of the variable name, used by every runtime start. |
 | The configuration reference also says that the image-support lookup and the regen distiller use the id. | Operators can see every place that the id reaches. |
-| New unit tests cover the SDK v2 runtime env, the vision lookup, borrowing of started runtimes, the regen distiller and `resolveModelSessionOptions`. | The reference tested these paths only through the opt-in live test. |
+| The pool key also names the type that set the id, and the runtime registry keeps that type id on each personal instance. | The reference pooled by id only, so two types that named the same id shared one runtime. Requirement 2 says sessions of the type never share a runtime with another type. |
+| A cold image-support lookup checks a key recorded on an earlier turn against the type's current id, and rebinds it when they differ. | With the reference, a catalog change between turns made the lookup read models through the runtime of the old id. |
+| The live test's negative control runs in the same manager as a served session of the configured type, on SDK v1 and v2. | The reference control ran alone, so it also passed without the feature. |
+| New unit tests cover the SDK v2 runtime env, the vision lookup, borrowing of started runtimes and the regen distiller. Others cover `resolveModelSessionOptions`, types that share an id, and the rebind. | These are new coverage: the reference tests did not exercise these paths. |
 
 ## (i) Rules relaxed for this change
 

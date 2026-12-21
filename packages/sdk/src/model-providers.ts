@@ -229,6 +229,11 @@ type CatalogProviderConfig = ModelProviderConfig & {
     models: NonNullable<ModelProviderConfig["models"]>;
     /** Internal CMS incarnation added only by buildRuntimeRegistry. */
     providerInstanceId?: string;
+    /**
+     * Internal: the catalog type id of a runtime instance, added by
+     * buildRuntimeRegistry only for a type with `copilotIntegrationId`.
+     */
+    providerTypeId?: string;
 };
 
 /** Top-level model_providers.json schema. */
@@ -294,6 +299,12 @@ export interface ResolvedProvider {
      * ModelProviderConfig.copilotIntegrationId.
      */
     copilotIntegrationId?: string;
+    /**
+     * The catalog type id that set `copilotIntegrationId`; present only with
+     * it. Runtime processes are pooled per type, so two types that name the
+     * same id still never share one.
+     */
+    copilotIntegrationTypeId?: string;
     /**
      * True when this provider authenticates as the worker rather than with a
      * key, so `sdkProvider` carries no `apiKey` and is incomplete on its own.
@@ -740,7 +751,12 @@ export class ModelProviderRegistry {
                 type: "github",
                 modelName: desc.modelName,
                 githubToken: resolveEnvValue(provider.githubToken),
-                ...(provider.copilotIntegrationId ? { copilotIntegrationId: provider.copilotIntegrationId } : {}),
+                ...(provider.copilotIntegrationId
+                    ? {
+                        copilotIntegrationId: provider.copilotIntegrationId,
+                        copilotIntegrationTypeId: provider.providerTypeId ?? provider.id,
+                    }
+                    : {}),
             };
         }
 

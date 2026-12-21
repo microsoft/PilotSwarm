@@ -97,19 +97,34 @@ describe.skipIf(!LIVE)(`a github type with copilotIntegrationId (live, ${MODEL},
         });
     }
 
-    it("v1: the same token on a plain github type keeps the default id, and Copilot refuses the model", { timeout: 120_000 }, async () => {
-        const sessionId = randomUUID();
-        const m = manager(sessionId, []);
-        try {
-            let outcome;
+    for (const sdkVersion of ["v1", "v2"]) {
+        it(`${sdkVersion}: in one manager the type is served while a plain github type on the same token is refused`, { timeout: 300_000 }, async () => {
+            const withId = randomUUID();
+            const plain = randomUUID();
+            const m = manager(withId, []);
+            m.setConfig(plain, { tools: [] });
             try {
-                outcome = await turn(m, sessionId, `my-copilot-plain:${MODEL}`, "v1", "Reply with OK.", 0);
-            } catch (error) {
-                outcome = { error: String(error?.message ?? error) };
-            }
-            expect(m.sessionClientKeys.get(sessionId) ?? "").not.toContain("copilot-integration");
-            expect(outcome.served ?? []).toEqual([]);
-            expect(JSON.stringify(outcome)).toMatch(/not available/i);
-        } finally { await m.shutdown(); }
-    });
+                // The configured type first: without the feature this turn is refused too.
+                const served = await turn(m, withId, `my-copilot-with-id:${MODEL}`, sdkVersion, "Reply with OK.", 0);
+                expect(served.served.length).toBeGreaterThan(0);
+                expect(new Set(served.served)).toEqual(new Set([MODEL]));
+                const withIdKey = m.sessionClientKeys.get(withId);
+                expect(withIdKey).toContain(`copilot-integration:${INTEGRATION_ID}`);
+
+                let outcome;
+                try {
+                    outcome = await turn(m, plain, `my-copilot-plain:${MODEL}`, sdkVersion, "Reply with OK.", 0);
+                } catch (error) {
+                    outcome = { error: String(error?.message ?? error) };
+                }
+                const plainKey = m.sessionClientKeys.get(plain) ?? "";
+                expect(plainKey).not.toContain("copilot-integration");
+                // The plain session never reused the configured runtime.
+                expect(plainKey).not.toBe(withIdKey);
+                if (plainKey) expect(m.clients.get(plainKey)).not.toBe(m.clients.get(withIdKey));
+                expect(outcome.served ?? []).toEqual([]);
+                expect(JSON.stringify(outcome)).toMatch(/not available/i);
+            } finally { await m.shutdown(); }
+        });
+    }
 });

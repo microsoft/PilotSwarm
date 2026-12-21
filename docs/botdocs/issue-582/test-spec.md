@@ -24,6 +24,17 @@ File: `packages/sdk/test/unit/provider-copilot-integration-id.test.mjs`.
 | 8 | `resolveModelSessionOptions` returns the id for a model on the type and none for a plain `github` model. | The field is dropped. |
 | 9 | The regen LLM distiller starts its runtime with the variable set when the resolved model carries an id, and without it otherwise. A stub runtime records its env. | The distiller env never has the variable. |
 
+Added after review round 1:
+
+| # | Test | Fails before the round-2 change because |
+|---|---|---|
+| 10 | Two types that name the same id get distinct keys and clients on SDK v1 and v2. Instances of one type share its runtime on SDK v2. Resolve output carries the type id. | The key holds only the id. |
+| 11 | A started client of another type with the same id is never borrowed across workspace roots. The same type's client is borrowed. | Borrowing compares only the id. |
+| 12 | A catalog change adds or removes the id. Then a cold vision lookup reads through the runtime of the current id, on SDK v1 and v2. | The recorded key is reused as is. |
+| 13 | Test 3 and test 4 also check the type part of the key. | The key has no type part. |
+
+The live negative control now runs in the same manager as a served session of the configured type. Without the feature, the configured turn is refused and the test fails.
+
 Each test must fail on `origin/main` (after the test file is added) and pass with the fix. Command:
 
 ```bash

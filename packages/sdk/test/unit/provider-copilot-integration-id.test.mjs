@@ -66,13 +66,15 @@ test("copilotIntegrationId is refused on a non-github type and for a malformed v
 
 test("pool keys carry the integration id and parse back", () => {
     const manager = new SessionManager(undefined, null, {});
+    const T = "copilot-cli";
     const cases = [
-        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: ID, workspaceRoot: "root-a" },
-        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: ID, workspaceRoot: undefined },
-        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: undefined, workspaceRoot: "root-a" },
-        { sdkVersion: "v2", byokOpenAi: false, token: undefined, copilotIntegrationId: ID, workspaceRoot: "root-a" },
-        { sdkVersion: "v2", byokOpenAi: false, token: undefined, copilotIntegrationId: undefined, workspaceRoot: undefined },
-        { sdkVersion: "v1", byokOpenAi: true, token: "tok", copilotIntegrationId: undefined, workspaceRoot: undefined },
+        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: ID, copilotIntegrationTypeId: T, workspaceRoot: "root-a" },
+        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: ID, copilotIntegrationTypeId: T, workspaceRoot: undefined },
+        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: ID, copilotIntegrationTypeId: undefined, workspaceRoot: "root-a" },
+        { sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationId: undefined, copilotIntegrationTypeId: undefined, workspaceRoot: "root-a" },
+        { sdkVersion: "v2", byokOpenAi: false, token: undefined, copilotIntegrationId: ID, copilotIntegrationTypeId: T, workspaceRoot: "root-a" },
+        { sdkVersion: "v2", byokOpenAi: false, token: undefined, copilotIntegrationId: undefined, copilotIntegrationTypeId: undefined, workspaceRoot: undefined },
+        { sdkVersion: "v1", byokOpenAi: true, token: "tok", copilotIntegrationId: undefined, copilotIntegrationTypeId: undefined, workspaceRoot: undefined },
     ];
     for (const parts of cases) {
         const key = manager._buildPoolKey(parts);
@@ -81,6 +83,8 @@ test("pool keys carry the integration id and parse back", () => {
     // Keys without an id are spelled exactly as before the field existed.
     assert.equal(manager._buildPoolKey({ sdkVersion: "v1", byokOpenAi: false, token: "tok" }), "tok");
     assert.equal(manager._buildPoolKey({ sdkVersion: "v2", byokOpenAi: false, token: "tok" }), "v2:");
+    // A type id alone never adds a part: only a client with an integration id has one.
+    assert.equal(manager._buildPoolKey({ sdkVersion: "v1", byokOpenAi: false, token: "tok", copilotIntegrationTypeId: T }), "tok");
     assert.equal(
         manager._buildPoolKey({ sdkVersion: "v1", byokOpenAi: false, token: "tok", workspaceRoot: "r" }),
         "tok\0workspace-root:r",
@@ -120,7 +124,7 @@ test("a session on the type gets its own pool key; another github session keeps 
         const cliArgs = h.clientArgs.at(-1);
         assert.equal(cliArgs[3], sdkVersion);
         assert.equal(cliArgs[4], ID, `${sdkVersion}: ensureClient gets the type's id`);
-        assert.match(h.manager.sessionClientKeys.get(`cli-${sdkVersion}`), new RegExp(`\\0copilot-integration:${ID}$`));
+        assert.match(h.manager.sessionClientKeys.get(`cli-${sdkVersion}`), new RegExp(`\\0copilot-integration:${ID}\\0copilot-type:copilot-cli$`));
 
         await h.manager.getOrCreate(`plain-${sdkVersion}`, { model: "copilot:chat-model", copilotSdkVersion: sdkVersion }, { turnIndex: 0 });
         assert.equal(h.clientArgs.at(-1)[4], undefined, `${sdkVersion}: a plain github session gets no id`);
@@ -249,4 +253,95 @@ test("the regen LLM distiller starts its runtime with the id only when the model
     const seen = readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     const inherited = process.env.GITHUB_COPILOT_INTEGRATION_ID ?? null;
     assert.deepEqual(seen, [ID, inherited, ID, inherited]);
+});
+
+test("two types with the same integration id never share a runtime; instances of one type do", async (t) => {
+    const types = loadProviderTypes({ providers: [
+        cliGithub({ githubToken: undefined }),
+        cliGithub({ id: "copilot-cli-b", githubToken: undefined }),
+    ] });
+    const alice = githubCredential("copilot-cli");
+    const bob = githubCredential("copilot-cli", { name: "bob-copilot-cli", secretRef: { kind: "githubToken", value: "bob-token" } });
+    const aliceB = githubCredential("copilot-cli-b");
+    const registry = buildRuntimeRegistry(types, [alice, bob, aliceB]);
+    assert.equal(registry.resolve("alice-copilot-cli:early-model").copilotIntegrationTypeId, "copilot-cli");
+    assert.equal(registry.resolve("bob-copilot-cli:early-model").copilotIntegrationTypeId, "copilot-cli");
+    assert.equal(registry.resolve("alice-copilot-cli-b:early-model").copilotIntegrationTypeId, "copilot-cli-b");
+    assert.equal(resolveProviderCredential(types, aliceB, "early-model").copilotIntegrationTypeId, "copilot-cli-b");
+
+    for (const sdkVersion of ["v1", "v2"]) {
+        const h = sessionFixture(t, registry);
+        const open = async (sessionId, model) => {
+            await h.manager.getOrCreate(sessionId, { model, copilotSdkVersion: sdkVersion }, { turnIndex: 0 });
+            return { key: h.manager.sessionClientKeys.get(sessionId), args: h.clientArgs.at(-1) };
+        };
+        const a = await open(`a-${sdkVersion}`, "alice-copilot-cli:early-model");
+        const b = await open(`b-${sdkVersion}`, "alice-copilot-cli-b:early-model");
+        const bobA = await open(`bob-${sdkVersion}`, "bob-copilot-cli:early-model");
+        assert.deepEqual([a.args[4], a.args[5]], [ID, "copilot-cli"], `${sdkVersion}: ensureClient gets the id and its type`);
+        assert.deepEqual([b.args[4], b.args[5]], [ID, "copilot-cli-b"]);
+        assert.notEqual(a.key, b.key, `${sdkVersion}: same id and token, other type: two runtimes`);
+        // v1 keys also carry the session's token; v2 keys do not, so every
+        // instance of one type shares that type's runtime.
+        if (sdkVersion === "v2") assert.equal(bobA.key, a.key, "v2: instances of one type share its runtime");
+    }
+
+    const home = mkdtempSync(join(tmpdir(), "ps-integration-type-"));
+    const manager = new SessionManager("worker-token", null, {}, home);
+    t.after(async () => {
+        await manager.shutdown();
+        rmSync(home, { recursive: true, force: true });
+    });
+    for (const sdkVersion of ["v1", "v2"]) {
+        const first = await manager.ensureClient("tok", false, undefined, sdkVersion, ID, "copilot-cli");
+        const second = await manager.ensureClient("tok", false, undefined, sdkVersion, ID, "copilot-cli-b");
+        assert.notEqual(first, second, `${sdkVersion}: ensureClient keeps types apart`);
+        assert.equal(await manager.ensureClient("tok", false, undefined, sdkVersion, ID, "copilot-cli"), first);
+    }
+});
+
+test("a started client of another type with the same id is never borrowed, across workspace roots", () => {
+    const manager = new SessionManager(undefined, null, {});
+    const started = () => ({ listModels: async () => [] });
+    const key = (sdkVersion, type, root) => manager._buildPoolKey({
+        sdkVersion, byokOpenAi: false, token: "tok", copilotIntegrationId: ID, copilotIntegrationTypeId: type, workspaceRoot: root,
+    });
+    for (const sdkVersion of ["v1", "v2"]) {
+        manager.clients.clear();
+        manager.clients.set(key(sdkVersion, "copilot-cli", "root-a"), started());
+        assert.equal(manager._findStartedClientForCredential(key(sdkVersion, "copilot-cli-b", "root-b"), Date.now()), undefined,
+            `${sdkVersion}: another type's runtime is not borrowed`);
+        assert.equal(manager._findStartedClientForCredential(key(sdkVersion, "copilot-cli", "root-b"), Date.now())?.key,
+            key(sdkVersion, "copilot-cli", "root-a"), `${sdkVersion}: the same type's runtime is borrowed`);
+    }
+    manager.clients.clear();
+});
+
+test("a cold vision lookup rebinds a session's recorded key to its type's current integration id", async (t) => {
+    const withoutId = new ModelProviderRegistry({ providers: [plainGithub({ models: ["early-model"] })] });
+    const withId = new ModelProviderRegistry({ providers: [plainGithub({ models: ["early-model"], copilotIntegrationId: ID })] });
+    const visionCatalog = [{ id: "early-model", capabilities: { supports: { vision: true } } }];
+    for (const sdkVersion of ["v1", "v2"]) {
+        for (const [from, to, label] of [[withoutId, withId, "id added"], [withId, withoutId, "id removed"]]) {
+            const h = sessionFixture(t, from);
+            const sessionId = `rebind-${sdkVersion}-${label}`;
+            await h.manager.getOrCreate(sessionId, { model: "copilot:early-model", copilotSdkVersion: sdkVersion }, { turnIndex: 0 });
+            const recorded = h.manager._parsePoolKey(h.manager.sessionClientKeys.get(sessionId));
+            await h.manager.dropWarmSession(sessionId);
+            h.manager.setModelProviders(to);
+
+            // The runtime with the type's current id lists the model; the other one does not.
+            const wantsId = to === withId;
+            const fake = (models) => ({ listModels: async () => models, rpc: { models: { list: async () => ({ models }) } } });
+            const plainKey = h.manager._buildPoolKey({ ...recorded, copilotIntegrationId: undefined, copilotIntegrationTypeId: undefined });
+            const idKey = h.manager._buildPoolKey({ ...recorded, copilotIntegrationId: ID, copilotIntegrationTypeId: "copilot" });
+            h.manager.clients.set(plainKey, fake(wantsId ? [] : visionCatalog));
+            h.manager.clients.set(idKey, fake(wantsId ? visionCatalog : []));
+            const info = await h.manager.getModelVisionInfo("copilot:early-model", { sessionId });
+            assert.equal(info.known, true, `${sdkVersion} ${label}: read through the runtime with the current id`);
+            assert.equal(info.vision, true, `${sdkVersion} ${label}`);
+            h.manager.clients.delete(plainKey);
+            h.manager.clients.delete(idKey);
+        }
+    }
 });
