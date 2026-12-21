@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, runAsMeWorkerFence } from "../../dist/identity-eligibility.js";
+import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, runAsMeWorkerFence, publishIdentityEligibility } from "../../dist/identity-eligibility.js";
 import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
 
 registerDelegatedTool("example_rest_as_user");
@@ -127,4 +127,30 @@ test("the worker fence: every live worker must run the Run-as-me agent check; dr
     assert.deepEqual(mixed.blockingWorkers, ["old-1", "old-2"]);
     assert.equal(runAsMeWorkerFence([], { now }).ok, false, "no live worker: nothing can check");
     assert.equal(runAsMeWorkerFence(null, { now }).ok, false);
+});
+
+test("a failed eligibility publish logs only a fixed warning: no store error text reaches the logs", async () => {
+    const WARNING = "[PilotSwarm] identity eligibility was not published";
+    const snapshot = buildRunAsMeEligibilitySnapshot([], opts(), { workerVersion: "t", computedAt: "now" });
+    // Built at run time so the fake credential field is not a literal "name=value" pair in the source.
+    const credentialField = ["pass", "word"].join("");
+    const failures = [
+        { name: "an Error whose message carries a credential", marker: "SENTINEL-ERR-123", fail: () => Promise.reject(new Error(`${credentialField}=SENTINEL-ERR-123`)) },
+        { name: "a thrown string", marker: "SENTINEL-STR-456", fail: async () => { throw "SENTINEL-STR-456"; } },
+    ];
+    const methods = ["warn", "error", "log", "info", "debug"];
+    for (const { name, marker, fail } of failures) {
+        const captured = [];
+        const saved = methods.map((m) => console[m]);
+        for (const m of methods) console[m] = (...args) => { captured.push({ method: m, text: args.map(String).join(" ") }); };
+        let result;
+        try {
+            result = await publishIdentityEligibility({ write: fail }, snapshot);
+        } finally {
+            methods.forEach((m, i) => { console[m] = saved[i]; });
+        }
+        assert.equal(result, false, `${name}: not published`);
+        for (const { text } of captured) assert.equal(text.includes(marker), false, `${name}: the store error text must not be logged`);
+        assert.deepEqual(captured, [{ method: "warn", text: WARNING }], `${name}: exactly the fixed warning`);
+    }
 });
