@@ -25,7 +25,7 @@ import {
 } from "./canvas-kv.js";
 import { publishCanvasApp } from "./canvas-app-catalog.js";
 import { canvasCommentAutoOn, canvasCommentClearedRevFromEvents, canvasCommentOp, type CanvasCommentStore } from "./canvas-comments.js";
-import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES, CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
@@ -582,7 +582,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                     }
                 }
                 if (kvManifestWarning) manifestWarning = manifestWarning ? `${manifestWarning} ${kvManifestWarning}` : kvManifestWarning;
-                // Canvas comments (migration 0107): the record the comment operations read. Non-fatal: they fall
+                // Canvas comments (migration 0114): the record the comment operations read. Non-fatal: they fall
                 // back to the draw event. Then, after a non-empty draw, comment mode turns on when open threads
                 // exist. A crash between the event and these writes leaves the mode as it was (accepted).
                 try {
@@ -662,11 +662,11 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                         target, slot,
                         isPatch ? { patch: body } : { data: body },
                         deps.writerSessionId,
-                        32_768,
+                        CANVAS_LIVE_STATE_MAX_BYTES,
                     );
                     if (live?.refused) {
                         return {
-                            error: `the merged canvas state would exceed 32768 bytes`
+                            error: `the merged canvas state would exceed ${CANVAS_LIVE_STATE_MAX_BYTES} bytes`
                                 + (live.currentSizeBytes != null ? ` (currently ${live.currentSizeBytes} bytes)` : "")
                                 + `. Aggregate the data, remove stale keys (patch with null deletes), or redraw if the shape truly grew.`,
                         };
@@ -853,7 +853,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             if (visibility.mode === "fail") return { error: visibility.error };
             // "What is the page showing right now?" — the plane's
             // last-value row, one PK read. Opt-in (the payload can be
-            // 32 KB of model context) and independent of paging. In an
+            // 64 KB of model context) and independent of paging. In an
             // agent step's subtree it is the canvas_live row the document
             // was checked against (checkedDocument): one snapshot, never a
             // second read that could fail or see a later draw.

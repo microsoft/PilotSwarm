@@ -81,7 +81,7 @@ export interface WorkflowAgentDefinition {
      * when it exports none.
      */
     workflowInterface?: JsonValue;
-    /** Stage 2.3 (A2): the agent names Workflow Definitions; an agent state may not use it. */
+    /** The agent names Workflow Definitions to suggest to its session. */
     bringsWorkflows?: boolean;
 }
 

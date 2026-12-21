@@ -94,13 +94,13 @@ async function lineageOf(catalog) {
     return { store, parent, workflowSessionId, child, grandchild, ordinary };
 }
 
-/** spawn_workflow as the turn's bridge runs it for `caller`, its A1 check read from the store; nothing is ever saved. */
-function spawnAs(store, caller) {
+/** spawn_workflow with optional compatibility guard (production bridge omits definitionToolsRefused under Issue #570 Option A). */
+function spawnAs(store, caller, { useLegacyGuard = true } = {}) {
     const reached = [];
     const deps = {
         parentSessionId: caller,
         enabled: () => true,
-        definitionToolsRefused: () => sessionInsideWorkflow(store, caller),
+        ...(useLegacyGuard ? { definitionToolsRefused: () => sessionInsideWorkflow(store, caller) } : {}),
         resolveOwner: async () => null,
         captureToolBinding: async () => { throw new Error("not reached in this test"); },
         workflowHost: async () => { reached.push("host"); throw new Error("not reached in this test"); },
@@ -108,8 +108,8 @@ function spawnAs(store, caller) {
     return { reached, call: (yaml) => spawnWorkflowFromTool({ yaml }, { toolCallId: "call-1" }, deps) };
 }
 
-describe("Workflow Simplified A1: no definition tools inside a Workflow", () => {
-    it("the stored lineage decides who is inside a Workflow, and spawn_workflow refuses there in words", { timeout: TIMEOUT }, async () => {
+describe("Workflow Simplified A1 lineage & Option A built-in tool lift", () => {
+    it("the stored lineage decides who is inside a Workflow; production spawn_workflow runs inside while opt-in legacy guard still refuses", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
         await catalog.initialize();
@@ -123,7 +123,12 @@ describe("Workflow Simplified A1: no definition tools inside a Workflow", () => 
             expect(await sessionInsideWorkflow(store, randomUUID())).toBe(false);
 
             for (const caller of [child, grandchild]) {
-                const { reached, call } = spawnAs(store, caller);
+                // Production default (no definitionToolsRefused dep): reaches spawn_workflow's own checks.
+                const prod = spawnAs(store, caller, { useLegacyGuard: false });
+                expect(JSON.parse(await prod.call(OTHER_FORMAT)).error.code).toBe("WORKFLOW_API_VERSION");
+                expect(prod.reached).toEqual([]);
+                // Explicit opt-in compatibility guard still refuses in words.
+                const { reached, call } = spawnAs(store, caller, { useLegacyGuard: true });
                 const refused = JSON.parse(await call(FIXTURE_DRAFT));
                 expect(refused).toEqual({ ok: false, error: { code: WORKFLOW_DEFINITION_TOOLS_REFUSED, message: WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT } });
                 expect(refused.error.message).toMatch(/^Sessions inside a Workflow cannot create or change workflow definitions\./);
@@ -144,20 +149,17 @@ describe("Workflow Simplified A1: no definition tools inside a Workflow", () => 
         }
     });
 
-    it("the model is declared no definition tools inside a Workflow; every other tool stays", () => {
-        // Stage 2.1: workflow_definition (the session's own definitions) is a definition tool too, so A1 refuses it inside a Workflow.
+    it("the model is declared workflow_definition and update_workflow inside a Workflow; spawn_workflow stays undeclared", () => {
         expect([...WORKFLOW_DEFINITION_TOOLS]).toEqual(["spawn_workflow", "update_workflow", "workflow_definition"]);
         const names = defs => defs.map(def => def.name);
         for (const opts of [{}, { workflowMilestone: true }, { workflowMilestone: true, workflowAgentChild: true }]) {
             const outside = names(ManagedSession.subAgentToolDefs(opts));
             const inside = names(ManagedSession.subAgentToolDefs({ ...opts, workflowInsideWorkflow: true }));
-            // spawn_workflow is no longer declared anywhere (its handler refuses inside a Workflow, above).
             expect(outside).toEqual(expect.arrayContaining(["update_workflow", "workflow_definition"]));
             expect(outside).not.toContain("spawn_workflow");
             expect(inside).not.toContain("spawn_workflow");
-            expect(inside).not.toContain("update_workflow");
-            expect(inside).not.toContain("workflow_definition");
-            expect(inside).toEqual(outside.filter(name => !WORKFLOW_DEFINITION_TOOLS.includes(name)));
+            expect(inside).toEqual(expect.arrayContaining(["update_workflow", "workflow_definition"]));
+            expect(inside).toEqual(outside);
         }
     });
 });

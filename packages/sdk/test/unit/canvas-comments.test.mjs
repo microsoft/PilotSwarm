@@ -1,6 +1,6 @@
 /**
  * Canvas comment operations (canvas-comments.ts) against an in-memory store that follows the SQL rules of
- * migrations 0064 and 0106: CAS, tombstones, create-only cm/ keys, the thread budget and the value caps.
+ * migrations 0064 and 0113: CAS, tombstones, create-only cm/ keys, the thread budget and the value caps.
  *
  * Covers: every operation by role and state, idempotent replays, races, the send protocol and its faults
  * (claim, enqueue, queue; overflow, cancel, delivery; reconcile by one event and by a list scan), comment mode,

@@ -170,7 +170,10 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
-    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]);
+    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage",
+    // Durable signals & capability webhook endpoints: always enforce session ownership/write access
+    // and fleet-wide metrics admin gate regardless of ownership dark-launch mode.
+    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints", "getWebhookMetrics"]);
 
 // Canvas comment operations people may call (design "Comment Operations"). `reanchor` is the agent's only.
 // Every operation except the reads changes comment rows: those need a comment writer, a session that takes
@@ -382,9 +385,9 @@ export class PortalRuntime {
                     decision: this.authz.enforce ? "deny" : "would_deny",
                     reason,
                 });
-                if (this.authz.enforce || access === "fleet:admin") {
-                    // fleet:admin has always been enforced (op.admin) —
-                    // keep it hard regardless of the dark-launch flag.
+                if (this.authz.enforce || access === "fleet:admin" || ENFORCED_NEW_METHODS.has(method)) {
+                    // fleet:admin and newly added sensitive fleet reads are hard-enforced
+                    // regardless of the ownership dark-launch flag.
                     throw forbiddenError(reason);
                 }
             }
@@ -817,7 +820,42 @@ export class PortalRuntime {
             // is true, and fails closed without it. True only when the transport can serve the comment operations.
             canvasComments: typeof this.transport.canvasCommentsAvailable === "function"
                 && this.transport.canvasCommentsAvailable() === true,
+            signals: {
+                wait: true,
+                races: true,
+                webhooks: Boolean(typeof this.transport.getWebhookCapabilities === "function"
+                    ? this.transport.getWebhookCapabilities()?.enabled
+                    : false),
+            },
+            webhooks: typeof this.transport.getWebhookCapabilities === "function"
+                ? this.transport.getWebhookCapabilities()
+                : { enabled: false, publicOrigin: null },
         };
+    }
+
+    getWebhookConfig() {
+        return typeof this.transport?.getWebhookConfig === "function"
+            ? this.transport.getWebhookConfig()
+            : { enabled: false, publicOrigin: null };
+    }
+
+    async getWebhookRuntime() {
+        await this.start();
+        return typeof this.transport?.getWebhookRuntime === "function"
+            ? this.transport.getWebhookRuntime()
+            : null;
+    }
+
+    _webhookViewer(owner, isAdmin) {
+        const principal = owner
+            ? {
+                provider: owner.provider,
+                subject: owner.subject,
+                ...(owner.displayName ? { displayName: owner.displayName } : {}),
+                ...(owner.email ? { email: owner.email } : {}),
+            }
+            : { provider: "local", subject: "default" };
+        return { principal, isAdmin: Boolean(isAdmin) };
     }
 
     async call(method, params = {}, authContext = null) {
@@ -1468,6 +1506,149 @@ export class PortalRuntime {
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
                 });
 
+            // ── Durable Signals & Webhooks ──────────────────────────────
+            case "raiseSignal": {
+                const viewer = this._webhookViewer(owner, resourceAdmin);
+                return this.transport.raiseSignal(safeParams.sessionId, safeParams.name, {
+                    ...(safeParams.data !== undefined ? { data: safeParams.data } : {}),
+                    ...(safeParams.payloadRef !== undefined ? { payloadRef: safeParams.payloadRef } : {}),
+                    ...(safeParams.signalId !== undefined ? { signalId: safeParams.signalId } : {}),
+                    wake: safeParams.wake === true,
+                    source: {
+                        kind: "api",
+                        actorId: `${viewer.principal.provider}:${viewer.principal.subject}`,
+                        ...(viewer.principal.displayName ? { detail: viewer.principal.displayName } : {}),
+                    },
+                });
+            }
+            case "getSessionSignalState":
+                return this.transport.getSessionSignalState(safeParams.sessionId);
+            case "createSignalEndpoint":
+                return this.transport.createSignalEndpoint(safeParams.sessionId, safeParams.signalName, {
+                    label: safeParams.label,
+                    hmacSecretRef: safeParams.hmacSecretRef,
+                    wake: safeParams.wake,
+                    expiresInSeconds: safeParams.expiresInSeconds,
+                    maxUses: safeParams.maxUses,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "listSignalEndpoints":
+                return this.transport.listSignalEndpoints(safeParams.sessionId);
+            case "revokeSignalEndpoint":
+                return this.transport.revokeSignalEndpoint(safeParams.endpointId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "createWebhookConnector":
+                return this.transport.createWebhookConnector({
+                    provider: safeParams.provider,
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    authConfig: safeParams.authConfig,
+                    allowedEvents: safeParams.allowedEvents,
+                    allowUserBindings: safeParams.allowUserBindings,
+                    allowedRepositories: safeParams.allowedRepositories,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
+            case "listWebhookConnectors":
+                return this.transport.listWebhookConnectors({ viewer: this._webhookViewer(owner, isAdmin) });
+            case "updateWebhookConnector":
+                return this.transport.updateWebhookConnector(safeParams.connectorId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    authConfig: safeParams.authConfig,
+                    allowedEvents: safeParams.allowedEvents,
+                    allowUserBindings: safeParams.allowUserBindings,
+                    allowedRepositories: safeParams.allowedRepositories,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
+            case "revokeWebhookConnector":
+                return this.transport.revokeWebhookConnector(safeParams.connectorId, {
+                    viewer: this._webhookViewer(owner, isAdmin),
+                });
+            case "createWebhookSessionTemplate":
+                return this.transport.createWebhookSessionTemplate({
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    config: safeParams.config,
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
+            case "listWebhookSessionTemplates":
+                return this.transport.listWebhookSessionTemplates({ viewer: this._webhookViewer(owner, isAdmin) });
+            case "updateWebhookSessionTemplate":
+                return this.transport.updateWebhookSessionTemplate(safeParams.templateId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    config: safeParams.config,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
+            case "revokeWebhookSessionTemplate":
+                return this.transport.revokeWebhookSessionTemplate(safeParams.templateId, {
+                    viewer: this._webhookViewer(owner, isAdmin),
+                });
+            case "createWebhookBinding":
+                return this.transport.createWebhookBinding({
+                    connectorId: safeParams.connectorId,
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    eventTypes: safeParams.eventTypes,
+                    filters: safeParams.filters,
+                    actionKind: safeParams.actionKind,
+                    actionConfig: safeParams.actionConfig,
+                    coalescing: safeParams.coalescing,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "listWebhookBindings":
+                return this.transport.listWebhookBindings({
+                    connectorId: safeParams.connectorId,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "updateWebhookBinding":
+                return this.transport.updateWebhookBinding(safeParams.bindingId, {
+                    name: safeParams.name,
+                    enabled: safeParams.enabled,
+                    eventTypes: safeParams.eventTypes,
+                    filters: safeParams.filters,
+                    actionConfig: safeParams.actionConfig,
+                    coalescing: safeParams.coalescing,
+                    rateLimitPerMin: safeParams.rateLimitPerMin,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, resourceAdmin) });
+            case "revokeWebhookBinding":
+                return this.transport.revokeWebhookBinding(safeParams.bindingId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "testWebhookBinding":
+                return this.transport.testWebhookBinding(safeParams.bindingId, safeParams.samplePayload, {
+                    sampleHeaders: safeParams.sampleHeaders,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "listWebhookReceipts":
+                return this.transport.listWebhookReceipts(safeParams.query || {}, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "getWebhookReceipt":
+                return this.transport.getWebhookReceipt(safeParams.receiptId, {
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "replayWebhookReceipt":
+                return this.transport.replayWebhookReceipt(safeParams.receiptId, {
+                    confirm: safeParams.confirm === true,
+                    viewer: this._webhookViewer(owner, resourceAdmin),
+                });
+            case "getWebhookMetrics":
+                return this.transport.getWebhookMetrics();
+            case "getWebhookRetentionPolicy":
+                return this.transport.getWebhookRetentionPolicy();
+            case "updateWebhookRetentionPolicy":
+                return this.transport.updateWebhookRetentionPolicy({
+                    terminalReceiptDays: safeParams.terminalReceiptDays,
+                    replayWindowDays: safeParams.replayWindowDays,
+                    dedupeRetentionDays: safeParams.dedupeRetentionDays,
+                    sweepBatchSize: safeParams.sweepBatchSize,
+                    expectedRevision: safeParams.expectedRevision,
+                }, { viewer: this._webhookViewer(owner, isAdmin) });
+
             // ── Session sharing (security model) ────────────────────────
             case "getSessionAccess": {
                 const snapshot = gate.snapshot ?? await this._getAccessSnapshot(safeParams.sessionId, owner);
@@ -1651,12 +1832,21 @@ export class PortalRuntime {
                     safeParams.ifAbsent === true,
                 );
             case "copyArtifact":
-                return this.transport.copyArtifact(
-                    safeParams.fromSessionId,
-                    safeParams.fromFilename,
-                    safeParams.toSessionId,
-                    safeParams.toFilename,
-                );
+                // Four arguments unless a digest is asked for, so a transport without the option sees the call as before.
+                return safeParams.expectedSha256 !== undefined
+                    ? this.transport.copyArtifact(
+                        safeParams.fromSessionId,
+                        safeParams.fromFilename,
+                        safeParams.toSessionId,
+                        safeParams.toFilename,
+                        { expectedSha256: safeParams.expectedSha256 },
+                    )
+                    : this.transport.copyArtifact(
+                        safeParams.fromSessionId,
+                        safeParams.fromFilename,
+                        safeParams.toSessionId,
+                        safeParams.toFilename,
+                    );
             case "setArtifactPinned":
                 return this.transport.setArtifactPinned(safeParams.sessionId, safeParams.filename, safeParams.pinned);
             case "readArtifactBase64":

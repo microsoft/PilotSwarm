@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -27,9 +28,10 @@ import {
     retiredSessionOrchestrationError,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
+import { createHostWebhookRuntime, readWebhookIngressConfig } from "./webhook-host.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 import { guessArtifactContentType as guessSharedArtifactContentType } from "pilotswarm/ui-core";
-import { artifactUri, reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
+import { artifactUri, isOwnerOnlyArtifact, isReservedCanvasArtifact, reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
 
 const EXPORTS_DIR = path.resolve(
     expandUserPath(process.env.PILOTSWARM_EXPORT_DIR || path.join(os.homedir(), "pilotswarm-exports")),
@@ -614,7 +616,7 @@ export class NodeSdkTransport {
             ...(this.aadDbUser ? { aadDbUser: this.aadDbUser } : {}),
             ...this.enhancedFacts,
             ...(this.sessionPolicy ? { sessionPolicy: this.sessionPolicy } : {}),
-            ...(this.allowedAgentNames.length > 0 ? { allowedAgentNames: this.allowedAgentNames } : {}),
+            allowedAgentNames: this.allowedAgentNames,
         });
         if (typeof this.mgmt._sharedClientStorage === "function" && typeof this.client._startOnShared === "function") {
             await this.client._startOnShared(this.mgmt._sharedClientStorage());
@@ -622,11 +624,28 @@ export class NodeSdkTransport {
             await this.client.start();
         }
         this.client._setLiveEventWakeConnected?.(this._liveEventWakeConnected);
+
+        this._webhookConfig = readWebhookIngressConfig();
+        try {
+            const { config, runtime } = createHostWebhookRuntime(this, { config: this._webhookConfig });
+            this._webhookConfig = config;
+            this._webhookRuntime = runtime;
+            if (config.enabled) {
+                this._webhookRuntime.start();
+            }
+        } catch (err) {
+            if (this._webhookConfig.enabled) throw err;
+            this._webhookRuntime = null;
+        }
     }
 
     async stop() {
         this.sessionHandles.clear();
         await this.stopLogTail();
+        if (this._webhookRuntime) {
+            await this._webhookRuntime.stop().catch(() => {});
+            this._webhookRuntime = null;
+        }
         // Stop client BEFORE mgmt so borrowed PG pools remain open while client drains active waits.
         if (this.client) {
             await this.client.stop().catch(() => {});
@@ -636,6 +655,123 @@ export class NodeSdkTransport {
             this.mgmt.stop(),
             stopEmbeddedWorkers(this.workers),
         ]);
+    }
+
+    getWebhookConfig() {
+        return this._webhookConfig ?? readWebhookIngressConfig();
+    }
+
+    getWebhookRuntime() {
+        return this._webhookRuntime ?? null;
+    }
+
+    getWebhookCapabilities() {
+        const cfg = this.getWebhookConfig();
+        return {
+            enabled: Boolean(cfg.enabled),
+            publicOrigin: cfg.publicOrigin ?? null,
+        };
+    }
+
+    // ── Durable Signals & Webhooks ──────────────────────────────────────
+
+    async raiseSignal(sessionId, name, opts = {}) {
+        return this.mgmt.raiseSignal(sessionId, name, opts);
+    }
+
+    async getSessionSignalState(sessionId) {
+        return this.mgmt.getSessionSignalState(sessionId);
+    }
+
+    async createSignalEndpoint(sessionId, signalName, opts = {}) {
+        return this.mgmt.createSignalEndpoint(sessionId, signalName, {
+            ...opts,
+            publicOrigin: opts.publicOrigin ?? this.getWebhookConfig().publicOrigin ?? null,
+        });
+    }
+
+    async listSignalEndpoints(sessionId) {
+        return this.mgmt.listSignalEndpoints(sessionId);
+    }
+
+    async revokeSignalEndpoint(endpointId, opts = {}) {
+        return this.mgmt.revokeSignalEndpoint(endpointId, opts);
+    }
+
+    async createWebhookConnector(input, opts = {}) {
+        return this.mgmt.createWebhookConnector(input, opts);
+    }
+
+    async listWebhookConnectors(opts = {}) {
+        return this.mgmt.listWebhookConnectors(opts);
+    }
+
+    async updateWebhookConnector(connectorId, patch, opts = {}) {
+        return this.mgmt.updateWebhookConnector(connectorId, patch, opts);
+    }
+
+    async revokeWebhookConnector(connectorId, opts = {}) {
+        return this.mgmt.revokeWebhookConnector(connectorId, opts);
+    }
+
+    async createWebhookSessionTemplate(input, opts = {}) {
+        return this.mgmt.createWebhookSessionTemplate(input, opts);
+    }
+
+    async listWebhookSessionTemplates(opts = {}) {
+        return this.mgmt.listWebhookSessionTemplates(opts);
+    }
+
+    async updateWebhookSessionTemplate(templateId, patch, opts = {}) {
+        return this.mgmt.updateWebhookSessionTemplate(templateId, patch, opts);
+    }
+
+    async revokeWebhookSessionTemplate(templateId, opts = {}) {
+        return this.mgmt.revokeWebhookSessionTemplate(templateId, opts);
+    }
+
+    async createWebhookBinding(input, opts = {}) {
+        return this.mgmt.createWebhookBinding(input, opts);
+    }
+
+    async listWebhookBindings(opts = {}) {
+        return this.mgmt.listWebhookBindings(opts);
+    }
+
+    async updateWebhookBinding(bindingId, patch, opts = {}) {
+        return this.mgmt.updateWebhookBinding(bindingId, patch, opts);
+    }
+
+    async revokeWebhookBinding(bindingId, opts = {}) {
+        return this.mgmt.revokeWebhookBinding(bindingId, opts);
+    }
+
+    async testWebhookBinding(bindingId, samplePayload, opts = {}) {
+        return this.mgmt.testWebhookBinding(bindingId, samplePayload, opts);
+    }
+
+    async listWebhookReceipts(query = {}, opts = {}) {
+        return this.mgmt.listWebhookReceipts(query, opts);
+    }
+
+    async getWebhookReceipt(receiptId, opts = {}) {
+        return this.mgmt.getWebhookReceipt(receiptId, opts);
+    }
+
+    async replayWebhookReceipt(receiptId, opts = {}) {
+        return this.mgmt.replayWebhookReceipt(receiptId, opts);
+    }
+
+    async getWebhookMetrics() {
+        return this.mgmt.getWebhookMetrics();
+    }
+
+    async getWebhookRetentionPolicy() {
+        return this.mgmt.getWebhookRetentionPolicy();
+    }
+
+    async updateWebhookRetentionPolicy(patch, opts = {}) {
+        return this.mgmt.updateWebhookRetentionPolicy(patch, opts);
     }
 
     resolveSessionCreationMetadata() {
@@ -755,8 +891,8 @@ export class NodeSdkTransport {
             throw err;
         }
         // Client holds this.allowedAgentNames BY REFERENCE (live getter) —
-        // pushing here makes the delegated create pass client validation.
-        if (this.allowedAgentNames.length > 0 && !this.allowedAgentNames.includes(match.name)) {
+        // pushing here makes the delegated create pass client validation even on a package-only cold host.
+        if (!this.allowedAgentNames.includes(match.name)) {
             this.allowedAgentNames.push(match.name);
         }
         return match.name;
@@ -1544,16 +1680,18 @@ export class NodeSdkTransport {
         };
     }
 
-    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
+    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
         // exact names; only the worker resolver is fuzzy).
         const canonicalName = await this._authorizePackageAgentCreate(agentName, owner ?? null, isAdmin ?? false);
         const session = await this.client.createSessionForAgent(canonicalName, {
+            ...(sessionId ? { sessionId } : {}),
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
             ...(contextTier ? { contextTier } : {}),
+            ...(Array.isArray(toolNames) && toolNames.length > 0 ? { toolNames } : {}),
             ...(title ? { title } : {}),
             ...(splash ? { splash } : {}),
             ...(splashMobile ? { splashMobile } : {}),
@@ -1879,11 +2017,22 @@ export class NodeSdkTransport {
         return (artifacts || []).find((artifact) => artifact?.filename === filename) || null;
     }
 
-    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename) {
+    /**
+     * Copy an artifact across sessions. With `options.expectedSha256` (passed on as given and compared exactly, never
+     * trimmed or coerced: only a string can match), the store hashes the source bytes it read and compares them before
+     * it writes: a mismatch throws `SHA_MISMATCH` (409), leaves an existing destination as it was, and is never
+     * announced on the live plane.
+     */
+    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, options = undefined) {
         if (!this.artifactStore) {
             throw new Error("Artifact store is not available for this transport.");
         }
-        return this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
+        // Four arguments unless a digest is asked for, so a store without the option sees the call as before.
+        const metadata = options?.expectedSha256 !== undefined
+            ? await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, { expectedSha256: options.expectedSha256 })
+            : await this.artifactStore.copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename);
+        await this._announceArtifactChange(toSessionId, metadata?.filename || toFilename || fromFilename, metadata?.sha256);
+        return metadata;
     }
 
     async setArtifactPinned(sessionId, filename, pinned) {
@@ -1913,7 +2062,10 @@ export class NodeSdkTransport {
         if (!this.artifactStore) {
             throw new Error("Artifact store is not available for this transport.");
         }
-        return this.artifactStore.deleteArtifact(sessionId, filename);
+        const deleted = await this.artifactStore.deleteArtifact(sessionId, filename);
+        // RFC 7386: a null member removes the name from the live map, so it never replays in a later snapshot.
+        if (deleted !== false) await this._announceArtifactChange(sessionId, path.basename(String(filename || "").trim()), null);
+        return deleted;
     }
 
     async downloadArtifact(sessionId, filename) {
@@ -2082,12 +2234,17 @@ export class NodeSdkTransport {
             safeContent = typeof content === "string" ? content : String(content || "");
         }
 
-        await this.artifactStore.uploadArtifact(
+        const stored = await this.artifactStore.uploadArtifact(
             safeSessionId,
             safeFilename,
             safeContent,
             contentType || guessArtifactContentType(safeFilename),
             { ifAbsent: ifAbsent === true },
+        );
+        await this._announceArtifactChange(
+            safeSessionId,
+            stored?.filename || safeFilename,
+            stored?.sha256 || crypto.createHash("sha256").update(safeContent).digest("hex"),
         );
 
         return {
@@ -2103,6 +2260,28 @@ export class NodeSdkTransport {
 
     getArtifactExportDirectory() {
         return EXPORTS_DIR;
+    }
+
+    /**
+     * Tell live viewers (canvas pages that watch the session's artifacts) that a file changed: the "artifacts" live
+     * topic holds `{ [filename]: sha256 }`, and `sha256: null` removes a deleted file's name (RFC 7386). Best effort:
+     * the write already succeeded. A refusal at the live row's size cap is logged. A canvas slot's document and an
+     * owner-only artifact are never announced.
+     */
+    async _announceArtifactChange(sessionId, filename, sha256) {
+        if (!sessionId || !filename) return;
+        if (sha256 !== null && (typeof sha256 !== "string" || !sha256)) return;
+        if (isOwnerOnlyArtifact(filename) || isReservedCanvasArtifact(filename)) return;
+        try {
+            const catalog = this.mgmt?._sharedClientStorage?.()?.catalog;
+            if (typeof catalog?.publishLive !== "function") return;
+            const res = await catalog.publishLive(sessionId, "artifacts", { patch: { [filename]: sha256 } }, "artifact-store");
+            if (res?.refused === true) {
+                console.warn(`[artifact-live] live_state cap reached for session ${sessionId} (${res.currentSizeBytes ?? "unknown"} bytes); skipped '${filename}'`);
+            }
+        } catch {
+            // The live plane is a hint; the artifact is stored.
+        }
     }
 
     async saveArtifactDownload(sessionId, filename) {

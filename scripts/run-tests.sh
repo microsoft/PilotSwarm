@@ -52,6 +52,7 @@ ALL_PROVIDERS=0
 HORIZONDB_ADDITIVE=0
 EXPECT_PROVIDER=0
 EXTERNAL_ONLY=0
+COPILOT_SDK_MODE=""
 SCRIPT_ARGS=()
 EXTERNAL_TEST_DIRS=()
 EXTERNAL_TEST_FILTERS=()
@@ -77,6 +78,19 @@ for arg in "$@"; do
     case "$arg" in
         --help|-h)
             SCRIPT_ARGS+=("$arg")
+            ;;
+        --copilot-sdk-v2)
+            COPILOT_SDK_MODE="v2"
+            ;;
+        --copilot-sdk-v1)
+            COPILOT_SDK_MODE="v1"
+            ;;
+        --copilot-sdk=*)
+            _sdk_val="${arg#--copilot-sdk=}"
+            case "$_sdk_val" in
+                v1|v2) COPILOT_SDK_MODE="$_sdk_val" ;;
+                *) echo "ERROR: --copilot-sdk expects v1 or v2 (got '$_sdk_val')."; exit 1 ;;
+            esac
             ;;
         --external-test-dir)
             EXPECT_EXTERNAL_TEST_DIR=1
@@ -130,6 +144,10 @@ Usage:
                                                Filter files in external directories
     ./scripts/run-tests.sh --all-providers    Run baseline once, then additive provider coverage
     ./scripts/run-tests.sh --with-horizondb   Run the complete suite on HorizonDB (including CMS)
+    ./scripts/run-tests.sh --copilot-sdk-v2   Force Copilot SDK 2.0 (@microsoft/copilot-sdk@2.0.6, protocol 4)
+    ./scripts/run-tests.sh --copilot-sdk-v1   Force Copilot SDK 1.0 (@github/copilot-sdk@1.0.34, protocol 3)
+    ./scripts/run-tests.sh --copilot-sdk=v1|v2
+                                               Explicitly select Copilot SDK version (exports PILOTSWARM_COPILOT_SDK_V2)
     ./scripts/run-tests.sh --suite=<name>     Run matching suite(s)
     ./scripts/run-tests.sh <name>             Same as --suite=<name>
     ./scripts/run-tests.sh <name1> <name2>    Run multiple matching suites
@@ -217,6 +235,21 @@ if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
         esac
     done
 fi
+
+if [ "$COPILOT_SDK_MODE" = "v2" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=1
+elif [ "$COPILOT_SDK_MODE" = "v1" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=0
+fi
+
+copilot_sdk_mode_label() {
+    local val
+    val="$(printf '%s' "${PILOTSWARM_COPILOT_SDK_V2:-}" | tr '[:upper:]' '[:lower:]')"
+    case "$val" in
+        1|true|v2) echo "v2 (@microsoft/copilot-sdk@2.0.6, protocol 4)" ;;
+        *) echo "v1 (@github/copilot-sdk@1.0.34, protocol 3)" ;;
+    esac
+}
 
 if [ "$EXPECT_PROVIDER" = "1" ]; then
     echo "ERROR: --with expects horizondb"
@@ -348,48 +381,41 @@ run_all_provider_phase() {
     shift 4
 
     local json_file="$ALL_PROVIDERS_RESULT_DIR/${phase_key}.sdk.json"
+    local child_args=()
+    if [ -n "$COPILOT_SDK_MODE" ]; then
+        child_args+=("--copilot-sdk=$COPILOT_SDK_MODE")
+    fi
+    if [ "$#" -gt 0 ]; then
+        child_args+=("$@")
+    fi
+    if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
+        child_args+=("${SCRIPT_ARGS[@]}")
+    fi
+
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Provider phase $phase_no/$phase_total [$phase_key]: $phase_label"
     echo "Started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
     echo "SDK result JSON: $json_file"
-    if [ "$#" -gt 0 ]; then
-        echo "Command: $0 $* ${SCRIPT_ARGS[*]:-}"
-    elif [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-        echo "Command: $0 ${SCRIPT_ARGS[*]}"
+    if [ "${#child_args[@]}" -gt 0 ]; then
+        echo "Command: $0 ${child_args[*]}"
     else
         echo "Command: $0"
     fi
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     set +e
-    if [ "$#" -gt 0 ]; then
-        if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "$@" "${SCRIPT_ARGS[@]}"
-        else
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "$@"
-        fi
+    if [ "${#child_args[@]}" -gt 0 ]; then
+        env \
+            PILOTSWARM_TEST_PHASE="$phase_key" \
+            PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
+            VITEST_JSON_OUTPUT_FILE="$json_file" \
+            "$0" "${child_args[@]}"
     else
-        if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "${SCRIPT_ARGS[@]}"
-        else
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0"
-        fi
+        env \
+            PILOTSWARM_TEST_PHASE="$phase_key" \
+            PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
+            VITEST_JSON_OUTPUT_FILE="$json_file" \
+            "$0"
     fi
     local exit_code="$?"
     set -e
@@ -472,7 +498,9 @@ const filters = [...new Set(failedSuites
 
 if (filters.length > 0) {
   const mode = phaseKey === "horizondb" ? " --with-horizondb" : "";
-  console.log(`    SDK rerun: ./scripts/run-tests.sh${mode} ${filters.join(" ")}`);
+  const sdkVal = String(process.env.PILOTSWARM_COPILOT_SDK_V2 ?? "").toLowerCase();
+  const sdkFlag = (sdkVal === "1" || sdkVal === "true" || sdkVal === "v2") ? " --copilot-sdk-v2" : "";
+  console.log(`    SDK rerun: ./scripts/run-tests.sh${mode}${sdkFlag} ${filters.join(" ")}`);
 }
 NODE
 }
@@ -484,6 +512,7 @@ print_all_providers_summary() {
     local failed_tests=0
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Combined provider summary"
+    echo "Copilot SDK: $(copilot_sdk_mode_label)"
     echo "Result files: $ALL_PROVIDERS_RESULT_DIR"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -772,6 +801,7 @@ print_run_summary() {
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Local test run summary"
+    echo "Copilot SDK: $(copilot_sdk_mode_label)"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     local idx
     for ((idx = 0; idx < ${#RUN_PHASE_LABELS[@]}; idx++)); do
@@ -827,8 +857,10 @@ const filters = [...new Set([...failedFiles]
     .map((f) => f.replace(/^.*test\/local\//, "").replace(/\.test\.js$/, "").split("/").pop()))]
     .sort();
 if (filters.length > 0) {
+    const sdkVal = String(process.env.PILOTSWARM_COPILOT_SDK_V2 ?? "").toLowerCase();
+    const sdkFlag = (sdkVal === "1" || sdkVal === "true" || sdkVal === "v2") ? " --copilot-sdk-v2" : "";
     console.log(`    re-run failed suite(s):`);
-    console.log(`      ./scripts/run-tests.sh ${filters.join(" ")}`);
+    console.log(`      ./scripts/run-tests.sh${sdkFlag} ${filters.join(" ")}`);
 }
 NODE
         if [ "$sdk_code" != "0" ]; then
@@ -1021,6 +1053,12 @@ if [ "$WITH_HORIZONDB" != "1" ]; then
     load_env_file "$ENV_FILE"
 fi
 configure_provider_env
+if [ "$COPILOT_SDK_MODE" = "v2" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=1
+elif [ "$COPILOT_SDK_MODE" = "v1" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=0
+fi
+echo "🧪 Copilot SDK mode: $(copilot_sdk_mode_label)"
 export PS_TEST_MAX_WORKERS="${PS_TEST_MAX_WORKERS:-8}"
 case "$PS_TEST_MAX_WORKERS" in
     ''|*[!0-9]*|0) echo "ERROR: PS_TEST_MAX_WORKERS must be a positive integer"; exit 1 ;;

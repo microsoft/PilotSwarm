@@ -208,7 +208,7 @@ export function buildRuntimeRegistry(
     defaultModel?: string | null,
 ): ModelProviderRegistry {
     const byType = new Map(types.allProviders.map((p) => [p.id, p]));
-    const providers: Array<ModelProviderConfig & { providerInstanceId?: string }> = [];
+    const providers: Array<ModelProviderConfig & { providerInstanceId?: string; providerTypeId?: string }> = [];
     const resolvableChatModels = new Set<string>();
     for (const inst of instances) {
         const type = byType.get(inst.typeId);
@@ -253,6 +253,9 @@ export function buildRuntimeRegistry(
             ...type,
             id: inst.name,
             providerInstanceId: inst.instanceId,
+            // The instance takes the type's integration id; the pool keeps
+            // runtimes per type, so the type id must survive the rename.
+            ...(type.copilotIntegrationId ? { providerTypeId: type.id } : {}),
             ...(type.decisionModels ? { decisionModels: qualifiedDecisionModels } : {}),
             // A workload-identity provider is PINNED to the endpoint its type
             // declares; a per-instance override is ignored.
@@ -434,6 +437,17 @@ export function resolveProviderCredential(
     return resolveCatalogProviderCredential(type, credential, descriptor);
 }
 
+/**
+ * The chat models each provider TYPE offers, by type id. A provider delete
+ * moves a session only onto a default whose model is listed here (CMS 0111).
+ * Null when there is no catalog, which skips that check.
+ */
+export function runnableModelsByType(types: ModelProviderRegistry | null | undefined): Record<string, string[]> | null {
+    if (!types) return null;
+    return Object.fromEntries(types.getModelsByProvider()
+        .map((group) => [group.providerId, group.models.map((model) => model.modelName)]));
+}
+
 /** Resolve only a Decision model, using the admitted instance's own credential and name. */
 export function resolveDecisionProviderCredential(
     types: ModelProviderRegistry,
@@ -588,6 +602,10 @@ function resolveCatalogProviderCredential(
             type: "github",
             modelName,
             ...(token ? { githubToken: token } : {}),
+            // Always the type's: the row has no integration id of its own.
+            ...(type.copilotIntegrationId
+                ? { copilotIntegrationId: type.copilotIntegrationId, copilotIntegrationTypeId: type.id }
+                : {}),
         };
     }
 

@@ -17,7 +17,7 @@ import {
 } from "../lib/common.mjs";
 import { composeDerivedEnv } from "../lib/compose-env.mjs";
 import { DATABASE_URL_KEYS } from "../lib/database-env.mjs";
-import { WORKER_ENV_DEFAULTS, nativeSubagentsSetting } from "../lib/worker-env.mjs";
+import { WORKER_ENV_DEFAULTS, copilotSdkV2Setting, nativeSubagentsSetting } from "../lib/worker-env.mjs";
 
 const ENV_DIR = join(REPO_ROOT, "deploy", "envs");
 const LOCAL_DIR = join(ENV_DIR, "local");
@@ -244,6 +244,16 @@ test("worker-env: the native tasks default is sync; off and unset deploy sync; o
   assert.equal(nativeSubagentsSetting({}), "sync");
   for (const value of ["on", "true", "async"]) {
     assert.throws(() => nativeSubagentsSetting({ PILOTSWARM_NATIVE_SUBAGENTS: value }), /must be off or sync/);
+  }
+});
+
+test("worker-env: the Copilot SDK override is empty by default (the flag decides) and accepts only v1 or v2", () => {
+  assert.equal(WORKER_ENV_DEFAULTS.PILOTSWARM_COPILOT_SDK_V2, "");
+  for (const value of [undefined, "", " ", "__PS_UNSET__"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "");
+  for (const value of ["v2", "V2", "true", "1"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "v2", value);
+  for (const value of ["v1", "false", "0"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "v1", value);
+  for (const value of ["on", "flag", "force", "2"]) {
+    assert.throws(() => copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), /must be empty, v1 or v2/);
   }
 });
 

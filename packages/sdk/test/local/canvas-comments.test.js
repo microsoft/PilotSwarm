@@ -1,6 +1,6 @@
 /**
- * Canvas comment operations against a real Postgres: the canvas KV procs (0064, 0106), the canvas record
- * (0107), real session shares and real session events. No LLM turns.
+ * Canvas comment operations against a real Postgres: the canvas KV procs (0064, 0113), the canvas record
+ * (0114), real session shares and real session events. No LLM turns.
  *
  * Covers: the canvas record round trip, a full comment and send flow with list-time reconcile from real events,
  * concurrent replies and concurrent sends, tombstoned thread ids and the deletion krev, a legacy unmarked
@@ -55,7 +55,7 @@ async function threadBytes(catalog, env, sid) {
     return Number(rows[0].n);
 }
 
-/** A legacy thread-class row of exactly `bytes` bytes, inserted past the procs (as rows from before 0106). */
+/** A legacy thread-class row of exactly `bytes` bytes, inserted past the procs (as rows from before 0113). */
 async function legacyRow(catalog, env, sid, key, bytes) {
     const probe = async (n) => {
         const { rows } = await catalog.pool.query(`SELECT octet_length(jsonb_build_object('v', repeat('a', $1::int))::text) AS n`, [n]);

@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "24217881f6ad92a14a9fdaaaab14f3caf0100f00"
+    "blob": "e59379151c82ab166a870673fad6aac0556a1319"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -260,24 +260,48 @@
     "blob": "0197943a310647cf8f6d9239f929b4c83cc644d9"
   },
   {
-    "path": "src/migrations/0106_diff.md",
-    "blob": "8d4d962001112fa87922eca1415e4b3949f218f8"
+    "path": "src/migrations/0107_diff.md",
+    "blob": "317bb2a2370920a1a0b9405b91d624eb6ffae871"
   },
   {
-    "path": "src/migrations/0107_diff.md",
-    "blob": "dfd598f11597f4e14b531e34ab21344c46bd8e28"
+    "path": "src/migrations/0108_diff.md",
+    "blob": "d8365e35cef719cbcd3077250212ba4b4f46385a"
+  },
+  {
+    "path": "src/migrations/0109_diff.md",
+    "blob": "b7fc5e73bc0826be973f39ec531f6b6e649580e9"
+  },
+  {
+    "path": "src/migrations/0110_diff.md",
+    "blob": "1f63ed2bab956cc6b3aa217b718aa127ad169ec2"
+  },
+  {
+    "path": "src/migrations/0111_diff.md",
+    "blob": "23013d83a360edad44e9fc98f32ef0f1ec5f510d"
+  },
+  {
+    "path": "src/migrations/0112_diff.md",
+    "blob": "f273c23d2dfdeca1eb9ecfaffc34eb9988689635"
+  },
+  {
+    "path": "src/migrations/0113_diff.md",
+    "blob": "754a98a056a85bfd677a61204cf4a723b9c4e868"
+  },
+  {
+    "path": "src/migrations/0114_diff.md",
+    "blob": "0f4ca9ca89ace24b3340ae077ba26683a54f2c54"
   },
   {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
   {
-    "path": "src/migrations/canvas-comment-budget-0106.ts",
-    "blob": "fca1f13fcc07d742320391cd58170b736182fa22"
+    "path": "src/migrations/canvas-comment-budget-0113.ts",
+    "blob": "eaabbcf293e76a95b93481513a3e83608cb96d44"
   },
   {
-    "path": "src/migrations/canvas-comment-record-0107.ts",
-    "blob": "71a95111174bcaf0d5723be3d5cdc174e1677cc3"
+    "path": "src/migrations/canvas-comment-record-0114.ts",
+    "blob": "62c231124827c14065b60c4377f5f0ad15000d8d"
   },
   {
     "path": "src/migrations/canvas-ten-slots-0095.ts",
@@ -292,8 +316,16 @@
     "blob": "017b1c9388fd41c5d8f09f51035b3d7df079544f"
   },
   {
+    "path": "src/migrations/copilot-sdk-v2-flag-0106.ts",
+    "blob": "cee51787f2af0a0672fca04002548cf5d087a05f"
+  },
+  {
     "path": "src/migrations/decision-default-provider-routing-0102.ts",
     "blob": "dfdb4f071533bfc1d59016a1c7244c03d584980d"
+  },
+  {
+    "path": "src/migrations/decision-performance-0108.ts",
+    "blob": "a972e70a8a0ac314f0b74348df7d53f445cec399"
   },
   {
     "path": "src/migrations/decision-provider-identity-0100.ts",
@@ -344,12 +376,20 @@
     "blob": "b7ff174c449e0dffa8911f5bbdd93d6977470be4"
   },
   {
+    "path": "src/migrations/provider-delete-moves-sessions-0111.ts",
+    "blob": "067bba8d3da1839876ce5b97052033b26d9e7cbf"
+  },
+  {
     "path": "src/migrations/provider-inference-latency-0101.ts",
     "blob": "53b592a79ea0870d4c9a1ff0e93b540af205ec35"
   },
   {
     "path": "src/migrations/provider-inference-operations-0097.ts",
     "blob": "7cf2a0699760e96df254bb20c34cbfa10c25b50a"
+  },
+  {
+    "path": "src/migrations/session-events-after-seq-zero-0110.ts",
+    "blob": "00df514262e1928d91121870a61ac5a9f2e9562d"
   },
   {
     "path": "src/migrations/session-resurrection-0094.ts",
@@ -366,6 +406,18 @@
   {
     "path": "src/migrations/turn-control-0083.ts",
     "blob": "8b49060c1c97b30984044dc87466a275f21b2ad8"
+  },
+  {
+    "path": "src/migrations/turn-control-attempt-fence-0109.ts",
+    "blob": "7a6c8e978d3ef28316c7bc7a9c396d78ee8c6132"
+  },
+  {
+    "path": "src/migrations/turn-control-soft-delete-0107.ts",
+    "blob": "1074e6a96cfa5fa1b1cbbb14f3561ef2b029375f"
+  },
+  {
+    "path": "src/migrations/webhooks-0112.ts",
+    "blob": "406a6e5f12673358c137c0d0b954da9d52eaafe2"
   },
   {
     "path": "src/migrations/workflow-0088.ts",

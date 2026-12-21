@@ -188,7 +188,7 @@ status channel.
 | uploadArtifact | `PUT /api/v1/sessions/:sessionId/artifacts/:filename` | sessionId (path), filename (path), content (body), contentType (body), contentEncoding (body) | Upload artifact content (base64 for binary; 2 MB JSON limit). |
 | deleteArtifact | `DELETE /api/v1/sessions/:sessionId/artifacts/:filename` | sessionId (path), filename (path) | Delete an artifact. |
 | readArtifactBase64 | `GET /api/v1/sessions/:sessionId/artifacts/:filename/base64` | sessionId (path), filename (path), maxBytes (query) | Size-guarded base64 read for binary artifacts (JSON-safe; default 256 KB, max 1 MB). |
-| copyArtifact | `POST /api/v1/artifacts/copy` | fromSessionId, fromFilename, toSessionId, toFilename (body) | Server-side artifact copy between sessions (read access on the source, write on the target); result metadata carries `sha256` and copy provenance. |
+| copyArtifact | `POST /api/v1/artifacts/copy` | fromSessionId, fromFilename, toSessionId, toFilename, expectedSha256? (body) | Server-side artifact copy between sessions (read access on the source, write on the target); result metadata carries `sha256` and copy provenance. With `expectedSha256` (compared exactly, never trimmed or coerced; only a string matches), the source bytes read are hashed before the write. A mismatch answers 409 `SHA_MISMATCH`, writes and announces nothing, and keeps an existing destination. |
 | setArtifactPinned | `PUT /api/v1/sessions/:sessionId/artifacts/:filename/pinned` | sessionId (path), filename (path), pinned (body) | Pin/unpin an artifact; pinned artifacts survive bulk session cleanup. |
 
 ### Management: sessions
@@ -209,7 +209,7 @@ status channel.
 | getLatestResponse | `GET /api/v1/management/sessions/:sessionId/latest-response` | sessionId (path) | Latest turn response payload, if any. |
 | getOrchestrationStats | `GET /api/v1/management/sessions/:sessionId/orchestration-stats` | sessionId (path) | Orchestration runtime stats. |
 | getExecutionHistory | `GET /api/v1/management/sessions/:sessionId/execution-history` | sessionId (path), executionId (query: number) | Raw execution history events. |
-| getSessionEvents | `GET /api/v1/management/sessions/:sessionId/events` | sessionId (path), afterSeq (query: number), limit (query: number), eventTypes (query: json) | Session events after a sequence number (reconnect catch-up). Optional eventTypes (JSON string array) narrows to those event types server-side. |
+| getSessionEvents | `GET /api/v1/management/sessions/:sessionId/events` | sessionId (path), afterSeq (query: number), limit (query: number), eventTypes (query: json) | Session events ordered ascending by seq. Omit afterSeq for the latest page; pass afterSeq=0 for the first page (oldest first) or afterSeq>0 for forward paging. Optional eventTypes (JSON string array) narrows to those event types server-side. |
 | getSessionEventsBefore | `GET /api/v1/management/sessions/:sessionId/events-before` | sessionId (path), beforeSeq (query: number), limit (query: number), eventTypes (query: json) | Older session events for history paging. Optional eventTypes (JSON string array) narrows to those event types server-side (chat transcript paging). |
 | getLive | `GET /api/v1/management/sessions/:sessionId/live` | sessionId (path), topics (query: json) | Current retained values from the ephemeral live plane, optionally filtered by topic. |
 | getSessionMetricSummary | `GET /api/v1/management/sessions/:sessionId/metric-summary` | sessionId (path) | Per-session metric summary. |
@@ -569,6 +569,13 @@ MCP, the management agents' tools, and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
 `debug.enable_model_event_logging` is a normal flag, off by default.
+`copilot.sdk_v2` is a normal flag, off by default, that users may turn on for
+themselves: it runs their sessions on `@microsoft/copilot-sdk` 2.x instead of
+`@github/copilot-sdk` 1.x, decided again at every turn. A worker's
+`PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides it on that worker; workers
+report the override as `copilotSdkOverride` in their feature-flag state, which
+only administrators can read (worker diagnostics); the portal shows them a note
+on the flag's row. Personal settings do not show it.
 
 - Read rows for an always-on flag carry `alwaysOn: true`, `effective: true`,
   `source: "always_on"`, `userOverrideIgnored: false`, and

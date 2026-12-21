@@ -264,7 +264,7 @@ published. Republishing the same name replaces the card and the artifact.
 A canvas app can read and change the session's files, and run commands you
 declare, with no turn of yours: a git history viewer, a notes editor, a
 test-log browser. It is for the session's **owner** only; for anyone else
-every call fails.
+every call fails (to share a document, see canvas-artifact below).
 
 Declare the access in the manifest. The server checks every call against
 this block, read from the document you drew; the page cannot widen it.
@@ -409,6 +409,131 @@ The portal adds it to every canvas.
   `"comments": false` in its manifest. Existing threads stay listed for you.
 - The keys under `cm/` are reserved. Pages cannot read or write them. An app
   that stored its own rows under `cm/` must move them.
+
+## Session artifacts (canvas-artifact)
+
+`canvas-ws` is private to the owner. When people the session is shared
+with must see a document, put it in an artifact and have the page read it
+with `canvas-artifact`: anyone who may read the session may read the
+session's text artifacts by exact name, nothing else. Keep the default
+private: copy a file to an artifact only when the person asks to share
+(`write_artifact({ fromFile, filename: "mdv-01-overview.md", pin: true })`;
+`fromFile` takes paths in the session's own folders). No manifest block is
+needed. The page cannot list artifacts or name another session: keep the
+names in the KV (`app/doc/<id>` with `artifact`).
+
+```js
+function CanvasArtifact() {
+  // One page-wide count, so two helpers on a page never share a request id.
+  const me = "ca" + (CanvasArtifact.count = (CanvasArtifact.count || 0) + 1) + "-";
+  const waiting = new Map(); let n = 0; const listeners = []; let all = false; const names = new Set();
+  const gens = new Map(); const latest = new Map();
+  const ask = (msg, tries = 20) => new Promise((res, rej) => {
+    const id = me + (++n); waiting.set(id, { res, rej, msg, tries });
+    parent.postMessage({ type: "canvas-artifact", id, ...msg }, "*");
+  });
+  window.addEventListener("message", (e) => {
+    const m = e.data || {};
+    if (m.type === "canvas-artifact-change" && !all && !names.has(m.filename)) return;   // another helper's file
+    if (m.type === "canvas-artifact-change" || m.type === "canvas-artifact-error") {
+      // Each watch hears only the files it named; an error reaches every listener.
+      listeners.forEach((l) => { if (m.type !== "canvas-artifact-change" || !l.filter || l.filter.has(m.filename)) l.fn(m); });
+      return;
+    }
+    if (m.type !== "canvas-artifact-result") return;
+    const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id);
+    if (!m.ok && m.code === "NOT_READY" && w.tries > 0) { setTimeout(() => ask(w.msg, w.tries - 1).then(w.res, w.rej), 250); return; }
+    m.ok ? w.res(m.result) : w.rej(Object.assign(new Error(m.error || "failed"), { code: m.code }));
+  });
+  const readText = (filename) => ask({ op: "read", filename });   // → { filename, text, sha256, sizeBytes }
+  // Like readText, but an older read that answers late gives the newest read's answer, never older text.
+  const readLatest = (filename) => {
+    const gen = (gens.get(filename) || 0) + 1; gens.set(filename, gen);
+    const read = readText(filename);
+    const settle = () => (gens.get(filename) === gen ? read : latest.get(filename));
+    const answer = read.then(settle, settle); latest.set(filename, answer);
+    return answer;
+  };
+  // filenames (optional): hear only these files. → { watching: true }
+  const watch = (f, filenames) => {
+    if (f) listeners.push({ fn: f, filter: filenames ? new Set(filenames) : null });
+    if (filenames) filenames.forEach((name) => names.add(name)); else all = true;
+    return ask({ op: "watch", ...(filenames ? { filenames } : {}) });
+  };
+  // Show one file and keep it current: render(doc) for the first read and for each change, never older text.
+  // shownSha is on screen, inflightSha is the digest the running read was asked for, and queuedSha is that digest
+  // heard again while the read runs (a re-upload): it is read again if the read fails. A failed read leaves nothing
+  // behind. A change back to the shown digest needs no read and drops a slow one.
+  const follow = (filename, render, onError) => {
+    let shownSha = "", inflightSha = "", queuedSha = "", gen = 0, currentDoc = null;
+    const pull = (targetSha) => {
+      if (targetSha && targetSha === shownSha && currentDoc) { inflightSha = ""; queuedSha = ""; gen++; return Promise.resolve(currentDoc); }
+      const myGen = ++gen; inflightSha = targetSha; queuedSha = "";
+      return readText(filename).then((doc) => {
+        if (myGen !== gen) return currentDoc;
+        inflightSha = ""; shownSha = doc.sha256; currentDoc = doc; render(doc);
+        if (queuedSha && queuedSha !== shownSha) pull(queuedSha);
+        return doc;
+      }, (err) => {
+        if (myGen !== gen) return;
+        inflightSha = "";
+        const next = queuedSha; queuedSha = "";
+        if (onError) onError(err);
+        if (next && next !== shownSha) pull(next);
+      });
+    };
+    const first = pull("");
+    watch((m) => {
+      if (m.type === "canvas-artifact-error") { if (onError) onError(m); return; }
+      if (m.filename !== filename) return;
+      if (inflightSha) {
+        if (m.sha256 === shownSha && currentDoc) { pull(m.sha256); return; }
+        if (m.sha256 !== inflightSha) pull(m.sha256); else queuedSha = m.sha256;
+        return;
+      }
+      if (m.sha256 !== shownSha) pull(m.sha256);
+    }, [filename]).catch((err) => { if (onError) onError(err); });
+    return first;
+  };
+  return {
+    readText, readLatest, watch, follow,
+    onChange: (f) => { listeners.push({ fn: f, filter: null }); },   // f({ type, filename, sha256 }) or f({ type: "canvas-artifact-error", code })
+  };
+}
+```
+
+For a page that shows a document and keeps it current, `follow` is the
+whole job: `CanvasArtifact().follow("report.md", (doc) => { el.textContent
+= doc.text; }, (e) => { status.textContent = e.code; })`. It reads the file,
+watches it, and renders each newer version once. A slow read never replaces
+a newer one, and a file that changes and changes back (A, then B, then A
+before B's read answers) stays on A with no extra read. A read that fails
+(the file was deleted just then) goes to `onError` and is forgotten: the
+same bytes uploaded again are read and shown, also when the upload is heard
+while the failing read still runs.
+
+`watch(onChange, ["report.md"])` hears only the files it names, also
+when the same helper has other watches for other files. `onChange(f)`
+hears every file the helper's watches name. A
+`watch` that names none hears `{ filename, sha256 }` for each artifact in
+the session's live map: every name written (by the agent's
+`write_artifact`, a copy, or a portal upload) and not deleted in the
+portal since the live plane last started, except `canvas*.html` and a
+Workflow agent's base instructions. It hears each known file at once, then each later write,
+within about a second; a deleted file is not announced, and the same bytes
+written again later are. A file may be heard again (a reconnect, or a
+second watch from the page): read it only when its `sha256` differs from
+the one you show. Use `follow`, or `readLatest` for your own reads, so a
+slow first read never replaces newer text. A dropped connection reconnects by itself; the
+watch stays. A `canvas-artifact-error` with `UNAVAILABLE` ends the watch:
+watch again later. Codes: `INVALID_REQUEST` (not one flat name, one holding
+`..`, or an empty `filenames`), `FORBIDDEN` (`canvas*.html`, a Workflow
+agent's base instructions, or no access to the session), `NOT_FOUND`,
+`ARTIFACT_IS_BINARY` (text only), `NOT_READY` (the helper retries),
+`UNAVAILABLE` (no artifact store, or no live changes on this deployment).
+A link view (`?canvasShare=`) has no session access: keep its text in the
+KV. Reading another session's artifacts is a planned v2 step; today the
+page reads only its own session.
 
 ## Where html-visuals differs
 

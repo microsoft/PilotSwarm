@@ -48,8 +48,9 @@ RUN rm -rf packages/sdk/dist packages/horizon-store/dist \
 
 FROM node:24.22.1-trixie-slim
 
+# tini runs as PID 1 to reap orphaned child processes and forward signals to node.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git nfs-common \
+    && apt-get install -y --no-install-recommends ca-certificates git nfs-common tini \
     && rm -rf /var/lib/apt/lists/* \
     && chmod u-s /usr/sbin/mount.nfs
 
@@ -91,4 +92,4 @@ COPY deploy/config/model_providers.ghcp.json ./.model_providers.json
 # Run as the built-in node user (non-root)
 USER node
 
-ENTRYPOINT ["node", "--import", "pilotswarm-sdk/telemetry", "packages/sdk/examples/worker.js"]
+ENTRYPOINT ["tini", "--", "node", "--import", "pilotswarm-sdk/telemetry", "packages/sdk/examples/worker.js"]

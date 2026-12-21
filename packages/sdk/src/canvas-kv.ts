@@ -29,7 +29,7 @@ export const CANVAS_KV_MAX_KEYS = 1000;
 export const CANVAS_KV_MAX_BYTES = 2 * 1024 * 1024;
 export const CANVAS_KV_LIST_PAGE = 200;
 
-// ─── Canvas comments: the cm/ prefix (migration 0106) ────────────
+// ─── Canvas comments: the cm/ prefix (migration 0113) ────────────
 
 /** Every key under this prefix belongs to canvas comments. The generic doors never write it, and people never read it. */
 export const CANVAS_COMMENT_PREFIX = "cm/";

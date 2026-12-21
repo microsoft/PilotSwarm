@@ -508,7 +508,9 @@ sample](../../examples/devops-command-center/README.md) plugin loaded.
 
 `spawn_agent` is a tool the LLM calls. The orchestration creates a new
 child session via the SDK, sends it the bootstrap prompt, and tracks
-it in the parent's `subAgents` table. Children communicate back via
+it in the parent's `subAgents` table. The child's chat pane starts with
+that prompt, as a collapsed row named after the parent agent; open the
+row to read the whole task. Children communicate back via
 durable messages on the parent's queue, batched into a 30-second
 digest before the parent processes them. Children staying alive after
 final reply makes follow-up `message_agent` conversations possible.

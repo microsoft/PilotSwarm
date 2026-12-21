@@ -323,6 +323,16 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+- `PILOTSWARM_COPILOT_SDK_V2`
+  Forces the Copilot SDK for every session on the worker. Unset or empty
+  (default): the `copilot.sdk_v2` feature flag decides for each session owner
+  at every turn. `v2` (or `true`, `1`) runs every session on
+  `@microsoft/copilot-sdk` 2.x; `v1` (or `false`, `0`) on
+  `@github/copilot-sdk` 1.x, whatever the flag says. The two runtimes resume
+  each other's sessions, so a change takes effect at a session's next turn.
+  `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary; SDK 2 ignores a plain `COPILOT_CLI_PATH`. See
+  `docs/proposals/copilot-sdk-v2-feature-switch.md`.
 - `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`
   Stops a pooled Copilot runtime (one `copilot` process per credential,
   transport and workspace root) after it has had no session and no
@@ -872,6 +882,48 @@ previous catalog.
 
 `openai`, `openai-proxy`, `azure`, `foundry-wif`, `anthropic` and
 `anthropic-wif` providers all accept `headers`.
+
+### Copilot Integration Id (`copilotIntegrationId`)
+
+The GitHub Copilot API decides which models a caller sees by the integration
+id the client declares. The Copilot runtime that the SDK starts declares its
+own id. A model that Copilot offers only to another client, such as an
+early-access model offered only to the Copilot CLI, is "not available"
+through it.
+
+`copilotIntegrationId` on a `github` provider sets the id for that type's
+sessions:
+
+```json
+{
+  "id": "github-copilot-cli",
+  "type": "github",
+  "copilotIntegrationId": "copilot-developer-cli",
+  "models": [{ "name": "example-early-model" }]
+}
+```
+
+How it works:
+
+```
+1. A session on the type gets its own pooled runtime process
+2. That process starts with GITHUB_COPILOT_INTEGRATION_ID=<the id>
+3. Sessions of every other type keep the runtime's default id
+4. The model-catalog lookup for image support and the opt-in LLM
+   distiller of context regeneration use the same id for such a session
+```
+
+Every shared and personal instance of the type uses the type's value. A user
+with a personal instance of this type and of a plain `github` type, on the
+same GitHub token, gets two runtime processes, one per id. Two types that
+name the same id also get one runtime process each.
+
+The catalog load refuses `copilotIntegrationId` on a provider that is not
+`github`, and a value that is not 1 to 64 letters, digits, `.`, `_` or `-`
+starting with a letter or digit. The error names the provider.
+
+The id says which client is calling. Use the id of a client whose use you are
+allowed to claim, and keep the type to the models that need it.
 
 ### Tool Catalog Overflow (`toolCatalog`)
 

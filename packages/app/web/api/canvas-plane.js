@@ -25,7 +25,7 @@ import { pgErrorCode } from "./pg-error-code.js";
  * Without `connection`, a plain `connectionString` is used as before.
  *
  * Canvas comment keys (`cm/`) have their own channel, `commentChannel`
- * (migration 0106). An older server LISTENs on `channel` only, so it never
+ * (migration 0113). An older server LISTENs on `channel` only, so it never
  * learns a comment key. This relay takes `cm/` keys only from
  * `commentChannel`, as pointers without a value; the socket layer forwards
  * them only to signed-in clients that declared canvas comments.

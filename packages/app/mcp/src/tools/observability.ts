@@ -204,4 +204,23 @@ export function registerObservabilityTools(server: McpServer, ctx: ServerContext
             }),
         );
     }
+
+    server.registerTool(
+        "get_session_signals",
+        {
+            title: "Get Session Signal State",
+            description:
+                "Read metadata-only durable signal state for a session: active wait_for_signal/wait_for_any park, "
+                + "buffered signal metadata (no inline payloads), and last race outcome.",
+            inputSchema: {
+                session_id: sessionIdShape().describe("The session to inspect"),
+            },
+        },
+        withToolErrors(async ({ session_id }) => {
+            const session = await ctx.mgmt.getSession(session_id);
+            if (!session) return errorResult("session not found", { session_id });
+            const state = await (ctx.mgmt as any).getSessionSignalState(session_id);
+            return jsonResult({ session_id, ...state });
+        }),
+    );
 }

@@ -26,6 +26,10 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "createSessionForAgent",
     "createSessionForWorkflow",
     "createSessionGroup",
+    "createSignalEndpoint",
+    "createWebhookBinding",
+    "createWebhookConnector",
+    "createWebhookSessionTemplate",
     "deleteAgentPackage",
     "deleteArtifact",
     "deleteFact",
@@ -89,6 +93,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getSessionGraphSearches",
     "getSessionMetricSummary",
     "getSessionRetrievalUsage",
+    "getSessionSignalState",
     "getSessionSkillUsage",
     "getSessionStatus",
     "getSessionTokensByModel",
@@ -102,6 +107,9 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getTopEventEmitters",
     "getUserFeatureFlags",
     "getUserStats",
+    "getWebhookMetrics",
+    "getWebhookReceipt",
+    "getWebhookRetentionPolicy",
     "getWorkerCount",
     "grantAgentPackageEditor",
     "grantSessionShare",
@@ -131,11 +139,17 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listSessionsPage",
     "listSessionWorkflowDefinitions",
     "listSessionWorkspaceFolders",
+    "listSignalEndpoints",
+    "listWebhookBindings",
+    "listWebhookConnectors",
+    "listWebhookReceipts",
+    "listWebhookSessionTemplates",
     "listWorkers",
     "moveSessionsToGroup",
     "pinAgentPackageVersion",
     "placeSessionsInGroup",
     "pruneDeletedSummaries",
+    "raiseSignal",
     "readArtifactBase64",
     "readCanvasKv",
     "readFacts",
@@ -147,6 +161,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "removeCanvasShareLink",
     "removeProviderLimit",
     "renameSession",
+    "replayWebhookReceipt",
     "republishAgentPackageVersion",
     "resetCanvasShareLink",
     "resetClusterFeatureFlag",
@@ -154,6 +169,10 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
     "revokeSessionShare",
+    "revokeSignalEndpoint",
+    "revokeWebhookBinding",
+    "revokeWebhookConnector",
+    "revokeWebhookSessionTemplate",
     "saveSessionWorkflowDefinition",
     "searchFacts",
     "searchGraphEdges",
@@ -192,12 +211,17 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "stopFactsEmbedder",
     "stopSessionTurn",
     "storeFact",
+    "testWebhookBinding",
     "unsetMyFeatureFlag",
     "unsetUserFeatureFlag",
     "updateMyProviderCredential",
     "updateSessionGroup",
     "updateSessionWorkflowPackage",
     "updateSharedProviderCredential",
+    "updateWebhookBinding",
+    "updateWebhookConnector",
+    "updateWebhookRetentionPolicy",
+    "updateWebhookSessionTemplate",
     "updateWorkflow",
     "uploadAgentPackage",
     "uploadArtifact",
@@ -307,7 +331,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Copy an artifact across sessions (read access on the source, write on the target).
+     * Copy an artifact across sessions (read access on the source, write on the target). With expectedSha256, a source whose bytes hash otherwise is refused (409 SHA_MISMATCH) before anything is written or announced.
      * @remarks `POST /artifacts/copy` — access: `session:copy`
      */
     copyArtifact(params: {
@@ -315,6 +339,7 @@ export interface ManagementOps {
         fromFilename?: any;
         toSessionId?: any;
         toFilename?: any;
+        expectedSha256?: any;
     }): Promise<any>;
 
     /**
@@ -423,6 +448,62 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Mint a revocable capability webhook URL bound to one signal name on this session. Raw token is returned once.
+     * @remarks `POST /sessions/:sessionId/signal-endpoints/:signalName` — access: `session:write`
+     */
+    createSignalEndpoint(params: {
+        sessionId: string;
+        signalName: string;
+        label?: any;
+        hmacSecretRef?: any;
+        wake?: any;
+        expiresInSeconds?: any;
+        maxUses?: any;
+        rateLimitPerMin?: any;
+    }): Promise<any>;
+
+    /**
+     * Create a trusted webhook event binding owned by the authenticated caller.
+     * @remarks `POST /webhooks/bindings` — access: `authed`
+     */
+    createWebhookBinding(params: {
+        connectorId?: any;
+        name?: any;
+        enabled?: any;
+        eventTypes?: any;
+        filters?: any;
+        actionKind?: any;
+        actionConfig?: any;
+        coalescing?: any;
+        rateLimitPerMin?: any;
+    }): Promise<any>;
+
+    /**
+     * Create an authenticated GitHub or Azure DevOps webhook connector using secret references. [admin]
+     * @remarks `POST /webhooks/connectors` — access: `fleet:admin`
+     */
+    createWebhookConnector(params: {
+        provider?: any;
+        name?: any;
+        enabled?: any;
+        authConfig?: any;
+        allowedEvents?: any;
+        allowUserBindings?: any;
+        allowedRepositories?: any;
+        rateLimitPerMin?: any;
+    }): Promise<any>;
+
+    /**
+     * Create an approved webhook session template. [admin]
+     * @remarks `POST /webhooks/templates` — access: `fleet:admin`
+     */
+    createWebhookSessionTemplate(params: {
+        name?: any;
+        enabled?: any;
+        config?: any;
+    }): Promise<any>;
+
+    /**
      * Delete a package: every version and its artifacts. Creator or admin. Live sessions using its agents fail resolution on their next turn. `scope` picks which same-named copy.
      * @remarks `DELETE /agent-packages/:name` — access: `authed`
      */
@@ -487,7 +568,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Remove one of your own providers. Returns how many sessions are now waiting on the name.
+     * Remove one of your own providers. Its sessions move to their default model; returns how many moved and how many wait on the name.
      * @remarks `DELETE /me/providers/:name` — access: `authed`
      */
     deleteMyProvider(params: {
@@ -495,7 +576,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Remove a shared provider. Returns how many sessions are now waiting on the name. [admin]
+     * Remove a shared provider. Its sessions move to their default model; returns how many moved and how many wait on the name. [admin]
      * @remarks `DELETE /management/providers/:name` — access: `fleet:admin`
      */
     deleteProvider(params: {
@@ -874,7 +955,7 @@ export interface ManagementOps {
     getSessionCreationPolicy(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Session events after a sequence number (reconnect catch-up). Optional eventTypes (JSON string array) narrows to those event types server-side.
+     * Session events ordered ascending by seq. Omit afterSeq for the latest page; pass afterSeq=0 for the first page (oldest first) or afterSeq>0 for forward paging. Optional eventTypes (JSON string array) narrows to those event types server-side.
      * @remarks `GET /management/sessions/:sessionId/events` — access: `session:read`
      */
     getSessionEvents(params: {
@@ -957,6 +1038,14 @@ export interface ManagementOps {
     getSessionRetrievalUsage(params: {
         sessionId: string;
         since?: string;
+    }): Promise<any>;
+
+    /**
+     * Read metadata-only durable signal state (active wait/race, buffered signal metadata, last race outcome).
+     * @remarks `GET /sessions/:sessionId/signals` — access: `session:read`
+     */
+    getSessionSignalState(params: {
+        sessionId: string;
     }): Promise<any>;
 
     /**
@@ -1063,6 +1152,26 @@ export interface ManagementOps {
         since?: string;
         includeDeleted?: boolean;
     }): Promise<any>;
+
+    /**
+     * Read bounded fleet webhook ingress, outbox, dead-letter, and retention metrics. [fleet:read]
+     * @remarks `GET /webhooks/metrics` — access: `fleet:read`
+     */
+    getWebhookMetrics(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Get one webhook receipt and its redacted delivery timeline.
+     * @remarks `GET /webhooks/receipts/:receiptId` — access: `authed`
+     */
+    getWebhookReceipt(params: {
+        receiptId: string;
+    }): Promise<any>;
+
+    /**
+     * Read current webhook receipt and replay retention policy.
+     * @remarks `GET /webhooks/retention` — access: `authed`
+     */
+    getWebhookRetentionPolicy(params?: Record<string, never>): Promise<any>;
 
     /**
      * Live worker count.
@@ -1288,6 +1397,42 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * List signal webhook endpoint metadata for a session (never returns raw tokens).
+     * @remarks `GET /sessions/:sessionId/signal-endpoints` — access: `session:write`
+     */
+    listSignalEndpoints(params: {
+        sessionId: string;
+    }): Promise<any>;
+
+    /**
+     * List webhook bindings (owner-scoped; admins see all).
+     * @remarks `GET /webhooks/bindings` — access: `authed`
+     */
+    listWebhookBindings(params: {
+        connectorId?: string;
+    }): Promise<any>;
+
+    /**
+     * List webhook connectors (admins see all; non-admins see active connectors opted into user bindings).
+     * @remarks `GET /webhooks/connectors` — access: `authed`
+     */
+    listWebhookConnectors(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * List redacted webhook delivery receipts (owner-scoped; admins see all).
+     * @remarks `GET /webhooks/receipts` — access: `authed`
+     */
+    listWebhookReceipts(params: {
+        query?: any;
+    }): Promise<any>;
+
+    /**
+     * List approved webhook session templates.
+     * @remarks `GET /webhooks/templates` — access: `authed`
+     */
+    listWebhookSessionTemplates(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Worker registry (0040): every registered worker with pool, lifecycle phase, liveness, write-once info, health snapshot, and per-domain state. Hard admin gate. [admin]
      * @remarks `GET /workers` — access: `fleet:admin` (admin)
      */
@@ -1329,6 +1474,19 @@ export interface ManagementOps {
      */
     pruneDeletedSummaries(params: {
         olderThan?: any;
+    }): Promise<any>;
+
+    /**
+     * Raise a typed durable signal (SessionSignalV1) into a session.
+     * @remarks `POST /sessions/:sessionId/signals/:name` — access: `session:write`
+     */
+    raiseSignal(params: {
+        sessionId: string;
+        name: string;
+        data?: any;
+        payloadRef?: any;
+        signalId?: any;
+        wake?: any;
     }): Promise<any>;
 
     /**
@@ -1452,6 +1610,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Replay an eligible webhook receipt with explicit confirmation (confirm: true).
+     * @remarks `POST /webhooks/receipts/:receiptId/replay` — access: `authed`
+     */
+    replayWebhookReceipt(params: {
+        receiptId: string;
+        confirm?: any;
+    }): Promise<any>;
+
+    /**
      * Publish an existing version's exact bytes into the same-named package in another scope (user↔shared). THE update path for an already-published shared package — promote can only move a row to an unused name. Creator or admin.
      * @remarks `POST /agent-packages/:name/republish` — access: `authed`
      */
@@ -1516,6 +1683,38 @@ export interface ManagementOps {
     revokeSessionShare(params: {
         sessionId: string;
         user?: any;
+    }): Promise<any>;
+
+    /**
+     * Revoke a signal webhook capability endpoint (owner or admin).
+     * @remarks `DELETE /signal-endpoints/:endpointId` — access: `authed`
+     */
+    revokeSignalEndpoint(params: {
+        endpointId: string;
+    }): Promise<any>;
+
+    /**
+     * Immediately disable and revoke a webhook binding (owner or admin).
+     * @remarks `DELETE /webhooks/bindings/:bindingId` — access: `authed`
+     */
+    revokeWebhookBinding(params: {
+        bindingId: string;
+    }): Promise<any>;
+
+    /**
+     * Immediately disable and revoke a webhook connector. [admin]
+     * @remarks `DELETE /webhooks/connectors/:connectorId` — access: `fleet:admin`
+     */
+    revokeWebhookConnector(params: {
+        connectorId: string;
+    }): Promise<any>;
+
+    /**
+     * Revoke an approved webhook session template. [admin]
+     * @remarks `DELETE /webhooks/templates/:templateId` — access: `fleet:admin`
+     */
+    revokeWebhookSessionTemplate(params: {
+        templateId: string;
     }): Promise<any>;
 
     /**
@@ -1915,6 +2114,16 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Dry-run normalize and filter a sample webhook payload against a binding without side effects.
+     * @remarks `POST /webhooks/bindings/:bindingId/test` — access: `authed`
+     */
+    testWebhookBinding(params: {
+        bindingId: string;
+        samplePayload?: any;
+        sampleHeaders?: any;
+    }): Promise<any>;
+
+    /**
      * Remove my preference and inherit cluster policy.
      * @remarks `DELETE /management/users/me/features/:featureKey` — access: `authed`
      */
@@ -1972,6 +2181,62 @@ export interface ManagementOps {
     updateSharedProviderCredential(params: {
         name: string;
         credentials?: any;
+    }): Promise<any>;
+
+    /**
+     * Update a webhook binding (owner or admin).
+     * @remarks `PATCH /webhooks/bindings/:bindingId` — access: `authed`
+     */
+    updateWebhookBinding(params: {
+        bindingId: string;
+        name?: any;
+        enabled?: any;
+        eventTypes?: any;
+        filters?: any;
+        actionConfig?: any;
+        coalescing?: any;
+        rateLimitPerMin?: any;
+        expectedRevision?: any;
+    }): Promise<any>;
+
+    /**
+     * Update a webhook connector or rotate its secret reference. [admin]
+     * @remarks `PATCH /webhooks/connectors/:connectorId` — access: `fleet:admin`
+     */
+    updateWebhookConnector(params: {
+        connectorId: string;
+        name?: any;
+        enabled?: any;
+        authConfig?: any;
+        allowedEvents?: any;
+        allowUserBindings?: any;
+        allowedRepositories?: any;
+        rateLimitPerMin?: any;
+        expectedRevision?: any;
+    }): Promise<any>;
+
+    /**
+     * Update webhook retention policy with revision guard. [admin]
+     * @remarks `PATCH /webhooks/retention` — access: `fleet:admin`
+     */
+    updateWebhookRetentionPolicy(params: {
+        terminalReceiptDays?: any;
+        replayWindowDays?: any;
+        dedupeRetentionDays?: any;
+        sweepBatchSize?: any;
+        expectedRevision?: any;
+    }): Promise<any>;
+
+    /**
+     * Update an approved webhook session template. [admin]
+     * @remarks `PATCH /webhooks/templates/:templateId` — access: `fleet:admin`
+     */
+    updateWebhookSessionTemplate(params: {
+        templateId: string;
+        name?: any;
+        enabled?: any;
+        config?: any;
+        expectedRevision?: any;
     }): Promise<any>;
 
     /**
@@ -2087,6 +2352,10 @@ export function createManagementOps(
         createSessionForAgent: (params: Record<string, unknown> = {}) => callOp("createSessionForAgent", params),
         createSessionForWorkflow: (params: Record<string, unknown> = {}) => callOp("createSessionForWorkflow", params),
         createSessionGroup: (params: Record<string, unknown> = {}) => callOp("createSessionGroup", params),
+        createSignalEndpoint: (params: Record<string, unknown> = {}) => callOp("createSignalEndpoint", params),
+        createWebhookBinding: (params: Record<string, unknown> = {}) => callOp("createWebhookBinding", params),
+        createWebhookConnector: (params: Record<string, unknown> = {}) => callOp("createWebhookConnector", params),
+        createWebhookSessionTemplate: (params: Record<string, unknown> = {}) => callOp("createWebhookSessionTemplate", params),
         deleteAgentPackage: (params: Record<string, unknown> = {}) => callOp("deleteAgentPackage", params),
         deleteArtifact: (params: Record<string, unknown> = {}) => callOp("deleteArtifact", params),
         deleteFact: (params: Record<string, unknown> = {}) => callOp("deleteFact", params),
@@ -2150,6 +2419,7 @@ export function createManagementOps(
         getSessionGraphSearches: (params: Record<string, unknown> = {}) => callOp("getSessionGraphSearches", params),
         getSessionMetricSummary: (params: Record<string, unknown> = {}) => callOp("getSessionMetricSummary", params),
         getSessionRetrievalUsage: (params: Record<string, unknown> = {}) => callOp("getSessionRetrievalUsage", params),
+        getSessionSignalState: (params: Record<string, unknown> = {}) => callOp("getSessionSignalState", params),
         getSessionSkillUsage: (params: Record<string, unknown> = {}) => callOp("getSessionSkillUsage", params),
         getSessionStatus: (params: Record<string, unknown> = {}) => callOp("getSessionStatus", params),
         getSessionTokensByModel: (params: Record<string, unknown> = {}) => callOp("getSessionTokensByModel", params),
@@ -2163,6 +2433,9 @@ export function createManagementOps(
         getTopEventEmitters: (params: Record<string, unknown> = {}) => callOp("getTopEventEmitters", params),
         getUserFeatureFlags: (params: Record<string, unknown> = {}) => callOp("getUserFeatureFlags", params),
         getUserStats: (params: Record<string, unknown> = {}) => callOp("getUserStats", params),
+        getWebhookMetrics: (params: Record<string, unknown> = {}) => callOp("getWebhookMetrics", params),
+        getWebhookReceipt: (params: Record<string, unknown> = {}) => callOp("getWebhookReceipt", params),
+        getWebhookRetentionPolicy: (params: Record<string, unknown> = {}) => callOp("getWebhookRetentionPolicy", params),
         getWorkerCount: (params: Record<string, unknown> = {}) => callOp("getWorkerCount", params),
         grantAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("grantAgentPackageEditor", params),
         grantSessionShare: (params: Record<string, unknown> = {}) => callOp("grantSessionShare", params),
@@ -2192,11 +2465,17 @@ export function createManagementOps(
         listSessionsPage: (params: Record<string, unknown> = {}) => callOp("listSessionsPage", params),
         listSessionWorkflowDefinitions: (params: Record<string, unknown> = {}) => callOp("listSessionWorkflowDefinitions", params),
         listSessionWorkspaceFolders: (params: Record<string, unknown> = {}) => callOp("listSessionWorkspaceFolders", params),
+        listSignalEndpoints: (params: Record<string, unknown> = {}) => callOp("listSignalEndpoints", params),
+        listWebhookBindings: (params: Record<string, unknown> = {}) => callOp("listWebhookBindings", params),
+        listWebhookConnectors: (params: Record<string, unknown> = {}) => callOp("listWebhookConnectors", params),
+        listWebhookReceipts: (params: Record<string, unknown> = {}) => callOp("listWebhookReceipts", params),
+        listWebhookSessionTemplates: (params: Record<string, unknown> = {}) => callOp("listWebhookSessionTemplates", params),
         listWorkers: (params: Record<string, unknown> = {}) => callOp("listWorkers", params),
         moveSessionsToGroup: (params: Record<string, unknown> = {}) => callOp("moveSessionsToGroup", params),
         pinAgentPackageVersion: (params: Record<string, unknown> = {}) => callOp("pinAgentPackageVersion", params),
         placeSessionsInGroup: (params: Record<string, unknown> = {}) => callOp("placeSessionsInGroup", params),
         pruneDeletedSummaries: (params: Record<string, unknown> = {}) => callOp("pruneDeletedSummaries", params),
+        raiseSignal: (params: Record<string, unknown> = {}) => callOp("raiseSignal", params),
         readArtifactBase64: (params: Record<string, unknown> = {}) => callOp("readArtifactBase64", params),
         readCanvasKv: (params: Record<string, unknown> = {}) => callOp("readCanvasKv", params),
         readFacts: (params: Record<string, unknown> = {}) => callOp("readFacts", params),
@@ -2208,6 +2487,7 @@ export function createManagementOps(
         removeCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("removeCanvasShareLink", params),
         removeProviderLimit: (params: Record<string, unknown> = {}) => callOp("removeProviderLimit", params),
         renameSession: (params: Record<string, unknown> = {}) => callOp("renameSession", params),
+        replayWebhookReceipt: (params: Record<string, unknown> = {}) => callOp("replayWebhookReceipt", params),
         republishAgentPackageVersion: (params: Record<string, unknown> = {}) => callOp("republishAgentPackageVersion", params),
         resetCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("resetCanvasShareLink", params),
         resetClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("resetClusterFeatureFlag", params),
@@ -2215,6 +2495,10 @@ export function createManagementOps(
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
         revokeSessionShare: (params: Record<string, unknown> = {}) => callOp("revokeSessionShare", params),
+        revokeSignalEndpoint: (params: Record<string, unknown> = {}) => callOp("revokeSignalEndpoint", params),
+        revokeWebhookBinding: (params: Record<string, unknown> = {}) => callOp("revokeWebhookBinding", params),
+        revokeWebhookConnector: (params: Record<string, unknown> = {}) => callOp("revokeWebhookConnector", params),
+        revokeWebhookSessionTemplate: (params: Record<string, unknown> = {}) => callOp("revokeWebhookSessionTemplate", params),
         saveSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("saveSessionWorkflowDefinition", params),
         searchFacts: (params: Record<string, unknown> = {}) => callOp("searchFacts", params),
         searchGraphEdges: (params: Record<string, unknown> = {}) => callOp("searchGraphEdges", params),
@@ -2253,12 +2537,17 @@ export function createManagementOps(
         stopFactsEmbedder: (params: Record<string, unknown> = {}) => callOp("stopFactsEmbedder", params),
         stopSessionTurn: (params: Record<string, unknown> = {}) => callOp("stopSessionTurn", params),
         storeFact: (params: Record<string, unknown> = {}) => callOp("storeFact", params),
+        testWebhookBinding: (params: Record<string, unknown> = {}) => callOp("testWebhookBinding", params),
         unsetMyFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetMyFeatureFlag", params),
         unsetUserFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetUserFeatureFlag", params),
         updateMyProviderCredential: (params: Record<string, unknown> = {}) => callOp("updateMyProviderCredential", params),
         updateSessionGroup: (params: Record<string, unknown> = {}) => callOp("updateSessionGroup", params),
         updateSessionWorkflowPackage: (params: Record<string, unknown> = {}) => callOp("updateSessionWorkflowPackage", params),
         updateSharedProviderCredential: (params: Record<string, unknown> = {}) => callOp("updateSharedProviderCredential", params),
+        updateWebhookBinding: (params: Record<string, unknown> = {}) => callOp("updateWebhookBinding", params),
+        updateWebhookConnector: (params: Record<string, unknown> = {}) => callOp("updateWebhookConnector", params),
+        updateWebhookRetentionPolicy: (params: Record<string, unknown> = {}) => callOp("updateWebhookRetentionPolicy", params),
+        updateWebhookSessionTemplate: (params: Record<string, unknown> = {}) => callOp("updateWebhookSessionTemplate", params),
         updateWorkflow: (params: Record<string, unknown> = {}) => callOp("updateWorkflow", params),
         uploadAgentPackage: (params: Record<string, unknown> = {}) => callOp("uploadAgentPackage", params),
         uploadArtifact: (params: Record<string, unknown> = {}) => callOp("uploadArtifact", params),

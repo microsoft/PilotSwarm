@@ -237,3 +237,11 @@ export function admissionToWait(
 export const PROVIDER_BUDGET_WAKE_PROMPT =
     "[SYSTEM: The budget that paused this session has changed. "
     + "The user did not send a new message. Continue with your task.]";
+
+/**
+ * `sessions.model_resolution_source` of a session that a provider delete
+ * moved to its default model (CMS migration 0111). The delete changes only
+ * the catalog row; the session's orchestration keeps the deleted model in its
+ * config until the next model switch, and every turn adopts the catalog model.
+ */
+export const PROVIDER_REMOVED_MODEL_SOURCE = "provider_removed";

@@ -12,10 +12,13 @@ import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 
 import { randomUUID } from "crypto";
 import { runCmsMigrations } from "./cms-migrator.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
 import { ProviderStore } from "./provider-store.js";
 import { FeatureStore } from "./feature-store.js";
 import { MotdStore } from "./motd-store.js";
+import { WebhookStore } from "./webhook-store.js";
+import { redactWebhookCapabilities } from "./webhook-validation.js";
 import { isSystemSessionSharingRefusal, systemSessionProtectedError, systemSessionSharingError, type SessionOwnerInfo, type SessionSummaryState, type TurnControlKind, type TurnControlAddResult, type TurnStartResult, type TurnLookInput, type TurnLookRow, type TurnEndKind, type TurnEndOptions, type TurnEndResult, type TurnControl, type TurnStartRecord } from "./types.js";
 import type { MessageSender } from "./message-sender.js";
 import { TurnControlUnavailableError } from "./turn-control-contract.js";
@@ -78,6 +81,8 @@ export interface CompleteTurnWritebackInput extends InsertTurnMetricInput {
     lastError: string | null;
     waitReason: string | null;
     currentIteration: number;
+    /** Optional per-attempt identifier (migration 0109) fencing late writebacks at the same turn index. */
+    attemptId?: string | null;
 }
 
 export interface TurnMetricRow {
@@ -224,7 +229,7 @@ export interface SessionShareInfo {
  * system flag, visibility, owner, and the viewer's targeted share. Facts
  * only — combining them with the caller's role is the caller's concern.
  */
-/** The canvas comment fields of a session canvas record (migration 0107). */
+/** The canvas comment fields of a session canvas record (migration 0114). */
 export interface CanvasCommentSettings {
     /** False when the latest committed draw's manifest sets "comments": false. */
     comments: boolean;
@@ -1016,7 +1021,7 @@ export interface FleetDirectiveRow {
     updatedBy: string | null;
 }
 
-/** Live canvas KV rows of one slot: the total, and each key class (migration 0106). */
+/** Live canvas KV rows of one slot: the total, and each key class (migration 0113). */
 export interface CanvasKvStats {
     keys: number;
     bytes: number;
@@ -1034,6 +1039,7 @@ export interface SessionCatalog {
     readonly providers?: ProviderStore;
     readonly features?: FeatureStore;
     readonly motds?: MotdStore;
+    readonly webhooks?: WebhookStore;
 
     /** Per-slot canvas cache (migration 0045); optional so test doubles need not implement it. */
     upsertSessionCanvas?(sessionId: string, slot: number, name: string | null, latestRev: number, sizeBytes: number | null): Promise<void>;
@@ -1097,12 +1103,12 @@ export interface SessionCatalog {
     setCanvasKvAccess?(sessionId: string, slot: number, access: "owner" | "readers" | "link"): Promise<void>;
     setCanvasKvManifest?(sessionId: string, slot: number, manifest: unknown | null): Promise<void>;
     canvasKvGet?(sessionId: string, slot: number, key: string): Promise<{ key: string; value: any; rev: number; updatedAt: string } | null>;
-    /** `excludePrefix` drops keys under it before the limit (migration 0106). */
+    /** `excludePrefix` drops keys under it before the limit (migration 0113). */
     canvasKvList?(sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null, excludePrefix?: string | null): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>>;
     canvasKvWrite?(sessionId: string, slot: number, key: string, value: unknown | null, ifMatch: number | null, limits: { maxKeys: number; maxBytes: number; maxValueBytes: number }): Promise<{ status: string; rev: number; sizeBytes: number | null }>;
     canvasKvStats?(sessionId: string, slot: number): Promise<CanvasKvStats>;
     /**
-     * The canvas comment fields of the session canvas record (migration 0107): the latest committed draw's revision,
+     * The canvas comment fields of the session canvas record (migration 0114): the latest committed draw's revision,
      * its manifest opt-out, and the revision of the latest clear. Null when the slot has no record.
      */
     getCanvasCommentSettings?(sessionId: string, slot: number): Promise<CanvasCommentSettings | null>;
@@ -1303,7 +1309,7 @@ export interface SessionCatalog {
      * setActiveTurnIndex on the turn-control path. Records the turn's prompt
      * and system message (`records`) in the same transaction (migration 0083).
      */
-    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string): Promise<TurnStartResult>;
+    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult>;
     /** Worker: one batched look for the worker's running turns. */
     turnLook(turns: TurnLookInput[]): Promise<TurnLookRow[]>;
     /**
@@ -1456,8 +1462,9 @@ export interface SessionCatalog {
 
     /**
      * Get a provider-capped page of events for a session, ordered ascending by seq.
-     * Without afterSeq this returns the latest page; with afterSeq it returns the next forward page.
-     * Use getSessionEventsBefore() paging to drain complete history.
+     * Omit afterSeq (or pass undefined) for the latest page; pass 0 for the first page
+     * (oldest events first) or a positive sequence number for the next forward page.
+     * Use forward paging from 0 or getSessionEventsBefore() backward paging to drain complete history.
      */
     getSessionEvents(sessionId: string, afterSeq?: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]>;
 
@@ -1745,6 +1752,7 @@ export class PgSessionCatalog implements SessionCatalog {
     private _providers: ProviderStore;
     readonly features: FeatureStore;
     readonly motds: MotdStore;
+    readonly webhooks: WebhookStore;
     /** Connection settings of the pool, without pool-only fields: reused for the turn-control LISTEN client. */
     private listenConfig: Record<string, unknown> | null = null;
 
@@ -1754,6 +1762,7 @@ export class PgSessionCatalog implements SessionCatalog {
         this._providers = new ProviderStore(pool, schema);
         this.features = new FeatureStore(pool, schema);
         this.motds = new MotdStore(pool, schema);
+        this.webhooks = new WebhookStore(pool, schema);
     }
 
     /**
@@ -2217,6 +2226,7 @@ export class PgSessionCatalog implements SessionCatalog {
         return this._visibilityCreateSupported;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla CmsRun, OrchCms, ClientWrite
     async updateSession(sessionId: string, updates: SessionRowUpdates): Promise<void> {
         const jsonUpdates: Record<string, unknown> = {};
         if (updates.orchestrationId !== undefined) jsonUpdates.orchestrationId = updates.orchestrationId;
@@ -2263,6 +2273,7 @@ export class PgSessionCatalog implements SessionCatalog {
     // ── Session turn control (migration 0082) ───────────────────
 
     /** Adds a control atomically, or returns its refusal or existing request-id receipt. */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla StopAdd
     async turnControlAdd(sessionId: string, kind: TurnControlKind, text: string, requestId: string, actor: MessageSender | null, steeringAllowed = true, replacesClientMessageId?: string): Promise<TurnControlAddResult> {
         const { rows } = await this.turnControlQuery(
             "turnControlAdd",
@@ -2281,11 +2292,17 @@ export class PgSessionCatalog implements SessionCatalog {
      * whenever no prompt record holds one of them, one without ids on the
      * turn's first start only.
      */
-    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string): Promise<TurnStartResult> {
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
+    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult> {
+        const hasAttempt = attemptId !== undefined;
         const { rows } = await this.turnControlQuery(
             "turnStart",
-            `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text) AS r`,
-            [sessionId, turn, JSON.stringify(records), workerNodeId ?? null],
+            hasAttempt
+                ? `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text, $5::text) AS r`
+                : `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text) AS r`,
+            hasAttempt
+                ? [sessionId, turn, JSON.stringify(records), workerNodeId ?? null, attemptId]
+                : [sessionId, turn, JSON.stringify(records), workerNodeId ?? null],
         );
         const r = rows[0]?.r ?? {};
         if (r.stale) return { stale: true };
@@ -2311,6 +2328,7 @@ export class PgSessionCatalog implements SessionCatalog {
      * reader retired is classified under the same lock as the result is decided, so another visit's Stop never makes this
      * turn stopped.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
     async turnEnd(sessionId: string, turn: number, cursor: number, kind: TurnEndKind, carried: number[], options: TurnEndOptions = {}): Promise<TurnEndResult> {
         const values = [sessionId, turn, cursor, kind, carried];
         const end = `SELECT ${this.sql.fn.turnEnd}($1, $2, $3, $4, $5::bigint[]) AS r`;
@@ -2382,6 +2400,7 @@ export class PgSessionCatalog implements SessionCatalog {
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
     async softDeleteSession(sessionId: string): Promise<void> {
         try {
             await this.pool.query(
@@ -2878,7 +2897,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
         await this.pool.query(
             `SELECT ${this.sql.fn.recordEvents}($1, $2, $3)`,
-            [sessionId, JSON.stringify(events), workerNodeId ?? null],
+            [sessionId, redactWebhookCapabilities(JSON.stringify(events)), workerNodeId ?? null],
         );
     }
 
@@ -3013,7 +3032,7 @@ export class PgSessionCatalog implements SessionCatalog {
         slot: number,
         input: { data?: Record<string, unknown>; patch?: Record<string, unknown> },
         updatedBy: string,
-        maxBytes = 32_768,
+        maxBytes = CANVAS_LIVE_STATE_MAX_BYTES,
     ): Promise<{ seq: number; sizeBytes: number; payload: Record<string, unknown> } | { refused: true; currentSizeBytes: number | null }> {
         const s = `"${this.sql.schema}"`;
         const isPatch = input.patch !== undefined;
@@ -3262,7 +3281,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async canvasKvGet(sessionId: string, slot: number, key: string): Promise<{ key: string; value: any; rev: number; updatedAt: string } | null> {
         const { rows } = await this.pool.query(
-            // The four-argument get (0106) also returns cm/ rows; the 0064 three-argument get that older servers
+            // The four-argument get (0113) also returns cm/ rows; the 0064 three-argument get that older servers
             // call hides them.
             `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_get($1, $2, $3, $4)`,
             [sessionId, slot, key, true],
@@ -3431,34 +3450,40 @@ export class PgSessionCatalog implements SessionCatalog {
         );
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
     async completeTurnWriteback(input: CompleteTurnWritebackInput): Promise<boolean> {
+        const hasAttempt = input.attemptId !== undefined;
+        const params: unknown[] = [
+            input.sessionId,
+            input.agentId,
+            input.model,
+            input.reasoningEffort,
+            input.turnIndex,
+            input.startedAt,
+            input.endedAt,
+            input.durationMs,
+            input.tokensInput,
+            input.tokensOutput,
+            input.tokensCacheRead,
+            input.tokensCacheWrite,
+            input.toolCalls,
+            input.toolErrors,
+            input.toolNames ?? [],
+            input.resultType,
+            input.errorMessage,
+            input.workerNodeId,
+            input.state,
+            input.lastActiveAt,
+            input.lastError,
+            input.waitReason,
+            input.currentIteration,
+        ];
+        if (hasAttempt) params.push(input.attemptId ?? null);
         const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) AS has_controls`,
-            [
-                input.sessionId,
-                input.agentId,
-                input.model,
-                input.reasoningEffort,
-                input.turnIndex,
-                input.startedAt,
-                input.endedAt,
-                input.durationMs,
-                input.tokensInput,
-                input.tokensOutput,
-                input.tokensCacheRead,
-                input.tokensCacheWrite,
-                input.toolCalls,
-                input.toolErrors,
-                input.toolNames ?? [],
-                input.resultType,
-                input.errorMessage,
-                input.workerNodeId,
-                input.state,
-                input.lastActiveAt,
-                input.lastError,
-                input.waitReason,
-                input.currentIteration,
-            ],
+            hasAttempt
+                ? `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::text) AS has_controls`
+                : `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) AS has_controls`,
+            params,
         );
         // VOID before migration 0082: null, so false.
         return rows[0]?.has_controls === true;

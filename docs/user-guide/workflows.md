@@ -330,8 +330,8 @@ not clean definition test benches as ordinary finished Workflows.
 
 **What just happened:** every save made a new revision, and each Workflow ran
 the revision it was started from. You can start any valid revision again, and
-a definition can have many Workflows running at once. A session can run up to
-50 sub-agents and Workflows at the same time.
+a definition can have many Workflows running at once. A session can hold up to
+100 sub-agents that have not ended (idle ones included) and active Workflows at the same time.
 
 **On a phone** the Workflow panel replaces the session, with the same header,
 graph, timeline and panels:
@@ -538,16 +538,24 @@ and an agent step sits at its Workflow's level.
    - an agent step whose Workflow is already at level 2 (such as a third nested
      Workflow, or a Workflow started by a level-2 sub-agent) sits at level 2
      and cannot delegate further.
-5. **Nothing inside a Workflow can start, change or save a Workflow.**
-   *Why:* a Workflow's shape comes from its definition, which you can read and
-   review before it runs. If agents could grow new Workflows from the inside,
-   the run would no longer match what you approved. Child Workflows are
-   declared in the definition, with `spawn` steps.
+5. **A session inside a Workflow may run only its own Workflows, within the same limits.**
+   An agent step and its sub-agents may save, test, start and control their own
+   Workflows with the built-in `workflow_definition` and `update_workflow`
+   tools, inside the level-2 depth limit and the 100-child budget. They cannot
+   change or control the enclosing Workflow or any ancestor Workflow
+   (`FORBIDDEN`), cannot answer `approval` states (`approval_respond` is
+   refused), cannot use person-mode MCP or HTTP definition routes
+   (`WORKFLOW_DEFINITION_TOOLS_REFUSED`), and keep the enclosing Workflow's
+   pinned workspace. A parent asked by its child to change a definition decides
+   on its own.
+   *Why:* a specialist agent works the same inside and outside a Workflow, while
+   the enclosing Workflow's pinned revision, depth cap, child budget and human
+   approval boundaries stay enforced.
 6. **An agent step's tool list applies to every sub-agent under it.**
    *Why:* delegating must not be a way around the limits that the Workflow's
    author set.
 7. **Width is limited too:**
-   - at most 50 sub-agents and Workflows running at once per session;
+   - at most 100 sub-agents that have not ended (idle ones included) and active Workflows per session;
    - per Workflow: 64 branches in one parallel step with 16 running at once,
      100 steps, and 1,000 step visits by default (10,000 at most).
 
@@ -636,7 +644,17 @@ on the SDK/HTTP Start request and through the portal the camel-case field is
 reasoning effort or context tier, and can name only an eligible model from the
 current Decision catalog. Every Decision node still requires an eligible
 Cluster Decision Default; an explicit override never falls back to chat or the
-first model. With no override, the default is pinned into the run.
+first model. With no override, the default is pinned into the run. Saving a
+valid Decision revision and admitting a fresh test (`workflow_definition`
+`test` or `update_workflow` `test`) enforce the same cluster requirement: the
+cluster must have an eligible, shared, credentialed Cluster Decision Default.
+A revision saved without one is marked invalid
+(`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) and cannot be tested
+(`DEFINITION_INVALID`); a fresh test of a revision saved earlier is refused
+with `WORKFLOW_DECISION_MODEL_UNAVAILABLE`. During test execution, however,
+Decision states are always intercepted and answered by fixtures or
+`test_respond`, so no live provider call, call-time credential lookup, or
+provider usage charge occurs.
 
 An agent can also ask a Decision model one question during its turn, without a
 Workflow, with the `decide` tool. It takes the same `choice`, `noul` and `score`
@@ -838,9 +856,9 @@ tool, `enable_workflows`. Turning them on adds the tools below and about
 | Tool | Who has it | Use it to |
 |---|---|---|
 | `enable_workflows` | A session with Workflows off | Turn Workflows on. |
-| `workflow_definition` | A session with Workflows on, not inside a Workflow | `list`, `read`, `save`, `start`, `test`, `card` and `delete` this session's definitions. |
+| `workflow_definition` | A session with Workflows on | `list`, `read`, `save`, `start`, `test`, `card` and `delete` this session's definitions. |
 | `read_workflow` | A session with Workflows on | Read one Workflow. |
-| `update_workflow` | A session with Workflows on, not inside a Workflow | Control one Workflow. |
+| `update_workflow` | A session with Workflows on | Control one Workflow (own Workflows; enclosing Workflow stays read-only, `approval_respond` refused inside a Workflow). |
 | `send_workflow_input` | A session with Workflows on | Give a waiting `receive` step a typed message. |
 | `respond_session_request` | A session with Workflows on | Answer a Workflow's request. |
 | `complete_workflow_node` | Only an agent step's own session | Finish that step. |
@@ -872,7 +890,7 @@ Errors to fix and retry: `DEFINITION_INVALID` (the revision cannot start),
 (someone saved since you read), `DEFINITION_LOCKED` (a package definition),
 `DEFINITION_IN_USE` (an active Workflow runs the definition or names it in a `spawn` state; ask the person — they stop or cancel it first, or wait for it to end),
 `WORKFLOW_SCRIPTS_DISABLED` (this deployment runs no scripts) and
-`CHILD_LIMIT` (the session runs 50 sub-agents and Workflows already).
+`CHILD_LIMIT` (the session already has 100 sub-agents that have not ended and active Workflows).
 Copying a package definition is a person's action. Deleting one of this
 session's own definitions works from `workflow_definition` `delete` or from the
 Workflow tab; finished Workflows keep their pinned revision copies.
@@ -914,7 +932,9 @@ check is made when the command arrives: a command allowed then still finishes
 if a session in between is deleted while it runs. A session above the
 starter controls the live run only; a test run of the definition stays with
 the session that started the Workflow. A session inside a Workflow (an agent
-step or one of its sub-agents) has no `update_workflow` at all. A refusal of a live Workflow is `FORBIDDEN`, and its
+step or one of its sub-agents) may control its own Workflows with
+`update_workflow` (except `approval_respond`), while the enclosing Workflow and
+any ancestor Workflow remain read-only. A refusal of a live Workflow is `FORBIDDEN`, and its
 message names the rule. After a Workflow is cleaned up, the session that
 started it and the sessions above that one still read its outcome with
 `read_workflow`; anyone else gets `WORKFLOW_NOT_FOUND`. `send_workflow_input`

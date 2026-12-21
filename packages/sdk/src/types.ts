@@ -1,4 +1,7 @@
 import type { Tool, SessionConfig } from "@github/copilot-sdk";
+import type { SessionHooks as CopilotV2SessionHooks } from "@microsoft/copilot-sdk";
+import type { CopilotSdkVersion } from "./copilot-sdk-version.js";
+import type { FeatureOwner } from "./feature-flags.js";
 import type { SessionStateStore } from "./session-store.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
@@ -39,6 +42,7 @@ export interface CycleReport {
 export type TurnAction =
     | { type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[] }
     | { type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; content?: string; events?: CapturedEvent[] }
+    | { type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] }
     | { type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] }
     | { type: "cron"; action: "cancel"; events?: CapturedEvent[] }
     | { type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] }
@@ -155,8 +159,21 @@ type IntakeDispatchCarrier = {
     intakeDispatch?: IntakeDispatchWitness;
 };
 
+/**
+ * Issue 513 (orchestration 1.0.88): the record of the session's opening prompt exists. Only an attempt of an opening
+ * prompt (a bootstrap prompt with a sender) sets it, and only on a result after which that prompt gets another
+ * attempt or is held: an error result and a gate's wait. It is true when a record step confirmed the record: an
+ * earlier one (the input said so), this attempt's turn start, or, for an attempt that ended before its turn start, a
+ * turn start of this turn index that the session row shows. An attempt that returned before any record step does not
+ * set it.
+ */
+type PromptRecordedCarrier = {
+    promptRecorded?: true;
+};
+
 export type TurnResult = TurnResultVariant & SnapshotCommitCarrier & WorkspaceAttachCarrier
-    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier;
+    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier
+    & PromptRecordedCarrier;
 
 type TurnResultVariant =
     | ({ type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[]; cycleReport?: CycleReport } & QueuedTurnActionCarrier)
@@ -172,6 +189,7 @@ type TurnResultVariant =
     // failed, and the provider's `retryAfterMs`; the orchestration picks the
     // wait length, and `seconds` is only a fallback for older handlers.
     | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
+    | ({ type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "cancel"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
@@ -255,6 +273,10 @@ export interface TurnOptions {
     liveTurn?: boolean;
     /** Orchestration turn index for this turn — used by stop-turn targeting. */
     turnIndex?: number;
+    /** Optional Copilot SDK v2 MessageOptions.source override. */
+    messageSource?: "user" | "system" | `agent-${string}` | `automation-${string}`;
+    /** Optional turn sender metadata used on SDK v2 to derive MessageOptions.source. */
+    messageSender?: { kind?: string; sessionId?: string; agentId?: string; display?: string } | unknown;
     /**
      * Calls per tool name in this turn (the `decide` per-turn cap). The runTurn activity passes one map to every run it
      * makes, so a run on a recovered handle keeps counting the same turn; without one, the run counts on its own.
@@ -302,7 +324,10 @@ export interface TurnOptions {
     mayStillSend?: () => boolean;
     /** Model summary text for the list_available_models tool. */
     modelSummary?: string;
-    /** Internal: startup/bootstrap turn that should not be recorded as a user message. */
+    /**
+     * Internal: startup/bootstrap turn. Its prompt is recorded as a message only when it is a session's opening prompt
+     * (it carries a sender; issue 513); the runtime's own bootstrap prompts are not recorded.
+     */
     bootstrap?: boolean;
     /**
      * F-C3: the turn of a ROOT session whose prompt is only the runtime's own words (the internal system-only prompt of a
@@ -412,6 +437,14 @@ export interface TurnOptions {
         workflowAgentSubtree?: boolean;
         /** Direct agent child only: the deadline of this turn's captured Workflow visit, read before scheduling. */
         workflowScheduleDeadline?(): Promise<{ deadlineAt: string }>;
+        /** Mint a per-session signal webhook capability endpoint (opt-in; raw token returned once). */
+        createSignalWebhook?(args: {
+            signal_name: string;
+            label?: string;
+            expires_in_seconds?: number;
+            max_uses?: number;
+            wake?: boolean;
+        }): Promise<string>;
         /**
          * Workflow real-agent test runs (design 05 agent mode real): this
          * session is in the subtree of a test run's agent state, so each of
@@ -933,6 +966,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     featureToolFingerprint?: string;
     /** Internal runtime-only Copilot tool selectors to exclude for this session. */
     excludedTools?: string[];
+    /** Runtime-only: whether this session retains at least one tool able to read files on the worker disk. */
+    canReadWorkerDisk?: boolean;
     /** Internal hash of resolved provider endpoint/credential; never serialized or exposed. */
     providerFingerprint?: string;
     /** Internal exact model admitted for this turn; a later CMS change aborts before execution. */
@@ -967,6 +1002,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     workflowMilestoneTurn?: boolean;
     /** Runtime-only: this turn uses the 1.0.84 spawn grant and ceiling schema. */
     toolCompositionTurn?: boolean;
+    /** Runtime-only: this turn runs on orchestration 1.0.89+ (runTurnV7) and supports signal control tools. */
+    signalsTurn?: boolean;
     /**
      * Workflow: this
      * turn's session is an agent state's own child (its stored lineage), so it
@@ -1048,8 +1085,29 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
      * SessionManager when it builds the CLI config. Runtime-only.
      */
     workspaceAdoption?: WorkspaceAdoptionReport;
-    tools?: Tool<any>[];
-    hooks?: SessionConfig["hooks"];
+    tools?: Array<Tool<any> & {
+        isTerminal?: boolean;
+        idempotent?: boolean;
+        exposure?: "automatic" | "explicit";
+        onlyOverridesBuiltInTool?: boolean;
+    }>;
+    hooks?: SessionConfig["hooks"] & Partial<Pick<CopilotV2SessionHooks, "onPostToolUseFailure" | "onSubagentStart" | "onSubagentStop" | "onAgentStop">>;
+    /** Explicit per-session Copilot SDK version pin (highest precedence; leave unset to follow env/flag). */
+    copilotSdkVersion?: CopilotSdkVersion;
+    /** Resolved active Copilot SDK version for the current turn (runtime-only, set by SessionManager). */
+    activeCopilotSdkVersion?: CopilotSdkVersion;
+    /** Optional session owner used for feature-flag resolution when no CMS catalog row is present. */
+    sessionOwner?: FeatureOwner | null;
+    /** Ignore PILOTSWARM_COPILOT_SDK_V2 env override when resolving copilot.sdk_v2 for this session (tests). */
+    ignoreCopilotSdkEnvOverride?: boolean;
+    /** Optional tool names exposed exclusively to native subagents via Tool.exposure = "explicit" on SDK v2. */
+    subagentOnlyTools?: string[];
+    /** Optional max characters for native subagent responses on SDK v2 before onSubagentStop truncates. */
+    maxNativeSubagentResponseChars?: number;
+    /** Bare SDK model name before v2 provider/model canonicalization (used to normalize subagent.* events). */
+    sdkModelName?: string;
+    /** Canonical v2 SDK model name (<provider>/<model>) when running on BYOK. */
+    canonicalSdkModel?: string;
     /**
     * Wall-clock cap on a single turn, in milliseconds. 0 = no cap;
     * undefined = the worker deployment setting or 20-minute SDK default.
@@ -1496,6 +1554,9 @@ export interface OrchestrationInput {
             sessionId: string;
             updateType: string;
             content?: string;
+            state?: "running" | "idle" | "completed" | "failed" | "cancelled";
+            next?: string;
+            summary?: string;
             cycleOrigin?: "cron" | "cron_at";
             cycleStatus?: CycleReportStatus;
             verdict?: ChildSessionVerdict;
@@ -1524,6 +1585,16 @@ export interface OrchestrationInput {
         /** Runtime-stamped parent that requested cleanup; never inferred from the reason. */
         requestedBy?: string;
     };
+
+    // ─── Durable signals (1.0.89+) ───────────────────────────
+    /** Active `wait_for_signal` or `wait_for_any` park carried across continue-as-new. */
+    pendingSignalWait?: import("./session-signals.js").PendingSignalWait;
+    /** True while a `wait_for_signal` park is suspended for an interrupting turn. */
+    signalWaitInterrupted?: boolean;
+    /** Recently accepted signal IDs for idempotency deduplication (max 128). */
+    recentSignalIds?: string[];
+    /** Most recent `wait_for_any` race outcome for observability. */
+    lastSignalRaceOutcome?: import("./session-signals.js").SignalRaceOutcome;
 
     // ─── Sub-agent state ─────────────────────────────────────
     /** Tracked sub-agents spawned by this orchestration. Carried across continueAsNew. */
@@ -2414,8 +2485,10 @@ export interface SessionStatusSignal {
     commandId?: string;
     cmdProcessing?: string;
     waitReason?: string;
+    waitKind?: "timer" | "signal" | "race" | "cron" | "input" | "agents";
     waitSeconds?: number;
     waitStartedAt?: number;
+    signalWait?: import("./session-signals.js").PendingSignalWait | null;
     cronActive?: boolean;
     cronInterval?: number;
     cronReason?: string;

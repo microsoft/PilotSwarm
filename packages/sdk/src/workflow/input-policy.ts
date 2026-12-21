@@ -1,4 +1,5 @@
 import { normalizeMessageSender, type MessageSender } from "../message-sender.js";
+import { mcpPermissionMethod } from "../permissions.js";
 import type { WorkflowLineage, WorkflowStore } from "./store.js";
 
 /**
@@ -129,9 +130,8 @@ export function effectiveChildLevel(
 }
 
 /**
- * A1 (Workflow Simplified, spec 14; owner decision E4): sessions inside a Workflow (an agent node's session and its
- * sub-agents: any session in an agent state's subtree) get no definition tools, and the server refuses the calls too.
- * Ordinary sub-agents outside every Workflow keep them (O3). The tools that create or change a definition:
+ * Workflow definition/control tool names filtered on person-mode MCP servers for sessions inside a Workflow
+ * (built-in scoped SDK tools are allowed on the session's own Workflows under Issue #570 Option A):
  */
 export const WORKFLOW_DEFINITION_TOOLS: readonly string[] = ["spawn_workflow", "update_workflow", "workflow_definition"];
 
@@ -174,11 +174,14 @@ export function workflowDefinitionMcpToolFilters(serverNames: Iterable<string>):
 
 /**
  * The same, where a call is permitted: a session inside a Workflow is refused any MCP tool named as a definition tool,
- * whatever its server and however it was offered, with the A1 words; every other request goes to `base` unchanged.
+ * whatever its server and however it was offered (a bare method or the runtime's `<server>-<method>` name), with the A1
+ * words; every other request goes to `base` unchanged.
  */
-export function workflowDefinitionMcpPermission<A extends unknown[], R>(base: (request: { kind?: string; toolName?: string } | undefined, ...rest: A) => R)
-    : (request: { kind?: string; toolName?: string } | undefined, ...rest: A) => R | { kind: "reject"; feedback: string } {
-    return (request, ...rest) => (request?.kind === "mcp" && typeof request.toolName === "string" && WORKFLOW_DEFINITION_MCP_TOOLS.includes(request.toolName)
+export function workflowDefinitionMcpPermission<A extends unknown[], R>(
+    base: (request: { kind?: string; serverName?: string; toolName?: string } | undefined, ...rest: A) => R)
+    : (request: { kind?: string; serverName?: string; toolName?: string } | undefined, ...rest: A) => R | { kind: "reject"; feedback: string } {
+    return (request, ...rest) => (request?.kind === "mcp"
+        && [request.toolName, mcpPermissionMethod(request, rest[0])].some(name => typeof name === "string" && WORKFLOW_DEFINITION_MCP_TOOLS.includes(name))
         ? { kind: "reject", feedback: WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT }
         : base(request, ...rest));
 }

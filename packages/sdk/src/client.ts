@@ -13,6 +13,13 @@ import {
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
+import {
+    buildSignalEnvelope,
+    createSignalError,
+    isSignalSupportedOrchestrationVersion,
+    type RaiseSignalOptions,
+    type RaiseSignalReceipt,
+} from "./session-signals.js";
 import type {
     PilotSwarmClientOptions,
     ManagedSessionConfig,
@@ -37,13 +44,14 @@ import type { FactStore } from "./facts-store.js";
 import { resolveStorageConfig } from "./storage-config.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import {
-    resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
 import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
+import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -52,6 +60,7 @@ const { SqliteProvider, Client } = require("duroxide");
 
 const WAIT_POLL_SLICE_MS = 10_000;
 const MAX_SESSION_LINEAGE_HOPS = 128;
+const SYNC_TURN_CURSORS_RETRY_DELAYS_MS = [50, 150] as const;
 
 function createAbortError(message: string, reason?: unknown): Error {
     if (reason instanceof Error) return reason;
@@ -64,6 +73,21 @@ function throwIfAborted(signal: AbortSignal | undefined, message: string): void 
     if (signal?.aborted) {
         throw createAbortError(message, signal.reason);
     }
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal | undefined, message: string): Promise<void> {
+    throwIfAborted(signal, message);
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(createAbortError(message, signal?.reason));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
 }
 
 /** A workflow session runs a workflow graph; it has no conversation to send to. */
@@ -377,6 +401,7 @@ export class PilotSwarmClient {
      * @throws If the agent is not found, is a system agent, or policy rejects it.
      */
     async createSessionForAgent(agentName: string, opts?: {
+        sessionId?: string;
         model?: string;
         reasoningEffort?: ManagedSessionConfig["reasoningEffort"];
         contextTier?: ManagedSessionConfig["contextTier"];
@@ -401,6 +426,7 @@ export class PilotSwarmClient {
         }
 
         const session = await this.createSession({
+            ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
             model: opts?.model,
             reasoningEffort: opts?.reasoningEffort,
             contextTier: opts?.contextTier,
@@ -565,9 +591,9 @@ export class PilotSwarmClient {
         const cmsRow = await this._catalog.getSession(sessionId).catch(() => null);
         let shouldTreatAsActive = cmsRow?.orchestrationId === orchestrationId && cmsRow?.state !== "pending";
 
-        // Sync tracking state from the live orchestration so the client
-        // doesn't mistake pre-existing KV data (from prior turns) as new.
-        // Without this, sendAndWait returns stale responses after worker restarts.
+        // Best-effort pre-seed of live status and cursor state on resume. Every
+        // send() and sendAndWait() strictly resyncs cursors via _syncTurnCursors()
+        // before enqueueing, so a failed read here cannot return a stale reply.
         try {
             const [instanceInfo, orchStatus] = await Promise.all([
                 this.duroxideClient!.getInstanceInfo(orchestrationId),
@@ -588,7 +614,8 @@ export class PilotSwarmClient {
                 }
             }
         } catch {
-            // Best-effort — if getStatus fails, we'll still work (may see a stale response on first poll)
+            // Best-effort: a pending session has no instance yet (getInstanceInfo
+            // throws not-found), and send()/sendAndWait() resync cursors strictly.
         }
 
         if (shouldTreatAsActive) {
@@ -600,26 +627,50 @@ export class PilotSwarmClient {
         return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest);
     }
 
-    private async _syncTurnCursors(orchestrationId: string): Promise<void> {
-        if (!this.duroxideClient) return;
-        try {
-            const orchStatus = await this.duroxideClient.getStatus(orchestrationId);
-            this.lastSeenStatusVersion.set(orchestrationId, Number(orchStatus.customStatusVersion) || 0);
-            const customStatus = orchStatus.customStatus
-                ? (typeof orchStatus.customStatus === "string" ? JSON.parse(orchStatus.customStatus) : orchStatus.customStatus)
-                : null;
-            this.lastSeenIteration.set(
-                orchestrationId,
-                typeof customStatus?.iteration === "number" ? customStatus.iteration : -1,
-            );
-            this.lastSeenResponseVersion.set(
-                orchestrationId,
-                Number(customStatus?.responseVersion) || 0,
-            );
-        } catch {
-            // A new session has no orchestration status yet. The send path will
-            // create it, and zero cursors are correct for its first response.
+    private async _syncTurnCursors(orchestrationId: string, signal?: AbortSignal): Promise<void> {
+        if (!this.duroxideClient || typeof this.duroxideClient.getStatus !== "function") return;
+        const abortMessage = `PilotSwarmClient sync aborted (${orchestrationId})`;
+        throwIfAborted(signal, abortMessage);
+
+        // duroxide getStatus() returns { status: "NotFound", customStatusVersion: 0 }
+        // for a new session without throwing, so zero cursors are recorded normally.
+        // Thrown errors indicate real read failures: retry briefly, then rethrow
+        // so send()/sendAndWait() fail before enqueueing the prompt.
+        let orchStatus: any;
+        for (let attempt = 0; ; attempt++) {
+            const duroxideClient = this.duroxideClient;
+            if (!duroxideClient || typeof duroxideClient.getStatus !== "function") {
+                throwIfAborted(signal, abortMessage);
+                throw new Error(`PilotSwarmClient stopped while syncing turn cursors (${orchestrationId})`);
+            }
+            try {
+                orchStatus = await duroxideClient.getStatus(orchestrationId);
+                if (!orchStatus || typeof orchStatus !== "object") {
+                    throw new Error(`Invalid orchestration status for ${orchestrationId}`);
+                }
+                break;
+            } catch (err) {
+                throwIfAborted(signal, abortMessage);
+                if (attempt >= SYNC_TURN_CURSORS_RETRY_DELAYS_MS.length) {
+                    throw err;
+                }
+                await sleepWithAbort(SYNC_TURN_CURSORS_RETRY_DELAYS_MS[attempt], signal, abortMessage);
+            }
         }
+
+        throwIfAborted(signal, abortMessage);
+        const customStatus = orchStatus.customStatus
+            ? (typeof orchStatus.customStatus === "string" ? JSON.parse(orchStatus.customStatus) : orchStatus.customStatus)
+            : null;
+        this.lastSeenStatusVersion.set(orchestrationId, Number(orchStatus.customStatusVersion) || 0);
+        this.lastSeenIteration.set(
+            orchestrationId,
+            typeof customStatus?.iteration === "number" ? customStatus.iteration : -1,
+        );
+        this.lastSeenResponseVersion.set(
+            orchestrationId,
+            Number(customStatus?.responseVersion) || 0,
+        );
     }
 
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
@@ -648,6 +699,21 @@ export class PilotSwarmClient {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        return this._deleteSession(sessionId);
+    }
+
+    /**
+     * @internal
+     * Delete a session and its descendants. When `skipSelfOrchestrationCancel`
+     * is true (used by a session's own orchestration delete activity in 1.0.88+),
+     * descendants are still cancelled via Duroxide, while the target session's
+     * own orchestration is left to commit its command response and return
+     * `"deleted"` itself.
+     */
+    async _deleteSession(
+        sessionId: string,
+        opts?: { skipSelfOrchestrationCancel?: boolean },
+    ): Promise<void> {
         // Guard: refuse to delete system sessions (CMS will also throw)
         const session = await this._catalog.getSession(sessionId);
         if (session?.isSystem) {
@@ -674,7 +740,7 @@ export class PilotSwarmClient {
             }
         }
 
-        await this._deleteOneSession(sessionId, visited);
+        await this._deleteOneSession(sessionId, visited, opts?.skipSelfOrchestrationCancel === true);
     }
 
     /**
@@ -683,7 +749,11 @@ export class PilotSwarmClient {
      * (blocking any in-flight spawn) and scans direct child Workflows and bare
      * claims before cancelling the controller.
      */
-    private async _deleteOneSession(sessionId: string, visited: Set<string> = new Set()): Promise<void> {
+    private async _deleteOneSession(
+        sessionId: string,
+        visited: Set<string> = new Set(),
+        skipOrchestrationCancel = false,
+    ): Promise<void> {
         if (visited.has(sessionId)) return;
         visited.add(sessionId);
         const existing = await this._catalog.getSession(sessionId);
@@ -692,6 +762,7 @@ export class PilotSwarmClient {
         this.nestingLevels.delete(sessionId);
 
         // CMS: soft-delete (source of truth)
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
         await this._catalog.softDeleteSession(sessionId);
         this.sessionEventHandles.get(sessionId)?._closeEventSubscriptions();
         this.sessionEventHandles.delete(sessionId);
@@ -719,9 +790,10 @@ export class PilotSwarmClient {
             }
         }
 
-        // Duroxide: cancel orchestration (best effort)
+        // Duroxide: cancel orchestration (best effort), unless this session's
+        // own orchestration is completing a graceful delete.
         const orchestrationId = `session-${sessionId}`;
-        if (this.duroxideClient) {
+        if (!skipOrchestrationCancel && this.duroxideClient) {
             try {
                 await this.duroxideClient.cancelInstance(orchestrationId, "Session deleted");
             } catch {}
@@ -795,24 +867,72 @@ export class PilotSwarmClient {
         trace("[client] start complete");
     }
 
+    private _workflowSharedCredentialsLoader(): () => Promise<ProviderCredential[]> {
+        let pending: Promise<ProviderCredential[]> | null = null;
+        return () => {
+            if (pending) return pending;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve([]);
+            const read = typeof store.sharedCredentials === "function"
+                ? store.sharedCredentials()
+                : store.allCredentials();
+            pending = read.catch((err) => {
+                pending = null;
+                throw err;
+            });
+            return pending;
+        };
+    }
+
+    /** @internal Per-request Decision admission callbacks sharing one shared-credential read and one default read. */
+    _workflowDecisionAdmission(): {
+        decisionCapability: () => Promise<ClusterDecisionCapability>;
+        resolveDecisionProviderBindings: (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>>;
+    } {
+        const loadCredentials = this._workflowSharedCredentialsLoader();
+        let pendingDefault: ReturnType<ProviderStore["getClusterDecisionDefault"]> | null = null;
+        const loadDefault = () => {
+            if (pendingDefault) return pendingDefault;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve({ provider: null, model: null, reasoning: null, context: null });
+            pendingDefault = store.getClusterDecisionDefault().catch((err) => {
+                pendingDefault = null;
+                throw err;
+            });
+            return pendingDefault;
+        };
+        return {
+            decisionCapability: this._workflowDecisionCapability(loadCredentials, loadDefault),
+            resolveDecisionProviderBindings: this._workflowDecisionProviderBindings(loadCredentials),
+        };
+    }
+
     /** @internal Fresh Cluster Decision capability for Workflow save and Start admission. */
-    _workflowDecisionCapability(): () => Promise<ClusterDecisionCapability> {
+    _workflowDecisionCapability(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+        loadDefault?: () => ReturnType<ProviderStore["getClusterDecisionDefault"]>,
+    ): () => Promise<ClusterDecisionCapability> {
         return async () => {
             const store = this._catalog?.providers;
             if (!store || !this._modelProviderTypes) {
                 return { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };
             }
-            const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+            const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+            const readDefault = loadDefault ?? (() => store.getClusterDecisionDefault());
+            const [credentials, configured] = await Promise.all([readCredentials(), readDefault()]);
             return resolveClusterDecisionCapability(this._modelProviderTypes, credentials, configured);
         };
     }
 
     /** @internal Pin shared Decision models to their CMS provider incarnation at Workflow Start. */
-    _workflowDecisionProviderBindings(): (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
+    _workflowDecisionProviderBindings(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+    ): (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
         return async models => {
             const store = this._catalog?.providers;
             if (!store || !this._modelProviderTypes) return Object.fromEntries(models.map(model => [model, null]));
-            const credentials = await store.allCredentials();
+            const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+            const credentials = await readCredentials();
             return Object.fromEntries(models.map(model => [model,
                 resolveRuntimeDecisionProviderBinding(this._modelProviderTypes, credentials, model)]));
         };
@@ -1186,7 +1306,7 @@ export class PilotSwarmClient {
         // A cached handle may have sent fire-and-forget turns whose responses
         // nobody observed. Snapshot the durable cursors immediately before this
         // prompt so sendAndWait cannot return one of those earlier responses.
-        await this._syncTurnCursors(`session-${sessionId}`);
+        await this._syncTurnCursors(`session-${sessionId}`, opts?.signal);
         const orchestrationId = await this._ensureOrchestrationAndSend(sessionId, prompt, opts);
 
         return this._waitForTurnResult(
@@ -1209,6 +1329,127 @@ export class PilotSwarmClient {
         // enqueue so a following wait() cannot consume the prior turn.
         await this._syncTurnCursors(`session-${sessionId}`);
         return this._ensureOrchestrationAndSend(sessionId, prompt, opts);
+    }
+
+    /** @internal */
+    async _raiseSignal(
+        sessionId: string,
+        name: string,
+        opts?: RaiseSignalOptions,
+    ): Promise<RaiseSignalReceipt> {
+        const signalId = opts?.signalId ?? crypto.randomUUID();
+        const { envelope } = buildSignalEnvelope({
+            name,
+            signalId,
+            source: opts?.source ?? { kind: "api" },
+            data: opts?.data,
+            payloadRef: opts?.payloadRef,
+            wake: opts?.wake === true,
+        });
+
+        await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
+
+        const orchestrationId = `session-${sessionId}`;
+        const cmsRow = await this._catalog.getSession(sessionId).catch(() => null);
+        if (!cmsRow) {
+            throw createSignalError("NOT_FOUND", 404, `Session ${sessionId.slice(0, 8)} was not found.`);
+        }
+        if ((cmsRow as any).serviceKind) {
+            throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a service session and cannot receive signals.`);
+        }
+        if (cmsRow.sessionKind === "workflow") {
+            throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
+        }
+        await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "raiseSignal");
+
+        if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || cmsRow.state === "completed") {
+            throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal (${cmsRow.state}) and cannot accept signals.`);
+        }
+
+        let existingStatus: string | undefined;
+        try {
+            existingStatus = (await this.duroxideClient.getStatus(orchestrationId))?.status;
+        } catch {
+            existingStatus = undefined;
+        }
+        if (existingStatus === "Completed" || existingStatus === "Failed" || existingStatus === "Terminated") {
+            throw createSignalError("SESSION_TERMINAL", 410, `Session ${sessionId.slice(0, 8)} is terminal and cannot accept signals.`);
+        }
+
+        if (existingStatus === "Running") {
+            const existingVersion = await this._readOrchestrationVersion(orchestrationId);
+            if (existingVersion && !isSignalSupportedOrchestrationVersion(existingVersion)) {
+                throw createSignalError(
+                    "SIGNALS_UNSUPPORTED",
+                    409,
+                    `Session ${sessionId.slice(0, 8)} runs orchestration ${existingVersion}; durable signals require 1.0.89+.`,
+                );
+            }
+        } else if (!this.activeOrchestrations.has(sessionId)) {
+            const startVersion = this.sessionStartVersion ?? DURABLE_SESSION_LATEST_VERSION;
+            if (!isSignalSupportedOrchestrationVersion(startVersion)) {
+                throw createSignalError(
+                    "SIGNALS_UNSUPPORTED",
+                    409,
+                    `Session ${sessionId.slice(0, 8)} is configured to start at orchestration ${startVersion}; durable signals require 1.0.89+.`,
+                );
+            }
+            const serializableConfig: SerializableSessionConfig = {
+                ...((this.sessionConfigs.get(sessionId) ?? {}) as SerializableSessionConfig),
+                ...(cmsRow.model ? { model: cmsRow.model } : {}),
+                ...(cmsRow.reasoningEffort ? { reasoningEffort: cmsRow.reasoningEffort as any } : {}),
+                ...(cmsRow.contextTier ? { contextTier: cmsRow.contextTier as any } : {}),
+                ...(this.config.waitThreshold != null ? { waitThreshold: this.config.waitThreshold } : {}),
+            };
+            if (cmsRow.isSystem) this.systemSessions.add(sessionId);
+            const { parentSessionId, nestingLevel } = await this._restoreLineageForStart(sessionId, cmsRow);
+            const agentId = this.sessionAgentIds.get(sessionId) ?? cmsRow.agentId;
+            const input: OrchestrationInput = {
+                sessionId,
+                config: serializableConfig,
+                sourceOrchestrationVersion: startVersion,
+                iteration: 0,
+                blobEnabled: true,
+                dehydrateThreshold: this.config.dehydrateThreshold ?? 29,
+                idleTimeout: parentSessionId ? -1 : (this.config.dehydrateOnIdle ?? 1_800),
+                inputGracePeriod: parentSessionId ? -1 : (this.config.dehydrateOnInputRequired ?? 30),
+                checkpointInterval: this.config.checkpointInterval ?? -1,
+                rehydrationMessage: this.config.rehydrationMessage,
+                ...(parentSessionId ? { parentSessionId } : {}),
+                ...(nestingLevel != null ? { nestingLevel } : {}),
+                ...(this.systemSessions.has(sessionId) ? { isSystem: true } : {}),
+                ...(agentId ? { agentId } : {}),
+                ...(this._sessionPolicy ? { sessionPolicy: this._sessionPolicy } : {}),
+                ...(this._allowedAgentNames.length > 0 ? { allowedAgentNames: this._allowedAgentNames } : {}),
+            };
+            await this.duroxideClient.startOrchestrationVersioned(
+                orchestrationId,
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                input,
+                startVersion,
+            );
+            this.activeOrchestrations.set(sessionId, orchestrationId);
+            await this._catalog.updateSession(sessionId, {
+                orchestrationId,
+                ...(envelope.wake ? { state: "running" } : {}),
+                lastActiveAt: new Date(),
+            }).catch(() => {});
+        }
+
+        await this.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({ signal: envelope }),
+        );
+
+        return {
+            sessionId,
+            signalId: envelope.signalId,
+            name: envelope.name,
+            wake: envelope.wake,
+            raisedAt: envelope.raisedAt,
+            accepted: true,
+        };
     }
 
     /** @internal */
@@ -1329,6 +1570,7 @@ export class PilotSwarmClient {
 
     /** @internal */
     async _getSessionInfo(sessionId: string, options?: { includeResultSource?: boolean }): Promise<PilotSwarmSessionInfo> {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadRow
         const cmsRow = await this._catalog.getSession(sessionId);
 
         // Merge with live customStatus for real-time fields
@@ -1338,6 +1580,7 @@ export class PilotSwarmClient {
 
         if (this.duroxideClient) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
                 orchStatus = await this.duroxideClient.getStatus(orchestrationId);
                 if (orchStatus.customStatus) {
                     try {
@@ -1415,31 +1658,29 @@ export class PilotSwarmClient {
             const message = typeof customStatus?.error === "string" && customStatus.error.trim() ? customStatus.error.trim() : null;
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
-        } else if (
-            cmsRow
-            // A workflow's row is written by the workflow store; a failed one is its run's end (F-C2, see
-            // resolveStaleRunningRowRecovery).
-            && cmsRow.sessionKind !== "workflow"
-            && orchStatus.status === "Running"
-            && (cmsRow.state === "error" || cmsRow.state === "failed")
-        ) {
-            const recoveredState =
-                typeof customStatus?.status === "string"
-                    && customStatus.status !== "error"
-                    && customStatus.status !== "failed"
-                    ? customStatus.status
-                    : "running";
-            await this._catalog.updateSession(sessionId, {
-                state: recoveredState,
-                lastError: null,
-                ...(recoveredState === "waiting" || recoveredState === "input_required"
-                    ? {}
-                    : { waitReason: null }),
-            }).catch(() => {});
+        } else if (cmsRow) {
+            // TLA+: docs/formal/session-orchestration/OwnedRetry.tla StatusRead
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
+            const recoveredState = resolveStaleRunningRowRecovery({
+                rowState: cmsRow.state,
+                status: customStatus?.status,
+                orchestrationStatus: orchStatus.status,
+                sessionKind: cmsRow.sessionKind,
+            });
+            if (recoveredState) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientWrite
+                await this._catalog.updateSession(sessionId, {
+                    state: recoveredState,
+                    lastError: null,
+                    ...(recoveredState === "waiting" || recoveredState === "input_required"
+                        ? {}
+                        : { waitReason: null }),
+                }).catch(() => {});
+            }
         }
 
         const effectiveError = (status === "error" || status === "failed")
-            ? (orchStatus.status === "Failed" ? orchStatus.error : (cmsRow?.lastError ?? undefined))
+            ? (orchStatus.status === "Failed" ? orchStatus.error : (customStatus?.error ?? cmsRow?.lastError ?? undefined))
             : undefined;
         const completedResponse = customStatus.turnResult?.type === "completed"
             ? customStatus.turnResult
@@ -1784,23 +2025,41 @@ export class PilotSwarmSession {
     }
 
     /**
+     * Raise a typed durable signal (`SessionSignalV1`) into this session.
+     * Start-aware: starts a pending session at the latest orchestration version
+     * and enqueues the signal onto the durable `messages` queue.
+     */
+    async raiseSignal(name: string, opts?: RaiseSignalOptions): Promise<RaiseSignalReceipt> {
+        return this.client._raiseSignal(this.sessionId, name, opts);
+    }
+
+    /**
+     * @deprecated Use `raiseSignal()` for typed durable signals.
      * Enqueue a custom event on this session's message queue. F-FU9-2: the event's own `sender` is never trusted (a
      * client could label a person's prompt as an agent's or the runtime's and so merge it with one, FU-9): it is
      * dropped, and `opts.sender`, which the API edge stamps from the validated caller as for sendMessage, is used.
      */
     async sendEvent(eventName: string, data: unknown, opts?: { sender?: MessageSender }): Promise<void> {
-        // Durable workflow intake (design workflow-durable-intake.md section 3): `workflowIntake` is reserved on a
-        // session's message queue, where only a workflow's delivery puts it on a copy. This is the generic event
-        // ingress every transport reaches; it refuses the field (defense in depth: the recipient's claim verifies every
-        // envelope against the store), on the event as given and in its text: the event is serialized once, and that
-        // text, the one enqueued, is checked, so a toJSON cannot add the field after the check. A value JSON cannot
-        // serialize throws as before.
-        const reserved = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
-            && Object.hasOwn(value, "workflowIntake");
-        const refusal = () => Object.assign(new Error("A session event cannot carry the reserved field workflowIntake."), { code: "INVALID_REQUEST", status: 400 });
-        if (reserved(data)) throw refusal();
+        // Durable workflow intake & signals: `workflowIntake` and `signal` are reserved on a
+        // session's message queue. This generic event ingress refuses both fields (defense in depth),
+        // checked on the input object and again after JSON serialization so a toJSON cannot add them.
+        const reservedField = (value: unknown): string | null => {
+            if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+            if (Object.hasOwn(value, "workflowIntake")) return "workflowIntake";
+            if (Object.hasOwn(value, "signal")) return "signal";
+            return null;
+        };
+        const refusal = (field: string) => Object.assign(
+            new Error(`A session event cannot carry the reserved field ${field}.`),
+            { code: "INVALID_REQUEST", status: 400 },
+        );
+        const rawField = reservedField(data);
+        if (rawField) throw refusal(rawField);
         let serialized = JSON.stringify(data);
-        if (serialized !== undefined && reserved(JSON.parse(serialized))) throw refusal();
+        if (serialized !== undefined) {
+            const parsedField = reservedField(JSON.parse(serialized));
+            if (parsedField) throw refusal(parsedField);
+        }
         if (serialized !== undefined) {
             const parsed = JSON.parse(serialized);
             if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -1958,7 +2217,7 @@ export class PilotSwarmSession {
                 if (this.handlers.size === 0) break;
                 const events = await catalog.getSessionEvents(
                     this.sessionId,
-                    this.lastSeenSeq,
+                    this.lastSeenSeq > 0 ? this.lastSeenSeq : undefined,
                     PilotSwarmSession.PAGE_SIZE,
                 );
                 for (const event of events) {

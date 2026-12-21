@@ -3533,48 +3533,6 @@ export class WorkflowStore {
         });
     }
 
-    /** Persist a failed host revalidation on the exact draft revision without promoting or running it. */
-    async invalidateDraftRevision(input: {
-        workflowSessionId: string;
-        expectedRevision: number;
-        definitionHash: string;
-        operation: "publish" | "publish_and_start";
-        compiled: WorkflowCompileResult;
-    }): Promise<WorkflowDefinitionReceipt> {
-        if (input.compiled.valid) {
-            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A valid compilation cannot invalidate a draft revision.");
-        }
-        return this.transaction(async client => {
-            await this.requireLiveSession(client, input.workflowSessionId);
-            const definition = await this.lockDefinition(client, input.workflowSessionId);
-            assertNotDeleted(definition);
-            requireNotSessionPinned(definition, input.operation);
-            if (definition.state === "published") {
-                throw new WorkflowStoreError("DEFINITION_IMMUTABLE", "This workflow is already published.",
-                    { publishedRevision: definition.publishedRevision });
-            }
-            if (definition.currentRevision !== input.expectedRevision) {
-                throw new WorkflowStoreError("REVISION_CONFLICT", `The draft is at revision ${definition.currentRevision}, not ${input.expectedRevision}.`,
-                    { currentRevision: definition.currentRevision });
-            }
-            const revision = await this.readRevisionRow(client, input.workflowSessionId, input.expectedRevision);
-            if (revision.yamlSha256 !== input.definitionHash || input.compiled.yamlSha256 !== revision.yamlSha256) {
-                throw new WorkflowStoreError("DEFINITION_HASH_MISMATCH", "The definition hash does not match the reviewed revision.",
-                    { revision: revision.revision, yamlSha256: revision.yamlSha256 });
-            }
-            if (revision.valid) {
-                await client.query(
-                    `UPDATE ${this.t.revisions}
-                        SET valid = false, diagnostics = $3, ir = NULL, ir_sha256 = NULL
-                      WHERE workflow_session_id = $1 AND revision = $2`,
-                    [input.workflowSessionId, input.expectedRevision, canonicalJson(input.compiled.diagnostics)],
-                );
-                await client.query(`UPDATE ${this.t.definitions} SET updated_at = now() WHERE workflow_session_id = $1`, [input.workflowSessionId]);
-            }
-            return this.receiptFor(input.operation, definition,
-                await this.readRevisionRow(client, input.workflowSessionId, input.expectedRevision), null);
-        });
-    }
 
     /** Publish the exact reviewed draft revision; optionally admit its live run atomically. */
     async publish(input: {
@@ -9565,7 +9523,21 @@ export class WorkflowStore {
         const { rows } = await this.pool.query(`SELECT mode, test_fixtures FROM ${this.t.runs} WHERE run_id = $1`, [runId]);
         if (!rows[0]) throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
         if (str(rows[0], "mode") !== "test") throw new WorkflowStoreError("RUN_NOT_TEST", `Run ${runId} is not a test run.`);
-        return jsonOrNull(rows[0], "test_fixtures") ?? [];
+        const text = strOrNull(rows[0], "test_fixtures");
+        if (text === null) return [];
+        let value: unknown;
+        try { value = JSON.parse(text); }
+        catch (error) {
+            throw new WorkflowJsonError(`stored JSON does not parse: ${error instanceof Error ? error.message : String(error)}`, "test_fixtures");
+        }
+        if (isJsonObject(value) && value.version === 2 && Array.isArray(value.fixtures)
+            && Object.keys(value).every(key => key === "version" || key === "fixtures")) {
+            // Only the known storage envelope is exempt from the legacy list's depth budget.
+            assertJsonValue(value.fixtures, "test_fixtures.fixtures");
+        } else {
+            assertJsonValue(value, "test_fixtures");
+        }
+        return value ?? [];
     }
 
     async readInterception(interceptionId: string): Promise<WorkflowTestInterception | null> {

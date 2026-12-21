@@ -81,6 +81,28 @@ test("the Decision-era and Workflow rerun migrations 0096-0104 quote-escape the 
     assert.match(m104.steps[6], /CREATE INDEX CONCURRENTLY IF NOT EXISTS workflow_runs_by_rerun_of_workflow/);
 });
 
+test("0106 publishes copilot.sdk_v2 and quote-escapes the schema identifier", () => {
+    const m106 = migrations.find(migration => migration.version === "0106");
+    assert.ok(m106, "migration 0106 must be registered");
+    assert.equal(m106.name, "copilot_sdk_v2_flag");
+    assert.match(m106.sql, /'copilot\.sdk_v2'/);
+    assert.match(m106.sql, /'migration:0106'/);
+    const quoted106 = CMS_MIGRATIONS('pilot"swarm').find(migration => migration.version === "0106");
+    assert.ok(quoted106?.sql.includes('"pilot""swarm".'), '0106 must write the schema as "pilot""swarm"');
+    assert.ok(!quoted106?.sql.includes('"pilot"swarm"'), "0106 must not write the schema name unescaped");
+});
+
+test("0111 quote-escapes the schema name and keeps cms_provider_delete's signature", () => {
+    const m111 = CMS_MIGRATIONS('pilot"swarm').find(migration => migration.version === "0111");
+    assert.ok(m111, "migration 0111 must be registered");
+    assert.equal(m111.name, "provider_delete_moves_sessions");
+    assert.ok(m111.sql.includes('"pilot""swarm".'), "0111 must write the schema as \"pilot\"\"swarm\"");
+    assert.ok(!m111.sql.includes('"pilot"swarm"'), "0111 must not write the schema name unescaped");
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN\s*\) RETURNS BIGINT/);
+    // A caller without a model catalog still calls it with three arguments.
+    assert.match(m111.sql, /FUNCTION "pilot""swarm"\.cms_provider_delete_moving_sessions\(\s*p_name TEXT, p_actor BIGINT, p_is_admin BOOLEAN, p_runnable JSONB DEFAULT NULL\s*\) RETURNS JSONB/);
+});
+
 // Extract the RETURNS TABLE column list of a named function from a SQL blob.
 // Matches the LAST definition in the blob (later migrations win).
 function returnsTableColumns(sql, fnName) {
@@ -126,4 +148,15 @@ test("0028: drops the old SETOF signature and joins owners", () => {
     // comment legitimately mentions the old "RETURNS SETOF sessions" shape.
     const code = sql.split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
     assert.doesNotMatch(code, /RETURNS SETOF/, "paged list must not regress to SETOF sessions");
+});
+
+test("0110 replaces both cms_get_session_events overloads with p_after_seq >= 0 and escapes quoted schemas", () => {
+    const m110 = migrations.find((m) => m.version === "0110");
+    assert.ok(m110, "migration 0110 must be registered");
+    assert.equal(m110.name, "session_events_after_seq_zero");
+    const quoted110 = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0110");
+    assert.ok(quoted110?.sql.includes('"pilot""swarm".'), '0110 must write the schema as "pilot""swarm"');
+    assert.ok(!quoted110?.sql.includes('"pilot"swarm"'), "0110 must not write the schema name unescaped");
+    const matches = m110.sql.match(/IF p_after_seq IS NOT NULL AND p_after_seq >= 0 THEN/g) || [];
+    assert.equal(matches.length, 2, "0110 must update both 3-arg and 4-arg cms_get_session_events overloads");
 });

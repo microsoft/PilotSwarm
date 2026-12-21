@@ -25,7 +25,7 @@ test("1.0.84 is a distinct handler while 1.0.83 retains its frozen replay tree",
     assert.match(read("orchestration_1_0_83/index.ts"), /durableSessionOrchestration_1_0_83/);
     assert.match(read("orchestration_1_0_83/runtime.ts"), /"workflow-intake-v1"/);
     assert.match(read("orchestration/runtime.ts"), /LIVE_SESSION_PROXY_CONTRACT/);
-    assert.match(read("orchestration/proxy-contract.ts"), /"tool-composition-v1"/);
+    assert.match(read("orchestration/proxy-contract.ts"), /"signals-v1"/);
 });
 
 test("only composition turns expose grant and tools; every turn keeps the deprecated tool_names compatibility path", () => {
@@ -141,7 +141,9 @@ test("current spawn accepts tool_names alone and refuses only a combination with
     assert.equal(queued[0].toolNames[0], "read_facts");
     for (const extra of [{ grant: "none" }, { tools: "none" }]) {
         const result = await makeTool().handler({ task: "Fixture", tool_names: ["read_facts"], ...extra });
-        assert.match(result, /cannot be combined/);
+        assert.equal(result.resultType, "failure");
+        assert.match(result.error, /cannot be combined/);
+        assert.match(result.textResultForLlm, /cannot be combined/);
     }
 });
 

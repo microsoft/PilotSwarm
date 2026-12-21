@@ -521,7 +521,7 @@ class Ctx {
             record = (await this.store.getCanvasCommentSettings?.(this.sid, this.slot)) ?? null;
         } catch { record = null; }
         // The record is current when no revision was minted after its draw. Otherwise (no record, a draw before
-        // migration 0107, or a record write that failed after its event) the latest draw event decides.
+        // migration 0114, or a record write that failed after its event) the latest draw event decides.
         if (record && record.drawnRev > 0 && (record.latestRev === undefined || record.latestRev <= record.drawnRev)) return record;
         const latest = await latestCanvasEventData(this.store, this.sid, this.slot);
         if (record && record.drawnRev >= latest.rev && record.drawnRev > 0) return record;

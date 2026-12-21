@@ -72,6 +72,13 @@ import {
 } from "./utils.js";
 import { intakeBeforeAttempt, intakeResultEvent, intakeReusesThrownTurnKey, noteIntakeAttempt, noteIntakeResult, noteIntakeThrew } from "./intake-wiring.js";
 import { dropWorkflowTurnFailure, oweWorkflowTurnFailure, settleWorkflowTurnFailure } from "./workflow-turn-failure.js";
+import {
+    armSignalWait,
+    cancelSignalWait,
+    rearmSignalWaitAfterTurn,
+    resolveSignalWaitTimeout,
+} from "./signals.js";
+import { systemSender } from "../message-sender.js";
 
 // ─── runTurn error / retry handling ─────────────────────────
 
@@ -87,6 +94,14 @@ interface RetryContext {
     attachments?: PromptAttachmentRef[];
     /** Phase tag stamped on emitted lossy_handoff / dehydrate events. */
     phase: "runTurn.throw" | "turn.result.error";
+    /** Issue 513 (1.0.88): the prompt's bootstrap flag. Every attempt of a prompt keeps it. */
+    bootstrap: boolean;
+    /**
+     * Issue 513 (1.0.88): the record of this opening prompt exists. A record step confirmed it, and the turn
+     * activity's result said so (TurnResult.promptRecorded). A thrown attempt gives no result: it leaves the bit
+     * as it was. Never set because an attempt returned, and never set for a prompt that is no opening prompt.
+     */
+    promptRecorded: boolean;
 }
 
 function currentModelLabel(runtime: DurableSessionRuntime): string {
@@ -131,6 +146,7 @@ function* handleConnectionClosedRetry(
     rc: RetryContext,
 ): Generator<any, void, any> {
     const { state } = runtime;
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
     if (state.retryCount <= COPILOT_CONNECTION_CLOSED_MAX_RETRIES) {
         yield* noteIntakeAttempt(runtime, { kind: "retrying" });
         const retryDetail = buildConnectionClosedRetryDetail(state.retryCount);
@@ -158,7 +174,7 @@ function* handleConnectionClosedRetry(
         }
 
         yield runtime.ctx.scheduleTimer(COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS * 1000);
-        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc))));
+        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
         return;
     }
 
@@ -192,8 +208,10 @@ function* handleConnectionClosedRetry(
             retryDelaySeconds: COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS,
             nextStep: "release_affinity_and_resume_on_any_worker",
         });
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, RunDead
         yield* versionedContinueAsNew(runtime, continueInput(runtime, {
-            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true),
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded),
             retryCount: 0,
             rehydrationMessage: buildLossyHandoffRehydrationMessage(errorMessage),
         }));
@@ -227,10 +245,17 @@ function promptEnvelope(rc: RetryContext): Partial<OrchestrationInput> {
 // 1.0.83 (ordinary retry ownership; review Q-W2-7): every retry passes these
 // overrides through state.ts ownedRetryOverrides, so the retry is owed apart
 // from the pending prompt, which keeps the follow-ups and their own fields.
+//
+// Issue 513 (1.0.88): a retry also keeps its prompt's bootstrap flag, on both
+// phases. Before, only the retry of a thrown system-only turn kept it, so a
+// later attempt of a session's opening prompt reached the worker as an
+// ordinary message.
+// TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
 function retryContinueOverrides(state: DurableSessionRuntime["state"], rc: RetryContext): Partial<OrchestrationInput> {
     if (rc.phase === "turn.result.error") {
         return {
             prompt: rc.sourcePrompt,
+            ...(rc.bootstrap ? { bootstrapPrompt: true } : {}),
             ...(rc.requiredTool ? { requiredTool: rc.requiredTool } : {}),
             ...(rc.cycleOrigin ? { cycleOrigin: rc.cycleOrigin } : {}),
             ...promptEnvelope(rc),
@@ -247,7 +272,7 @@ function retryContinueOverrides(state: DurableSessionRuntime["state"], rc: Retry
     // systemPrompt.
     return {
         prompt: rc.sourcePrompt,
-        ...(rc.systemOnlyTurn ? { bootstrapPrompt: true } : {}),
+        ...(rc.systemOnlyTurn || rc.bootstrap ? { bootstrapPrompt: true } : {}),
         ...(rc.requiredTool ? { requiredTool: rc.requiredTool } : {}),
         ...(rc.cycleOrigin ? { cycleOrigin: rc.cycleOrigin } : {}),
         ...promptEnvelope(rc),
@@ -309,7 +334,7 @@ function* projectNonRetryableTurnFailure(
         try {
             yield runtime.manager.sendToSession(
                 runtime.options.parentSessionId,
-                `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${runtime.state.iteration} verdict=failed]\n${errorMessage.slice(0, 2000)}`,
+                `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${runtime.state.iteration} verdict=failed state=failed]\n${errorMessage.slice(0, 2000)}`,
             );
             runtime.state.reportedFirstCompletionToParent = true;
         } catch (err: any) {
@@ -327,31 +352,59 @@ function* handleGenericRetry(
     rc: RetryContext,
 ): Generator<any, void, any> {
     const { state } = runtime;
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla RetryExhausted
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla FailedAttempt, TurnOver, OrchCms
     if (state.retryCount >= MAX_RETRIES) {
+        const exhaustedMessage = `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`;
         yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
         runtime.ctx.traceInfo(`[orch] max retries exhausted, waiting for user input`);
+        state.blockedError = { message: exhaustedMessage };
         publishStatus(runtime, "error", {
-            error: `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`,
+            error: exhaustedMessage,
             retriesExhausted: true,
         });
-        // The status plane above is transient — the next park wiped it, so
-        // the session settled idle with NO error and a silently lost prompt
-        // (2026-08-24 campaign). Persist the failure on the session row;
-        // the next successful turn's writeback clears it.
-        // (New yield — part of the 1.0.69 schedule, first shipped there.)
+        yield* writeLatestResponse(runtime, {
+            iteration: state.iteration,
+            type: "error",
+            content: exhaustedMessage,
+        });
+        // Persist the failure on the session row and record one durable
+        // session.error event; state.blockedError keeps customStatus at "error"
+        // across park until the next accepted prompt or succeeding turn clears it.
         const closed: any = yield runtime.manager.updateCmsState(
             runtime.input.sessionId,
             "error",
-            `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`,
+            exhaustedMessage,
             null,
             { closeControls: true },
         );
         yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
+        yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+            eventType: "session.error",
+            data: {
+                message: exhaustedMessage,
+                retriesExhausted: true,
+                attempts: MAX_RETRIES,
+                phase: rc.phase,
+                ...(rc.clientMessageIds?.length ? { clientMessageIds: rc.clientMessageIds } : {}),
+            },
+        }]);
         state.carriedSteers = [];
         state.thrownTurnKey = null;
+        if (runtime.options.parentSessionId) {
+            try {
+                yield runtime.manager.sendToSession(
+                    runtime.options.parentSessionId,
+                    `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${state.iteration} verdict=failed state=failed]\n${exhaustedMessage.slice(0, 2000)}`,
+                );
+                state.reportedFirstCompletionToParent = true;
+            } catch (err: any) {
+                runtime.ctx.traceInfo(`[orch] sendToSession(parent) retry exhaustion failed: ${err.message} (non-fatal)`);
+            }
+        }
         state.retryCount = 0;
         // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles. A retry owes none.
-        yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`);
+        yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, exhaustedMessage);
         return;
     }
 
@@ -373,7 +426,7 @@ function* handleGenericRetry(
         });
     }
     yield runtime.ctx.scheduleTimer(retryDelay * 1000);
-    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc))));
+    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
 }
 
 // ─── processPrompt: hydrate → runTurn → handleTurnResult ────
@@ -387,6 +440,9 @@ export function* processPrompt(
     cycleOrigin?: "cron" | "cron_at",
     sender?: MessageSender,
     attachments?: PromptAttachmentRef[],
+    // Issue 513 (1.0.88): set by decide's dispatch of the owed retry, when a record step of an earlier attempt
+    // confirmed this opening prompt's record (OwnedRetry.promptRecorded).
+    promptRecorded = false,
 ): Generator<any, void, any> {
     const { ctx, state } = runtime;
     // PR 270: a failed turn's report still owed is made before the next turn (no yield when none is owed).
@@ -564,6 +620,7 @@ export function* processPrompt(
             ? state.thrownTurnKey
             : null;
         if (reusedTurnKey) ctx.traceInfo(`[orch] retrying a thrown turn with its earlier turnKey ${reusedTurnKey}`);
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take, FailedAttempt
         const snapshotTurnKey: string = reusedTurnKey ?? (state.blobEnabled ? yield ctx.newGuid() : "");
         attemptTurnKey = snapshotTurnKey;
         state.thrownTurnKey = null;
@@ -605,6 +662,9 @@ export function* processPrompt(
                 : {}),
             ...(sender ? { sender } : {}),
             ...(attachments && attachments.length > 0 ? { attachments } : {}),
+            // Issue 513: the record of this opening prompt exists; this attempt records no prompt.
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            ...(promptRecorded ? { promptRecorded: true } : {}),
             // Store-wins (1.0.59): send only the turnKey. expectedVersion is
             // retired from the wire — the store-wins worker reconciles against
             // the store's own version, never the orchestration's belief.
@@ -616,6 +676,7 @@ export function* processPrompt(
             // 1.0.83 (design 5.5): the invocation this attempt carries, in a field of its own, never in the prompt.
             ...(intakePayload ? { intake: intakePayload } : {}),
         });
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take, Ack
         turnResult = yield turnTask;
 
         // Session regeneration: the rebirth is PROVEN only by the epoch-start
@@ -660,6 +721,7 @@ export function* processPrompt(
         // 1.0.83 (design 5.5): an attempt that threw possibly sent the invocation it carried.
         noteIntakeThrew(runtime);
         // 1.0.81: keep this attempt's key for the retry of the same turn.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Thrown, RunDead
         state.thrownTurnKey = attemptTurnKey || null;
         const errorMsg = err.message || String(err);
         const missingStateIndex = errorMsg.indexOf(SESSION_STATE_MISSING_PREFIX);
@@ -693,6 +755,9 @@ export function* processPrompt(
             sender,
             attachments,
             phase: "runTurn.throw",
+            bootstrap: promptIsBootstrap,
+            // A thrown attempt started its turn or not: the turn index is the same, and turn start decides.
+            promptRecorded,
         };
 
         if (isCopilotConnectionClosedError(errorMsg)) {
@@ -732,9 +797,11 @@ export function* processPrompt(
     // Session workspaces: a refusal by the workspace check is not a success
     // either. The retry turn keeps the count, so the worker adds the
     // partial-changes note and does not record the prompt twice (review F4).
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla FinishTurn, LaterSuccess
     if ((result as any)?.type !== "error"
         && !((result as any)?.type === "wait" && timerGate(result as any) === "workspace")) {
         state.retryCount = 0;
+        state.blockedError = undefined;
     }
     // Lifecycle protocol: adopt the version the activity committed. The
     // returned value is authoritative even when it disagrees with the
@@ -782,6 +849,7 @@ export function* processPrompt(
     // blaming "a worker restart" that never happened. Deterministic on any
     // session whose first turn was refused.
     const gateRefused = result.type === "wait" && timerGate(result as any) !== undefined;
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
     if (!gateRefused) state.iteration++;
     // A turn that ran (any result but a gate refusal) delivered the pending
     // workspace notes; a refused one did not, so they wait for the next. For
@@ -866,6 +934,12 @@ function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generato
             reason: saved.reason,
             type: "wait",
         };
+        return;
+    }
+
+    // 1.0.89: re-arm an interrupted wait_for_signal with its exact original deadline
+    // (or deliver a matching signal that arrived during the interrupting turn).
+    if (yield* rearmSignalWaitAfterTurn(runtime)) {
         return;
     }
 
@@ -1057,6 +1131,8 @@ function* stashBudgetRefusedPrompt(
     // Session workspaces: a retried prompt was recorded by its first
     // attempt, and the worker does not record a retry again. Recording it
     // here as well put it in the transcript twice (review F4).
+    // Issue 513: for an opening prompt, the refused attempt's own word that
+    // the record exists (heldPromptRecorded).
     alreadyRecorded = false,
 ): Generator<any, void, any> {
     const { state } = runtime;
@@ -1101,9 +1177,9 @@ function* stashBudgetRefusedPrompt(
     // turns the optimistic ✓ into a true one and shows the message in the
     // transcript while the session is still paused.
     //
-    // 1.0.70: say WHO wrote it. This event is the one place a bootstrap
-    // prompt can reach a transcript — runTurn refuses to record one (see the
-    // `!input.bootstrap` guard) — and 1.0.69 wrote it bare. A user-role
+    // 1.0.70: say WHO wrote it. Before issue 513 this event was the one place
+    // a bootstrap prompt could reach a transcript (runTurn now records a
+    // session's opening prompt itself), and 1.0.69 wrote it bare. A user-role
     // message with no sender renders from the READER's perspective, so a
     // session the gate blocked at creation opened with the agent's own
     // kickoff instructions under the reader's name.
@@ -1112,6 +1188,7 @@ function* stashBudgetRefusedPrompt(
     // folds a system-sender one into a collapsed row), and the reader can
     // still see what the session was told to do while it sits paused.
     const heldAttachments = sanitizePromptAttachmentRefs(attachments);
+    // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Hold
     if (!alreadyRecorded) {
         yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
             eventType: "user.message",
@@ -1121,9 +1198,14 @@ function* stashBudgetRefusedPrompt(
                 // Marked, so a reader of the raw events can tell a message that
                 // ran from one waiting for the budget (or the workspace) to clear.
                 ...(gate === "workspace" ? { workspaceQueued: true } : { budgetQueued: true }),
-                ...(isBootstrap
-                    ? { sender: { kind: "system", display: "agent kickoff" } }
-                    : sender ? { sender } : {}),
+                // Issue 513 (1.0.88): a held opening prompt (a bootstrap prompt that somebody sent) keeps its
+                // sender and gets the marker, as the record of one that ran has them. A bootstrap prompt with
+                // no sender keeps the label.
+                ...(isBootstrap && sender
+                    ? { sender, bootstrap: true }
+                    : isBootstrap
+                        ? { sender: { kind: "system", display: "agent kickoff" } }
+                        : sender ? { sender } : {}),
                 ...(heldAttachments.length > 0 ? { attachments: heldAttachments } : {}),
             },
         }]);
@@ -1212,6 +1294,18 @@ function holdRefusedTurnNote(runtime: DurableSessionRuntime, sourcePrompt: strin
 }
 
 /**
+ * Issue 513 (1.0.88): whether the hold path must leave a refused prompt's record alone. The hold path and turn
+ * start are the two steps that record a session's opening prompt (a bootstrap prompt with a sender), and one bit
+ * says that either did: the refused attempt's result carries it (TurnResult.promptRecorded: the orchestration's
+ * own bit, or a turn start of this turn index that the session row shows). So a gate that refuses a later attempt
+ * records the prompt when no record exists, and never a second time. After the hold the prompt is in the stash,
+ * which no step records again. `otherwise` is the rule for any other prompt.
+ */
+function heldPromptRecorded(result: TurnResult, isBootstrap: boolean | undefined, sender: MessageSender | undefined, otherwise: boolean): boolean {
+    return isBootstrap === true && sender !== undefined ? result.promptRecorded === true : otherwise;
+}
+
+/**
  * Session workspaces (1.0.80): the attach or the path check failed, so the
  * model was not called. Hold the prompt, pick the next attempt from the
  * schedule, and let another worker try after two failures in a row on one
@@ -1235,7 +1329,7 @@ function* holdForWorkspace(
     if (timerGate(state.interruptedWaitTimer)) state.interruptedWaitTimer = null;
     yield* stashBudgetRefusedPrompt(
         runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "workspace", sender, attachments,
-        state.retryCount > 0,
+        heldPromptRecorded(result, isBootstrap, sender, state.retryCount > 0),
     );
     holdRefusedTurnNote(runtime, sourcePrompt);
 
@@ -1366,6 +1460,7 @@ export function* handleTurnResult(
     }
 
     switch (result.type) {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "completed": {
             ctx.traceInfo(`[response] ${result.content}`);
             yield* writeLatestResponse(runtime, {
@@ -1383,8 +1478,15 @@ export function* handleTurnResult(
                 return;
             }
 
+            // Read the timer the scheduler actually armed (including resumed
+            // waits and exhausted cron_at schedules), not a second clock.
+            if (!(options.parentSessionId && runtime.input.isSystem && !state.cronSchedule && !state.cronAtSchedule)) {
+                yield* schedulePostTurnContinuation(runtime);
+            }
             if (options.parentSessionId) {
-                const cycleReport = (result as any).cycleReport;
+                const timer = state.activeTimer;
+                const running = timer && (timer.type === "wait" || timer.type === "cron" || timer.type === "cron_at");
+                const cycleReport = result.cycleReport;
                 const cycleMaterial = cycleReport?.status === "material" || cycleReport?.status === "blocked"
                     ? true
                     : cycleReport?.status === "quiet"
@@ -1394,7 +1496,7 @@ export function* handleTurnResult(
                     update: {
                         kind: "completed",
                         summary: cycleReport?.summary || result.content,
-                        ...(cycleOrigin ? { cyclic: true } : {}),
+                        ...(cycleOrigin ? { cyclic: true, childIdle: !running } : {}),
                         ...(cycleMaterial !== undefined ? { material: cycleMaterial } : {}),
                         ...(cycleReport?.status === "blocked" ? { result: { verdict: "blocked" as const } } : {}),
                     },
@@ -1409,16 +1511,19 @@ export function* handleTurnResult(
                 if (wakeDecision.wake || firstParentReport) {
                     state.reportedFirstCompletionToParent = true;
                     try {
+                        const summary = cycleReport?.summary?.slice(0, 600).replace(/[\r\n]+/g, " ");
+                        const prefix = summary ? `Summary: ${summary}\n` : "";
                         const meta = [
                             `from=${runtime.input.sessionId}`,
                             `type=completed`,
                             `iter=${state.iteration}`,
+                            running ? `state=running next=${new Date(timer.deadlineMs).toISOString()}` : "state=idle",
+                            ...(summary ? ["summary=1"] : []),
                             ...(cycleOrigin ? [`cycle=${cycleOrigin}`] : []),
                             ...(cycleReport?.status ? [`status=${cycleReport.status}`] : []),
                         ].join(" ");
-                        const notifyContent = cycleReport?.summary || result.content;
                         yield runtime.manager.sendToSession(options.parentSessionId,
-                            `[CHILD_UPDATE ${meta}]\n${notifyContent.slice(0, 2000)}`);
+                            `[CHILD_UPDATE ${meta}]\n${prefix}${result.content.slice(0, 2000 - prefix.length)}`);
                     } catch (err: any) {
                         ctx.traceInfo(`[orch] sendToSession(parent) failed: ${err.message} (non-fatal)`);
                     }
@@ -1429,13 +1534,7 @@ export function* handleTurnResult(
                     }]);
                 }
 
-                if (runtime.input.isSystem && !state.cronSchedule && !state.cronAtSchedule) {
-                    ctx.traceInfo(`[orch] system sub-agent completed turn, continuing loop`);
-                    return;
-                }
             }
-
-            yield* schedulePostTurnContinuation(runtime);
             return;
         }
 
@@ -1447,10 +1546,51 @@ export function* handleTurnResult(
             yield* applyCronAtAction(runtime, result, sourcePrompt);
             return;
 
+        case "signal_wait": {
+            state.retryCount = 0;
+            if (result.content) {
+                yield* writeLatestResponse(runtime, {
+                    iteration: state.iteration,
+                    type: "wait",
+                    content: result.content,
+                    waitReason: result.reason,
+                    ...(result.timeoutSeconds !== undefined ? { waitSeconds: result.timeoutSeconds } : {}),
+                    model: (result as any).model,
+                });
+            }
+            if (result.action === "cancel") {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: result.reason ?? "Cancelled by agent",
+                    publishIdle: false,
+                });
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
+                yield* schedulePostTurnContinuation(runtime);
+                return;
+            }
+            state.interruptedWaitTimer = null;
+            ensureTaskContext(runtime, sourcePrompt);
+            yield* armSignalWait(runtime, {
+                mode: result.mode,
+                names: result.names ?? [],
+                timeoutSeconds: result.timeoutSeconds,
+                reason: result.reason,
+            });
+            yield runtime.manager.updateCmsState(runtime.input.sessionId, "waiting");
+            return;
+        }
+
         case "wait": {
             if (gate === "workspace") {
                 yield* holdForWorkspace(runtime, result, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, sender, attachments);
                 return;
+            }
+            if (!budgetRefusal && state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait",
+                    publishIdle: false,
+                });
             }
             state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
@@ -1466,39 +1606,8 @@ export function* handleTurnResult(
             // So: record it durably NOW (the ✓ becomes true), stash it, and
             // let it ride into every retry until a turn actually runs.
             if (budgetRefusal) {
-                yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments);
-            }
-
-            if (options.parentSessionId) {
-                const notifyContent = result.content
-                    ? result.content.slice(0, 2000)
-                    : `[wait: ${result.reason} (${result.seconds}s)]`;
-                // ≥1.0.71: a bare wait is a heartbeat (waitIsHeartbeat). The
-                // child interrupts its parent from a wait only with
-                // wait({material: true}); the QUESTION FOR PARENT coercion
-                // stays material inside the classifier.
-                const wakeDecision = shouldWakeParentForChildUpdate({
-                    update: {
-                        kind: "wait",
-                        summary: notifyContent,
-                        waitIsHeartbeat: true,
-                        ...((result as any).material === true ? { material: true } : {}),
-                    },
-                    contract: state.config.childContract,
-                });
-                if (wakeDecision.wake) {
-                    try {
-                        yield runtime.manager.sendToSession(options.parentSessionId,
-                            `[CHILD_UPDATE from=${runtime.input.sessionId} type=wait iter=${state.iteration}]\n${notifyContent}`);
-                    } catch (err: any) {
-                        ctx.traceInfo(`[orch] sendToSession(parent) wait failed: ${err.message} (non-fatal)`);
-                    }
-                } else {
-                    yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
-                        eventType: "session.child_update_suppressed",
-                        data: { direction: "child_to_parent", updateType: "wait", ...wakeDecision },
-                    }]);
-                }
+                yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments,
+                    heldPromptRecorded(result, isBootstrap, sender, false));
             }
 
             ctx.traceInfo(`[orch] durable timer: ${result.seconds}s (${result.reason})`);
@@ -1552,10 +1661,49 @@ export function* handleTurnResult(
                 budget: gate === "budget",
                 ...(gate ? { gate } : {}),
             };
+            if (options.parentSessionId) {
+                const notifyContent = result.content
+                    ? result.content.slice(0, 2000)
+                    : `[wait: ${result.reason} (${result.seconds}s)]`;
+                // ≥1.0.71: a bare wait is a heartbeat (waitIsHeartbeat). The
+                // child interrupts its parent from a wait only with
+                // wait({material: true}); the QUESTION FOR PARENT coercion
+                // stays material inside the classifier.
+                const wakeDecision = shouldWakeParentForChildUpdate({
+                    update: {
+                        kind: "wait",
+                        summary: notifyContent,
+                        waitIsHeartbeat: true,
+                        ...((result as any).material === true ? { material: true } : {}),
+                    },
+                    contract: state.config.childContract,
+                });
+                if (wakeDecision.wake) {
+                    try {
+                        yield runtime.manager.sendToSession(options.parentSessionId,
+                            `[CHILD_UPDATE from=${runtime.input.sessionId} type=wait iter=${state.iteration} state=running next=${new Date(state.activeTimer.deadlineMs).toISOString()}]\n${notifyContent}`);
+                    } catch (err: any) {
+                        ctx.traceInfo(`[orch] sendToSession(parent) wait failed: ${err.message} (non-fatal)`);
+                    }
+                } else {
+                    yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+                        eventType: "session.child_update_suppressed",
+                        data: { direction: "child_to_parent", updateType: "wait", ...wakeDecision },
+                    }]);
+                }
+            }
+
             return;
         }
 
         case "input_required": {
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by ask_user",
+                    publishIdle: false,
+                });
+            }
             ctx.traceInfo(`[orch] waiting for user input: ${result.question}`);
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
@@ -1606,10 +1754,12 @@ export function* handleTurnResult(
             return;
         }
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "cancelled":
             ctx.traceInfo("[session] turn cancelled");
             return;
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "stopped": {
             // The V4 activity owns Stop settlement; preserve schedules and
             // avoid a second transcript line beside the durable user.stop.
@@ -1624,6 +1774,7 @@ export function* handleTurnResult(
                     ...(clientMessageIds && clientMessageIds.length > 0 ? { clientMessageIds } : {}),
                 },
             }]);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
             yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
             yield* schedulePostTurnContinuation(runtime);
             return;
@@ -1655,6 +1806,7 @@ export function* handleTurnResult(
                 ctx.traceInfo(`[orch] fatal missing session state: ${fatalError}`);
                 publishStatus(runtime, "failed", { error: fatalError, fatal: true });
                 state.carriedSteers = [];
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, OrchCms
                 yield runtime.manager.updateCmsState(runtime.input.sessionId, "failed", fatalError);
                 throw new Error(fatalError);
             }
@@ -1674,6 +1826,7 @@ export function* handleTurnResult(
                 return;
             }
 
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, FailedAttempt
             state.retryCount++;
             ctx.traceInfo(`[orch] turn returned error (attempt ${state.retryCount}/${MAX_RETRIES}): ${result.message}`);
 
@@ -1686,6 +1839,14 @@ export function* handleTurnResult(
                 sender,
                 attachments,
                 phase: "turn.result.error",
+                bootstrap: isBootstrap === true,
+                // The turn activity's word that the opening prompt's record exists: a record step confirmed it. An
+                // attempt that returned before its turn start (a failed admission read, a session lock that was
+                // not acquired) wrote no record and does not say so, and its retry records the prompt. The worker
+                // says it for a session's opening prompt alone (session-proxy.ts withOpeningRecord), so the owed
+                // retry of any other prompt, a system-only turn's too, keeps the shape it had.
+                // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+                promptRecorded: result.promptRecorded === true,
             };
 
             if (isCopilotConnectionClosedError(result.message)) {
@@ -1708,6 +1869,21 @@ export function* processTimer(
     const { ctx, state } = runtime;
     const timer = timerItem.timer;
     switch (timer.type) {
+        case "signal-timeout": {
+            const timeoutPrompt = yield* resolveSignalWaitTimeout(runtime, timerItem.firedAtMs, timer.waitId);
+            if (!timeoutPrompt) return;
+            runtime.intakeStimulus = "timer";
+            yield* processPrompt(
+                runtime,
+                flushPendingChildDigestIntoPrompt(runtime, timeoutPrompt) ?? timeoutPrompt,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                systemSender("signal"),
+            );
+            return;
+        }
         case "wait": {
             const seconds = Math.round(timer.originalDurationMs / 1000);
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{

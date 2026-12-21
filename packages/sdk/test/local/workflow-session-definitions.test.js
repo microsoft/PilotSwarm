@@ -946,7 +946,7 @@ states:
             expect(wfCallerRefused).toMatchObject({ ok: false, error: { code: "SESSION_NOT_FOUND" } });
             expect((await h.store.sessionDefinitions.readDefinition(otherOwn.definitionId)).deletedAt).toBeNull();
 
-            // 9. Inside-a-Workflow session (agent step child) is refused with WORKFLOW_HUMAN_INPUT_DENIED (same guard as save/start).
+            // 9. Inside-a-Workflow session (agent step child) may only delete its own definitions (other session's / unattached -> DEFINITION_NOT_FOUND).
             const agentWfYaml = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -972,9 +972,9 @@ states:
             });
             await h.catalog.createSession(stepChild, { parentSessionId: agentWf.workflowId, owner: OWNER });
             const insideRefused = await callTool(stepChild, { operation: "delete", definition_id: otherOwn.definitionId, operation_id: "del-inside-1" });
-            expect(insideRefused).toMatchObject({ ok: false, error: { code: "WORKFLOW_HUMAN_INPUT_DENIED" } });
+            expect(insideRefused).toMatchObject({ ok: false, error: { code: "DEFINITION_NOT_FOUND" } });
             const insidePkgRefused = await callTool(stepChild, { operation: "delete", name: "release-tools/release-watch", operation_id: "del-inside-2" });
-            expect(insidePkgRefused).toMatchObject({ ok: false, error: { code: "WORKFLOW_HUMAN_INPUT_DENIED" } });
+            expect(insidePkgRefused).toMatchObject({ ok: false, error: { code: "DEFINITION_LOCKED" } });
         } finally {
             await h.stop();
         }

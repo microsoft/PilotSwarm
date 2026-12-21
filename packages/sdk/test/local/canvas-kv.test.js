@@ -6,9 +6,9 @@
  * policy × manifest × relation matrix through real session shares, the
  * req/* status cap, author binding, and the NOTIFY the live path rides on.
  *
- * Canvas comments (migration 0106): per-class budgets in SQL, the per-slot
+ * Canvas comments (migration 0113): per-class budgets in SQL, the per-slot
  * and class lock under concurrent first writes, tombstoned cm/ ids, cm/ hidden
- * from people and links, and the upgrade of a populated 0105 store.
+ * from people and links, and the upgrade of a populated 0112 store.
  *
  * Run: npx vitest run test/local/canvas-kv.test.js
  */
@@ -191,7 +191,7 @@ describe("canvas KV store", () => {
     });
 });
 
-// ─── Canvas comments: migration 0106 ─────────────────────────────
+// ─── Canvas comments: migration 0113 ─────────────────────────────
 
 const CMS_SEED = 0x63_6d_73;
 const quoteIdent = (name) => `"${String(name).replace(/"/g, '""')}"`;
@@ -248,7 +248,7 @@ async function raceAtCap(env, schema, sid, slot, keyA, keyB, value, limits) {
     }
 }
 
-describe("canvas comments store (migration 0106)", () => {
+describe("canvas comments store (migration 0113)", () => {
     it("thread, control and app classes: SQL limits win over the passed limits; control is not counted", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const catalog = await createCatalog(env);
@@ -491,14 +491,14 @@ describe("canvas comments store (migration 0106)", () => {
         }
     });
 
-    it("upgrades a populated 0105 store: rows kept, old callers still work, new rules apply", { timeout: TIMEOUT }, async () => {
+    it("upgrades a populated 0112 store: rows kept, old callers still work, new rules apply", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const schema = `ps_test_cms_kvup_${env.runId}`;
         const s = quoteIdent(schema);
         const pool = new pg.Pool({ connectionString: env.store, max: 3 });
         let catalog = null;
         try {
-            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0105"), CMS_SEED);
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112"), CMS_SEED);
             catalog = await PgSessionCatalogProvider.create(env.store, schema);
             const sid = `kv-up-${env.runId}`;
             await catalog.createSession(sid, { model: "m", owner: ALICE });
@@ -506,7 +506,7 @@ describe("canvas comments store (migration 0106)", () => {
             const old = (key, value, limits = { maxKeys: 1000, maxBytes: 2 * 1024 * 1024, maxValueBytes: 16 * 1024 }, ifMatch = null) =>
                 pool.query(`SELECT * FROM ${s}.cms_canvas_kv_write($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
                     [sid, 1, key, value, ifMatch, limits.maxKeys, limits.maxBytes, limits.maxValueBytes, schema]).then((r) => r.rows[0]);
-            // An 0105 store: app rows, an app's own rows under cm/ (no marker), a tombstone.
+            // An 0112 store: app rows, an app's own rows under cm/ (no marker), a tombstone.
             for (const key of ["app/a", "app/b", "cm/t/legacy", "cm/mode", "cm/b/1", "z/1", "app/gone"]) {
                 assertEqual((await old(key, env1(key))).status, "written", key);
             }
@@ -536,8 +536,8 @@ describe("canvas comments store (migration 0106)", () => {
                 await oldWorker.end().catch(() => {});
             }
             assertEqual(JSON.stringify(await snapshot()), JSON.stringify(pre), "the upgrade changes no row");
-            const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations WHERE version = '0106'`)).rows;
-            assertEqual(versions.length, 1, "0106 is applied");
+            const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations WHERE version = '0113'`)).rows;
+            assertEqual(versions.length, 1, "0113 is applied");
 
             // An old caller's five-argument list still resolves; it hides every cm/ row, as the new person path does.
             assertEqual((await pool.query(`SELECT key FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, [sid, 1, null, 500, null])).rows.length, 3);
@@ -562,8 +562,8 @@ describe("canvas comments store (migration 0106)", () => {
             assertEqual((await old("app/gone", env1(2), undefined, 0)).status, "written");
             assertEqual((await old("cm/b/1", null)).status, "deleted");
             assertEqual((await old("cm/b/1", marked(3), undefined, 0)).status, "conflict");
-            // The 0106 SQL applies again without error (idempotent).
-            const m = CMS_MIGRATIONS(schema).find((x) => x.version === "0106");
+            // The 0113 SQL applies again without error (idempotent).
+            const m = CMS_MIGRATIONS(schema).find((x) => x.version === "0113");
             await pool.query(m.sql);
         } finally {
             await catalog?.close?.();

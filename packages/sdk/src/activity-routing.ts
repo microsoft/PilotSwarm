@@ -15,7 +15,7 @@ export const AGENT_HANDOFF_CAPABILITY = "pilotswarm.agent-handoff.v2";
  *   may carry `intake` and their result carries `intakeDispatch`; every other
  *   routed activity keeps the handoff names and tag, as under turn-control-v1.
  */
-export type ActivityRoutingContract = "agent-handoff-v2" | "turn-control-v1" | "workflow-intake-v1" | "tool-composition-v1";
+export type ActivityRoutingContract = "agent-handoff-v2" | "turn-control-v1" | "workflow-intake-v1" | "tool-composition-v1" | "signals-v1";
 export const HANDOFF_ACTIVITY_NAMES = {
     runTurn: "runTurnV3",
     runTurn2: "runTurnEpochV3",
@@ -143,4 +143,22 @@ export function routeToolCompositionActivity(task: any): any {
 
 export function registerToolCompositionTurnActivity(runtime: any, name: keyof typeof COMPOSITION_TURN_ACTIVITY_NAMES, handler: any): void {
     runtime.registerActivity(COMPOSITION_TURN_ACTIVITY_NAMES[name], handler);
+}
+
+/** 1.0.89 turns keep tool composition and intake, and add durable signal control tools. */
+export const SIGNALS_CAPABILITY = "pilotswarm.signals.v1";
+export const SIGNALS_TURN_ACTIVITY_NAMES = {
+    runTurn: "runTurnV7",
+    runTurn2: "runTurnEpochV7",
+} as const;
+
+export function routeSignalsActivity(task: any): any {
+    if (typeof task.withTag !== "function") {
+        throw new Error("Durable signals require Duroxide activity tag routing support");
+    }
+    return task.withTag(SIGNALS_CAPABILITY);
+}
+
+export function registerSignalsTurnActivity(runtime: any, name: keyof typeof SIGNALS_TURN_ACTIVITY_NAMES, handler: any): void {
+    runtime.registerActivity(SIGNALS_TURN_ACTIVITY_NAMES[name], handler);
 }

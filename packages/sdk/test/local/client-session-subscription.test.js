@@ -25,7 +25,9 @@ it.each(["workflow", "conversation"])("shares one poll and cursor for %s subscri
         const first = [], second = [], reconnected = [];
         unsubscribes.push(session ? session.on(event => first.push(event)) : client.subscribeSessionEvents(sessionId, event => first.push(event)));
         unsubscribes.push(client.subscribeSessionEvents(sessionId, event => second.push(event)));
-        expect(poll.mock.calls.map(([, after]) => after)).toEqual([0]);
+        // Issue 516: position 0 now means "the first page". A subscriber that has seen no event
+        // asks for the newest page by sending no position.
+        expect(poll.mock.calls.map(([, after]) => after)).toEqual([undefined]);
         await expect.poll(() => [first[0]?.eventType, second[0]?.eventType]).toEqual([failure, failure]);
         await write(end);
         await expect.poll(() => [first.map(e => e.eventType), second.map(e => e.eventType)]).toEqual([[failure, end], [failure, end]]);

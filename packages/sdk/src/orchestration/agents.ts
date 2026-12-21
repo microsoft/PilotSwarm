@@ -4,7 +4,6 @@ import type {
     CommandMessage,
     CommandResponse,
     SerializableSessionConfig,
-    ChildSessionVerdict,
     SubAgentEntry,
 } from "../types.js";
 import {
@@ -13,12 +12,14 @@ import {
     queueFollowup,
     writeCommandResponse,
 } from "./lifecycle.js";
+import { cancelSignalWait } from "./signals.js";
 import {
     MAX_NESTING_LEVEL,
     MAX_SUB_AGENTS,
     SHUTDOWN_POLL_INTERVAL_MS,
     SHUTDOWN_TIMEOUT_MS,
     type DurableSessionRuntime,
+    type PendingChildDigest,
     type PendingShutdownState,
     type ShutdownMode,
 } from "./state.js";
@@ -53,7 +54,9 @@ export function isAgentWaitSettledStatus(status?: string): boolean {
     return isSubAgentTerminalStatus(status) || status === "idle" || status === "input_required";
 }
 
-export function parseChildUpdate(promptText?: string): { sessionId: string; updateType: string; content: string; cycleOrigin?: "cron" | "cron_at"; cycleStatus?: "quiet" | "material" | "blocked"; verdict?: ChildSessionVerdict } | null {
+export type ChildUpdate = Omit<PendingChildDigest["updates"][number], "observedAtMs"> & { content: string };
+
+export function parseChildUpdate(promptText?: string): ChildUpdate | null {
     if (typeof promptText !== "string") return null;
     const match = promptText.match(/^\[CHILD_UPDATE\s+([^\]]+)\]/);
     if (!match) return null;
@@ -74,10 +77,18 @@ export function parseChildUpdate(promptText?: string): { sessionId: string; upda
     const verdict = verdictField === "success" || verdictField === "partial" || verdictField === "blocked" || verdictField === "failed" || verdictField === "cancelled" || verdictField === "timed_out"
         ? verdictField
         : undefined;
+    const state = fields.get("state");
+    const hasState = state === "running" || state === "idle" || state === "completed" || state === "failed" || state === "cancelled";
+    const next = fields.get("next");
+    const body = promptText.slice(match[0].length).replace(/^\r?\n/, "");
+    const summary = fields.get("summary") === "1" ? /^Summary: ([^\n]*)\n/.exec(body) : null;
     return {
         sessionId,
         updateType,
-        content: promptText.split("\n").slice(1).join("\n").trim(),
+        content: summary ? body.slice(summary[0].length) : hasState ? body : body.trim(),
+        ...(hasState ? { state } : {}),
+        ...(state === "running" && next ? { next } : {}),
+        ...(summary ? { summary: summary[1] } : {}),
         ...(cycleOrigin ? { cycleOrigin } : {}),
         ...(cycleStatus ? { cycleStatus } : {}),
         ...(verdict ? { verdict } : {}),
@@ -120,7 +131,7 @@ export function areTrackedAgentsTerminal(subAgents: SubAgentEntry[], agentIds: s
 export function getStillRunningAgentIds(subAgents: SubAgentEntry[], agentIds: string[]): string[] {
     return agentIds.filter((agentId) => {
         const agent = findTrackedAgentByOrchId(subAgents, agentId);
-        return agent && !isSubAgentTerminalStatus(agent.status);
+        return agent && !isAgentWaitSettledStatus(agent.status);
     });
 }
 
@@ -239,6 +250,8 @@ export function applyChildStatusRead(
         agent.status = "completed";
     } else if (parsed.status === "cancelled") {
         agent.status = "cancelled";
+    } else if (parsed.status === "running" && updateType === "check_agents") {
+        agent.status = "running";
     } else if (parsed.status === "waiting" && updateType !== "completed") {
         // A "completed" update means the child turn ended with a final
         // answer; a concurrent "waiting" probe at that moment is almost
@@ -272,7 +285,7 @@ export function applyChildStatusRead(
  */
 export function* applyChildUpdate(
     runtime: DurableSessionRuntime,
-    update: { sessionId: string; updateType: string; content: string },
+    update: ChildUpdate,
     options: { lookupStatus?: boolean } = {},
 ): Generator<any, boolean, any> {
     runtime.ctx.traceInfo(`[orch] child update from=${update.sessionId} type=${update.updateType}`);
@@ -288,6 +301,11 @@ export function* applyChildUpdate(
     // Any substantive update from the child satisfies the spawn-time
     // report expectation.
     agent.expectsReport = false;
+
+    if (update.state) {
+        agent.status = update.state;
+        return true;
+    }
 
     if (update.updateType === "completed") {
         agent.status = "completed";
@@ -455,7 +473,12 @@ export function* refreshTrackedSubAgents(
                 const existing = runtime.state.subAgents.find(agent => agent.sessionId === child.sessionId || agent.orchId === child.orchId);
                 const contract = (child as any).contract ?? existing?.contract;
                 const localStatus = existing?.status;
-                if (preserveTerminalTaskStatus && localStatus && isSubAgentTerminalStatus(localStatus)) {
+                // A child whose turn failed for good reports "failed" and parks in state error (issues 466, 515).
+                // It has not ended: its next prompt runs it again. A listing that shows it at work again replaces
+                // the remembered "failed". A listing that shows error or failed keeps it.
+                const worksAgain = localStatus === "failed"
+                    && (child.status === "running" || child.status === "waiting" || child.status === "idle" || child.status === "input_required");
+                if (preserveTerminalTaskStatus && localStatus && isSubAgentTerminalStatus(localStatus) && !worksAgain) {
                     return {
                         orchId: child.orchId,
                         sessionId: child.sessionId,
@@ -468,7 +491,8 @@ export function* refreshTrackedSubAgents(
                 }
                 const rawStatus = child.status ?? localStatus ?? "running";
                 const normalizedStatus =
-                    rawStatus === "failed" ? "failed"
+                    rawStatus === "idle" || rawStatus === "input_required" ? rawStatus
+                        : rawStatus === "failed" ? "failed"
                         : rawStatus === "cancelled" ? "cancelled"
                             : rawStatus === "waiting" ? "waiting"
                                 : rawStatus === "completed" ? "completed"
@@ -522,7 +546,7 @@ export function* notifyParentOfTerminalState(
         }
         const verdict = updateType === "completed" ? "success" : "cancelled";
         yield runtime.manager.sendToSession(runtime.options.parentSessionId,
-            `[CHILD_UPDATE from=${runtime.input.sessionId} type=${updateType} iter=${runtime.state.iteration} verdict=${verdict}]\n${reason}`);
+            `[CHILD_UPDATE from=${runtime.input.sessionId} type=${updateType} iter=${runtime.state.iteration} verdict=${verdict} state=${updateType}]\n${reason}`);
     } catch (err: any) {
         runtime.ctx.traceInfo(`[orch] parent notification on ${updateType} failed: ${err.message} (non-fatal)`);
     }
@@ -585,18 +609,6 @@ export function* cancelSession(
         yield runtime.session.destroy();
     } catch {}
 
-    if (commandId) {
-        const resp: CommandResponse = {
-            id: commandId,
-            cmd: commandName,
-            result: {
-                ok: true,
-                message: deleteAfterCancel ? "Session deleted" : "Session cancelled",
-            },
-        };
-        yield* writeCommandResponse(runtime, resp);
-    }
-
     if (deleteAfterCancel) {
         const deleteReason = reason || "Deleted by user";
         let descendants: string[] = [];
@@ -615,12 +627,59 @@ export function* cancelSession(
         }
 
         try {
-            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason);
+            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason, { skipOrchestrationCancel: true });
         } catch (err: any) {
-            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${err.message}`);
+            const rawDetail = err instanceof Error
+                ? err.message
+                : typeof err?.message === "string"
+                    ? err.message
+                    : String(err ?? "");
+            const detail = rawDetail.trim() || "Unknown error";
+            const errorMessage = `Failed to delete session: ${detail}`;
+            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${detail}`);
+            if (commandId) {
+                const resp: CommandResponse = {
+                    id: commandId,
+                    cmd: commandName,
+                    error: errorMessage,
+                };
+                yield* writeCommandResponse(runtime, resp);
+            }
+            publishStatus(runtime, "failed", { error: errorMessage });
+            try {
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "failed", errorMessage, null);
+            } catch (cmsErr: any) {
+                runtime.ctx.traceInfo(`[orch] delete: failed to update CMS state for ${runtime.input.sessionId}: ${cmsErr?.message ?? cmsErr}`);
+            }
+            runtime.state.orchestrationResult = "failed";
+            return;
+        }
+
+        if (commandId) {
+            const resp: CommandResponse = {
+                id: commandId,
+                cmd: commandName,
+                result: {
+                    ok: true,
+                    message: "Session deleted",
+                },
+            };
+            yield* writeCommandResponse(runtime, resp);
         }
         runtime.state.orchestrationResult = "deleted";
         return;
+    }
+
+    if (commandId) {
+        const resp: CommandResponse = {
+            id: commandId,
+            cmd: commandName,
+            result: {
+                ok: true,
+                message: "Session cancelled",
+            },
+        };
+        yield* writeCommandResponse(runtime, resp);
     }
 
     runtime.state.orchestrationResult = "cancelled";
@@ -810,12 +869,17 @@ export function* handleSubAgentAction(
                 return true;
             }
 
-            const activeCount = state.subAgents.filter(a => a.status === "running").length;
+            // Every child that has not ended counts, including idle and
+            // input_required ones: an idle child stays alive until the parent
+            // completes, cancels or deletes it (system prompt rule 12).
+            const activeCount = state.subAgents.filter(a => !isSubAgentTerminalStatus(a.status)).length;
             if (activeCount >= MAX_SUB_AGENTS) {
-                ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents running`);
+                ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents not ended`);
+                // Kept as a literal (not imported from child-budget.ts) so freezing 1.0.88 pins its replay text;
+                // exact parity with spawnAgentBudgetRefusal is asserted in test/unit/spawn-agent-child-budget.test.mjs.
                 queueFollowup(runtime,
-                    `[SYSTEM: spawn_agent failed — you already have ${activeCount} running sub-agents (max ${MAX_SUB_AGENTS}). ` +
-                    `Wait for some to complete before spawning more.]`);
+                    `[SYSTEM: spawn_agent failed — This session already has ${activeCount} sub-agents and active Workflows that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
+                    `Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]`);
                 return true;
             }
 
@@ -994,7 +1058,15 @@ export function* handleSubAgentAction(
                 );
             } catch (err: any) {
                 ctx.traceInfo(`[orch] spawnChildSession failed: ${err.message}`);
-                queueFollowup(runtime, `[SYSTEM: spawn_agent failed: ${err.message}]`);
+                // Issue 515: the creation counts the children again, under the session's lock. It can refuse a spawn
+                // that passed the count above: another child took the last slot, or a child that this session
+                // remembers as failed is parked in state error and still holds its slot. The refusal arrives inside
+                // the activity's error text. Answer with its words, as the count above does (a literal, as there).
+                const limitWords = /This session already has \d+ sub-agents and active Workflows that have not ended, idle ones included \(max \d+\)\. Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more\./
+                    .exec(String(err.message));
+                queueFollowup(runtime, limitWords
+                    ? `[SYSTEM: spawn_agent failed — ${limitWords[0]}]`
+                    : `[SYSTEM: spawn_agent failed: ${err.message}]`);
                 return true;
             }
 
@@ -1080,10 +1152,7 @@ export function* handleSubAgentAction(
                 try {
                     const rawStatus: string = yield runtime.manager.getSessionStatus(agent.sessionId);
                     const parsed = JSON.parse(rawStatus);
-                    if (parsed.status === "completed" || parsed.status === "failed" || parsed.status === "idle") {
-                        agent.status = parsed.status === "failed" ? "failed" : "completed";
-                        agent.result = getChildResultFromStatus(parsed, agent.result)?.slice(0, 1000);
-                    }
+                    applyChildStatusRead(agent, parsed, "check_agents");
                     statusLines.push(
                         `  - Agent ${agent.orchId}\n` +
                         `    Task: "${agent.task.slice(0, 120)}"\n` +
@@ -1153,10 +1222,7 @@ export function* handleSubAgentAction(
                 return true;
             }
 
-            const stillRunning = targetIds.filter((id: string) => {
-                const agent = state.subAgents.find(a => a.orchId === id);
-                return agent && !isSubAgentTerminalStatus(agent.status);
-            });
+            const stillRunning = getStillRunningAgentIds(state.subAgents, targetIds);
 
             if (stillRunning.length === 0) {
                 queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, targetIds));
@@ -1164,6 +1230,13 @@ export function* handleSubAgentAction(
             }
 
             ctx.traceInfo(`[orch] wait_for_agents: waiting for ${targetIds.length} agents`);
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait_for_agents",
+                    publishIdle: false,
+                });
+            }
             state.waitingForAgentIds = targetIds;
 
             const agentPollNow: number = yield ctx.utcNow();

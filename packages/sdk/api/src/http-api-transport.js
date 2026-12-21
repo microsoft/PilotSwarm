@@ -414,6 +414,108 @@ export class HttpApiTransport {
         return this.api.call("cancelPendingMessage", { sessionId, clientMessageIds });
     }
 
+    // ── Durable Signals & Webhooks ──────────────────────────────────────
+
+    async raiseSignal(sessionId, name, opts = {}) {
+        return this.api.call("raiseSignal", { sessionId, name, ...opts });
+    }
+
+    async getSessionSignalState(sessionId) {
+        return this.api.call("getSessionSignalState", { sessionId });
+    }
+
+    async createSignalEndpoint(sessionId, signalName, opts = {}) {
+        return this.api.call("createSignalEndpoint", { sessionId, signalName, ...opts });
+    }
+
+    async listSignalEndpoints(sessionId) {
+        return this.api.call("listSignalEndpoints", { sessionId });
+    }
+
+    async revokeSignalEndpoint(endpointId) {
+        return this.api.call("revokeSignalEndpoint", { endpointId });
+    }
+
+    async createWebhookConnector(input) {
+        return this.api.call("createWebhookConnector", input);
+    }
+
+    async listWebhookConnectors() {
+        return this.api.call("listWebhookConnectors");
+    }
+
+    async updateWebhookConnector(connectorId, patch) {
+        return this.api.call("updateWebhookConnector", { connectorId, ...patch });
+    }
+
+    async revokeWebhookConnector(connectorId) {
+        return this.api.call("revokeWebhookConnector", { connectorId });
+    }
+
+    async createWebhookSessionTemplate(input) {
+        return this.api.call("createWebhookSessionTemplate", input);
+    }
+
+    async listWebhookSessionTemplates() {
+        return this.api.call("listWebhookSessionTemplates");
+    }
+
+    async updateWebhookSessionTemplate(templateId, patch) {
+        return this.api.call("updateWebhookSessionTemplate", { templateId, ...patch });
+    }
+
+    async revokeWebhookSessionTemplate(templateId) {
+        return this.api.call("revokeWebhookSessionTemplate", { templateId });
+    }
+
+    async createWebhookBinding(input) {
+        return this.api.call("createWebhookBinding", input);
+    }
+
+    async listWebhookBindings(opts = {}) {
+        return this.api.call("listWebhookBindings", opts.connectorId ? { connectorId: opts.connectorId } : {});
+    }
+
+    async updateWebhookBinding(bindingId, patch) {
+        return this.api.call("updateWebhookBinding", { bindingId, ...patch });
+    }
+
+    async revokeWebhookBinding(bindingId) {
+        return this.api.call("revokeWebhookBinding", { bindingId });
+    }
+
+    async testWebhookBinding(bindingId, samplePayload, opts = {}) {
+        return this.api.call("testWebhookBinding", {
+            bindingId,
+            samplePayload,
+            ...(opts.sampleHeaders ? { sampleHeaders: opts.sampleHeaders } : {}),
+        });
+    }
+
+    async listWebhookReceipts(query = {}) {
+        return this.api.call("listWebhookReceipts", { query });
+    }
+
+    async getWebhookReceipt(receiptId) {
+        return this.api.call("getWebhookReceipt", { receiptId });
+    }
+
+    async replayWebhookReceipt(receiptId, opts = {}) {
+        return this.api.call("replayWebhookReceipt", { receiptId, confirm: opts.confirm === true });
+    }
+
+    async getWebhookMetrics() {
+        return this.api.call("getWebhookMetrics");
+    }
+
+    async getWebhookRetentionPolicy() {
+        return this.api.call("getWebhookRetentionPolicy");
+    }
+
+    async updateWebhookRetentionPolicy(patch) {
+        return this.api.call("updateWebhookRetentionPolicy", patch);
+    }
+
     // ── Session groups ──────────────────────────────────────────────────
 
     async listSessionGroups() {
@@ -750,8 +852,15 @@ export class HttpApiTransport {
         return this.api.call("readArtifactBase64", { sessionId, filename, maxBytes });
     }
 
-    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename) {
-        return this.api.call("copyArtifact", { fromSessionId, fromFilename, toSessionId, toFilename });
+    async copyArtifact(fromSessionId, fromFilename, toSessionId, toFilename, options) {
+        return this.api.call("copyArtifact", {
+            fromSessionId,
+            fromFilename,
+            toSessionId,
+            toFilename,
+            // Sent whenever given, blank included: the server compares it exactly and refuses a mismatch.
+            ...(options?.expectedSha256 !== undefined ? { expectedSha256: options.expectedSha256 } : {}),
+        });
     }
 
     async setArtifactPinned(sessionId, filename, pinned) {
@@ -914,6 +1023,34 @@ export class HttpApiTransport {
                 }
             }
         };
+    }
+
+    /**
+     * The session's artifact changes, from the "artifacts" live topic: `{ [filename]: sha256 }` as a snapshot (the
+     * whole map) or a patch (the files that changed; `null` for a deleted file), and `{ kind: "unavailable", data:
+     * null }` when the server has no live plane for it or the subscription ended for good. A socket drop the client
+     * reconnects from is not forwarded: the reconnect resubscribes and its snapshot carries what changed meanwhile.
+     * Subscribed only while a caller holds it, never by subscribeSession. Returns the unsubscribe function.
+     */
+    subscribeArtifactUpdates(sessionId, handler) {
+        if (!sessionId || typeof handler !== "function") return () => {};
+        return this.api.subscribeLive(sessionId, "artifacts", (message) => {
+            if (message?.kind === "unavailable") {
+                if (message.reconnecting === true) return;
+                handler({ sessionId, kind: "unavailable", seq: 0, data: null });
+                return;
+            }
+            if (message?.kind !== "snapshot" && message?.kind !== "patch") return;
+            const data = message.data;
+            if (!data || typeof data !== "object" || Array.isArray(data)) return;
+            handler({
+                sessionId,
+                kind: message.kind,
+                seq: Number(message.seq) || 0,
+                updatedAt: message.updatedAt,
+                data,
+            });
+        });
     }
 
     startLogTail(handler) {

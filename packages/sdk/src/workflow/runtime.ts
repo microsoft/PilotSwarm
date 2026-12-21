@@ -126,7 +126,7 @@ import {
     workflowAgentPreCutRecapLostSentence,
 } from "./agent-node-service.js";
 import {
-    matchTestFixture, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, workflowTestAnsweredProjection,
+    matchTestFixture, storedTestAdmission, storedTestFixtures, testResultFor, toolCallResultOf, WORKFLOW_TEST_POLL_MS, WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS, workflowTestAnsweredProjection,
     workflowTestNoticePrompt, type WorkflowTestFixture,
 } from "./test-mode.js";
 import { randomUUID } from "node:crypto";
@@ -1410,6 +1410,55 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
 }
 
 /**
+ * Issue #570 (Option A): cancel active direct child Workflows owned by a continued agent-step session when one of its
+ * visits aborts (end === "cancel"). Uses a deterministic operationId per visit so retries replay cleanly and sets
+ * requestedBy = parentSessionId so the cancelled child does not send a spurious completion prompt to the idle step session.
+ */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
+async function cancelDirectChildWorkflows(
+    store: WorkflowStore,
+    client: WorkflowAgentEndClient,
+    parentSessionId: string,
+    operationId: string,
+    reason: string,
+): Promise<void> {
+    const children = await store.listChildWorkflows(parentSessionId, {
+        status: "active",
+        includeDeleted: false,
+        requireDefinitionParent: true,
+    });
+    if (children.length === 0) return;
+    const errors: unknown[] = [];
+    for (const child of children) {
+        if (!child.runId || !child.status || !ACTIVE_RUN_STATUSES.includes(child.status)) continue;
+        try {
+            try {
+                await store.recordSessionCommand({
+                    workflowSessionId: child.workflowSessionId,
+                    operationId,
+                    requestSha256: sha256Hex(`${operationId}:${child.workflowSessionId}`),
+                    command: "cancel",
+                    reason,
+                    requestedBy: parentSessionId,
+                    expectedParentSessionId: parentSessionId,
+                });
+            } catch (error) {
+                if (!(error instanceof WorkflowStoreError && error.code === "WORKFLOW_DELETED")) throw error;
+            }
+            if (child.controllerInstanceId) {
+                await client.enqueueEvent(child.controllerInstanceId, WORKFLOW_COMMAND_QUEUE,
+                    JSON.stringify({ type: "workflow-wake", runId: child.runId, reason: "cancel" })).catch(() => {});
+            }
+        } catch (error) {
+            errors.push(error);
+        }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new Error(errors.map(error => workflowErrorMessage(error)).join(" "));
+}
+
+/**
  * A decided visit of a state that continues its session (session: continue; owner decision agent-node-continue-20261106;
  * formal Q2 and Q5; the turn-to-visit fence, review RT-1..RT-3):
  * - the visit's turn is stopped if it still runs (a time limit, a cancel of the visit or of the run; review G5: also when the
@@ -1417,6 +1466,8 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
  *   worker applies it only to a turn of that visit, so a later visit's turn is never stopped by it, and a turn of this
  *   visit that starts later does not run (its visit is decided: the fence checked at turn start). A spawn that sent the
  *   prompt after the visit was decided (a stale send) asks again (afterSpawn);
+ * - when the visit aborts (end === "cancel"), active direct child Workflows owned by the step session are cancelled
+ *   before markAgentEndSent (Issue #570);
  * - the agent's own result (done) while the run is active sends no Stop (issue I1, owner decision 2026-11-26): the turn that
  *   reported goes on to write its reply, ends by itself, and its snapshot (the session's memory) is committed; a stopped
  *   turn commits nothing, so the next visit would not remember this one. Its tools refuse once the visit is decided, and
@@ -1426,6 +1477,8 @@ export function workflowTurnStopOf(catalog: Partial<Pick<SessionCatalog, "turnCo
  * - when the run is stopping or has ended, the session gets no more visits and is ended now (endContinuedSession), whichever
  *   of its visits this is: an older visit's late send can be the one that finds the session open (review RT-1, t2).
  */
+// TLA+: docs/formal/workflow/continued-session/WfContinuedSession.tla EndVisit, RetryStop
+// TLA+: docs/formal/workflow/continued-session/WfBranchContinuedSession.tla EndVisit
 async function endContinuedVisit(store: WorkflowStore, client: WorkflowAgentEndClient, invocation: WorkflowAgentInvocation,
     node: WorkflowNodeExecutionRow, end: "done" | "cancel", options: { afterSpawn?: boolean; stopTurn?: WorkflowAgentTurnStop })
     : Promise<{ end: "done" | "cancel"; sent: boolean }> {
@@ -1438,6 +1491,18 @@ async function endContinuedVisit(store: WorkflowStore, client: WorkflowAgentEndC
             // A stale send's stop is another Stop: the first may have been recorded for an earlier turn.
             `workflow-cycle-stop:${invocation.nodeExecutionId}${options.afterSpawn === true ? ":sent" : ""}`);
         turnStopped = true;
+    }
+    // Issue #570 (Option A): when a session: continue visit aborts (timeout/cut while outer run stays active), cancel
+    // active direct child Workflows owned by the step session before marking the visit ended so aborted visits do not
+    // leak running Workflows and transient cancel errors remain retryable.
+    if (end === "cancel" && (invocation.endSentAt === null || options.afterSpawn === true)) {
+        await cancelDirectChildWorkflows(
+            store,
+            client,
+            invocation.childSessionId,
+            `workflow-cycle-cancel:${invocation.nodeExecutionId}${options.afterSpawn === true ? ":sent" : ""}`,
+            `The workflow ended this cycle of step ${node.nodeId} (${node.outcome ?? end}).`,
+        );
     }
     if (invocation.endSentAt === null) {
         const { marked } = await store.markAgentEndSent(invocation.nodeExecutionId, WORKFLOW_AGENT_SESSION_CONTINUES);
@@ -3420,12 +3485,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // its stable id (the script's n-th call) and answered by a fixture (its tool and the exact hash of its arguments) or
         // by the parent; the script waits for the answer, within its own timeout. The grant decides which tools a script may
         // call, as live, except that a fixture answers a call of a tool the grant lacks (G3; never a control tool).
-        const testFixtures = run.mode === "test" ? storedTestFixtures(await store.readTestFixtures(run.runId)) : null;
+        const testAdmission = run.mode === "test" ? storedTestAdmission(await store.readTestFixtures(run.runId)) : null;
+        const testFixtures = testAdmission?.fixtures ?? null;
         const test = { calls: 0, active: false };
         let scriptDone = false;
         const interceptedToolCall = async (granted: WorkflowToolBinding | null, call: ScriptToolCall, fixtures: readonly WorkflowTestFixture[]): Promise<unknown> => {
             if (test.active) throw new Error(WORKFLOW_TOOL_CONCURRENCY_MESSAGE);
-            if (test.calls >= 100) throw new Error("Workflow tool call limit exceeded.");
+            if (test.calls >= WORKFLOW_TEST_SCRIPT_MAX_TOOL_CALLS) throw new Error("Workflow tool call limit exceeded.");
             // G3 (test runs only): a call of a tool the workflow's grant lacks (or of any tool, with no grant) is answered by
             // its fixture when one matches; no real call is made either way (the test's report lists it as needing that tool
             // at run time). A control tool is never answered, and a call no fixture answers fails with the error a live one has.
@@ -3443,20 +3509,24 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 let answered = false;
                 try {
                     const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`);
-                    answered = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: null, argumentsSha256: sha256Hex(argumentsText),
-                        visit: executed.ordinal }) !== null;
+                    answered = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
+                        visit: executed.ordinal, call: test.calls + 1 }) !== null;
                 } catch {
                     answered = false;
                 }
                 if (!answered) throw notGranted;
             }
             validateWorkflowToolArguments(call.name, call.arguments);
+            // Legacy admissions counted a granted oversized call even though no interception was stored. Retrying them
+            // must keep that gap, or later calls collide with (or silently reuse) a different call's stored response.
+            const admittedArguments = testAdmission?.callNumbering === "admitted"
+                ? boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls + 1}`) : null;
             test.calls += 1;
             test.active = true;
             try {
-                const argumentsText = boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls}`);
-                const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: null, argumentsSha256: sha256Hex(argumentsText),
-                    visit: executed.ordinal });
+                const argumentsText = admittedArguments ?? boundedCanonicalJson(call.arguments, `The arguments of tool call ${test.calls}`);
+                const fixture = matchTestFixture(fixtures, { operation: "tool.call", tool: call.name, state: executed.nodeId, argumentsSha256: sha256Hex(argumentsText),
+                    visit: executed.ordinal, call: test.calls });
                 const recorded = await store.interceptToolCall({
                     runId: run.runId, nodeExecutionId: executed.nodeExecutionId, call: test.calls, tool: call.name, argumentsText,
                     fixture: fixture ? { kind: fixture.response.kind, valueText: canonicalJson(fixture.response.value) } : null,

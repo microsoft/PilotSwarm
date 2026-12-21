@@ -99,7 +99,7 @@ describe("a session's Workflow Definitions change only outside a Workflow (PRS-0
                     () => mgmt.deleteSessionWorkflowDefinition(session, { definitionId: "def-any", operationId: `delete-${session}` }, { principal: PERSON }),
                     () => startSessionWorkflowTest({ catalog: f.catalog, store: f.store, duroxideClient: null }, {
                         ownerSessionId: session, definition: { name: "waiter" }, inputs: {}, fixtures: [], operationId: `test-${session}`,
-                        actor: { kind: "agent", sessionId: session }, owner: async () => OWNER, binding: async () => null }),
+                        actor: { kind: "user", provider: OWNER.provider, subject: OWNER.subject }, owner: async () => OWNER, binding: async () => null }),
                 ];
                 for (const [index, refused] of refusals.entries()) {
                     const error = await refused().then(() => null, e => e);
