@@ -277,6 +277,16 @@ Identity-free built-ins (no credential, tree-local: capability discovery, waits,
 callable from every registered identity and run as none, so a non-default identity can follow the capability discovery
 step the base prompt requires.
 
+### Safari 27.3 mobile composer viewport pan and layout height
+
+Removed `interactive-widget=resizes-content` from the portal viewport meta tag
+to avoid Safari 27.3 layout-shrink and offset-caret regressions (WebKit Bug
+332686), returning to standard `resizes-visual` behavior on mobile browsers.
+`reconcileVisualViewport` and `readBrowserViewportSample` now use
+`Math.max(window.innerHeight, document.documentElement.clientHeight)` as the
+layout height so `--ps-app-top` tracks the full keyboard pan when
+`window.innerHeight` dips below `documentElement.clientHeight` on iOS Safari.
+
 ## 0.8.27 — 2026-12-20
 
 **Upgrade:** Session orchestration stays `1.0.88` (`1.0.82`–`1.0.87` remain
