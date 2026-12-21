@@ -7,7 +7,7 @@ import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { configureUserSessionSettings, parseUserSessionSettings, userSessionSettings } from "./user-session-settings.js";
-import { buildRunAsMeEligibilitySnapshot, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
+import { buildRunAsMeEligibilitySnapshot, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, SIGNALS_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -2310,10 +2310,11 @@ export class PilotSwarmWorker {
         if (!runAsMeRegistered()) return;
         const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
         if (!store) return;
+        // A store or snapshot error can carry connection details or credentials: log fixed lines only.
         try {
-            await store.write(this.runAsMeEligibilitySnapshot());
-        } catch (error: any) {
-            console.warn(`[PilotSwarmWorker] Run-as-me eligibility was not published: ${error?.message ?? error}`);
+            await publishIdentityEligibility(store, this.runAsMeEligibilitySnapshot());
+        } catch {
+            console.warn("[PilotSwarmWorker] Run-as-me eligibility was not published");
         }
     }
 
