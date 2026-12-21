@@ -236,3 +236,82 @@ test("body.ps-kb-takeover folds .portal-mobile-status alongside .portal-header a
         "index.css must hide .portal-mobile-status under body.ps-kb-takeover",
     );
 });
+
+test("portal index.html viewport meta omits interactive-widget=resizes-content (WebKit Bug 332686)", () => {
+    const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
+    const match = html.match(/<meta\s+name="viewport"\s+content="([^"]+)"\s*\/?>/i);
+    assert.ok(match, "index.html must define a viewport meta tag");
+    const content = match[1];
+    assert.match(content, /\bviewport-fit=cover\b/);
+    assert.doesNotMatch(
+        content,
+        /\binteractive-widget\s*=\s*resizes-content\b/i,
+        "viewport meta must not set interactive-widget=resizes-content (Safari 27.3 WebKit Bug 332686)",
+    );
+});
+
+test("iOS resizes-visual: layoutHeight = max(innerHeight, clientHeight) preserves full pan, post-keyboard drift restore, and fallback when innerHeight dips below clientHeight", async () => {
+    const { reconcileVisualViewport, readBrowserViewportSample } = await loadViewportModule();
+
+    // Safari 27.3 resizes-visual: innerHeight dips to 611 while documentElement.clientHeight stays 793.
+    const dippedPan = reconcileVisualViewport(makeSample({
+        clientHeight: 793,
+        innerHeight: 611,
+        vvHeight: 429,
+        vvOffsetTop: 364,
+        vvPageTop: 364,
+        editableFocused: true,
+    }));
+    assert.deepEqual(dippedPan, { height: 429, top: 364, unscaled: true });
+
+    // Unfocused post-keyboard Dynamic Island drift restores clientHeight (852) even if innerHeight dipped (796).
+    const dippedDrift = reconcileVisualViewport(makeSample({
+        clientHeight: 852,
+        innerHeight: 796,
+        vvHeight: 796,
+        vvOffsetTop: 24,
+        vvPageTop: 56,
+        editableFocused: false,
+    }));
+    assert.deepEqual(dippedDrift, { height: 852, top: 0, unscaled: true });
+
+    // Missing visualViewport falls back to layoutHeight = max(innerHeight, clientHeight).
+    const dippedFallback = reconcileVisualViewport(makeSample({
+        clientHeight: 852,
+        innerHeight: 611,
+        vvWidth: null,
+        vvHeight: null,
+        editableFocused: false,
+    }));
+    assert.deepEqual(dippedFallback, { height: 852, top: 0, unscaled: true });
+
+    // readBrowserViewportSample reads doc.documentElement.clientHeight and feeds reconcileVisualViewport.
+    const sample = readBrowserViewportSample(
+        {
+            innerWidth: 393,
+            innerHeight: 611,
+            scrollY: 0,
+            visualViewport: {
+                width: 393,
+                height: 429,
+                offsetTop: 364,
+                pageTop: 364,
+                scale: 1,
+            },
+        },
+        {
+            documentElement: { clientHeight: 793 },
+            body: { getBoundingClientRect: () => ({ top: 0 }) },
+            activeElement: { tagName: "TEXTAREA", disabled: false },
+        },
+    );
+    assert.equal(sample.clientHeight, 793);
+    assert.deepEqual(reconcileVisualViewport(sample), { height: 429, top: 364, unscaled: true });
+
+    // Missing documentElement.clientHeight defaults to 0.
+    const missingClientHeight = readBrowserViewportSample(
+        { innerWidth: 393, innerHeight: 852, scrollY: 0, visualViewport: null },
+        { body: { getBoundingClientRect: () => ({ top: 0 }) }, activeElement: null },
+    );
+    assert.equal(missingClientHeight.clientHeight, 0);
+});

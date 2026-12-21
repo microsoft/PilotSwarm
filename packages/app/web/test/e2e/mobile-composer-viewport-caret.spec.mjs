@@ -344,3 +344,53 @@ test("focused composer caret resync preserves selection, replays after compositi
         await desktopCtx.close();
     }
 });
+
+test("Safari 27.3 resizes-visual: served index.html omits interactive-widget=resizes-content and --ps-app-top tracks full pan when innerHeight dips below clientHeight", async ({ page }) => {
+    await openPhone(page);
+
+    const html = await (await fetch(base)).text();
+    expect(html).not.toMatch(/interactive-widget\s*=\s*resizes-content/i);
+    const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute("content");
+    expect(viewportMeta).toContain("viewport-fit=cover");
+    expect(viewportMeta).not.toMatch(/interactive-widget\s*=\s*resizes-content/i);
+
+    const input = page.locator(".ps-mobile-chat-pane .ps-prompt-input");
+    await input.focus();
+
+    // Simulate iOS Safari resizes-visual where window.innerHeight dips to 611
+    // while document.documentElement.clientHeight stays at the layout height 852.
+    await page.evaluate(() => {
+        Object.defineProperty(window, "innerHeight", { configurable: true, get: () => 611 });
+        window.__vvTest.setViewport({
+            height: 429,
+            offsetTop: 423,
+            pageTop: 423,
+            bodyTop: 0,
+            scale: 1,
+        });
+    });
+
+    await expect(page.locator("body")).toHaveClass(/ps-kb-takeover/);
+    await expect.poll(() => readRootVars(page)).toEqual({
+        rootHeight: "429px",
+        rootTop: "423px",
+        shellHeight: 429,
+        shellTop: 423,
+    });
+
+    const geometry = await page.evaluate(() => {
+        const header = document.querySelector(".ps-chat-panel > .ps-panel-header").getBoundingClientRect();
+        const chat = document.querySelector(".ps-chat-panel").getBoundingClientRect();
+        return {
+            clientHeight: document.documentElement.clientHeight,
+            innerHeight: window.innerHeight,
+            headerTop: Math.round(header.top),
+            chatBottom: Math.round(chat.bottom),
+        };
+    });
+    expect(geometry.clientHeight).toBe(852);
+    expect(geometry.innerHeight).toBe(611);
+    expect(geometry.headerTop).toBeGreaterThanOrEqual(423);
+    expect(geometry.chatBottom).toBeGreaterThanOrEqual(844);
+    expect(geometry.chatBottom).toBeLessThanOrEqual(854);
+});
