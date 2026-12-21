@@ -1246,7 +1246,7 @@ describe("workflow messaging send", () => {
     // Identity model step A, Security round 6 (finding 2): outside the durable intake a send's readable text is queued
     // only for a recipient that rechecks it at its release (1.0.90). An older or unknown recipient gets no queue event.
     // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
-    for (const [label, recipientVersion] of [["1.0.88", "1.0.88"], ["unknown", null]]) {
+    for (const [label, recipientVersion] of [["1.0.88", "1.0.88"], ["1.0.89 (main's frozen signals tree, no recheck)", "1.0.89"], ["unknown", null]]) {
         it(`R6-WFSEND fails a send unsupported_contract for a recipient at ${label}: no queue event reaches it`, { timeout: TIMEOUT }, async () => {
             const queue = testQueue();
             const h = await harness(getEnv(), { queue, recipientVersion });

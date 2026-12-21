@@ -47,7 +47,7 @@ function catalog(live = { [A]: managed(A), [B]: managed(B) }) {
 
 test("the sender attaches the admission and refuses a recipient whose version does not recheck queued messages", async (t) => {
     configure(t, { allow: true });
-    for (const [label, info] of [["1.0.88", { orchestrationVersion: "1.0.88" }], ["unknown", null], ["no lookup", undefined]]) {
+    for (const [label, info] of [["1.0.88", { orchestrationVersion: "1.0.88" }], ["1.0.89 (main's frozen signals tree, no recheck)", { orchestrationVersion: "1.0.89" }], ["unknown", null], ["no lookup", undefined]]) {
         resetSessionMessageRateLimitsForTests();
         const enqueued = [];
         const duroxideClient = {

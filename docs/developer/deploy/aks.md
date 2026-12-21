@@ -1048,9 +1048,27 @@ worker, deploy the older release, and start them. The `0104` columns stay.
 ### Upgrading to orchestration 1.0.90 (regeneration activities carry the request's mode)
 
 Session orchestration 1.0.90 passes each regeneration's mode (`requestedMode`) to its distill activities; only
-an explicit `"llm"` mode may use a model. 1.0.89 is frozen as deployed, so a session that was regenerating on 1.0.89
-when the new workers start keeps replaying on 1.0.89: its regeneration completes with the deterministic package (no
-model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed.
+an explicit `"llm"` mode may use a model. A session that was regenerating on 1.0.89 (main's signals release) when the
+new workers start keeps replaying on the frozen 1.0.89: its regeneration completes with the deterministic package (no
+model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed, except
+for an environment that ran a PR 457 build (below).
+
+### Environments that ran a PR 457 (Run as me) build before the merge with main's signals release
+
+The merged build renumbers two things that a PR 457 build already wrote, so such an environment must be drained and
+reset before it runs the merged build. An environment that ran only main's releases needs nothing extra.
+
+- **Orchestration.** PR 457 builds froze their own 1.0.89 (the queued-message recheck) and ran 1.0.90. In the merged
+  build, 1.0.89 is main's signals tree and the recheck is in 1.0.90. A session that a PR 457 worker recorded at 1.0.89
+  in the middle of a queued-message recheck would replay on main's 1.0.89 and fail as nondeterministic. A session that
+  a PR 457 worker recorded at 1.0.90 has history from a different 1.0.90.
+- **CMS migrations.** PR 457 builds recorded its identity migrations as 0112..0119. In the merged build, 0112 is main's
+  webhooks migration and the identity migrations are 0113..0120. The migrator records only the number, so on such a
+  database it never runs the webhooks migration: signal endpoints and webhooks then fail at runtime.
+
+Before you upgrade such an environment: stop every worker, then either drain it (no running or pending sessions,
+no queued messages), or reset its session state, CMS schema and duroxide schema. Then deploy the merged build and
+start the workers.
 
 ### Upgrading to orchestration 1.0.90 (queued messages rechecked at release)
 

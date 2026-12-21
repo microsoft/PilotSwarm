@@ -312,8 +312,10 @@ latest response, command responses) are not covered by this cap.
 1.0.90 schedules `runRegenSpawnDistiller` with `requestedMode: "llm"` (reached only for an llm request) and
 `runRegenDistill` with the mode of the request it accepted (`"llm"` or `"deterministic"`). The activities use a
 model only for an explicit `"llm"`; an unmarked input, as every frozen handler (1.0.82–1.0.89) schedules it, gets the
-deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89 is
-frozen in `orchestration_1_0_89/` exactly as deployed and in-flight 1.0.89 sessions keep replaying on it.
+deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89
+(main's signals release) is frozen in `orchestration_1_0_89/` exactly as main deployed it and in-flight 1.0.89
+sessions keep replaying on it. PR 457 builds had frozen a different 1.0.89 (the queued-message recheck, now in 1.0.90);
+an environment that ran one must be drained or reset before the merged build (`docs/developer/deploy/aks.md`).
 
 ### Queued session messages are rechecked (1.0.90)
 

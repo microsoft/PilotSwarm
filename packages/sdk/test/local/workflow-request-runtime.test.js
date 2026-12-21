@@ -497,7 +497,7 @@ describe("workflow request runtime: the controller", () => {
     // Identity model step A, Security round 6 (finding 2): a request's readable text is queued only for a responder that
     // rechecks it at its release (1.0.90). A responder with the intake but not that recheck, or of unknown version, gets
     // no queue event. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
-    for (const [label, version] of [["1.0.88 (intake, no release recheck)", "1.0.88"], ["unknown", null]]) {
+    for (const [label, version] of [["1.0.88 (intake, no release recheck)", "1.0.88"], ["1.0.89 (main's frozen signals tree, no release recheck)", "1.0.89"], ["unknown", null]]) {
         it(`R6-WFREQ fails a request unsupported_contract when its responder is ${label}: no queue event reaches it`, { timeout: REQUEST_TIMEOUT }, async () => {
             const h = await harness(getEnv(), { version });
             try {
