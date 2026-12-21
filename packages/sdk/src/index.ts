@@ -321,6 +321,7 @@ export type {
     ArtifactMetadata,
     ArtifactDownloadResult,
     ArtifactUploadOptions,
+    ArtifactCopyOptions,
     ArtifactEncoding,
     ArtifactSource,
 } from "./session-store.js";

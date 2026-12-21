@@ -6,3 +6,5 @@ export declare const CANVAS_KEY_SUFFIX: RegExp;
 export declare function isCanvasSlot(n: unknown): n is number;
 export declare function normalizeCanvasSlot(value: unknown): number | null;
 export declare function canvasArtifactFilename(slot: number): string;
+export declare const RESERVED_CANVAS_ARTIFACT_PATTERN: RegExp;
+export declare function isReservedCanvasArtifact(filename: unknown): boolean;

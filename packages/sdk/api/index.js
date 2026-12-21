@@ -35,6 +35,8 @@ export {
     isCanvasSlot,
     normalizeCanvasSlot,
     canvasArtifactFilename,
+    RESERVED_CANVAS_ARTIFACT_PATTERN,
+    isReservedCanvasArtifact,
 } from "./src/canvas-slots.js";
 export { HttpApiTransport } from "./src/http-api-transport.js";
 export { requireWorkflowRerun, sendsWorkflowRerun } from "./src/workflow-rerun-guard.js";

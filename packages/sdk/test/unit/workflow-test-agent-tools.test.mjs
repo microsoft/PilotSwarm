@@ -26,7 +26,7 @@ import {
     authorizeWorkflowTestNotice, interceptWorkflowTestTools, WORKFLOW_TEST_AGENT_UNINTERCEPTED_TOOLS, WORKFLOW_TEST_MCP_REFUSAL,
     workflowTestAgentScope, workflowTestAgentToolCall, workflowTestPermission,
 } from "../../dist/workflow/test-agent-tools.js";
-import { parseTestFixtures } from "../../dist/workflow/test-mode.js";
+import { parseTestFixtures, testFixturesAdmissionText } from "../../dist/workflow/test-mode.js";
 
 const SCOPE = { workflowSessionId: "W", runId: "run-1", nodeExecutionId: "nx-1", stateId: "review", agentSessionId: "C" };
 
@@ -181,6 +181,18 @@ test("answers a call from a fixture at once, by its tool and the exact hash of i
     const other = fakeStore({ fixtures, answers: [null, { kind: "success", value: 1 }] });
     assert.equal(await callFor(other).call("read_build", { buildId: 102, branch: "main" }), 1);
     assert.equal(other.state.intercepted[0].fixture, null);
+});
+
+test("real-agent fixture reader unwraps new admissions and refuses unsupported envelopes before interception", async () => {
+    const fixtures = parseTestFixtures([{ tool: "read_build", response: { kind: "success", value: "kept" } }]);
+    const store = fakeStore({ fixtures: JSON.parse(testFixturesAdmissionText(fixtures)) });
+    assert.equal(await callFor(store).call("read_build", {}), "kept");
+    assert.equal(store.state.intercepted.length, 1);
+    for (const invalid of [{ version: 3, fixtures }, { fixtures }, { version: 2, fixtures: null }]) {
+        const refused = fakeStore({ fixtures: invalid });
+        await assert.rejects(callFor(refused).call("read_build", {}), { code: "WORKFLOW_STORE_CORRUPT" });
+        assert.equal(refused.state.intercepted.length, 0);
+    }
 });
 
 test("waits for the parent's answer, telling it once; its error or cancel fails the call", async () => {

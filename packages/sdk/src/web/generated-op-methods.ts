@@ -331,7 +331,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Copy an artifact across sessions (read access on the source, write on the target).
+     * Copy an artifact across sessions (read access on the source, write on the target). With expectedSha256, a source whose bytes hash otherwise is refused (409 SHA_MISMATCH) before anything is written or announced.
      * @remarks `POST /artifacts/copy` — access: `session:copy`
      */
     copyArtifact(params: {
@@ -339,6 +339,7 @@ export interface ManagementOps {
         fromFilename?: any;
         toSessionId?: any;
         toFilename?: any;
+        expectedSha256?: any;
     }): Promise<any>;
 
     /**

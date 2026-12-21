@@ -1,0 +1,788 @@
+[
+  {
+    "id": "tf.selectors",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.selectors.cfg",
+    "expected": "PASS",
+    "note": "SelectorPriority, FixtureReuse",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.selectors: expected PASS: SelectorPriority, FixtureReuse",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"selection\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "0",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "SelectorPriority",
+        "FixtureReuse"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.legacy-fresh",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.legacy-fresh.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.legacy-fresh: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.legacy-identical",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.legacy-identical.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.legacy-identical: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.legacy-distinct",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.legacy-distinct.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.legacy-distinct: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "FALSE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.new-fresh",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.new-fresh.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.new-fresh: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.new-redelivery",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.new-redelivery.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.new-redelivery: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.new-error",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.new-error.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.new-error: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "TRUE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.legacy-error",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.legacy-error.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.legacy-error: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "TRUE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.ungranted-oversize",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.ungranted-oversize.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.ungranted-oversize: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "FALSE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.branches",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.branches.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.branches: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "2",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.states",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.states.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.states: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "2",
+        "ScopeKind": "\"states\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.visits",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.visits.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.visits: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "2",
+        "ScopeKind": "\"visits\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.unknown",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.unknown.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.unknown: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"unknown\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.missing",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.missing.cfg",
+    "expected": "PASS",
+    "note": "AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.missing: expected PASS: AdmissionStable, StableCallIds, NoWrongAnswer, NoMismatch, ScopeIsolation, FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"missing\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "AdmissionStable",
+        "StableCallIds",
+        "NoWrongAnswer",
+        "NoMismatch",
+        "ScopeIsolation",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "tf.old-code-distinct",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.old-code-distinct.cfg",
+    "expected": "VIOLATION",
+    "note": "NoMismatch",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.old-code-distinct: expected VIOLATION: NoMismatch",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "FALSE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"pre-fix\""
+      },
+      "invariants": [
+        "TypeOK",
+        "NoMismatch"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.old-code-identical",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.old-code-identical.cfg",
+    "expected": "VIOLATION",
+    "note": "NoWrongAnswer",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.old-code-identical: expected VIOLATION: NoWrongAnswer",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"pre-fix\""
+      },
+      "invariants": [
+        "TypeOK",
+        "NoWrongAnswer"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.worker-gate",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.worker-gate.cfg",
+    "expected": "VIOLATION",
+    "note": "StableCallIds",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.worker-gate: expected VIOLATION: StableCallIds",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"legacy\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "TRUE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"worker-gate\""
+      },
+      "invariants": [
+        "TypeOK",
+        "StableCallIds"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.count-refusal",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.count-refusal.cfg",
+    "expected": "VIOLATION",
+    "note": "StableCallIds",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.count-refusal: expected VIOLATION: StableCallIds",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"count-refusal\""
+      },
+      "invariants": [
+        "TypeOK",
+        "StableCallIds"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.shared-scope",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.shared-scope.cfg",
+    "expected": "VIOLATION",
+    "note": "ScopeIsolation",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.shared-scope: expected VIOLATION: ScopeIsolation",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "2",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"shared-scope\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopeIsolation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.state-first",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.state-first.cfg",
+    "expected": "VIOLATION",
+    "note": "SelectorPriority",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.state-first: expected VIOLATION: SelectorPriority",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"selection\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "0",
+        "Fault": "\"state-first\""
+      },
+      "invariants": [
+        "TypeOK",
+        "SelectorPriority"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.consume",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.consume.cfg",
+    "expected": "VIOLATION",
+    "note": "FixtureReuse",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.consume: expected VIOLATION: FixtureReuse",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"selection\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "0",
+        "Fault": "\"consume\""
+      },
+      "invariants": [
+        "TypeOK",
+        "FixtureReuse"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.default-invalid",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.default-invalid.cfg",
+    "expected": "VIOLATION",
+    "note": "FailClosed",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.default-invalid: expected VIOLATION: FailClosed",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"unknown\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"default-invalid\""
+      },
+      "invariants": [
+        "TypeOK",
+        "FailClosed"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.crash-witness",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.crash-witness.cfg",
+    "expected": "VIOLATION",
+    "note": "WCrashAfterCommit",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.crash-witness: expected VIOLATION: WCrashAfterCommit",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"admitted\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "WCrashAfterCommit"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "tf.refusal-witness",
+    "module": "WorkflowTestFixtures",
+    "config": "tf.refusal-witness.cfg",
+    "expected": "VIOLATION",
+    "note": "WRefused",
+    "head": "see CORRESPONDENCE.md",
+    "tlc": {
+      "comment": "tf.refusal-witness: expected VIOLATION: WRefused",
+      "spec": "Spec",
+      "constants": {
+        "Mode": "\"replay\"",
+        "Admission": "\"unknown\"",
+        "Scopes": "1",
+        "ScopeKind": "\"branches\"",
+        "Granted": "TRUE",
+        "Identical": "TRUE",
+        "Seeded": "FALSE",
+        "ErrorFirst": "FALSE",
+        "MaxCrash": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "WRefused"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  }
+]
