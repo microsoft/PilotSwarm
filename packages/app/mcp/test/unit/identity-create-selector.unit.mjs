@@ -121,8 +121,15 @@ test("T8 a connection that is not personal gets one connection refusal for every
             ["owner-bound name, named agent", { identity_id: "as-me", agent: "reader" }],
             ["unknown name, named agent", { identity_id: "never-registered", agent: "reader" }],
             ["owner-bound name with system_message", { identity_id: "as-me", agent: "reader", system_message: "s" }],
-            ...(ownerBoundDefault ? [["omitted owner-bound default", {}], ["omitted owner-bound default, named agent", { agent: "reader" }]] : []),
+            ["owner-bound name (identity)", { identity: "as-me" }],
+            ["owner-bound name (identity), named agent", { identity: "as-me", agent: "reader" }],
+            ["owner-bound name (identity) with system_message", { identity: "as-me", agent: "reader", system_message: "s" }],
+            ["unknown name (identity)", { identity: "never-registered" }],
+            ...(ownerBoundDefault ? [["omitted owner-bound default", {}], ["omitted owner-bound default, named agent", { agent: "reader" }],
+                ["omitted owner-bound default with system_message", { agent: "reader", system_message: "s" }]] : []),
         ];
+        // Refused here, before any create: an owner-bound name or an omitted owner-bound default on this connection.
+        const localRefusal = (args) => args.identity === "as-me" || args.identity_id === "as-me" || (ownerBoundDefault && args.identity === undefined && args.identity_id === undefined);
         for (const flagOff of [false, true]) {
             for (const [mode, opts] of Object.entries(NOT_PERSONAL)) {
                 const seen = new Set();
@@ -133,6 +140,7 @@ test("T8 a connection that is not personal gets one connection refusal for every
                     assert.deepEqual(parsed(result), SERVICE_ONLY, `${mode}: ${label}, default ${ownerBoundDefault ? "as-me" : "work"}, flag ${flagOff ? "off" : "on"}`);
                     seen.add(whole(result));
                     assert.deepEqual(calls.filter(([, op]) => op === "renameSession" || op === "send"), [], `${mode}: ${label}: no follow-up`);
+                    if (localRefusal(args)) assert.deepEqual(calls.filter(([, op]) => /^createSession/.test(op)), [], `${mode}: ${label}: no client create`);
                 }
                 assert.equal(seen.size, 1, `${mode}: byte-identical across every name class`);
             }
@@ -291,4 +299,22 @@ test("identity reaches the client as identity (Web mode: the web client sends it
     await createCall(ctx, {});
     const opts = calls.find(([, o]) => o === "createSession")[2][0];
     for (const key of ["identity", "identityId", "identityMode"]) assert.equal(Object.hasOwn(opts, key), false, `omission sends no ${key}`);
+});
+
+test("T4 an existing reference is preserved across an account change: the earlier session is not renamed, prompted, deleted or rebound, and only the new create is withheld", async () => {
+    deploy({ ownerBoundDefault: false });
+    const { ctx, calls, state } = fakeContext({ personal: true });
+    let n = 0;
+    const create = ctx.client.createSession;
+    ctx.client.createSession = async (...a) => { const s = await create(...a); n += 1; return { ...s, sessionId: `${s.sessionId.slice(0, -1)}${n}` }; };
+    const first = await createCall(ctx, { identity: "as-me" });
+    const firstId = parsed(first).session_id;
+    assert.ok(firstId, "the first reference is released while the caller holds");
+    state.account = key(B);
+    const before = calls.length;
+    const second = await createCall(ctx, { identity: "as-me", title: "t", prompt: "hello" });
+    assert.equal(parsed(second).code, "IDENTITY_USER_AUTHENTICATION_REQUIRED");
+    const after = calls.slice(before);
+    assert.equal(JSON.stringify(after).includes(firstId), false, "nothing touches the earlier session");
+    assert.deepEqual(after.filter(([, op]) => /rename|send|delete|update|rebind/i.test(op)), [], "no follow-up of any kind");
 });
