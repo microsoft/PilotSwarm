@@ -21,6 +21,7 @@ import { resetIdentityRegistryForTests } from "../../../../sdk/dist/identity-reg
 import { NAMED_ROUTES, startStubReceiver } from "../../../../sdk/test/helpers/stub-receiver.mjs";
 import { createMcpServer } from "../../dist/src/server.js";
 import { guardStdin, rawHttpRefusal } from "../../dist/src/raw-input.js";
+import { currentPersonalCaller } from "../../dist/src/personal.js";
 
 resetIdentityRegistryForTests();
 registerIdentity({ id: "as-me", label: "As Me", provider: ownerTokenBrokerProvider(), default: false, policy: { ownerBound: true, sharing: "private" } });
@@ -74,7 +75,7 @@ const INITIALIZED = { jsonrpc: "2.0", method: "notifications/initialized" };
 const rawCall = (id, argsText) => `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"create_session","arguments":${argsText}}}\n`;
 
 /** The real stdio transport over the guarded stdin; returns the parsed responses by id. */
-async function overStdio(ctx, rawLines) {
+async function overStdio(ctx, rawLines, guardOptions) {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const responses = new Map();
@@ -89,10 +90,14 @@ async function overStdio(ctx, rawLines) {
         }
     });
     const server = createMcpServer(ctx);
-    await server.connect(new StdioServerTransport(guardStdin(stdin, stdout), stdout));
+    await server.connect(new StdioServerTransport(guardStdin(stdin, stdout, guardOptions), stdout));
     stdin.write(line(INIT));
     stdin.write(line(INITIALIZED));
-    for (const text of rawLines) stdin.write(text);
+    // A string is one write; an array of Buffers is several writes of one line's bytes (a chunk boundary inside it).
+    for (const text of rawLines) {
+        if (Array.isArray(text)) for (const part of text) { stdin.write(part); await new Promise((r) => setTimeout(r, 5)); }
+        else stdin.write(text);
+    }
     const want = rawLines.length + 1;
     for (let i = 0; i < 200 && responses.size < want; i++) await new Promise((r) => setTimeout(r, 10));
     await server.close();
@@ -189,4 +194,78 @@ test("SEC-3 the MCP Web sender on an older receiver: one named request, the fixe
     assert.equal(toolBody(msg).code, "IDENTITY_BIND_CHECK_UNAVAILABLE");
     assert.deepEqual(stub.requests.map((r) => `${r.method} ${r.path}`), [`POST ${NAMED_ROUTES.createSessionWithIdentity}`]);
     assert.equal(JSON.stringify(msg).includes("session_id"), false);
+});
+
+// ─── r3: sign-in before the duplicate response; UTF-8 across stdin chunks ────────────────────────────────────────
+
+/** The guard's sign-in condition, as the MCP binary wires it: a personal login whose pinned account is not confirmed now. */
+const signInRequired = (ctx) => async () => ctx.personalConnection === true && !(await currentPersonalCaller(ctx));
+
+const DUPLICATES = [`{"identity":"work","identity":"as-me"}`, `{"owner":"a","owner":"b"}`];
+
+test("r3 stdio: an unconfirmed or changed personal login gets the sign-in refusal before any duplicate-selector response; a confirmed login with duplicates gets the conflict", async () => {
+    for (const argsText of DUPLICATES) {
+        for (const [label, make] of [
+            ["unconfirmed", () => context({ webMode: true, personal: "unconfirmed" })],
+            ["changed", () => { const made = context({ webMode: true, personal: "confirmed" }); made.ctx.credentialAccountKey = async () => "someone-else.tenant"; return made; }],
+        ]) {
+            const { ctx, calls } = make();
+            const msg = (await overStdio(ctx, [rawCall(21, argsText)], { signInRequired: signInRequired(ctx) })).get(21);
+            assert.equal(msg.result?.isError, true, `${label} ${argsText}`);
+            assert.deepEqual(toolBody(msg), AUTH_REQUIRED, `${label} ${argsText}`);
+            assert.equal(JSON.stringify(msg).includes(NEW_ID), false, "no reference");
+            assert.deepEqual(calls, [], `${label} ${argsText}: no create or any other call`);
+        }
+        const { ctx, calls } = context({ webMode: true, personal: "confirmed" });
+        const msg = (await overStdio(ctx, [rawCall(22, argsText)], { signInRequired: signInRequired(ctx) })).get(22);
+        assert.deepEqual(toolBody(msg), CONFLICT, `confirmed ${argsText}`);
+        assert.deepEqual(creates(calls), []);
+    }
+});
+
+test("r3 HTTP: the same order before the streamable HTTP transport parses the body", async () => {
+    for (const argsText of DUPLICATES) {
+        for (const [label, personal, expected] of [["unconfirmed", "unconfirmed", AUTH_REQUIRED], ["confirmed", "confirmed", CONFLICT]]) {
+            const { ctx, calls } = context({ webMode: true, transport: "http", personal });
+            const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => "sid-r3", enableJsonResponse: true });
+            await createMcpServer(ctx).connect(transport);
+            const guard = { signInRequired: signInRequired(ctx) };
+            const post = async (text, sid) => {
+                const request = new Request("http://mcp.test/mcp", { method: "POST", body: text,
+                    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(sid ? { "mcp-session-id": sid, "mcp-protocol-version": "2025-03-26" } : {}) } });
+                return (await rawHttpRefusal(request, guard)) ?? transport.handleRequest(request);
+            };
+            await post(JSON.stringify(INIT));
+            await post(JSON.stringify(INITIALIZED), "sid-r3");
+            const msg = await (await post(rawCall(23, argsText).trim(), "sid-r3")).json();
+            assert.deepEqual(toolBody(msg), expected, `${label} ${argsText}`);
+            assert.equal(JSON.stringify(msg).includes(NEW_ID), false);
+            assert.deepEqual(creates(calls), [], `${label}: no create`);
+        }
+    }
+});
+
+test("r3 stdio: a multibyte character split across two stdin writes reaches the tool unchanged, in exactly one call", async () => {
+    const title = "Café – 漢字 😀 done";
+    const bytes = Buffer.from(rawCall(31, JSON.stringify({ identity: "work", title })), "utf8");
+    const emoji = bytes.indexOf(Buffer.from("😀", "utf8"));
+    for (const cut of [emoji + 1, emoji + 2, emoji + 3, bytes.indexOf(Buffer.from("漢", "utf8")) + 1]) {
+        const { ctx, calls } = context({ webMode: false });
+        const msg = (await overStdio(ctx, [[bytes.subarray(0, cut), bytes.subarray(cut)]])).get(31);
+        assert.notEqual(msg?.result?.isError, true, `cut ${cut}: ${msg?.result?.content?.[0]?.text}`);
+        assert.equal(creates(calls).length, 1, `cut ${cut}: exactly one create`);
+        assert.deepEqual(calls.filter(([op]) => op === "renameSession").map(([, , t]) => t), [title], `cut ${cut}: the text is unchanged`);
+    }
+});
+
+test("r3 the binary's sign-in condition is the exported one (personalSignInRequired)", async () => {
+    const { personalSignInRequired } = await import("../../dist/src/raw-input.js");
+    assert.equal(typeof personalSignInRequired, "function");
+    for (const [personal, expected] of [["unconfirmed", true], ["confirmed", false], ["none", false]]) {
+        const { ctx } = context({ webMode: true, personal });
+        assert.equal(await personalSignInRequired(ctx), expected, personal);
+    }
+    const { ctx } = context({ webMode: true, personal: "confirmed" });
+    ctx.credentialAccountKey = async () => "someone-else.tenant";
+    assert.equal(await personalSignInRequired(ctx), true, "changed");
 });
