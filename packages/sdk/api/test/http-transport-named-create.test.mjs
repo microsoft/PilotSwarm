@@ -102,3 +102,32 @@ test("SEC-2 portal transport, real serializer: undefined, mixed, retired and ove
         }
     }
 });
+
+test("SEC-2 raw ApiClient.call (the generated op methods): a create operation's selector is checked before serialization, so nothing is silently dropped", async (t) => {
+    const { ApiClient } = await import("../src/api-client.js");
+    for (const [op, params, code] of [
+        ["createSessionWithIdentity", { identity: "as-me", identityId: "as-me" }, "IDENTITY_SELECTOR_CONFLICT"],
+        ["createSessionWithIdentity", { identity: "as-me", identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSessionWithIdentity", {}, "IDENTITY_SELECTOR_INVALID"],
+        ["createSessionWithIdentity", { identityId: "as-me" }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSessionForAgentWithIdentity", { agentName: "reader", identity: undefined }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSessionForWorkflowWithIdentity", { ref: "pkg/wf", identity: "as-me", owner: { subject: "x" } }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSession", { identity: "as-me" }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSession", { identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
+        ["createSessionForAgent", { agentName: "reader", identity: "as-me", identityId: "as-me" }, "IDENTITY_SELECTOR_CONFLICT"],
+        ["createSessionForWorkflow", { ref: "pkg/wf", identityId: undefined }, "IDENTITY_SELECTOR_INVALID"],
+    ]) {
+        const stub = await startStubReceiver({ behavior: "compatible" });
+        t.after(stub.close);
+        const got = await outcome(new ApiClient({ apiUrl: stub.url }).call(op, params));
+        assert.equal(got.error?.code, code, `${op} ${JSON.stringify(params)}: ${got.error?.message}`);
+        assert.deepEqual(stub.requests, [], `${op} ${JSON.stringify(params)}: no request`);
+    }
+    // Controls: a named op with one name, an ordinary op with omission or the deprecated identityId, each one request.
+    for (const [op, params] of [["createSessionWithIdentity", { identity: "as-me" }], ["createSession", {}], ["createSession", { identityId: "as-me" }]]) {
+        const stub = await startStubReceiver({ behavior: "compatible" });
+        t.after(stub.close);
+        await outcome(new ApiClient({ apiUrl: stub.url }).call(op, params));
+        assert.equal(stub.requests.length, 1, op);
+    }
+});
