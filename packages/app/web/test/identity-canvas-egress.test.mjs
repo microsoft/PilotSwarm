@@ -87,7 +87,7 @@ async function show(page, html, { mode, ui }) {
             return;
         }
         const notice = document.createElement("p");
-        notice.textContent = IDENTITY_HTML_SOURCE_NOTICE;
+        notice.textContent = policy.notice ?? IDENTITY_HTML_SOURCE_NOTICE;
         const pre = document.createElement("pre");
         const code = document.createElement("code");
         code.appendChild(document.createTextNode(html));
@@ -115,29 +115,33 @@ for (const { mode, ui } of [{ mode: "default" }, { mode: "user", ui: { userSessi
     });
 }
 
-// Without that setting a user session renders static: an empty sandbox attribute, so no script runs, the meta refresh
-// is refused and nothing navigates. The static sandbox does not stop passive loads (images, styles, fonts, media and
-// the nested iframe, object and embed), which still reach the network.
-test("a user session without the canvas-scripts setting renders in the static sandbox: no script runs, passive loads still go out", { skip }, async () => {
-    const { context, page, requests } = await harness();
-    try {
-        await show(page, HOSTILE, { mode: "user" });
-        await settle(page);
-        assert.equal(await page.locator("body > iframe").getAttribute("sandbox"), "");
-        const doc = page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
-        assert.ok(doc, "the static document is in a frame");
-        assert.equal(await doc.locator("h1").textContent(), "Quarterly report", "the document stays; the refresh did not navigate");
-        assert.equal(page.frames().length, 4, "the frame and the page's nested iframe and object/embed frames");
-        for (const path of ["/fetch", "/script-img", "/refresh", "/onclick"]) {
-            assert.ok(!requests.some((url) => url.endsWith(path)), `no script or refresh ran: ${path}`);
-        }
-        assert.ok(!requests.some((url) => url.startsWith("popup:")), "no popup");
-        assert.ok(requests.includes("https://egress.invalid/noscript.png"), "scripting is off, so the <noscript> content loads");
-        for (const url of ["https://egress.invalid/img.png", "https://egress.invalid/sheet.css", "https://egress.invalid/frame", "https://egress.invalid/object"]) {
-            assert.ok(requests.includes(url), `the static sandbox does not stop the passive load ${url}`);
-        }
-    } finally { await context.close(); }
-});
+// Without that setting (absent or false) a user session's page is source text, as for an unknown session: no frame, no
+// element from the page and no request, on the first display and on a live update. The notice says the preview is off
+// for this session, not that the session is still loading.
+for (const [label, ui] of [["absent", undefined], ["false", { userSessionCanvasScripts: false }]]) {
+    test(`a user session with the canvas-scripts setting ${label} shows source text: no frame, no element, no request (first and live update)`, { skip }, async () => {
+        const { context, page, requests } = await harness();
+        try {
+            await show(page, HOSTILE, { mode: "user", ui });
+            await settle(page);
+            assert.equal(page.frames().length, 1, "no frame is created");
+            assert.equal(await page.locator("iframe").count(), 0);
+            assert.equal(await page.locator("pre code *").count(), 0, "the page source must not become elements");
+            assert.match(await page.locator("pre code").textContent(), /<script>fetch\("https:\/\/egress\.invalid\/fetch"\)/);
+            const notice = await page.locator("p").textContent();
+            assert.match(notice, /page source/);
+            assert.doesNotMatch(notice, /until this session is loaded/);
+            assert.deepEqual(requests, [], `initial document reached the network: ${requests.join(", ")}`);
+
+            await show(page, HOSTILE.replace("Quarterly report", "Quarterly report, rev 2"), { mode: "user", ui });
+            await settle(page);
+            assert.match(await page.locator("pre code").textContent(), /Quarterly report, rev 2/);
+            assert.equal(page.frames().length, 1);
+            assert.equal(await page.locator("pre code *").count(), 0);
+            assert.deepEqual(requests, [], `live update reached the network: ${requests.join(", ")}`);
+        } finally { await context.close(); }
+    });
+}
 
 test("an unknown-mode canvas or HTML preview is source text: no frame, no element from the page, no request (first and live update)", { skip }, async () => {
     const { context, page, requests } = await harness();
@@ -181,6 +185,8 @@ test("a canvas from a session with no known identity mode is drawn as source bef
     assert.doesNotMatch(source, /iframe|fetchArtifactHtmlObjectUrl|createObjectURL|postMessage|subscribeCanvasKv/);
     assert.match(source, /React\.createElement\(HtmlSourceText/);
     assert.match(source, /\[controller, sessionId, slot, latestRev, dataRev\]/, "a live update reads the source again");
+    assert.match(source, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\], state\?\.ui\)\.notice/, "the notice comes from the session's policy");
+    assert.match(source, /React\.createElement\(HtmlSourceText, \{ text, theme, notice \}\)/);
     const scripted = slice("ScriptedCanvasFrame");
     assert.doesNotMatch(scripted, /restricted/, "the scripted frame has no restricted branch left");
 });
@@ -191,6 +197,6 @@ test("an HTML artifact preview from a session with no known identity mode shows 
     assert.match(panel, /const restricted = !framePolicy\.rendered;/);
     assert.match(panel, /const viewMode = restricted \? "source" : mode;/);
     assert.match(panel, /if \(viewMode !== "rendered"/, "no fetch for a frame unless it renders");
-    assert.match(panel, /notice: restricted \? IDENTITY_HTML_SOURCE_NOTICE/);
+    assert.match(panel, /notice: restricted \? framePolicy\.notice : null/, "the notice comes from the policy that made it source");
     assert.match(panel, /!restricted \? React\.createElement\(HtmlViewModeToggle/, "no Rendered toggle for an unknown-mode file");
 });
