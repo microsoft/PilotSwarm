@@ -1,6 +1,6 @@
 # Design spec: Copilot integration id per `github` provider type (issue \#582)
 
-Status: implemented on branch `waldemort/issue-582-copilot-integration-id-per-github-provid`.
+Status: implemented.
 Base: `origin/main` at `4541405a8`.
 
 ## (a) Summary
