@@ -174,6 +174,9 @@ describe("identity schema compatibility", () => {
                 incarnation: expect.any(String),
                 // Migration 0117: a create that names no identity (here, the catalog directly) stores the legacy sentinel.
                 identity: "@legacy-user",
+                // Migration 0121: a root whose writer names no identity is pinned to no provider key; its sentinel pins
+                // the provider kind (owner-token broker).
+                binding: null,
             });
             await verifyWorkflowRoundTrip(env, reopened);
         } finally {
