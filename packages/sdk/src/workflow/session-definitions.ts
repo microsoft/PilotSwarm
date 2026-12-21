@@ -16,12 +16,11 @@
  * Stage 2.3 (P2–P6, E2-7; session-packages.ts): a package's Workflow Definition is attached to a session as its locked definition
  * `<package>/<name>` (attachSessionPackageWorkflow); Start then works as for the session's own. A newer package version is
  * attached for the next Workflow only (P6). A person's Make a copy saves the package YAML as the session's own, editable
- * definition (copySessionPackageWorkflow). A2: a save, and a Start, of a definition whose agent state uses an agent that
- * brings definitions is refused.
+ * definition (copySessionPackageWorkflow).
  */
 import { randomUUID } from "node:crypto";
 import { systemChildAgentUUID } from "../agent-loader.js";
-import { WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
+import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } from "../workspace.js";
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
@@ -43,7 +42,7 @@ import {
 import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels,
     requireAgentModelsForRevision, workflowAgentModelsText, workflowDecisionModelRequestDigest, workflowDecisionModelsForRevision, workflowDecisionNodes,
     workflowDecisionSaveDiagnostics, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE, type WorkflowAgentModels } from "./agent-models.js";
-import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, requireNoAgentBringsWorkflows, workflowCreateRequestSha256, workflowAgentOffers,
+import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, workflowCreateRequestSha256, workflowAgentOffers,
     type CreateWorkflowRequest, type RerunClaimPin, type WorkflowHost } from "./service.js";
 import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
 import { compileWorkflow, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR } from "./compiler.js";
@@ -62,8 +61,8 @@ import {
 /**
  * Stage 2.4 / I9: Start keeps spawn_agent's depth and child-budget limits under one effectiveLevel rule.
  * Nothing goes past WORKFLOW_START_MAX_NESTING_LEVEL (2): the first Workflow in a chain is free (+0), each later
- * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's running sub-agents and active
- * Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
+ * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's sub-agents that have not ended
+ * (idle ones included) and active Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
  */
 export const WORKFLOW_START_MAX_NESTING_LEVEL = SESSION_MAX_NESTING_LEVEL;
 export const WORKFLOW_START_MAX_RUNNING_CHILDREN = WORKFLOW_CHILD_BUDGET_MAX;
@@ -100,9 +99,8 @@ export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store
         ? await host.store.sessionDefinitions.runningChildren(ownerSessionId, options.claimedWorkflowSessionId)
         : await host.store.sessionDefinitions.runningChildren(ownerSessionId);
     if (running >= WORKFLOW_START_MAX_RUNNING_CHILDREN) {
-        throw new WorkflowStoreError("CHILD_LIMIT", `This session already has ${running} running sub-agents and Workflows (max `
-            + `${WORKFLOW_START_MAX_RUNNING_CHILDREN}). Wait for some to end before starting another. Nothing was started.`,
-        { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
+        throw new WorkflowStoreError("CHILD_LIMIT", `${childBudgetWords(running, WORKFLOW_START_MAX_RUNNING_CHILDREN)} Nothing was started.`,
+            { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
     }
 }
 
@@ -337,15 +335,34 @@ export async function refuseSessionDefinitionFromInsideWorkflow(
  * or "person" (a note for the session, `personWords` naming them).
  */
 /**
- * Review PRS-002: a session's Workflow Definitions change only for a session that is not inside a Workflow. A session that runs an
- * agent step (or is a descendant of one) takes no human input (input-policy.ts), and a definition change would queue a note
- * into its next prompt: save, start, test, copy, a package's attach or update, and delete are refused for it
- * (WORKFLOW_HUMAN_INPUT_DENIED, 403), by its stored lineage, before anything is read or written; reads stay allowed.
- * The one guard for every caller: a person's management or HTTP call, and the session's own tool (which A1 refuses first).
+ * Review PRS-002 / Issue #570 (Option A): a session inside a Workflow takes no external person definition changes
+ * (save, start, test, copy, attach, update, delete -> 403 WORKFLOW_HUMAN_INPUT_DENIED) because human edits would queue
+ * notes into its prompt. Self agent-tool calls (actor.sessionId === ownerSessionId, by !== "person") and internal
+ * workflow-spawn states are allowed after reading stored lineage.
  */
-export async function requireSessionDefinitionsWritable(host: Pick<WorkflowHost, "store">, ownerSessionId: string): Promise<void> {
+export async function requireSessionDefinitionsWritable(
+    host: Pick<WorkflowHost, "store">,
+    ownerSessionId: string,
+    options: {
+        actor?: SessionDefinitionActor | WorkflowActor | null;
+        by?: "session" | "person" | "system" | null;
+        spawn?: boolean;
+    } = {},
+): Promise<void> {
+    // Issue #570 (Option A): allow a session inside a Workflow to manage its own definitions via its built-in tools,
+    // and allow its Workflows' internal spawn states to start child Workflows from those definitions. External person
+    // writes and calls from other sessions remain refused with 403 WORKFLOW_HUMAN_INPUT_DENIED.
     const lineage = await host.store.readWorkflowLineage(ownerSessionId);
     if (!lineage?.agentRoot) return;
+    const actor = options.actor;
+    const isSelfSessionCall = options.by !== "person"
+        && actor != null
+        && (actor.kind === "agent" || actor.kind === "session")
+        && actor.sessionId === ownerSessionId;
+    const isWorkflowSpawnCall = options.spawn === true
+        && actor?.kind === "system"
+        && actor.name === "workflow-spawn";
+    if (isSelfSessionCall || isWorkflowSpawnCall) return;
     const denied = workflowHumanInputError(ownerSessionId, "definitions", lineage);
     throw new WorkflowStoreError(WORKFLOW_HUMAN_INPUT_DENIED, `${denied.message} Nothing was changed.`, denied.details as JsonValue);
 }
@@ -367,7 +384,7 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
     copiedFrom?: SessionCopiedFrom | null;
 }): Promise<StoredSessionOperation<SessionSaveReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
     // DS-1 (TEST check at 406550a9): a save aimed at a package's locked definition (by its id, or by its <package>/<name>)
     // is refused as locked, in words that say Make a copy, before its name or YAML is checked. The store refuses it again
     // under its lock.
@@ -387,8 +404,6 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
         throw new WorkflowStoreError("WORKFLOW_NAME_MISMATCH", `The YAML's metadata.name is ${compiled.name}, not ${name}. Nothing was saved.`);
     }
     requireWorkflowScripts(host, compiled.ir, "save");
-    // A2 (stage 2.3): an agent state may not use an agent that brings definitions.
-    await requireNoAgentBringsWorkflows(host, compiled.ir, request.ownerSessionId, "Nothing was saved.");
     let binding: WorkflowToolBinding | null = null;
     let grantKnown = false;
     if (request.binding && Object.values(compiled.ir?.nodes ?? {}).some(node => node.type === "script" || node.type === "agent")) {
@@ -819,11 +834,20 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
     const explicitWorkspace = startWorkspaceArg(request.workspace);
     if (recordedWorkspace && request.workspaceInherited !== true && explicitWorkspace !== undefined) {
         const normalizedWorkspace = explicitWorkspace === "none" ? null : explicitWorkspace;
+        if (!sameWorkspace(recordedWorkspace.workspace, normalizedWorkspace)) {
+            throw conflict("a different workspace");
+        }
+        const resolvedWorkspace = explicitWorkspace !== "none" && request.resolveWorkspace
+            ? await request.resolveWorkspace()
+            : null;
         const explicitDefaults = explicitWorkspace === "none" ? null
-            : request.workspaceDefaults !== undefined ? request.workspaceDefaults : recordedWorkspace.defaults;
-        const explicitWorkingDirectory = request.workspaceWorkingDirectory ?? undefined;
-        if (!sameWorkspace(recordedWorkspace.workspace, normalizedWorkspace)
-            || !sameDefaultsRecord(recordedWorkspace.defaults, explicitDefaults)
+            : resolvedWorkspace && resolvedWorkspace.workspaceDefaults !== undefined
+                ? resolvedWorkspace.workspaceDefaults
+                : request.workspaceDefaults !== undefined ? request.workspaceDefaults : recordedWorkspace.defaults;
+        const explicitWorkingDirectory = resolvedWorkspace
+            ? resolvedWorkspace.workspaceWorkingDirectory
+            : request.workspaceWorkingDirectory ?? undefined;
+        if (!sameDefaultsRecord(recordedWorkspace.defaults, explicitDefaults)
             || recordedWorkspace.workingDirectory !== explicitWorkingDirectory) {
             throw conflict("a different workspace");
         }
@@ -1396,6 +1420,13 @@ async function startToolBinding(binding: WorkflowToolBinding | null | undefined 
     }
 }
 
+export interface ResolvedStartWorkspace {
+    workspace?: unknown;
+    workspaceDefaults?: WorkspaceDefaultsRecord | null;
+    workspaceWorkingDirectory?: string;
+    workspaceInherited?: boolean;
+}
+
 export async function startSessionWorkflowDefinition(host: WorkflowHost, request: {
     /** The session that owns the saved definition (nearest non-Workflow ancestor). */
     ownerSessionId: string;
@@ -1423,6 +1454,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     workspaceWorkingDirectory?: string;
     /** Internal marker: the bridge derived workspace from the parent, so an idempotent replay keeps the recorded one. */
     workspaceInherited?: boolean;
+    /** Internal lazy workspace resolver: runs after non-workspace guards so uncaptured defaults never shadow earlier refusals. */
+    resolveWorkspace?: (() => Promise<ResolvedStartWorkspace>) | null;
     /** Stage 2.4: the session's nesting level, when the caller knows it (the session's own tools do); the depth limit needs it. */
     nestingLevel?: number | null;
     /**
@@ -1442,7 +1475,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
 }): Promise<SessionStartReceipt> {
     const parentSessionId = request.parentSessionId ?? request.ownerSessionId;
     request = { ...request, operationId: workflowStartOperationId(request.operationId, request.key) };
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, spawn: Boolean(request.spawn) });
     // A keyed attempt belongs to the session, not to the surface (agent tool or person API) that submitted it.
     if (request.key !== undefined) request = { ...request, owner: (await host.catalog.getSession(request.ownerSessionId))?.owner ?? null };
     const workflowSessionId = systemChildAgentUUID(parentSessionId, `workflow:start:${request.operationId}`);
@@ -1461,10 +1494,16 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
+        const resolvedWorkspace = !resolvedGrant.sourceWorkspace && request.resolveWorkspace
+            ? await request.resolveWorkspace()
+            : null;
+        const workspaceDefaults = resolvedWorkspace ? resolvedWorkspace.workspaceDefaults : request.workspaceDefaults;
+        const workspaceWorkingDirectory = resolvedWorkspace ? resolvedWorkspace.workspaceWorkingDirectory : request.workspaceWorkingDirectory;
+        const workspaceInherited = resolvedWorkspace ? resolvedWorkspace.workspaceInherited : request.workspaceInherited;
         const workspace = resolvedGrant.sourceWorkspace ?? startWorkspaceSelection(binding, {
-            ...(request.workspaceDefaults !== undefined ? { workspaceDefaults: request.workspaceDefaults } : {}),
-            ...(request.workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory: request.workspaceWorkingDirectory } : {}),
-            ...(request.workspaceInherited !== undefined ? { workspaceInherited: request.workspaceInherited } : {}),
+            ...(workspaceDefaults !== undefined ? { workspaceDefaults } : {}),
+            ...(workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory } : {}),
+            ...(workspaceInherited !== undefined ? { workspaceInherited } : {}),
         });
         if (binding) binding.workspace = workspace;
         const offers = await workflowAgentOffers(host, prepared.targetIr, binding, request.ownerSessionId);
@@ -1559,12 +1598,16 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
     const captured = await startToolBinding(request.binding, again.ir, definition.name);
     const binding = captured ? { ...captured, agentStepTools: "selections" as const } : null;
-    const explicitWorkspace = startWorkspaceArg(request.workspace);
+    const resolvedWorkspace = request.resolveWorkspace ? await request.resolveWorkspace() : null;
+    const explicitWorkspace = startWorkspaceArg(resolvedWorkspace ? resolvedWorkspace.workspace : request.workspace);
+    const workspaceDefaults = resolvedWorkspace ? resolvedWorkspace.workspaceDefaults : request.workspaceDefaults;
+    const workspaceWorkingDirectory = resolvedWorkspace ? resolvedWorkspace.workspaceWorkingDirectory : request.workspaceWorkingDirectory;
+    const workspaceInherited = resolvedWorkspace ? resolvedWorkspace.workspaceInherited : request.workspaceInherited;
     const workspace = startWorkspaceSelection(binding, {
         ...(explicitWorkspace !== undefined ? { workspace: explicitWorkspace } : {}),
-        ...(request.workspaceDefaults !== undefined ? { workspaceDefaults: request.workspaceDefaults } : {}),
-        ...(request.workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory: request.workspaceWorkingDirectory } : {}),
-        ...(request.workspaceInherited !== undefined ? { workspaceInherited: request.workspaceInherited } : {}),
+        ...(workspaceDefaults !== undefined ? { workspaceDefaults } : {}),
+        ...(workspaceWorkingDirectory !== undefined ? { workspaceWorkingDirectory } : {}),
+        ...(workspaceInherited !== undefined ? { workspaceInherited } : {}),
     });
     if (binding) binding.workspace = workspace;
     const offers = await workflowAgentOffers(host, again.ir, binding, request.ownerSessionId);
@@ -1723,7 +1766,7 @@ export async function deleteSessionWorkflowDefinition(host: Pick<WorkflowHost, "
     ownerSessionId: string; definitionId?: string | null; name?: string | null; actor: SessionDefinitionActor; operationId: string; allowLocked?: boolean;
 }): Promise<StoredSessionOperation<SessionDeleteReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor });
     const definitionId = await resolveDeleteTarget(
         host,
         request.ownerSessionId,
@@ -1798,7 +1841,7 @@ export async function attachSessionPackageWorkflow(host: WorkflowHost, request: 
     newerOnly?: boolean;
 }): Promise<StoredSessionOperation<SessionAttachReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
     const parsedRef = requirePackageRef(request.ref).ref;
     // Formal L2 (as G2 for a save): a retry of an attach that was stored is answered from its receipt, before the registry is
     // read again: its active version may have moved since (a republish), which would make the same call another request.

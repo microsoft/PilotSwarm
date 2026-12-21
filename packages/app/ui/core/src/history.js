@@ -8,6 +8,8 @@ import { buildSessionWarning } from "./session-errors.js";
 import { appendChatCall, CHAT_CALL_EVENT_TYPES } from "./chat-activity.js";
 import { describeWorkflowEvent, isWorkflowEvent, WORKFLOW_EVENT_TYPES } from "./workflow-sessions.js";
 import { appendWorkflowProgress } from "./workflow-progress.js";
+import { buildFifoOverflowItem, formatFifoOverflowActivityDetail } from "./fifo-overflow.js";
+import { formatSignalEventText } from "./session-signals.js";
 
 export const DEFAULT_HISTORY_EVENT_LIMIT = 300;
 export const HISTORY_EVENT_LIMIT_STEPS = [
@@ -33,6 +35,7 @@ export const CHAT_HISTORY_EVENT_TYPES = [
     // Warnings belong at the error's position in the transcript, including
     // after recovery and when paging backward through a noisy session.
     "session.error",
+    "session.fifo_overflow",
     "subagent.started",
     "subagent.configured",
     "subagent.completed",
@@ -310,7 +313,7 @@ function appendParentChatCall(chat, event) {
     // An empty diagnostic completion has neither a call to update nor useful
     // content. Keep it in Activity without evicting real conversation cards.
     const hasContent = name || data.arguments != null || data.args != null || data.result != null || data.output != null
-        || data.error || data.partialOutput || data.progressMessage || data.childSessionId || data.agentId || data.task;
+        || data.error || data.partialOutput || data.text || data.progressMessage || data.childSessionId || data.agentId || data.task;
     if (!keys.length && !hasContent) return;
     const parentCall = !name && chat.some(item => item.kind === "chat-call" && item.namespace === namespace
         && item.callKeys.some(key => keys.includes(key)));
@@ -997,6 +1000,7 @@ function areMessagesEquivalent(left, right) {
     if (left.kind === "canvas-update" || right.kind === "canvas-update"
         || left.kind === "chat-call" || right.kind === "chat-call"
         || left.kind === "session-warning" || right.kind === "session-warning"
+        || left.kind === "fifo-overflow" || right.kind === "fifo-overflow"
         || left.kind === "turn-control" || right.kind === "turn-control"
         || left.kind === "turn-stop-legacy" || right.kind === "turn-stop-legacy") {
         return left.kind === right.kind && left.id === right.id;
@@ -1300,6 +1304,9 @@ function buildChatMessage(event, role, { neutral = false } = {}) {
         createdAt: event.createdAt instanceof Date ? event.createdAt.getTime() : new Date(event.createdAt).getTime(),
         ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),
         ...(sender ? { sender } : {}),
+        // Issue 513: the session's opening prompt, recorded with this marker. The chat selector draws it as a row
+        // of its own. A message without the marker gets no key.
+        ...(event?.data?.bootstrap === true ? { bootstrap: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(messageId ? { messageId } : {}),
         ...(chatRole === "assistant" ? (isAssistantCommentary ? {
@@ -1702,6 +1709,7 @@ function formatActivity(event) {
             break;
 
         case "tool.execution_partial_result":
+        case "tool.shell_output":
             runs = formatToolActivityRuns(time, event, "partial");
             break;
 
@@ -1777,6 +1785,19 @@ function formatActivity(event) {
             runs = buildLabeledActivityRuns(time, "[wait]", "yellow", `${seconds}${preserve}${reason}`.trim());
             break;
         }
+
+        case "session.signal_received":
+        case "session.signal_consumed":
+        case "session.signal_dropped":
+        case "session.signal_duplicate":
+        case "session.signal_wait_started":
+        case "session.signal_wait_interrupted":
+        case "session.signal_wait_rearmed":
+        case "session.signal_wait_timeout":
+        case "session.signal_wait_cancelled":
+        case "session.signal_race_resolved":
+            runs = buildLabeledActivityRuns(time, "[signal]", "cyan", formatSignalEventText(event.eventType, event.data));
+            break;
 
         case "session.input_required_started":
             runs = buildLabeledActivityRuns(time, "[input]", "yellow", body);
@@ -1877,6 +1898,8 @@ function formatActivity(event) {
             const tier = event?.data?.newContextTier;
             const tierChanged = tier && tier !== event?.data?.oldContextTier && tier !== "default";
             const extras = [
+                ...(event?.data?.source === "provider_removed"
+                    ? [`provider ${event?.data?.provider || "removed"} deleted`] : []),
                 ...(effortChanged ? [`effort ${effort}`] : []),
                 ...(tierChanged ? [`context ${tier}`] : []),
             ];
@@ -1896,6 +1919,10 @@ function formatActivity(event) {
 
         case "session.error":
             runs = buildLabeledActivityRuns(time, "[error]", "red", body || "session error", "white");
+            break;
+
+        case "session.fifo_overflow":
+            runs = buildLabeledActivityRuns(time, "[queue]", "red", formatFifoOverflowActivityDetail(event?.data), "white");
             break;
 
         // Owner decision Q2: the workflow reminded this agent session, inside its turn, to finish its step.
@@ -2055,6 +2082,12 @@ export function buildHistoryModel(events = [], options = {}) {
         }
         if (event.eventType === "session.regenerate_failed") {
             chat.push(buildRegenFailedItem(event));
+            continue;
+        }
+        if (event.eventType === "session.fifo_overflow") {
+            chat.push(buildFifoOverflowItem(event, formatTimestamp(event.createdAt), eventTimeMs(event)));
+            const activityItem = formatActivity(event);
+            if (activityItem) activity.push(activityItem);
             continue;
         }
         if (event.eventType === "user.steer" || event.eventType === "user.stop") {
@@ -2275,6 +2308,19 @@ export function appendEventToHistory(history, event) {
     if (event.eventType === "session.regenerate_failed") {
         next.chat.push(buildRegenFailedItem(event));
         next.chat = clampHistoryItems(next.chat, loadedEventLimit);
+        return next;
+    }
+    if (event.eventType === "session.fifo_overflow") {
+        const item = buildFifoOverflowItem(event, formatTimestamp(event.createdAt), eventTimeMs(event));
+        if (!next.chat.some((existing) => existing.id === item.id)) {
+            next.chat.push(item);
+            next.chat = clampHistoryItems(next.chat, loadedEventLimit);
+        }
+        const activityItem = formatActivity(event);
+        if (activityItem && !next.activity.some((existing) => existing.id === activityItem.id)) {
+            next.activity.push(activityItem);
+            next.activity = clampHistoryItems(next.activity, loadedEventLimit);
+        }
         return next;
     }
     const activityItem = formatActivity(event);

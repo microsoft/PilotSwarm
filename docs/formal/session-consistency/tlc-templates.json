@@ -1,0 +1,39 @@
+{
+  "TurnConsistency": {
+    "indent": 4,
+    "constants": [
+      "MaxTurn",
+      "MaxTry",
+      "Head0",
+      "Warm0",
+      "DiskLoss",
+      "BStore",
+      "BLost",
+      "BStale",
+      "BCms",
+      "BLock",
+      "BCrash",
+      "BRt",
+      "BRefuse",
+      "BSweep",
+      "BStop",
+      "BErr",
+      "BDel",
+      "BRead",
+      "F317a",
+      "F317b",
+      "F317c",
+      "F376",
+      "F386",
+      "F329",
+      "F175",
+      "F466",
+      "F520",
+      "OldB",
+      "Fault",
+      "Fix"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  }
+}

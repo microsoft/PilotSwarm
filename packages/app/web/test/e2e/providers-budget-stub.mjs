@@ -661,10 +661,10 @@ export async function startProviderBudgetStub({
         }
         else if (method === "DELETE" && deleteSharedMatch) {
             spec = change("deleteProvider", decodeURIComponent(deleteSharedMatch[1]));
-            result = { waitingSessions: 2 };
+            result = { movedSessions: 3, waitingSessions: 2 };
         } else if (method === "DELETE" && deleteMineMatch) {
             spec = change("deleteMyProvider", decodeURIComponent(deleteMineMatch[1]));
-            result = { waitingSessions: 0 };
+            result = { movedSessions: 1, waitingSessions: 0 };
         } else if (method === "PUT" && limitMatch) {
             spec = change("setProviderLimit", decodeURIComponent(limitMatch[1]));
             result = { ruleId: "rule-new", seededTokens: 3_400_000 };

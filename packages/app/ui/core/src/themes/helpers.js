@@ -71,6 +71,12 @@ export function isThemeLight(theme) {
     return getRelativeLuminance(background) >= 0.5;
 }
 
+/** Whether the theme's controls sit on a light pane surface (win95: grey panes on a teal page). */
+export function isThemeSurfaceLight(theme) {
+    const surface = theme?.palette?.surface || theme?.terminal?.background || theme?.page?.background;
+    return getRelativeLuminance(surface) >= 0.5;
+}
+
 export function createTheme({ id, label, description, group = THEME_GROUP_OTHER, page, terminal, palette = {}, icon = null, sound = null, codeFont = null }) {
     const basePalette = {
         background: page?.background || terminal?.background || "#000000",

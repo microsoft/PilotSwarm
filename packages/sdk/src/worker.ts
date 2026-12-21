@@ -5,8 +5,9 @@ import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
-import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
+import { AGENT_HANDOFF_CAPABILITY, SIGNALS_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
+import { parseCopilotSdkVersionEnv } from "./copilot-sdk-version.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
 import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from "./oom-score.js";
@@ -306,7 +307,7 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
-    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
+    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionAdmission(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
     /** Loaded skill directories from plugins + direct config. */
@@ -1038,7 +1039,7 @@ export class PilotSwarmWorker {
         const milestone = await import("./workflow/milestone-worker.js");
 
         const runtimeOptions = {
-            workerTagFilter: { defaultAnd: [AGENT_HANDOFF_CAPABILITY, WORKSPACE_CAPABILITY, TURN_CONTROL_CAPABILITY, ...milestone.WORKFLOW_MILESTONE_WORKER_TAGS] },
+            workerTagFilter: { defaultAnd: [AGENT_HANDOFF_CAPABILITY, WORKSPACE_CAPABILITY, TURN_CONTROL_CAPABILITY, SIGNALS_CAPABILITY, ...milestone.WORKFLOW_MILESTONE_WORKER_TAGS] },
             orchestrationConcurrency,
             workerConcurrency,
             dispatcherPollIntervalMs: 10,
@@ -1258,8 +1259,7 @@ export class PilotSwarmWorker {
                         scripts: workflowScriptSettings.enabled,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                        decisionCapability: sdkClient._workflowDecisionCapability(),
-                        resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                        ...sdkClient._workflowDecisionAdmission(),
                         describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                         testMode: workflowTestModeFromEnv(),
                         resolveAgent: createWorkflowAgentResolver({
@@ -1296,7 +1296,7 @@ export class PilotSwarmWorker {
 
         // Auto-register artifact tools (blob storage or local filesystem)
         if (this.artifactStore) {
-            const artifactTools = createArtifactTools({ blobStore: this.artifactStore });
+            const artifactTools = createArtifactTools({ blobStore: this.artifactStore, catalog: this._catalog });
             // The write bundle attaches patch artifacts through the same store.
             if (this.sessionManager) this.sessionManager.artifactStore = this.artifactStore ?? null;
             this.registerTools(artifactTools);
@@ -1363,6 +1363,7 @@ export class PilotSwarmWorker {
         const evictAfterMs = Number.isFinite(rawEvictMs) ? rawEvictMs : 2_100_000; // 35 min
         if (evictAfterMs > 0 && this.sessionStore) {
             this._evictionTimer = setInterval(() => {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                 void this.sessionManager.sweepIdleSessions(evictAfterMs)
                     .then((count) => {
                         if (count > 0) {
@@ -1485,6 +1486,7 @@ export class PilotSwarmWorker {
      * so the caller exits whatever the database does. The configuration and
      * heartbeat timer stops once the runtime has drained.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, Crash
     async gracefulShutdown(): Promise<void> {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
@@ -2052,7 +2054,9 @@ export class PilotSwarmWorker {
                 health: this._collectWorkerHealth(),
                 state: {
                     "feature-flags": { ...this._featureFlags?.state,
-                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents) },
+                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents),
+                        // PILOTSWARM_COPILOT_SDK_V2 beats copilot.sdk_v2 on this worker.
+                        copilotSdkOverride: parseCopilotSdkVersionEnv() ?? null },
                     "agent-packages": {
                         epoch: this._agentPackagesEpoch,
                         installed: this._agentPackagesInstalled,
@@ -2120,8 +2124,8 @@ export class PilotSwarmWorker {
             for (const skillsDir of this.config.skillDirectories) {
                 this._loadedSkillDirs.push(skillsDir);
                 for (const skill of loadSkillsSync(skillsDir)) {
-                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
-                this._loadedSkills.set(skill.name, skill);
+                    source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
+                    this._loadedSkills.set(skill.name, skill);
                     this._loadedSkillsAll.push(skill);
                 }
             }
@@ -2150,7 +2154,7 @@ export class PilotSwarmWorker {
             this._directConfigMcpNames = Object.keys(this.config.mcpServers);
             for (const name of this._directConfigMcpNames) this._deploymentMcpNames.add(name);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
         this._appDefaultPrompt = mergePromptSections([
             this._appDefaultPrompt,
@@ -2492,11 +2496,22 @@ export class PilotSwarmWorker {
             // publishers remain discoverable but cannot enter a static or
             // unrelated agent's prompt through a declared name collision.
             const deploymentSkills = pool.filter(skill => !this._skillPackageOwner(skill));
-            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(agent.prompt, agent.skills,
-                [...deploymentSkills, ...ownSkills]).prompt;
-            // V1 retains its existing declared-skill composition exactly.
+            const v2Skills = [...deploymentSkills, ...ownSkills];
+            const v1Skills = [...pool, ...ownSkills];
+            (agent as any).baseV2Prompt = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v2Skills, { includeSkillDir: true },
+            ).prompt;
+            (agent as any).baseV2PromptWithoutSkillDirs = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v2Skills,
+            ).prompt;
+            // V1 retains its existing declared-skill composition.
             // Own-package skills go last so they win a name collision.
-            const composed = composeDeclaredSkillsPrompt(agent.prompt, agent.skills, [...pool, ...ownSkills]);
+            const composed = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v1Skills, { includeSkillDir: true },
+            );
+            (agent as any).promptWithoutSkillDirs = composeDeclaredSkillsPrompt(
+                agent.prompt, agent.skills, v1Skills,
+            ).prompt;
             // Compose onto the agent itself: each copy of a shadowed name
             // keeps its own composed prompt instead of fighting over one
             // name-keyed lookup entry.
@@ -2534,6 +2549,10 @@ export class PilotSwarmWorker {
             const copyOf = (agent: any): AgentCopyEntry => ({
                 prompt: agent.prompt,
                 ...(agent.baseV2Prompt ? { baseV2Prompt: agent.baseV2Prompt } : {}),
+                ...(agent.promptWithoutSkillDirs && agent.promptWithoutSkillDirs !== agent.prompt
+                    ? { promptWithoutSkillDirs: agent.promptWithoutSkillDirs } : {}),
+                ...(agent.baseV2PromptWithoutSkillDirs && agent.baseV2PromptWithoutSkillDirs !== agent.baseV2Prompt
+                    ? { baseV2PromptWithoutSkillDirs: agent.baseV2PromptWithoutSkillDirs } : {}),
                 toolNames: [...(agent.tools ?? [])],
                 ...(agent.initialRequiredTool ? { initialRequiredTool: agent.initialRequiredTool } : {}),
                 ...(Array.isArray(agent.workflows) && agent.workflows.length > 0 ? { workflows: [...agent.workflows] } : {}),
@@ -2654,12 +2673,20 @@ export class PilotSwarmWorker {
         const source: CapabilitySource = { id: `static:${capabilityHash(skillsDir).slice(0, 20)}`, name: sourceName,
             source: "static", scope: "shared", revision: "", artifacts: [], tools: new Map(), mcpServers: {}, unlisted: true };
         for (const skill of loadSkillsSync(skillsDir)) {
-            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
+            source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
             this._loadedSkills.set(skill.name, skill);
             this._loadedSkillsAll.push(skill);
         }
-        source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        source.revision = this._staticCapabilityRevision(source);
         this._capabilitySources.push(source);
+    }
+
+    /** Content-only revision for static capability sources (excludes worker-local skill dir paths). */
+    private _staticCapabilityRevision(source: CapabilitySource): string {
+        return capabilityHash({
+            artifacts: source.artifacts.map(({ dir: _dir, ...artifact }) => artifact),
+            mcp: source.mcpServers,
+        });
     }
 
     private _loadPluginDir(absDir: string, layer: "system" | "management" | "app"): void {
@@ -2689,7 +2716,7 @@ export class PilotSwarmWorker {
         if (fs.existsSync(skillsDir)) {
             if (!pinnedRevision) this._loadedSkillDirs.push(skillsDir);
             for (const skill of loadSkillsSync(skillsDir)) {
-                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
+                source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames, ...(skill.dir && skill.hasSupportingFiles !== false ? { dir: skill.dir } : {}) });
                 if (!pinnedRevision) this._loadedSkills.set(skill.name, skill);
                 // Keep every copy with provenance: same-named skills from two
                 // package copies must not collapse before per-agent compose.
@@ -2810,7 +2837,7 @@ export class PilotSwarmWorker {
             this._agentPackageMcpServersByPackage.set(mcpPackageProvenance.packageId, source.mcpServers);
         }
 
-        if (!source.revision) source.revision = capabilityHash({ artifacts: source.artifacts, mcp: source.mcpServers });
+        if (!source.revision) source.revision = this._staticCapabilityRevision(source);
         if (!pinnedRevision) this._capabilitySources.push(source);
         else this._pinnedCapabilitySources.set(source.id, source);
 

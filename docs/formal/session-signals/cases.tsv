@@ -1,0 +1,8 @@
+signal-wait.safety	signal-wait.safety.cfg	SignalWait
+signal-wait.fault-gate	signal-wait.fault-gate.cfg	SignalWait
+signal-wait.fault-digest-timeout	signal-wait.fault-digest-timeout.cfg	SignalWait
+signal-wait.witness-race	signal-wait.witness-race.cfg	SignalWait
+webhook-coalescing.safety	webhook-coalescing.safety.cfg	WebhookCoalescing
+webhook-coalescing.fault-orphan	webhook-coalescing.fault-orphan.cfg	WebhookCoalescing
+webhook-coalescing.fault-self-follow	webhook-coalescing.fault-self-follow.cfg	WebhookCoalescing
+webhook-coalescing.witness-coalesce	webhook-coalescing.witness-coalesce.cfg	WebhookCoalescing

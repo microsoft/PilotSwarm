@@ -434,6 +434,17 @@ export function resolveProviderCredential(
     return resolveCatalogProviderCredential(type, credential, descriptor);
 }
 
+/**
+ * The chat models each provider TYPE offers, by type id. A provider delete
+ * moves a session only onto a default whose model is listed here (CMS 0111).
+ * Null when there is no catalog, which skips that check.
+ */
+export function runnableModelsByType(types: ModelProviderRegistry | null | undefined): Record<string, string[]> | null {
+    if (!types) return null;
+    return Object.fromEntries(types.getModelsByProvider()
+        .map((group) => [group.providerId, group.models.map((model) => model.modelName)]));
+}
+
 /** Resolve only a Decision model, using the admitted instance's own credential and name. */
 export function resolveDecisionProviderCredential(
     types: ModelProviderRegistry,

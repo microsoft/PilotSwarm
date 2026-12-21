@@ -1,0 +1,19 @@
+{
+  "WorkflowTestFixtures": {
+    "indent": 4,
+    "constants": [
+      "Mode",
+      "Admission",
+      "Scopes",
+      "ScopeKind",
+      "Granted",
+      "Identical",
+      "Seeded",
+      "ErrorFirst",
+      "MaxCrash",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  }
+}

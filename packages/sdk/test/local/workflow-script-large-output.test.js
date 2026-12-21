@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CopilotClient } from "@github/copilot-sdk";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { createCopilotClient } from "../../src/copilot-client.ts";
+import { copilotSessionOptionsForTest } from "../helpers/copilot-sdk-test-options.mjs";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { createArtifactTools } from "../../src/artifact-tools.ts";
@@ -15,7 +16,7 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 async function withArtifactScript(artifact, check) {
     const directory = await mkdtemp(join(tmpdir(), "workflow-large-output-"));
     const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-    const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+    const client = createCopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
     const owner = { provider: "test", subject: "large-output-owner" };
     const parentId = randomUUID(), workflowId = randomUUID();
     const config = { model: "fixture:gpt-test", workingDirectory: directory, toolNames: ["read_artifact"] };
@@ -45,9 +46,9 @@ async function withArtifactScript(artifact, check) {
     try {
         const written = JSON.parse(await write.handler(artifact, { durableSessionId: workflowId }));
         expect(written.success, JSON.stringify(written)).toBe(true);
-        discovery = await client.createSession({
+        discovery = await client.createSession(copilotSessionOptionsForTest({
             model: "gpt-test", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, tools: [read],
-        });
+        }));
         await discovery.rpc.tools.initializeAndValidate();
         binding = { policy: "node-parent-tools-v1", parentSessionId: parentId, owner, config,
             capabilities: { revision: 0, selections: [] },

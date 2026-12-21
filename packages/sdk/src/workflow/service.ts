@@ -34,12 +34,12 @@ import {
     workflowTestControllerInstanceId,
     type ControllerInput,
 } from "./runtime.js";
-import { testResultFor, workflowTestAnsweredProjection, type WorkflowTestFixture, type WorkflowTestResponse } from "./test-mode.js";
+import { testFixturesAdmissionText, testResultFor, workflowTestAnsweredProjection, type WorkflowTestFixture, type WorkflowTestResponse } from "./test-mode.js";
 import { readWorkflowInterfaceExport, workflowInterfaceMismatches } from "./package-interface.js";
 import type { PackageWorkflowSource } from "./session-packages.js";
 import { agentModelsDigestPart, mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels, readWorkflowDecisionCapability, requireAgentModelsForRevision,
     requireUsableAgentModels, usableWorkflowDecisionCapability, workflowAgentModelsText, workflowDecisionModelRequestDigest,
-    workflowDecisionNodes, workflowDecisionProviderBindingsText, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE,
+    workflowDecisionNodes, workflowDecisionProviderBindingsText, workflowDecisionPublishDiagnostics, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE,
     type WorkflowAgentModelCheck, type WorkflowAgentModels, type WorkflowDecisionProviderBindings } from "./agent-models.js";
 import { requireBenchLiveLocked } from "./session-definition-store.js";
 import { WORKFLOW_COMMAND_QUEUE } from "./commands.js";
@@ -170,8 +170,7 @@ export interface WorkflowPublicationAgent extends WorkflowAgentDefinition {
      */
     workflowInterface?: JsonValue;
     /**
-     * Workflow Simplified stage 2.3 (A2): the agent names Workflow Definitions its session may start (its workflows list). An
-     * agent state may not use it: refused at save and at Start (AGENT_HAS_WORKFLOWS).
+     * The agent names Workflow Definitions to suggest to its session (its workflows list).
      */
     bringsWorkflows?: boolean;
 }
@@ -211,19 +210,10 @@ export function agentBringsWorkflowsRefusal(stateId: string, agentName: string, 
  * A2 at save (stage 2.3): each agent state whose agent this host resolves, and which brings definitions, refuses the save.
  * An agent that does not resolve here is not refused at save (Start pins every named agent and refuses it then).
  */
-export async function requireNoAgentBringsWorkflows(host: Pick<WorkflowHost, "resolveAgent">, ir: WorkflowIR | null, callerSessionId: string,
-    nothing: string): Promise<void> {
-    if (!ir || !host.resolveAgent) return;
-    for (const node of Object.values(ir.nodes)) {
-        if (node.type !== "agent" || !("agent" in node.invoke)) continue;
-        let resolved: WorkflowPublicationAgent | null = null;
-        try {
-            resolved = await host.resolveAgent(node.invoke.agent.name, callerSessionId, node.invoke.agent.package);
-        } catch {
-            continue;
-        }
-        if (resolved?.bringsWorkflows) throw agentBringsWorkflowsRefusal(node.id, node.invoke.agent.name, nothing);
-    }
+export async function requireNoAgentBringsWorkflows(_host: Pick<WorkflowHost, "resolveAgent">, _ir: WorkflowIR | null, _callerSessionId: string,
+    _nothing: string): Promise<void> {
+    // Issue #570 (Option A): AGENT_HAS_WORKFLOWS lifted so type: agent steps can invoke workflow-capable specialists directly.
+    // Kept exported as a no-op for SDK API compatibility.
 }
 
 /**
@@ -279,8 +269,6 @@ async function publicationAgentPins(host: Pick<WorkflowHost, "resolveAgent">, ir
         if (!resolved) refuse(`Agent "${named.name}" of state '${node.id}' is not available to this workflow's owner; publication pins every named agent.`);
         else {
             if (resolved.system && resolved.creatable === false) refuse(`Agent "${named.name}" of state '${node.id}' is a worker-managed system agent; a workflow cannot run it.`);
-            // A2 (stage 2.3): an agent that brings definitions is never an agent state's agent.
-            if (resolved.bringsWorkflows) throw agentBringsWorkflowsRefusal(node.id, named.name, "Nothing was changed.");
             if (named.package !== null && resolved.packageName !== named.package) {
                 refuse(`Agent "${named.name}" of state '${node.id}' is not available from package "${named.package}".`);
             }
@@ -1232,7 +1220,7 @@ export async function applyWorkflowUpdate(
             validateRunInputs(revisionIr, revision?.irSha256 ?? null, command.inputs);
             const requested = requestedWorkflowModels(command);
             requestedModels = requested.models;
-            // Validate the request before even a failed publication can write diagnostics to the draft.
+            // Validate the request before any admission check runs.
             workflowRunPayloadTexts(command.inputs, command.vars);
             modelRequest = workflowDecisionModelRequestDigest(revisionIr, { explicit: requested.explicit, models: requestedModels });
         }
@@ -1249,13 +1237,13 @@ export async function applyWorkflowUpdate(
             return { receipt, replayed: true };
         }
 
-        // Publication rechecks the saved structural IR against the current Decision catalog. A newly unavailable default
-        // invalidates the exact draft revision before any fresh publication or live run is admitted.
+        // Publication rechecks the saved structural IR against the current Decision catalog. An unavailable default
+        // refuses publication without mutating the draft revision.
         const definition = revisionIr ? await host.store.readDefinition(workflowSessionId) : null;
         if (definition?.state === "deleted") {
             throw new WorkflowStoreError("WORKFLOW_DELETED", `Workflow session ${workflowSessionId} was deleted or does not exist.`);
         }
-        // Check revision-specific choice shape after matching a prior receipt but before an invalidation can write.
+        // Check revision-specific choice shape after matching a prior receipt.
         if (startInputs && revisionIr) requireAgentModelsForRevision(requestedModels, revisionIr, `revision ${command.expectedRevision}`);
         if (prior) {
             const receipt = parseDefinitionReceipt(prior);
@@ -1263,19 +1251,13 @@ export async function applyWorkflowUpdate(
             return { receipt, replayed: true };
         }
         if (revision && revisionIr && revision.irSha256) {
-            const revalidated = await workflowSaveCompilation({
-                valid: revision.valid, diagnostics: revision.diagnostics ?? [], yamlSha256: revision.yamlSha256,
-                name: revision.name, version: revision.semver, ir: revisionIr, irSha256: revision.irSha256,
-            }, host.decisionCapability);
-            if (!revalidated.valid) {
-                await host.store.invalidateDraftRevision({
-                    workflowSessionId, expectedRevision: command.expectedRevision, definitionHash: command.definitionHash,
-                    operation: command.operation, compiled: revalidated,
-                });
-                const decision = revalidated.diagnostics.find(item => item.code === WORKFLOW_DECISION_MODEL_UNAVAILABLE && item.severity === "error");
-                throw new WorkflowStoreError(decision?.code ?? "DEFINITION_INVALID",
-                    `${decision?.message ?? "Revision is not valid for publication."} Nothing was published${command.operation === "publish_and_start" ? " or started" : ""}.`,
-                    { revision: revision.revision, diagnostics: diagnosticsJson(revalidated.diagnostics) });
+            const decisionDiagnostics = await workflowDecisionPublishDiagnostics(revisionIr, host.decisionCapability);
+            if (decisionDiagnostics.length) {
+                const diagnostics = [...(revision.diagnostics ?? []), ...decisionDiagnostics];
+                const decision = decisionDiagnostics[0];
+                throw new WorkflowStoreError(decision.code,
+                    `${decision.message} Nothing was published${command.operation === "publish_and_start" ? " or started" : ""}.`,
+                    { revision: revision.revision, diagnostics: diagnosticsJson(diagnostics) });
             }
         }
         // OF7-R3: a publish_and_start's agent models, against exactly the revision it publishes and the owning session's catalog.
@@ -1906,29 +1888,20 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
         throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "agent_mode must be mocked or real.");
     }
     const revision = await host.store.readRevision(workflowSessionId, command.expectedRevision);
-    let ir: WorkflowIR | null = null;
-    if (revision?.valid && revision.irSha256) {
-        try {
-            ir = await host.store.readRevisionIr(workflowSessionId, command.expectedRevision, revision.irSha256);
-        } catch (error) {
-            // Publication can invalidate a draft between the two reads. The YAML is still there for receipt matching.
-            if (!(error instanceof WorkflowStoreError) || error.code !== "DEFINITION_INVALID") throw error;
-        }
-    }
+    const ir = revision?.valid && revision.irSha256
+        ? await host.store.readRevisionIr(workflowSessionId, command.expectedRevision, revision.irSha256) : null;
     requireWorkflowScripts(host, ir, "test");
     validateRunInputs(ir, revision?.irSha256 ?? null, command.inputs);
     const fixturesText = canonicalJson(command.fixtures);
     const requested = requestedWorkflowModels(command);
     const requestedModels = requested.models;
-    // Invalidation clears the compiled IR, not the revision YAML. Only receipt identity uses this structural fallback.
-    const identityIr = ir ?? (revision ? compileWorkflow(revision.yaml).ir : null);
-    const modelRequest = workflowDecisionModelRequestDigest(identityIr, { explicit: requested.explicit, models: requestedModels });
+    const modelRequest = workflowDecisionModelRequestDigest(ir, { explicit: requested.explicit, models: requestedModels });
     const requestSha256 = jsonSha256({ kind: "test", expectedRevision: command.expectedRevision, definitionHash: command.definitionHash,
         inputs: canonicalJson(command.inputs), agentMode: command.agentMode, fixtures: fixturesText, ...varsDigestPart(command.vars),
         ...(command.scenario ? { scenario: command.scenario } : {}), ...modelRequestDigestPart(requestedModels, modelRequest) });
     const prior = await host.store.readOperationReceipt(workflowSessionId, context.operationId, "test", requestSha256);
     if (prior && modelRequest) {
-        if (identityIr) requireAgentModelsForRevision(requestedModels, identityIr, `test of revision ${command.expectedRevision}`);
+        if (ir) requireAgentModelsForRevision(requestedModels, ir, `test of revision ${command.expectedRevision}`);
         const receipt = parseDefinitionReceipt(prior);
         await dispatchWorkflowRun(host, receipt);
         return { receipt, replayed: true };
@@ -1953,7 +1926,8 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
         start: {
             runId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(runId),
             ...workflowRunPayloadTexts(command.inputs, command.vars), testAgentMode: command.agentMode,
-            controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText, ...(command.scenario ? { testScenario: command.scenario } : {}),
+            controllerVersion: WORKFLOW_CONTROLLER_VERSION, fixturesText: testFixturesAdmissionText(command.fixtures),
+            ...(command.scenario ? { testScenario: command.scenario } : {}),
             ...(testAgentPinsText !== null ? { testAgentPinsText } : {}),
             ...(agentModelsText ? { agentModelsText } : {}),
         },

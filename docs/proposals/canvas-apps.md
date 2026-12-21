@@ -113,7 +113,7 @@ tool result (every source, including inline):
   "app": {                                  // from the embedded manifest, absent if none
     "name": "release-signoff", "version": "1.2.0",
     "description": "23-item release checklist; batches all checks into one submit.",
-    "data": "{items: [{id, state}]} — full replacement, ≤32KB",
+    "data": "{items: [{id, state}]} — full replacement, ≤64KB",
     "notes": "Send update_canvas ticks to pre-check items; page posts one submit."
   },
   "responseContract": { "actions": { "submit_signoff": { "items": "json", "note": "string?" } } }
@@ -165,7 +165,7 @@ convention) is:
   "version": "1.2.0",
   "description": "23-item release checklist; batches all checks into one submit.",
   "responseContract": { "actions": { "submit_signoff": { "items": "json", "note": "string?" } } },
-  "data": "tick = {items: [{id, state}]} — full replacement, ≤32KB",
+  "data": "tick = {items: [{id, state}]} — full replacement, ≤64KB",
   "notes": "Send update_canvas ticks to pre-check items; page posts one submit."
 }
 -->
@@ -338,7 +338,7 @@ their author redraws.
    all three fromArtifact consumers inherit it together (v1 is worker-trusted
    throughout, matching read_artifact/write_artifact).
 2. Does `update_canvas` need a `fromArtifact` analog for large data loads?
-   Current stance: no — ticks are ≤32 KB by design; big data belongs in the
+   Current stance: no — ticks are ≤64 KB by design; big data belongs in the
    app's next full draw.
 3. Package app size budget: is 900 KB per app acceptable inside packages, or
    should publish warn above ~256 KB to keep install payloads lean?

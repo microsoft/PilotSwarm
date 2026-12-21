@@ -6,7 +6,7 @@ import React from "react";
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
 import { createPortal } from "react-dom";
-import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer } from "pilotswarm/ui-react";
+import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer, attachComposerCompositionTracker, requestComposerCaretResync } from "pilotswarm/ui-react";
 import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
@@ -20,6 +20,12 @@ import {
     readDeepLinkTargetFromUrl,
     writeShowChromeParam,
 } from "./lib/deep-link.js";
+import {
+    VISUAL_VIEWPORT_SCALE_EPSILON,
+    mayHoldKeyboardFocus,
+    readBrowserViewportSample,
+    reconcileVisualViewport,
+} from "./lib/visual-viewport.js";
 
 const DEFAULT_PORTAL_LOGO_SVG = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
@@ -194,31 +200,78 @@ function usePortalPublicConfig() {
 function useVisualViewportHeight() {
     const readViewport = () => {
         if (typeof window === "undefined") return null;
-        const viewport = window.visualViewport;
-        return {
-            height: Math.round(viewport?.height || window.innerHeight || 0),
-            top: Math.round(viewport?.offsetTop || 0),
-        };
+        return reconcileVisualViewport(
+            readBrowserViewportSample(window, typeof document === "undefined" ? null : document),
+        );
     };
     const [viewport, setViewport] = React.useState(readViewport);
     React.useLayoutEffect(() => {
+        if (typeof window === "undefined") return undefined;
         let frame = 0;
-        const update = () => {
-            frame = 0;
-            const next = readViewport();
-            setViewport(previous => previous?.height === next?.height && previous?.top === next?.top ? previous : next);
+        let settleTimer = 0;
+        const clearSettle = () => {
+            if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = 0;
+            }
         };
-        const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+        const update = () => {
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
+            const next = readViewport();
+            setViewport(previous => (
+                previous?.height === next?.height
+                && previous?.top === next?.top
+                && previous?.unscaled === next?.unscaled
+            ) ? previous : next);
+        };
         const visual = window.visualViewport;
+        // Run synchronously on unscaled phone viewports so --ps-app-top/height
+        // commit in the same frame as body.ps-kb-takeover; coalesce via rAF on
+        // desktop and during pinch-zoom.
+        const onViewportEvent = () => {
+            const scale = visual?.scale ?? 1;
+            const unscaledMobile = matchesMobileViewport()
+                && Math.abs(scale - 1) <= VISUAL_VIEWPORT_SCALE_EPSILON;
+            if (unscaledMobile) update();
+            else if (!frame) frame = requestAnimationFrame(update);
+        };
+        const onFocusIn = () => {
+            clearSettle();
+            onViewportEvent();
+        };
+        const onFocusOut = () => {
+            if (!frame) frame = requestAnimationFrame(update);
+            clearSettle();
+            settleTimer = setTimeout(() => {
+                settleTimer = 0;
+                if (typeof document !== "undefined" && !mayHoldKeyboardFocus(document.activeElement)) {
+                    const residualScrollY = window.scrollY ?? window.pageYOffset ?? 0;
+                    if (residualScrollY !== 0) {
+                        try { window.scrollTo(0, 0); } catch { /* noop */ }
+                    }
+                }
+                update();
+            }, 150);
+        };
         update();
-        window.addEventListener("resize", schedule);
-        visual?.addEventListener("resize", schedule);
-        visual?.addEventListener("scroll", schedule);
+        window.addEventListener("resize", onViewportEvent);
+        window.addEventListener("scroll", onViewportEvent);
+        window.addEventListener("focusin", onFocusIn);
+        window.addEventListener("focusout", onFocusOut);
+        visual?.addEventListener("resize", onViewportEvent);
+        visual?.addEventListener("scroll", onViewportEvent);
         return () => {
             if (frame) cancelAnimationFrame(frame);
-            window.removeEventListener("resize", schedule);
-            visual?.removeEventListener("resize", schedule);
-            visual?.removeEventListener("scroll", schedule);
+            clearSettle();
+            window.removeEventListener("resize", onViewportEvent);
+            window.removeEventListener("scroll", onViewportEvent);
+            window.removeEventListener("focusin", onFocusIn);
+            window.removeEventListener("focusout", onFocusOut);
+            visual?.removeEventListener("resize", onViewportEvent);
+            visual?.removeEventListener("scroll", onViewportEvent);
         };
     }, []);
     return viewport;
@@ -1049,6 +1102,37 @@ export default function App() {
     const shellStyle = appViewport
         ? { "--ps-app-height": `${appViewport.height}px`, "--ps-app-top": `${appViewport.top}px` }
         : undefined;
+    const prevAppViewportRef = React.useRef(appViewport);
+    React.useEffect(() => attachComposerCompositionTracker(), []);
+    // Mirror visual-viewport variables onto :root so overlays portalled to
+    // document.body track the same visible rectangle as .portal-app-shell.
+    React.useLayoutEffect(() => {
+        if (typeof document === "undefined") return undefined;
+        const rootStyle = document.documentElement.style;
+        if (appViewport) {
+            rootStyle.setProperty("--ps-app-height", `${appViewport.height}px`);
+            rootStyle.setProperty("--ps-app-top", `${appViewport.top}px`);
+        } else {
+            rootStyle.removeProperty("--ps-app-height");
+            rootStyle.removeProperty("--ps-app-top");
+        }
+        const prev = prevAppViewportRef.current;
+        const changed = Boolean(appViewport && prev && (prev.height !== appViewport.height || prev.top !== appViewport.top));
+        prevAppViewportRef.current = appViewport;
+        let settleTimer = 0;
+        if (changed && appViewport.unscaled && matchesMobileViewport()) {
+            requestComposerCaretResync(document.activeElement);
+            settleTimer = setTimeout(() => {
+                settleTimer = 0;
+                requestComposerCaretResync(document.activeElement);
+            }, 120);
+        }
+        return () => {
+            if (settleTimer) clearTimeout(settleTimer);
+            rootStyle.removeProperty("--ps-app-height");
+            rootStyle.removeProperty("--ps-app-top");
+        };
+    }, [appViewport]);
 
     // "Anyone with link": the token IS the identity. Render the read-only
     // viewer with none of the auth gating — a bearer needs no account, and

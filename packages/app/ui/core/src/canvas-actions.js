@@ -26,6 +26,11 @@
 
 export const CANVAS_ACTION_PREFIX = "[canvas-action] ";
 
+export function positiveEventSeq(value) {
+    const seq = Number(value);
+    return Number.isFinite(seq) && seq > 0 ? seq : 0;
+}
+
 const ACTION_MAX_STRING_CHARS = 2048;
 const ACTION_MAX_SERIALIZED_BYTES = 8192;
 

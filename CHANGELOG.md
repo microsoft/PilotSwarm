@@ -1,5 +1,526 @@
 # Changelog
 
+## Unreleased
+
+### Safari 27.3 mobile composer viewport pan and layout height
+
+Removed `interactive-widget=resizes-content` from the portal viewport meta tag
+to avoid Safari 27.3 layout-shrink and offset-caret regressions (WebKit Bug
+332686), returning to standard `resizes-visual` behavior on mobile browsers.
+`reconcileVisualViewport` and `readBrowserViewportSample` now use
+`Math.max(window.innerHeight, document.documentElement.clientHeight)` as the
+layout height so `--ps-app-top` tracks the full keyboard pan when
+`window.innerHeight` dips below `documentElement.clientHeight` on iOS Safari.
+
+## 0.8.27 — 2026-12-20
+
+**Upgrade:** Session orchestration stays `1.0.88` (`1.0.82`–`1.0.87` remain
+registered for replay) and the Workflow controller stays `1.3.0`, so workers
+and the portal can roll normally without stopping workers first. CMS migration
+`0111` (`cms_provider_delete_moving_sessions`) runs when the first new worker
+starts, keeps the earlier `cms_provider_delete` signature callable, and makes
+no table or data changes; keep it in place on rollback. Pending Workflow
+revision tests admitted on `0.8.26` replay without renumbering; once a `0.8.27`
+worker admits a new revision test (`#536` version-2 fixture envelope), `0.8.26`
+workers refuse `workflow_definition` `test` reads of that retained test with
+`WORKFLOW_STORE_CORRUPT` (live Workflow runs and `read_workflow` are
+unaffected; fix forward after admitting version-2 tests).
+
+### Canvas apps can read shared artifacts and reload live
+
+Canvas pages can now read their own session's text artifacts through the
+`canvas-artifact` bridge (`read`, `watch`) and reload automatically when an
+artifact changes (`#560`, `#562`). Viewers with `session:read` access see
+shared documents instead of hitting owner-only `canvas-ws` `403` refusals.
+Artifact writes, copies, and deletions publish `{ [filename]: sha256 | null }`
+on the unlogged `"artifacts"` live topic; `copyArtifact` supports optional
+`expectedSha256` verification before upload (`409 SHA_MISMATCH`); and
+`write_artifact` / `read_artifact` accept paths inside the calling session's
+own folders, including extra folders attached earlier in the same turn.
+
+### Script test fixtures can scope by state and call number
+
+Workflow `tool.call` test fixtures now accept optional `state` and `call`
+selectors (`#536`). Matching preserves `arguments` and `visit` precedence, then
+prefers `state`, `call`, and list order, with call counters local to each
+script visit and branch. New test admissions store a version-2 fixture
+envelope, reject oversized arguments before consuming a call number, and
+preserve the 64-level JSON depth budget and legacy replay behavior.
+
+### Readable native `<select>` menus across dark themes
+
+Portal `<select>` `<option>` elements now declare explicit theme background and
+foreground colors instead of inheriting light text over the browser's default
+white popup list, restoring WCAG AA contrast across all 20 dark themes while
+leaving light themes unchanged (`#563`, `#564`).
+
+### Deleting a provider moves its sessions to their default model
+
+Deleting a provider used to leave every session that named it waiting on a
+name that no longer existed. Now the delete moves each live session among
+them, in the same transaction, to its first usable default:
+
+| Session | Candidates, in order |
+|---|---|
+| Ordinary session | The owner's personal default, then the cluster default |
+| System session | Its agent's override, the system-session default, then the cluster default |
+
+A session that has ended (completed, failed, error or cancelled) keeps its
+model and its transcript, as the waiting count already leaves it out.
+A default is usable when its model names the provider stored beside it, that
+provider exists, the session may run it, and the worker's model catalog lists
+the model. Its reasoning effort and context tier go with it. Each moved
+session shows "provider X deleted" next to the model change in its
+transcript. Sessions paused on the provider's limit or hold wake and run on
+the new model. A session with no usable default waits on the name as before.
+The management API, MCP and agent tool answer `movedSessions` next to
+`waitingSessions`. The portal confirmation says that sessions move, and the
+status line reports the counts.
+
+The delete acts on the provider instance it authorized. If that instance is
+deleted and its name reused while the delete waits, the delete changes
+nothing. It waits only for the provider's row and takes every other lock
+without waiting, retrying the whole attempt when one is busy. So it cannot
+deadlock with a session create, an admission or a limit change. After about
+8.5 seconds of retries it answers `PROVIDER_CONFLICT`, names what stayed
+busy, and changes nothing.
+
+CMS migration 0111 adds `cms_provider_delete_moving_sessions` and
+`ProviderStore.deleteProviderMovingSessions`, which take the model catalog
+(`runnableModelsByType`). `cms_provider_delete` and
+`ProviderStore.deleteProvider` keep their signatures and do the same work
+without the catalog check. There is no orchestration version: a moved
+session's next turn adopts the catalog model, and a later model switch
+keeps the moved session's effort and tier. A child that a moved session
+spawns without a model inherits the model it moved to, unless the parent
+is a system session on a provider that only system sessions may use: then
+the child takes its own default. The orchestration's spawn path follows the
+same rule. Sessions that an earlier delete left waiting stay as they are:
+switch them, or create a provider with the old name.
+
+### Sub-agents can call their MCP servers again
+
+PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP
+calls from spawned agents and Workflow agent steps. It compared the runtime's
+`<server>-<method>` with the bare method in a grant or a declared server's
+tool list. Both Copilot runtimes 1.0.83 and 1.0.112 use this prefix.
+Top-level sessions that attach a server with `use_package` were not affected.
+
+PilotSwarm now reads the method from a matching prompt request or removes
+one `<server>-` prefix. It uses that method to check grants, declared tools,
+tool ceilings and restrictions on changing Workflow definitions. No settings,
+events, public signatures or orchestration versions change.
+
+### Mobile composer caret and visual-viewport layout on phones
+
+On mobile Safari, keyboard pans and Dynamic Island viewport drift could leave a
+blinking cursor below the composer and a black gap above the keyboard (#567).
+`useVisualViewportHeight` now clamps negative pan offsets, reconciles layout
+shrink under `interactive-widget=resizes-content`, and stretches to
+`innerHeight` when the keyboard is closed. `body.ps-kb-takeover` runs before
+paint, folds `.portal-mobile-status`, and resyncs the focused composer caret.
+
+### Skill folder paths in `load_skill` and preloaded skills
+
+When a skill folder ships supporting files alongside `SKILL.md` (and optional
+`tools.json`), `load_skill` by name and preloaded `skills:` prompt blocks now
+append `(Skill folder: <dir>. ...)` (#569). Capability `cap1.` skill loads
+return the same path in `dir` with a `notice` field. Metadata-only skill
+folders and sessions without worker disk-read tools omit the folder path.
+
+### Sessions inside a Workflow can run their own Workflows
+
+Agent step sessions and their sub-agents now receive built-in
+`workflow_definition` and `update_workflow` for their own definitions and child
+Workflows (#570).
+`type: agent` steps can also invoke packaged agents declaring `workflows:`
+(`AGENT_HAS_WORKFLOWS` lifted). Enclosing Workflows stay read-only, and depth
+(`<= 2`), child-limit (`100`), approval, workspace, title, and person-route
+guards stay enforced. Aborted `session: continue` visits cancel active direct
+child Workflows.
+
+## 0.8.26 — 2026-12-14
+
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers, and upgrade the portal and workers together.** New sessions start at
+session orchestration 1.0.88, and a worker of 0.8.25 does not have it. Version
+1.0.87 is frozen in `orchestration_1_0_87/`. Versions 1.0.82–1.0.87 stay
+registered for replay and upgrade at continue-as-new. CMS migration 0110 runs
+when the first new worker or portal starts and changes `after_seq = 0` on
+`cms_get_session_events` to return the first page instead of the latest page:
+an older portal or `pilotswarm-sdk` client that still sends `0` for "no cursor"
+gets the first page until upgraded. Migration 0110 keeps both procedure
+signatures callable and makes no table or data changes; keep it in place on
+rollback if clients are already upgraded (rolling back to 0.8.25 portals or
+clients requires restoring the prior `> 0` check for `after_seq = 0`). A
+session that started at 1.0.88 does not run on 0.8.25. The Workflow controller
+stays 1.3.0. Copilot SDK 2 stays off until `copilot.sdk_v2` is set.
+
+### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
+
+Froze session orchestration 1.0.87 and opened 1.0.88 (#466, Part of #402).
+When a turn fails `MAX_RETRIES` times, `handleGenericRetry` now sets
+`state.blockedError`, writes an error `latestResponse`, records one durable
+`session.error` event that carries `clientMessageIds`, and sends the parent
+session a failed `[CHILD_UPDATE]`. The session stays in `error` until the next
+accepted prompt or a turn that succeeds; it no longer parks as `idle`.
+`PilotSwarmClient._getSessionInfo` now uses `resolveStaleRunningRowRecovery`,
+so a read no longer rewrites an active `error` row.
+The parent remembers such a child as `failed`. When the child gets a prompt
+and works again, the parent's next listing of its children replaces the
+remembered `failed`, so a `wait_for_agents` and the parent's child count hold
+the child again.
+
+### Session delete reports a failed delete (orchestration 1.0.88)
+
+The `deleteSession` worker activity now retries transient PostgreSQL errors
+with `cmsRetryCritical` (#193). In orchestration 1.0.88, `cancelSession`
+writes `"Session deleted"` only after the session's own delete step succeeds,
+and skips the cancel of its own instance. When the delete still fails, the
+command response is an error and the session's state is `failed`.
+
+### One limit of 100 children for `spawn_agent` and Workflow `Start`
+
+Raised the shared child limit of a session from 50 to 100
+(`WORKFLOW_CHILD_BUDGET_MAX`, and `MAX_SUB_AGENTS` in orchestration 1.0.88)
+(#515). `spawn_agent` inside a turn, the catalog's count, orchestration 1.0.88
+and Workflow `Start` now apply one rule with one refusal text. Every
+sub-agent that has not ended counts (`pending`, `running`, `waiting`, `idle`,
+`input_required`, `error`), and so does every Workflow with an active live run
+or a claimed `Start`. Before, the check inside a turn counted only `pending`
+and `running` children, so idle children passed the limit. When the count at
+creation refuses a spawn, orchestration 1.0.88 answers with the same refusal
+text. Existing children are never stopped or deleted on
+upgrade. A session that already holds 100 or more children that have not
+ended is refused at its next spawn or `Start` until it closes some. The
+query that lists such sessions is in `docs/botdocs/issue-515/design-spec.md`.
+
+### The chat pane shows a session's first prompt
+
+A session that an agent, an agent definition or a Workflow starts now records
+its first prompt as a `user.message` with its real sender and the marker
+`bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
+the transcript started at the agent's first answer. The portal and the
+terminal draw the first prompt as one collapsed row named after its sender,
+and the session dump prints it as `First prompt (<sender>)`. The first prompt
+has one record, however many attempts its turn takes, except in three cases of
+a prompt that a budget or workspace gate holds. The design document
+(`docs/botdocs/issue-513/design-spec.md`) names them. Orchestration 1.0.88
+keeps the bootstrap flag on a retry and on the fresh attempt after a lossy
+handoff, and the worker reads no transcript. One bit, `promptRecorded`, says
+that a record step wrote the record: the turn activity's result sets it, and
+the next attempt carries it. A budget or workspace gate that holds a kickoff
+records it with its sender and the marker, and only when no record exists.
+Sessions created before this release are unchanged: an opening prompt whose
+retry orchestration 1.0.87 or older built can miss its row or show twice.
+Runtime bootstrap prompts (`Continue on <model>.`, wake-ups) stay unrecorded.
+
+### Copilot SDK 2 keeps image attachments on a session's own GitHub token
+
+On Copilot SDK 2, a session that runs on a per-user or per-provider GitHub
+token now reads its model list with `client.rpc.models.list({ gitHubToken })`
+on the shared runtime, cached per token (#518). Before, the lookup asked the
+wrong account or failed, and images were dropped as `no_vision_support`. A model-list
+read that fails is logged and reported as `vision_check_failed`.
+
+### Session snapshots: no legacy write over a versioned snapshot, no partial local folder
+
+The eviction sweep and both session stores close four ways to lose saved
+turns (Fixes #317). No setting, event or public signature changes.
+
+- `SessionManager.sweepIdleSessions()` skips a clean unmarked session when its
+  snapshot probe fails, and keeps the local folder. It no longer falls through
+  to a legacy dehydrate. Each skip writes a warning trace.
+- A legacy `checkpoint()` or `dehydrate()` writes only if the stored snapshot
+  is still the one that it probed. `SessionBlobStore` sends `If-Match` on the
+  probed ETag, or `If-None-Match: *`; `FilesystemSessionStore` checks under its
+  CAS lock, and stops when it cannot read the stored head. A write that loses
+  throws `stopped: the stored snapshot changed after it was probed` and keeps
+  the local files. The next attempt probes again.
+- Every delete or replace of a local session folder first moves the folder
+  away with one rename. This covers the turn preamble's discard, `dehydrate`,
+  `hydrate`, `hydrateSnapshot`, the sweep and a session reset, in both stores.
+  A delete that stops part-way leaves no partial folder that a later turn
+  trusts or the sweep uploads.
+- The sweep's reaper takes an old hydrate temp root by the same rename, and a
+  hydrate installs its temp root by one rename of the same folder entry, so
+  exactly one of the two succeeds. A hydrate whose root was reaped fails with
+  `temp root ... was removed while the hydrate ran` and is retried. It no
+  longer puts a damaged folder in place. A hydrate takes only its own
+  session's folder from an archive; an archive without that folder fails.
+
+`docs/formal/session-orchestration/SnapshotStore.tla` models these paths
+across two workers.
+
+### A refused resume no longer replays over stored session state
+
+When the Copilot SDK refuses to resume a session on the versioned snapshot
+protocol and the store recovery fails or the second open fails, the guarded
+fallback deletes nothing and fails the attempt with `Could not recover session
+state. No fresh replay was attempted.` (Fixes #520). Every non-typed guard failure keeps the original error in `cause`
+and worker trace and enters the generic bounded retry path: on current
+orchestration `1.0.88`, 3 attempts (15 s and 30 s delays, releasing worker
+affinity when durable storage is enabled), then state `error`; sessions on
+older frozen orchestration versions use their own
+exhaustion handler. The three typed second-open errors (`PackageToolBindingError`,
+`BoundAgentPackageUnavailableError`, `SessionLockAcquireTimeoutError`) pass
+through to `runTurn`'s outer catch unchanged. The lossy replay runs only when
+the recovery probe answers "nothing stored". No setting, event, public
+signature, store method, or orchestration code changes.
+
+`docs/formal/session-consistency/` follows the fixed code (`F520`): the six
+non-stale-lock F11 cases pass on shipped code, their `old.520-*` twins
+reproduce the pre-520 loss, and F11's regression test is an ordinary test now.
+The first-turn reset (F2), stale lossy delete (`wit.520-stale-lossy-delete`),
+and other existing resets remain unchanged.
+
+### Phone: the Manage session dialog opens fully in view
+
+On a phone, the Manage session dialog could open with its title and Close
+button hidden under the portal header and toolbar (#529). The Manage session
+and Link copied dialogs now mount on `document.body`, above the Master of
+Agents dialog layer. On phones the overlay follows the visible viewport
+(`--ps-app-top` and `--ps-app-height`, now also set on `:root`) and keeps the
+top safe-area inset. Tested on Chromium phone emulation. Not run on WebKit.
+
+### Turn consistency model (TLA+)
+
+Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the
+snapshot store, the CMS row and the orchestration history, under store, CMS, lock, worker and runtime failures (#507).
+It ships its promises, 184 TLC cases, a code map, a plain-English version, a review log and regression tests for four
+of its findings.
+Covered code carries `// TLA+:` comment lines. No product behavior changes.
+
+## 0.8.25 — 2026-12-12
+
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers.** New sessions start at session orchestration 1.0.87, and a worker of
+0.8.24 does not have it. Versions 1.0.82–1.0.86 stay registered for replay and
+upgrade at continue-as-new. CMS migrations 0106–0109 run when the first new
+worker starts. They keep the earlier procedure signatures callable; keep them
+in place on rollback. A session that started at 1.0.87 does not run on 0.8.24.
+The Workflow controller stays 1.3.0. Copilot SDK 2 stays off until
+`copilot.sdk_v2` is set.
+
+### Session soft delete closes open turn controls (migration 0107)
+
+`cms_soft_delete_session` now locks the `sessions` row `FOR UPDATE`, closes
+open turn controls and carried steers with `terminal`, and clears
+`active_turn_index` (#175).
+
+### Worker and portal images run `tini` as PID 1
+
+Installed `tini` in the runtime stages of `deploy/Dockerfile.worker` and
+`deploy/Dockerfile.portal` and prefixed each `ENTRYPOINT` with
+`"tini", "--"` so orphaned processes from cancelled shell trees are reaped
+(#188).
+
+### Non-canvas control tool refusals return structured failures
+
+Handler-level refusals in `show_artifact`, `cron`, `set_session_model`, and
+`spawn_agent` now return structured `failureToolResult` objects (#234). The
+SDK emits `success: false`, chat renders `Failed`, and turn telemetry counts
+them in `toolErrors`.
+
+### Blob store snapshot probes fail closed
+
+`SessionBlobStore.dehydrate()` and `SessionBlobStore.checkpoint()` now
+rethrow snapshot probe errors and keep local files instead of uploading (Part of
+#317). `SessionBlobStore.headSnapshot()` treats HTTP 404 as absent only when
+the Azure error code is `BlobNotFound`.
+
+### Refused Decision publish keeps valid drafts intact
+
+Refused `publish` and `publish_and_start` calls no longer invalidate a valid
+draft when the Cluster Decision Default is unavailable (#342). Once an eligible
+default is configured, the same revision publishes without re-saving. Removed
+`WorkflowStore.invalidateDraftRevision` and the companion invalidation
+fallback in `startWorkflowTest`.
+
+### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0108)
+
+Added CMS migration `0108` (`decision_performance`) with two concurrent
+partial composite indexes on `provider_inference_operations` (#343). Replaced
+`cms_provider_usage_summary_rows` and
+`cms_provider_usage_summary_rows_cluster` with explicit 13-column
+`RETURNS TABLE` definitions and indexable owner predicates. Added
+`cms_provider_shared_credentials()` so Workflow Decision Start and
+`getWorkflowCapabilities()` read only shared credentials once per request.
+
+### Attempt-scoped fence on CMS turn-control writeback (migration 0109)
+
+Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`,
+optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on
+`cms_complete_turn_writeback`) (#386). A cancelled attempt's delayed
+writeback no longer clears the retry's `active_turn_index` or breaks Stop
+and Steer at the same turn index. Also guarded `turnStart` retries with
+`lockCut()`.
+
+### Raise `update_canvas` merged live-state size cap to 64 KB
+
+Raised the merged live canvas state size cap from `32 KB` to `64 KB`
+(`65,536` bytes) through one exported constant,
+`CANVAS_LIVE_STATE_MAX_BYTES` (Part of #390). Updated the `update_canvas`
+and `read_canvas` descriptions, `html-visuals` skill, and canvas docs.
+
+### Copilot SDK 2 behind the `copilot.sdk_v2` flag
+
+- `@microsoft/copilot-sdk` 2.0.6 (runtime 1.0.119, protocol 4) ships next to
+  `@github/copilot-sdk` 1.0.34 (runtime 1.0.112, protocol 3). Migration 0106
+  adds the `copilot.sdk_v2` flag definition and its cluster setting (off). With
+  the flag off, every session runs on SDK 1 as before.
+- `copilot.sdk_v2` is off for the cluster, and each person may turn it on for
+  their own sessions. The SDK is chosen again at every turn. The two runtimes
+  resume each other's sessions, so turning the flag off moves a session back
+  to SDK 1 at its next turn.
+- A worker's `PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides the flag on
+  that worker. The deploy scripts carry it (empty by default) and refuse other
+  values. For administrators, the portal's feature settings say when workers
+  override the switch.
+- On SDK 2, live shell output for running calls is coalesced per tool call into
+  bounded `tool.execution_partial_result` events (stopping once the call
+  completes, #471), and the runtime's BYOK model ids are recorded under their
+  catalog names.
+- `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary. See `docs/proposals/copilot-sdk-v2-feature-switch.md`.
+
+### Child updates report child lifecycle and keep the final answer
+
+Child turn-end notices now distinguish an idle child from one with a scheduled
+wake. Parents receive both the cycle summary and the beginning of the child's
+answer. With `wakeOn: "material_change"`, a cron cycle that leaves the child
+idle now wakes its parent even without `report_cycle`. A routine cycle with
+another wake scheduled remains a heartbeat (#476).
+
+What a parent sees changes in these ways:
+
+- `check_agents` reports an idle child as `idle`, not `completed`.
+- `wait_for_agents` keeps waiting on a child that has a `wait`, `cron` or
+  `cron_at` timer armed (`state=running`); before, the child's turn-end notice
+  ended the wait. A quiet watcher holds the wait open until it stops its schedule.
+- The 50-child `spawn_agent` cap of the session orchestration counts every child
+  that has not ended: `running`, `waiting`, `idle` and `input_required`. Before,
+  it counted only children it had recorded as `running`.
+- The child-update digest shows up to 600 characters of the child's answer with
+  its line breaks (was 240), `(no response)` for an empty answer (was
+  `(no summary)`), and `Next wake` and `Cycle summary` lines when present.
+- The last cron cycle that leaves the child idle wakes the parent under
+  `wakeOn: "material_change"`, even when it calls `report_cycle(status: "quiet")`
+  (was a heartbeat).
+
+Session orchestration 1.0.87 changes the order and inputs of durable calls.
+Stop old workers before starting new ones: old workers do not register 1.0.87.
+Versions 1.0.82–1.0.86 remain registered for replay and upgrade at continue-as-new.
+No CMS migration or Workflow controller change.
+
+### Canvas redraws ignore pre-redraw data ticks
+
+Session canvas cold loads, re-selections, and fallback redraws now ignore
+`session.canvas_data` ticks recorded before the latest `session.canvas_updated`
+draw (#194). This matches the empty-state reset used by `canvas_live` and share
+links.
+
+### Portal displays `session.fifo_overflow` notices and undelivered outbox prompts
+
+The shared UI and portal now render `session.fifo_overflow` as a red collapsible
+system notice with reason and client message IDs (#210). Matching sender outbox
+prompts are marked `Not delivered` with a local `Dismiss` button across portal
+and line selectors.
+
+### Agent package staging rejects symlinks and path escapes
+
+Manifest-mode agent package staging (`stageAgentPackageDir`) now rejects
+symlinks in declared paths, copied directories, `plugin.json`, and auto-staged
+`CHANGELOG.md`, enforces `realpath` root containment, and copies files with
+`O_NOFOLLOW` (#312).
+
+### Workflow Decision test admission and execution docs clarified
+
+Updated `docs/proposals/workflow-decision-node.md` and
+`docs/user-guide/workflows.md` to distinguish Decision test admission from
+execution (#335). Saving and admitting fresh Decision tests require an eligible,
+shared, credentialed Cluster Decision Default (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`
+/ `DEFINITION_INVALID`), while test execution intercepts Decision states with
+fixtures or `test_respond` and makes no live provider call, credential lookup,
+or budget charge.
+
+### Workflow node panel Decision facts match the shown visit
+
+`WorkflowNodeSummary` now renders Decision facts and `decision-warning` from the
+shown visit instead of always reading the latest execution (#338).
+
+### Decision provider rejects incoherent probability distributions
+
+`normalizeAnswer` in the Decision provider now rejects incoherent `choice`,
+`score`, and explicit `noul` probability distributions with `invalid_output`
+(#339). Probability sums must be within `0.01` of `1`, and explicit `noul` pairs
+must match `noul` within `0.01`.
+
+### Workflow script runner resolves symlinked temp directories
+
+The Workflow script runner now resolves its ephemeral work directory with
+`fs.realpathSync` before building script paths and `--permission` flags (#348).
+This fixes `ERR_ACCESS_DENIED` startup failures on macOS (`/var` ->
+`/private/var`) and hosts whose `os.tmpdir()` traverses a symlink.
+
+### Person Workflow Start checks non-workspace refusals before default folders
+
+`PilotSwarmManagementClient.startSessionWorkflowDefinition` now runs
+non-workspace refusals before the uncaptured default-folders check (`400
+WORKFLOW_COMMAND_INVALID`) (#349). Agent step-session (`403`), nesting-limit
+(`409`), replay, scripts-gate (`422`), and child-limit (`429`) outcomes now take
+precedence on 0-turn sessions.
+
+### Multi-worker lost activity lock regression test
+
+Added a real two-worker, real-lease-expiry lost activity lock test (`L1` in
+`packages/sdk/test/local/turn-control-multi-worker.test.js`) verifying that
+cancelled attempt A exits unpublished while attempt B commits and survives into
+turn 3 (#387).
+
+### Workflow scripts fail fast on Node 26+ without `--allow-net`
+
+Workflow script states now fail fast with `execution_failed` before launch when
+Node 26+ omits `--allow-net` from `process.allowedNodeEnvironmentFlags` (#389).
+The error names the state ID, Node version, and missing flag instead of failing
+broker calls with `ERR_ACCESS_DENIED`.
+
+### Session teardown disconnects and idle-stop residuals bounded
+
+All remaining session teardown `disconnect()` calls and `dehydrate` retries now
+share one 20 s deadline with shell cancellation (#396). Cold state and epoch
+resets no longer create an unused `CopilotClient` after idle stop, and cold
+vision lookups resolve the workspace pool key or reuse a started same-credential
+client instead of starting a throwaway runtime.
+
+### Lost-lock and terminal-cancel cuts end background shells immediately
+
+When a turn loses its activity lock or receives a terminal cancel outside a
+worker drain, the worker aborts the model run and cancels the session's
+background shells and agents immediately under a 20 s deadline with a 3 s
+pid-kill reserve (#431). The activity waits for teardown before releasing the
+session lock and returning `cancelled`. Worker drain cuts keep prior shutdown
+behavior.
+
+### Cut turns suppress `runtime.model_step_error` diagnostics
+
+`ManagedSession.runTurn` no longer emits `runtime.model_step_error` diagnostics
+or sends corrective continuations after a turn is cut (`mayStillSend() === false`)
+or receives a held stop (#432). Direct callers skip the final error diagnostic
+once cut, while activity callers continue returning `cancelled`.
+
+### Workflow memory-loss fence covers `foreign_cancelled_winner` commits
+
+The Workflow memory-loss fence in `session-proxy.ts` now records `session_lost`
+when a decided continued-session visit ends with a `foreign_cancelled_winner`
+commit instead of skipping it (#433).
+
+### `PilotSwarmClient._syncTurnCursors` fails closed on status-read errors
+
+`PilotSwarmClient._syncTurnCursors` now retries `getStatus` briefly (`50 ms`,
+`150 ms`) with `AbortSignal` support and rethrows before enqueueing on
+persistent errors instead of silently keeping stale turn cursors (#435).
+
 ## 0.8.24 — 2026-12-08
 
 **Upgrade: rolling deploy from 0.8.23 works.** No migration and no

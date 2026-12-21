@@ -52,8 +52,63 @@ export {
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
     DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
 } from "./orchestration-registry.js";
+export {
+    SIGNAL_MIN_ORCHESTRATION_VERSION,
+    SIGNAL_STATE_KV_KEY,
+    SIGNAL_NAME_RE,
+    SIGNAL_ID_RE,
+    SIGNAL_MAX_DATA_BYTES,
+    SIGNAL_MAX_DATA_DEPTH,
+    SIGNAL_MAX_DATA_NODES,
+    SIGNAL_MAX_PAYLOAD_REF_BYTES,
+    SIGNAL_BUFFER_LIMIT,
+    SIGNAL_DEDUP_LIMIT,
+    SIGNAL_WAIT_MAX_NAMES,
+    SIGNAL_WAIT_MAX_TIMEOUT_SECONDS,
+    SIGNAL_EVENT_TYPES,
+    isSignalSupportedOrchestrationVersion,
+    validateSignalName,
+    validateSignalId,
+    validateSignalData,
+    validateSignalPayloadRef,
+    validateSignalWaitNames,
+    validateSignalWaitTimeout,
+    sanitizeSignalWaitReason,
+    sanitizeSignalSource,
+    buildSignalEnvelope,
+    sanitizeSignalEnvelope,
+    formatSignalResumePrompt,
+    formatSignalTimeoutPrompt,
+    formatSignalInterruptNote,
+} from "./session-signals.js";
+export type {
+    JsonPrimitive,
+    JsonValue,
+    SignalSourceKind,
+    SignalSource,
+    SessionSignalV1,
+    SignalWaitMode,
+    PendingSignalWait,
+    SignalRaceWinner,
+    SignalRaceLosers,
+    SignalRaceOutcome,
+    SignalBufferEntryMeta,
+    SessionSignalStateView,
+    RaiseSignalOptions,
+    RaiseSignalReceipt,
+    SignalEventType,
+} from "./session-signals.js";
 export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagResolutionError, isAlwaysOn } from "./feature-flags.js";
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
+export { COPILOT_SDK_V2_FEATURE, parseCopilotSdkVersionEnv, resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
+export type { CopilotSdkVersion, CopilotSdkFeatureCacheLike, ResolveCopilotSdkVersionOptions } from "./copilot-sdk-version.js";
+export {
+    buildCopilotV2SessionModelConfig,
+    prepareToolsForSdkVersion,
+    READ_ONLY_IDEMPOTENT_TOOL_NAMES,
+    selectUtilityModel,
+    textOnlyCopilotSessionOptions,
+} from "./copilot-client.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
 export { FeatureStore } from "./feature-store.js";
 export { MotdStore, MotdError, MOTD_IMAGE_MAX_BYTES, MOTD_BODY_MAX_BYTES, MOTD_IMAGE_TYPES } from "./motd-store.js";
@@ -87,9 +142,90 @@ export type {
     ModelDefaultInput,
     SystemModelDefaultInput,
     ResolvedModelDefault,
+    ProviderDeleteResult,
     CreateSessionForWorkflowOptions,
     CreatedWorkflowCoordinatingSession,
 } from "./management-client.js";
+export { WebhookStore } from "./webhook-store.js";
+export type { ClaimedOutboxItem, CoalescingClaimResult } from "./webhook-store.js";
+export { WebhookRuntime } from "./webhook-runtime.js";
+export type { WebhookRoutingHost } from "./webhook-runtime.js";
+export {
+    WEBHOOK_PROVIDERS,
+    GITHUB_WEBHOOK_EVENTS,
+    ADO_WEBHOOK_EVENTS,
+    WEBHOOK_NORMALIZED_FILTER_FIELDS,
+    WEBHOOK_MAX_GENERIC_BYTES,
+    WEBHOOK_MAX_PROVIDER_BYTES,
+    WEBHOOK_MAX_BINDINGS_PER_CONNECTOR,
+    WEBHOOK_DEFAULT_ENDPOINT_TTL_SECONDS,
+    WEBHOOK_MAX_ENDPOINT_TTL_SECONDS,
+    WEBHOOK_CAPABILITY_PREFIX,
+    WEBHOOK_TERMINAL_RECEIPT_STATUSES,
+} from "./webhook-types.js";
+export type {
+    WebhookProvider,
+    WebhookNormalizedFilterField,
+    WebhookPrincipal,
+    WebhookViewer,
+    WebhookSecretResolver,
+    WebhookConnectorAuthConfig,
+    WebhookConnectorRecord,
+    WebhookSessionTemplateConfig,
+    WebhookSessionTemplateRecord,
+    WebhookBindingActionKind,
+    WebhookBindingFilterValue,
+    WebhookBindingFilters,
+    WebhookCoalesceKey,
+    WebhookCoalesceMatchAction,
+    WebhookCoalescingConfig,
+    WebhookBindingActionConfig,
+    WebhookBindingRecord,
+    SignalEndpointRecord,
+    MintedSignalEndpoint,
+    WebhookNormalizedEvent,
+    WebhookReceiptStatus,
+    WebhookReceiptTimelineEntry,
+    WebhookReceiptRecord,
+    WebhookRetentionPolicy,
+    WebhookMetricsSummary,
+    WebhookBindingTestResult,
+    WebhookIngressRequest,
+    WebhookIngressResponse,
+    WebhookIngressConfig,
+} from "./webhook-types.js";
+export {
+    createWebhookError,
+    mintCapabilityToken,
+    hashCapabilityToken,
+    isValidCapabilityToken,
+    redactWebhookCapabilities,
+    redactWebhookCapabilitiesInValue,
+    validateSecretRef,
+    createEnvWebhookSecretResolver,
+    verifyHmacSha256,
+    verifyBasicAuth,
+    normalizeIpAddress,
+    isLoopbackAddress,
+    isTrustedProxy,
+    resolveWebhookTransport,
+    assertWebhookTransport,
+    assertWebhookBindPolicy,
+    assertJsonContentType,
+    parseWebhookJsonBody,
+    sanitizeWebhookUrl,
+    isPrivateOrLinkLocalIp,
+    assertSafeOutboundUrl,
+    normalizeGitHubEvent,
+    normalizeAdoEvent,
+    normalizeProviderEvent,
+    validateWebhookFilters,
+    evaluateWebhookFilters,
+    computeCoalesceKey,
+    renderWebhookTitle,
+    renderWebhookPrompt,
+} from "./webhook-validation.js";
+export type { ResolvedWebhookTransport } from "./webhook-validation.js";
 export { SessionManager } from "./session-manager.js";
 export { ManagedSession } from "./managed-session.js";
 export { TurnEventBatcher } from "./session-proxy.js";
@@ -185,6 +321,7 @@ export type {
     ArtifactMetadata,
     ArtifactDownloadResult,
     ArtifactUploadOptions,
+    ArtifactCopyOptions,
     ArtifactEncoding,
     ArtifactSource,
 } from "./session-store.js";
@@ -310,7 +447,7 @@ export {
 export type { CanvasKvPrincipal, CanvasKvEntry, CanvasKvMe, CanvasKvBy, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvReadResult, CanvasKvStore } from "./canvas-kv.js";
 export { publishCanvasApp, findCanvasApp, rankCanvasAppHits, CANVAS_APP_DESCRIPTION_MIN } from "./canvas-app-catalog.js";
 export type { CanvasAppCatalogDeps, PublishCanvasAppArgs, CanvasAppHit } from "./canvas-app-catalog.js";
-export { canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
+export { CANVAS_LIVE_STATE_MAX_BYTES, canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 export { buildCanvasAppCatalogRecord, normalizeCanvasAppInterface, CANVAS_APP_NAME_RE, CANVAS_INTERFACE_MAX_BYTES } from "./canvas-app-manifest.js";
 export type { CanvasAppInterface } from "./canvas-app-manifest.js";
 export type { McpAllowlistAgent } from "./mcp-loader.js";

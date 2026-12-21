@@ -226,3 +226,78 @@ test("quoting the diagnostic in a message and other errors remains visible", () 
     assert.equal(history.chat.length, 3);
     assert.equal(history.chat[2].cardTitle, "Warning");
 });
+
+test("exhausted empty-response retries show one Warning card live, after reload, and after a later successful turn (#402)", async () => {
+    const rawEvent = (seq, eventType, data, at) => ({ sessionId: "s1", seq, eventType, createdAt: at, data });
+    const EXHAUSTED = `Failed after 3 attempts: Execution failed: ${NO_RESPONSE}`;
+    const events = [
+        rawEvent(1, "user.message", { content: "Please summarize the report", clientMessageIds: ["cm-402-1"] }, T - 5000),
+        rawEvent(2, "session.error", { errorType: "query", message: NO_RESPONSE }, T - 4000),
+        rawEvent(3, "session.error", { errorType: "query", message: NO_RESPONSE }, T - 3000),
+        rawEvent(4, "session.error", { errorType: "query", message: NO_RESPONSE }, T - 2000),
+        rawEvent(5, "session.error", {
+            message: EXHAUSTED,
+            retriesExhausted: true,
+            attempts: 3,
+            phase: "turn.result.error",
+            clientMessageIds: ["cm-402-1"],
+        }, T - 1000),
+    ];
+
+    // Live view while parked in error: reconciled to one Warning card, never duplicated.
+    const { store, sync } = setup(EXHAUSTED);
+    store.dispatch({ type: "history/set", sessionId: "s1", history: buildHistoryModel(events) });
+    let chat = selectActiveChat(store.getState());
+    let warnings = chat.filter(m => m.kind === "session-warning");
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].cardTitle, "Warning");
+    assert.equal(warnings[0].text, EXHAUSTED);
+
+    // Reload from durable events alone (without live error status): Warning card stays visible.
+    const reloaded = buildHistoryModel(events);
+    assert.deepEqual(reloaded.chat.map(m => [m.kind || m.role, m.text]), [
+        ["user", "Please summarize the report"],
+        ["session-warning", EXHAUSTED],
+    ]);
+
+    // Later independent successful turn: status returns to idle, Warning card remains before the later turn.
+    const laterEvents = [
+        ...events,
+        rawEvent(6, "user.message", { content: "Try again" }, T + 1000),
+        rawEvent(7, "assistant.message", { content: "Summary ready." }, T + 2000),
+        rawEvent(8, "session.turn_completed", { resultType: "completed" }, T + 2100),
+    ];
+    store.dispatch({ type: "history/set", sessionId: "s1", history: buildHistoryModel(laterEvents) });
+    await sync({ status: "idle", error: null, statusVersion: 11, updatedAt: T + 2200 });
+    chat = selectActiveChat(store.getState());
+    assert.deepEqual(chat.map(m => [m.kind || m.role, m.text]), [
+        ["user", "Please summarize the report"],
+        ["session-warning", EXHAUSTED],
+        ["user", "Try again"],
+        ["assistant", "Summary ready."],
+    ]);
+
+    // Reload after recovery: Warning card still remains visible before the later turn.
+    const reloadedAfterRecovery = buildHistoryModel(laterEvents);
+    assert.deepEqual(reloadedAfterRecovery.chat.map(m => [m.kind || m.role, m.text]), [
+        ["user", "Please summarize the report"],
+        ["session-warning", EXHAUSTED],
+        ["user", "Try again"],
+        ["assistant", "Summary ready."],
+    ]);
+});
+
+test("quiet system turns with empty model answers stay silent in chat live and after reload (#402 control)", () => {
+    const rawEvent = (seq, eventType, data, at) => ({ sessionId: "s1", seq, eventType, createdAt: at, data });
+    const events = [
+        rawEvent(1, "session.empty_answer", {
+            text: "The model answered a system-only turn with nothing; the turn ended without an answer.",
+            cliMessage: NO_RESPONSE,
+        }, T - 1000),
+        rawEvent(2, "session.turn_completed", { resultType: "completed" }, T - 900),
+    ];
+    for (const history of [buildHistoryModel(events), events.reduce(appendEventToHistory, buildHistoryModel([]))]) {
+        assert.equal(history.chat.filter(m => m.kind === "session-warning").length, 0);
+        assert.equal(history.chat.length, 0);
+    }
+});

@@ -1,11 +1,11 @@
 /**
- * Stage 2 review fixes, on PostgreSQL, for a session definition's Start (session-definitions.ts) and the shared budget of running
+ * Stage 2 review fixes, on PostgreSQL, for a session definition's Start (session-definitions.ts) and the shared budget of non-ended
  * children (child-budget.ts):
  * - S2RT-F5: a Start is receipt-first. The same operation after a save of changed YAML, and after a save of identical
  *   YAML, answers its original Workflow, revision and run; a request that names another revision is refused; a Start
  *   interrupted between its claim and its admission goes on with the revision its claim recorded;
- * - S2RT-F3: Start and spawn_agent share one atomic budget: two Starts at 49 at the same moment admit one; a Start racing a
- *   sub-agent's creation at 49 admits one; 50 admitted or paused Workflows refuse a sub-agent's creation;
+ * - S2RT-F3: Start and spawn_agent share one atomic budget: two Starts at 99 at the same moment admit one; a Start racing a
+ *   sub-agent's creation at 99 admits one; 100 admitted or paused Workflows refuse a sub-agent's creation;
  * - S2RT-F7: the definition tool's first save, repeated with the same tool call id, answers its receipt (one revision);
  * - S2RT-F4: a person's Start (the management client, no depth given) on a session at nesting level 2 is refused, and claims
  *   nothing.
@@ -67,7 +67,7 @@ async function fillWorkflows(host, session, definitionId, count) {
     for (let index = 0; index < count; index += 1) await start(host, session, definitionId);
 }
 
-describe("stage 2 review: a Start is receipt-first, and the budget of running children is one atomic rule", () => {
+describe("stage 2 review: a Start is receipt-first, and the budget of non-ended children is one atomic rule", () => {
     it("S2RT-F5: the same Start after a changed-YAML save and after an identical-YAML save answers its revision-1 Workflow; another revision is refused", { timeout: TIMEOUT }, async () => {
         const { h, host, session } = await harness();
         try {
@@ -111,7 +111,7 @@ describe("stage 2 review: a Start is receipt-first, and the budget of running ch
         }
     });
 
-    it("S2RT-F3: two Starts at 49 at the same moment admit one; a Start racing a sub-agent at 49 admits one; 50 Workflows refuse a sub-agent", { timeout: TIMEOUT }, async () => {
+    it("S2RT-F3: two Starts at 99 at the same moment admit one; a Start racing a sub-agent at 99 admits one; 100 Workflows refuse a sub-agent", { timeout: TIMEOUT }, async () => {
         const { h, host, session } = await harness();
         try {
             const first = (await save(host, session, YAML(3600), null)).receipt;
@@ -121,7 +121,7 @@ describe("stage 2 review: a Start is receipt-first, and the budget of running ch
             expect(pair.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
             expect(pair.find(result => result.status === "rejected").reason.code).toBe("CHILD_LIMIT");
             expect(await h.store.sessionDefinitions.runningChildren(session)).toBe(WORKFLOW_CHILD_BUDGET_MAX);
-            // A sub-agent's creation is refused at 50 counted Workflows (admitted), with nothing made.
+            // A sub-agent's creation is refused at 100 counted Workflows (admitted), with nothing made.
             const child = randomUUID();
             await expect(h.catalog.createSession(child, { parentSessionId: session, childBudget: { max: WORKFLOW_CHILD_BUDGET_MAX } }))
                 .rejects.toMatchObject({ code: "CHILD_LIMIT" });
@@ -131,7 +131,7 @@ describe("stage 2 review: a Start is receipt-first, and the budget of running ch
             await h.pool.query(`UPDATE "${getEnv().cmsSchema}".workflow_runs SET status = 'paused', paused_from = 'admitted' WHERE workflow_session_id = $1`, [one.workflowSessionId]);
             await expect(h.catalog.createSession(randomUUID(), { parentSessionId: session, childBudget: { max: WORKFLOW_CHILD_BUDGET_MAX } }))
                 .rejects.toMatchObject({ code: "CHILD_LIMIT" });
-            // End one run: 49. A Start and a sub-agent at the same moment: one of them.
+            // End one run: 99. A Start and a sub-agent at the same moment: one of them.
             await h.pool.query(`UPDATE "${getEnv().cmsSchema}".workflow_runs SET status = 'completed', paused_from = NULL, finished_at = now() WHERE workflow_session_id = $1`, [one.workflowSessionId]);
             expect(await h.store.sessionDefinitions.runningChildren(session)).toBe(WORKFLOW_CHILD_BUDGET_MAX - 1);
             const agent = randomUUID();

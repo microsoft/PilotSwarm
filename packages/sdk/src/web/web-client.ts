@@ -245,6 +245,20 @@ export class WebPilotSwarmSession {
         };
     }
 
+    async raiseSignal(
+        name: string,
+        opts?: { data?: unknown; payloadRef?: string; signalId?: string; wake?: boolean },
+    ): Promise<import("../session-signals.js").RaiseSignalReceipt> {
+        return this.api.call("raiseSignal", {
+            sessionId: this.sessionId,
+            name,
+            ...(opts?.data !== undefined ? { data: opts.data } : {}),
+            ...(opts?.payloadRef !== undefined ? { payloadRef: opts.payloadRef } : {}),
+            ...(opts?.signalId !== undefined ? { signalId: opts.signalId } : {}),
+            ...(opts?.wake !== undefined ? { wake: opts.wake } : {}),
+        });
+    }
+
     async sendEvent(eventName: string, data: unknown): Promise<void> {
         await this.api.call("sendSessionEvent", { sessionId: this.sessionId, eventName, data });
     }
@@ -434,7 +448,7 @@ export class WebPilotSwarmSession {
         try {
             const events: SessionEvent[] = await this.api.call("getSessionEvents", {
                 sessionId: this.sessionId,
-                afterSeq: this.lastSeenSeq,
+                ...(this.lastSeenSeq > 0 ? { afterSeq: this.lastSeenSeq } : {}),
                 limit: EVENT_POLL_LIMIT,
             });
             for (const event of events || []) this._ingest(event);

@@ -269,7 +269,7 @@ Outbound, cheapest first:
 | `canvas_kv(op="put")` | one key + value | tens of tokens |
 | `update_canvas(patch)` | the changed subtree only | tens of tokens |
 | `draw_canvas(fromArtifact)` | a filename | ~10 tokens |
-| `update_canvas(data)` | whole state, ≤32 KB | up to ~8K tokens |
+| `update_canvas(data)` | whole state, ≤64 KB | up to ~16K tokens |
 | `draw_canvas(html)` | the whole document | up to ~240K tokens |
 
 Inbound, the byte size barely matters — a wake resends the whole context, so
@@ -1268,7 +1268,7 @@ establish identity.
 | KV writes | 10/s per viewer, 50/s per canvas |
 | `list` page | 200 keys, cursor-paged |
 | Document | 900 KB (unchanged) |
-| Tick | 32 KB merged (unchanged) |
+| Tick | 64 KB merged |
 | Action payload | 8 KB, 2048-char strings (unchanged) |
 | Contract | 16 actions × 16 fields, 4 KB (unchanged) |
 

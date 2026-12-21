@@ -1,24 +1,33 @@
 /**
- * One budget of running children per session (Workflow Simplified stage 2.4; stage 2 review S2RT-F3): a session's running
- * sub-agents and its active Workflows share WORKFLOW_CHILD_BUDGET_MAX. spawn_agent (both its inline and its orchestrated
- * path) and a Workflow's Start count the same children, with the same rule, under an exclusive lock on the session's row and
- * in the same transaction as the child's creation, so two creations at the same moment cannot both pass at 49.
+ * One budget of non-ended children per session (Workflow Simplified stage 2.4; stage 2 review S2RT-F3; issue 515): a
+ * session's sub-agents that have not ended (idle ones included) and its active Workflows share WORKFLOW_CHILD_BUDGET_MAX.
+ * spawn_agent (both its inline and its orchestrated path) and a Workflow's Start count the same children, with the same
+ * rule, under an exclusive lock on the session's row and in the same transaction as the child's creation, so two
+ * creations at the same moment cannot both pass at 99.
  *
  * Counted, among the session's direct children that are not deleted, system or service sessions (a test bench is a service
  * session):
- * - a sub-agent (any session that is not a Workflow) whose state is pending (made, not started yet) or running;
+ * - a sub-agent (any session that is not a Workflow) whose state has not ended (pending, running, waiting, idle,
+ *   input_required or error); ended states (completed, cancelled, failed) do not count;
  * - a Workflow whose live run is admitted, running or paused;
  * - a Workflow a Start claimed and has not admitted yet (its creation records the session's pin and it has no run): the claim
  *   is its reservation, kept across an interrupted creation, and reused when the same operation goes on. A claim whose pinned
  *   definition was deleted is not counted (issue 409): no Start can admit it any more, as a deletion is permanent.
  */
-export const WORKFLOW_CHILD_BUDGET_MAX = 50;
+export const WORKFLOW_CHILD_BUDGET_MAX = 100;
 
 /** The active statuses of a Workflow's live run that count (the same everywhere). */
 export const CHILD_BUDGET_RUN_STATUSES: readonly string[] = ["admitted", "running", "paused"];
 
-/** The sub-agent states that count. */
-export const CHILD_BUDGET_AGENT_STATES: readonly string[] = ["pending", "running"];
+/** The sub-agent states that count: every state that has not ended (idle ones included). */
+export const CHILD_BUDGET_AGENT_STATES: readonly string[] = [
+    "pending",
+    "running",
+    "waiting",
+    "idle",
+    "input_required",
+    "error",
+];
 
 /**
  * The count, as SQL over the quoted schema `s` (`"schema"`): $1 the session, $2 a child to leave out (the one being made; ''
@@ -38,16 +47,21 @@ export function childBudgetCountSql(s: string): string {
                                   AND sd.deleted_at IS NOT NULL)))))`;
 }
 
-/** The refusal's words, the same for spawn_agent and Start. */
+/** The refusal's words, the same for spawn_agent (in-turn and orchestrated) and Workflow Start. */
 export function childBudgetWords(count: number, max: number = WORKFLOW_CHILD_BUDGET_MAX): string {
-    return `This session already has ${count} running sub-agents and Workflows (max ${max}). Wait for some to end before starting another.`;
+    return `This session already has ${count} sub-agents and active Workflows that have not ended, idle ones included (max ${max}). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.`;
+}
+
+/** The refusal's words for spawn_agent, shared by spawnAgentAdmission and handleSubAgentAction. */
+export function spawnAgentBudgetRefusal(count: number, max: number = WORKFLOW_CHILD_BUDGET_MAX): string {
+    return `[SYSTEM: spawn_agent failed — ${childBudgetWords(count, max)}]`;
 }
 
 /**
- * spawn_agent's admission (S2RT-F3): the shared budget, counted first (`countBudgetChildren`) and counted again atomically
- * when the child is made (the creation's `childBudget`). Workflows are always on (owner 2026-11-08T08:03Z), so the budget is
- * always shared. A host without the catalog's count (`countBudgetChildren` absent) counts the direct sub-agents that are
- * running (`directChildren`), as before stage 2.
+ * spawn_agent's admission (S2RT-F3; issue 515): the shared budget, counted first (`countBudgetChildren`) and counted again
+ * atomically when the child is made (the creation's `childBudget`). Workflows are always on (owner 2026-11-08T08:03Z), so
+ * the budget is always shared. A host without the catalog's count (`countBudgetChildren` absent) counts every direct
+ * non-system child that has not ended (`directChildren`).
  */
 export interface SpawnAgentAdmission {
     /** The children counted against the budget now. */
@@ -68,10 +82,11 @@ export async function spawnAgentAdmission(input: {
     const budgeted = typeof input.countBudgetChildren === "function";
     const count = budgeted
         ? await input.countBudgetChildren!(input.parentSessionId)
-        : (await input.directChildren()).filter(child => !child.isSystem).filter(child => child.status === "running").length;
-    const refusal = count < input.max ? null : budgeted
-        ? `[SYSTEM: spawn_agent failed — you already have ${count} running sub-agents and Workflows (max ${input.max}). Wait for some to complete before spawning more.]`
-        : `[SYSTEM: spawn_agent failed — you already have ${count} running sub-agents (max ${input.max}). Wait for some to complete before spawning more.]`;
+        : (await input.directChildren())
+            .filter(child => !child.isSystem)
+            .filter(child => child.status === undefined || CHILD_BUDGET_AGENT_STATES.includes(child.status))
+            .length;
+    const refusal = count < input.max ? null : spawnAgentBudgetRefusal(count, input.max);
     return { count, refusal, creation: spawnAgentCreationBudget(input.isSystem === true, input.max) };
 }
 

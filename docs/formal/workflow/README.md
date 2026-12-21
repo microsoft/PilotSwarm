@@ -53,6 +53,7 @@ Sub-folders (each has its own README, runner and case list):
 | `handoff/` | The move of a running Workflow to the latest controller at continue-as-new (FB-064; batch ch3: controller 1.2.0 and the frozen parsers that refuse a Decision plan) | `controller*/`, `controller-features.ts`, `controller-registry.ts` at `93710d97`; ch3 at `911c5558` |
 | `decision/` | One Decision state on controller 1.2.0: its effect or test interception, provider deliveries, ledger claim and settlement, the compare-and-swap | `controller/index.ts`, `effect_1_1_0/`, `runtime.ts` (`runDecision`), `store.ts` at `911c5558` |
 | `rerun/` | Re-run a Workflow from a chosen visit (`I7` v1): two-step claim/copy against `SweeperDirect`/`DeleteWorkflow`/`OwnerEnded`, unchanged 1.3.0 pass-over, cut guard, plan budget, approval gate, carried inbox (stray child notices, second-generation carry times, the source run's end racing an acceptance), receive total anchor, 2-generation origin flattening | design model ahead of `rerun.ts`, `store.ts`, `runtime.ts`, `session-definitions.ts` |
+| `test-fixtures/` | Selector ordering/reuse on assumed eligibility, admission call-number alignment through refusals/modeled crash-redelivery, and execution namespaces with isomorphic state/visit anchors; 24 of 24 TLC expectations matched on 2026-12-16, not independent proof of response precedence or row survival | `test-mode.ts`, `service.ts`, `runtime.ts`, `store.ts` at `c9304a390c33e4a7efff8e6836730557cbb79da4` |
 
 | Module | Checks | Section |
 |---|---|---|

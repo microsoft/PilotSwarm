@@ -10,7 +10,7 @@
  * tests, rather than using useSuiteEnv (which drops and re-migrates after
  * every test — correct, but 250ms of migration per assertion).
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import pg from "pg";
 import { randomBytes } from "node:crypto";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
@@ -24,14 +24,19 @@ const SCHEMA = `ps_test_cms_providerbudgets_${randomBytes(4).toString("hex")}`;
 
 let pool;
 
+/**
+ * `@` stands for the test schema, but only where a schema can go: after a
+ * boundary and before an identifier. A plain replaceAll also rewrote the one
+ * inside 'alice@example.test', which quietly mangled every email in the
+ * fixtures until a test asserted on one.
+ */
+function qualify(text) {
+    return text.replace(/(^|[^\w"'])@([a-z_])/g, `$1"${SCHEMA}".$2`);
+}
+
 /** `@` in a query stands for the test schema, so the SQL reads like the proc. */
 async function sql(text, params = []) {
-    // `@` stands for the test schema, but only where a schema can go: after
-    // a boundary and before an identifier. A plain replaceAll also rewrote
-    // the one inside 'alice@example.test', which quietly mangled every email
-    // in the fixtures until a test asserted on one.
-    const q = text.replace(/(^|[^\w"'])@([a-z_])/g, `$1"${SCHEMA}".$2`);
-    const r = await pool.query(q, params);
+    const r = await pool.query(qualify(text), params);
     return r.rows;
 }
 async function one(text, params = []) {
@@ -140,7 +145,8 @@ beforeEach(async () => {
                         @provider_meters_user, @provider_budget_rules,
                         @provider_bootstrap_receipts,
                         @system_agent_restart_rollouts,
-                        @provider_instances, @session_owners, @sessions, @users
+                        @provider_instances, @session_owners, @sessions, @users,
+                        @session_events
                RESTART IDENTITY CASCADE`);
     await sql(`UPDATE @provider_cluster_settings
                   SET default_provider = NULL, default_model = NULL,
@@ -608,6 +614,533 @@ describe("deleting a provider", () => {
         const { seeded_tokens } = await setLimit("team", "day", null, 1000);
         expect(Number(seeded_tokens)).toBe(0);
         expect((await check("s1")).verdict).toBe("clear");
+    });
+});
+
+describe("deleting a provider moves its sessions to their default model", () => {
+    /** The session row as the next turn reads it. */
+    const sessionRow = (id) => one(
+        `SELECT model, reasoning_effort, context_tier, model_resolution_source
+           FROM @sessions WHERE session_id = $1`, [id]);
+    const modelChanges = (id) => sql(
+        `SELECT data FROM @session_events
+          WHERE session_id = $1 AND event_type = 'session.model_changed' ORDER BY seq`, [id]);
+    const deleteMoving = async (name, actor = null, isAdmin = true, runnable = null) =>
+        (await one(`SELECT @cms_provider_delete_moving_sessions($1, $2, $3, $4::jsonb) AS result`,
+            [name, actor, isAdmin, runnable && JSON.stringify(runnable)])).result;
+
+    it("moves a session to its owner's personal default, with its effort and tier", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_user_default($1,'other','other:gpt-b','high','long_context')`, [alice]);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+        await sql(`UPDATE @sessions SET reasoning_effort = 'max' WHERE session_id = 's1'`);
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect(await sessionRow("s1")).toEqual({
+            model: "other:gpt-b",
+            reasoning_effort: "high",
+            context_tier: "long_context",
+            model_resolution_source: "provider_removed",
+        });
+        expect(await modelChanges("s1")).toEqual([{ data: {
+            oldModel: "team:gpt",
+            newModel: "other:gpt-b",
+            oldReasoningEffort: "max",
+            newReasoningEffort: "high",
+            oldContextTier: null,
+            newContextTier: "long_context",
+            source: "provider_removed",
+            provider: "team",
+        } }]);
+        expect((await check("s1")).verdict).toBe("clear");
+    });
+
+    it("moves a session whose owner has no default to the cluster default", async () => {
+        const bob = await makeUser("bob");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c','medium',NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: bob });
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect(await sessionRow("s1")).toMatchObject({ model: "other:gpt-c", reasoning_effort: "medium" });
+    });
+
+    it("moves a system session to the system-session default", async () => {
+        const ada = await makeUser("ada");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await sql(`SELECT @cms_provider_set_system_default('other','other:gpt-sys',NULL,NULL,$1,TRUE)`, [ada]);
+        await makeSession("sys", { model: "team:gpt", isSystem: true });
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect((await sessionRow("sys")).model).toBe("other:gpt-sys");
+    });
+
+    it("a session with no default keeps the name and waits; only live sessions count as waiting", async () => {
+        const alice = await makeUser("alice");
+        const bob = await makeUser("bob");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_user_default($1,'other','other:gpt-b',NULL,NULL)`, [alice]);
+        await makeSession("moves", { model: "team:gpt", userId: alice });
+        await makeSession("waits", { model: "team:gpt", userId: bob });
+        await makeSession("done", { model: "team:gpt", userId: bob });
+        await sql(`UPDATE @sessions SET state = 'completed' WHERE session_id = 'done'`);
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 1 });
+        expect((await sessionRow("moves")).model).toBe("other:gpt-b");
+        expect((await sessionRow("waits")).model).toBe("team:gpt");
+        expect(await modelChanges("waits")).toEqual([]);
+        expect((await check("waits")).verdict).toBe("no_provider");
+    });
+
+    it("leaves ended sessions alone even when their owner has a usable default", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_user_default($1,'other','other:gpt-b',NULL,NULL)`, [alice]);
+        await makeSession("live", { model: "team:gpt", userId: alice });
+        const ended = ["completed", "failed", "error", "cancelled"];
+        for (const state of ended) {
+            await makeSession(state, { model: "team:gpt", userId: alice });
+            await sql(`UPDATE @sessions SET state = $2, updated_at = '2026-01-02T03:04:05Z' WHERE session_id = $1`,
+                [state, state]);
+        }
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect((await sessionRow("live")).model).toBe("other:gpt-b");
+        for (const state of ended) {
+            const row = await one(`SELECT model, model_resolution_source, updated_at FROM @sessions WHERE session_id = $1`, [state]);
+            expect(row, state).toEqual({
+                model: "team:gpt",
+                model_resolution_source: null,
+                updated_at: new Date("2026-01-02T03:04:05Z"),
+            });
+            expect(await modelChanges(state), state).toEqual([]);
+        }
+    });
+
+    it("the owner's personal provider moves the owner's sessions and leaves a deleted session alone", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createPersonal("alice-ghcp", alice);
+        await sql(`SELECT @cms_provider_set_user_default($1,'team','team:gpt',NULL,NULL)`, [alice]);
+        await makeSession("live", { model: "alice-ghcp:claude", userId: alice });
+        await makeSession("gone", { model: "alice-ghcp:claude", userId: alice });
+        await sql(`UPDATE @sessions SET deleted_at = now() WHERE session_id = 'gone'`);
+
+        expect(await deleteMoving("alice-ghcp", alice, false)).toEqual({ moved: 1, waiting: 0 });
+        expect((await sessionRow("live")).model).toBe("team:gpt");
+        expect((await sessionRow("gone")).model).toBe("alice-ghcp:claude");
+    });
+
+    it("cms_provider_delete moves the sessions too and still answers the waiting count", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        const row = await one(`SELECT @cms_provider_delete('team', NULL, TRUE) AS waiting`);
+        expect(Number(row.waiting)).toBe(0);
+        expect((await sessionRow("s1")).model).toBe("other:gpt-c");
+    });
+
+    it("is refused while a default names the provider, and then moves nothing", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await sql(`SELECT @cms_provider_set_user_default($1,'team','team:gpt',NULL,NULL)`, [alice]);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        expect(await refusal(`SELECT @cms_provider_delete_moving_sessions('team', NULL, TRUE)`)).toMatch(/PROVIDER_IN_USE/);
+        expect((await sessionRow("s1")).model).toBe("team:gpt");
+        expect(await sql(`SELECT 1 FROM @provider_instances WHERE name = 'team'`)).toHaveLength(1);
+    });
+
+    it("takes a system session's agent override before the system default", async () => {
+        const ada = await makeUser("ada");
+        await createShared("team");
+        await createShared("other");
+        await createShared("third");
+        await sql(`SELECT @cms_provider_set_system_default('other','other:gpt-sys',NULL,NULL,$1,TRUE)`, [ada]);
+        await sql(`SELECT @cms_provider_set_system_agent_model('sweeper','third','third:gpt-x','low',NULL,$1,TRUE)`, [ada]);
+        await makeSession("sys", { model: "team:gpt", isSystem: true });
+        await sql(`UPDATE @sessions SET agent_id = 'sweeper' WHERE session_id = 'sys'`);
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect(await sessionRow("sys")).toMatchObject({ model: "third:gpt-x", reasoning_effort: "low" });
+    });
+
+    it("skips a default the session may not run and takes the next usable one", async () => {
+        const alice = await makeUser("alice");
+        const bob = await makeUser("bob");
+        await createShared("team");
+        await createShared("other");
+        await createPersonal("alice-ghcp", alice);
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        // Defaults that name a provider these sessions may not run, as a reused name can leave them.
+        await sql(`UPDATE @users SET default_provider = 'alice-ghcp', default_model = 'alice-ghcp:claude'
+                    WHERE user_id = $1`, [bob]);
+        await sql(`UPDATE @provider_cluster_settings
+                      SET system_default_provider = 'alice-ghcp', system_default_model = 'alice-ghcp:claude'
+                    WHERE singleton`);
+        await makeSession("bobs", { model: "team:gpt", userId: bob });
+        await makeSession("sys", { model: "team:gpt", isSystem: true });
+
+        expect(await deleteMoving("team")).toEqual({ moved: 2, waiting: 0 });
+        expect((await sessionRow("bobs")).model).toBe("other:gpt-c");
+        expect((await sessionRow("sys")).model).toBe("other:gpt-c");
+    });
+
+    it("skips a default that a worker cannot open and takes the next usable one", async () => {
+        const users = { a: await makeUser("alice"), b: await makeUser("bob"), c: await makeUser("carol"), d: await makeUser("dave") };
+        for (const name of ["team", "other", "b", "p_q", "pxq"]) await createShared(name);
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        // Defaults that an unchecked writer or a changed catalog can leave behind.
+        const setDefault = (user, provider, model) => sql(
+            `UPDATE @users SET default_provider = $2, default_model = $3 WHERE user_id = $1`, [user, provider, model]);
+        await setDefault(users.a, "b", "b:no-such-model"); // the type offers no such model
+        await setDefault(users.b, "b", "b:"); // no model name
+        await setDefault(users.c, "p_q", "pxq:gpt"); // the model names another provider
+        await setDefault(users.d, "b", "b:gpt"); // usable
+        for (const [key, user] of Object.entries(users)) await makeSession(`s-${key}`, { model: "team:gpt", userId: user });
+
+        expect(await deleteMoving("team", null, true, { azure: ["gpt", "gpt-c"] })).toEqual({ moved: 4, waiting: 0 });
+        expect((await sessionRow("s-a")).model).toBe("other:gpt-c");
+        expect((await sessionRow("s-b")).model).toBe("other:gpt-c");
+        expect((await sessionRow("s-c")).model).toBe("other:gpt-c");
+        expect((await sessionRow("s-d")).model).toBe("b:gpt");
+    });
+});
+
+describe("deleting a provider while other transactions run", () => {
+    const sessionModel = async (id) => (await one(`SELECT model FROM @sessions WHERE session_id = $1`, [id])).model;
+    const modelChangesFor = (id) => sql(
+        `SELECT data FROM @session_events
+          WHERE session_id = $1 AND event_type = 'session.model_changed' ORDER BY seq`, [id]);
+    /** The delete on a connection of its own, as a promise that settles to its result or its refusal. */
+    const startDelete = async (name, actor = null, isAdmin = true) => {
+        const conn = await pool.connect();
+        const { rows: [{ pid }] } = await conn.query("SELECT pg_backend_pid() AS pid");
+        const outcome = { settled: false, pid };
+        outcome.promise = conn.query(
+            qualify(`SELECT @cms_provider_delete_moving_sessions($1, $2, $3) AS result`), [name, actor, isAdmin])
+            .then((res) => ({ result: res.rows[0].result }), (err) => ({ error: String(err.message) }))
+            .finally(() => { outcome.settled = true; conn.release(); });
+        return outcome;
+    };
+    /** Wait until the delete's own backend matches. A delete that finishes first never met the race. */
+    const deleteReaches = async (outcome, match) => {
+        const deadline = Date.now() + 15_000;
+        for (;;) {
+            if (outcome.settled) {
+                throw new Error(`the delete finished before the expected wait: ${JSON.stringify(await outcome.promise)}`);
+            }
+            const row = await one(`SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = $1`, [outcome.pid]);
+            if (row && match(row)) return;
+            if (Date.now() > deadline) throw new Error("the delete never reached the expected wait");
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+    };
+    const waitsOnLock = (row) => row.wait_event_type === "Lock";
+    const backsOff = (row) => row.wait_event === "PgSleep";
+
+    let other;
+    beforeEach(async () => { other = await pool.connect(); });
+    afterEach(async () => {
+        await other.query("ROLLBACK").catch(() => {});
+        other.release();
+    });
+
+    it("backs off from a parent row a create holds, then moves the create's new child too", async () => {
+        // A create locks its parent's row, then the provider's row FOR KEY SHARE.
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("parent", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @sessions WHERE session_id = 'parent' FOR SHARE`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query(qualify(`SELECT @cms_provider_assert_session_model('team:gpt', 'test-idp', 'alice', FALSE)`));
+        await other.query(qualify(
+            `INSERT INTO @sessions (session_id, model, is_system, state, parent_session_id)
+             VALUES ('child', 'team:gpt', FALSE, 'idle', 'parent')`));
+        await other.query(qualify(`INSERT INTO @session_owners (session_id, user_id) VALUES ('child', $1)`), [alice]);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 2, waiting: 0 } });
+        expect(await sessionModel("parent")).toBe("other:gpt-c");
+        expect(await sessionModel("child")).toBe("other:gpt-c");
+    });
+
+    it("does not deadlock with a create that holds the provider and then updates an existing session", async () => {
+        // A create for an existing session id takes the provider's row FOR KEY SHARE, then updates the row.
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("existing", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT @cms_provider_assert_session_model('team:gpt', 'test-idp', 'alice', FALSE)`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, waitsOnLock);
+        await other.query(qualify(`UPDATE @sessions SET updated_at = now() WHERE session_id = 'existing'`));
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+        expect(await sessionModel("existing")).toBe("other:gpt-c");
+    });
+
+    it("does not deadlock with a create that holds a parent and then locks its older child", async () => {
+        // The create locks the lineage parent, then the child. The delete takes
+        // session rows without waiting, so their order cannot matter.
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("p-2", { model: "team:gpt", userId: alice });
+        await makeSession("c-1", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @sessions WHERE session_id = 'p-2' FOR SHARE`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query(qualify(`SELECT 1 FROM @sessions WHERE session_id = 'c-1' FOR UPDATE`));
+        await other.query(qualify(`SELECT @cms_provider_assert_session_model('team:gpt', 'test-idp', 'alice', FALSE)`));
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 2, waiting: 0 } });
+        expect(await sessionModel("c-1")).toBe("other:gpt-c");
+    });
+
+    it("backs off from a budget rule a limit write holds, and does not deadlock when that write adds a rule", async () => {
+        // Saving a limit again locks its rule row but not the provider's row. The delete removes that rule through its foreign key.
+        await createShared("team");
+        await setLimit("team", "day", null, 1000);
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT * FROM @cms_provider_set_limit('team','day',NULL,2000,'rule_day_again',NULL,TRUE)`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        // A new rule checks its foreign key, which takes the provider's row FOR KEY SHARE.
+        await other.query(qualify(`SELECT * FROM @cms_provider_set_limit('team','week',NULL,5000,'rule_week',NULL,TRUE)`));
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 0, waiting: 0 } });
+        expect(await sql(`SELECT rule_id FROM @provider_budget_rules`)).toEqual([]);
+    });
+
+    it("deletes and moves nothing when the provider it waited for is replaced under the same name", async () => {
+        const alice = await makeUser("alice");
+        const bob = await makeUser("bob");
+        await createPersonal("p", alice);
+        await makeSession("alices", { model: "p:claude", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @provider_instances WHERE name = 'p' FOR KEY SHARE`));
+        const deleting = await startDelete("p", alice, false);
+        await deleteReaches(deleting, waitsOnLock);
+        // Alice's provider goes, and an administrator's shared provider takes the name.
+        await other.query(qualify(`DELETE FROM @provider_instances WHERE name = 'p'`));
+        await other.query(qualify(
+            `SELECT * FROM @cms_provider_create('p','azure','shared',NULL,'{"apiKey":"k"}'::jsonb,NULL,NULL,TRUE)`));
+        await other.query(qualify(`INSERT INTO @sessions (session_id, model, is_system, state) VALUES ('bobs', 'p:gpt', FALSE, 'idle')`));
+        await other.query(qualify(`INSERT INTO @session_owners (session_id, user_id) VALUES ('bobs', $1)`), [bob]);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ error: expect.stringMatching(/PROVIDER_NOT_FOUND/) });
+        expect(await one(`SELECT class FROM @provider_instances WHERE name = 'p'`)).toEqual({ class: "shared" });
+        expect(await sessionModel("bobs")).toBe("p:gpt");
+        expect(await modelChangesFor("bobs")).toEqual([]);
+    });
+
+    it("never moves a session to a provider whose own delete commits first", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        // An administrator clears the cluster default and deletes "other".
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT @cms_provider_set_cluster_default(NULL,NULL,NULL,NULL,TRUE)`));
+        await other.query(qualify(`SELECT 1 FROM @provider_instances WHERE name = 'other' FOR UPDATE`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query(qualify(`DELETE FROM @provider_instances WHERE name = 'other'`));
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 0, waiting: 1 } });
+        expect(await sessionModel("s1")).toBe("team:gpt");
+    });
+
+    it("deletes nothing when its owner deletes and creates the same name while it waits", async () => {
+        const alice = await makeUser("alice");
+        await createPersonal("p", alice);
+        await makeSession("s1", { model: "p:claude", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @provider_instances WHERE name = 'p' FOR KEY SHARE`));
+        const deleting = await startDelete("p", alice, false);
+        await deleteReaches(deleting, waitsOnLock);
+        await other.query(qualify(`DELETE FROM @provider_instances WHERE name = 'p'`));
+        await other.query(qualify(
+            `SELECT * FROM @cms_provider_create('p','github','personal',$1,'{"token":"t2"}'::jsonb,NULL,$1,FALSE)`), [alice]);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ error: expect.stringMatching(/PROVIDER_NOT_FOUND/) });
+        expect(await one(`SELECT count(*)::int AS n FROM @provider_instances WHERE name = 'p'`)).toEqual({ n: 1 });
+        expect(await sessionModel("s1")).toBe("p:claude");
+        expect(await modelChangesFor("s1")).toEqual([]);
+    });
+
+    it("backs off from a session's event lock alone, then numbers its event after the append it waited for", async () => {
+        // An event append holds the session's 0105 lock; its foreign key takes the session row only FOR KEY SHARE.
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(
+            `INSERT INTO @session_events (session_id, event_type, data) VALUES ('s1', 'user.message', '{}'::jsonb)`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+        expect(await sessionModel("s1")).toBe("other:gpt-c");
+        const events = await sql(`SELECT event_type FROM @session_events WHERE session_id = 's1' ORDER BY seq`);
+        expect(events.map((event) => event.event_type)).toEqual(["user.message", "session.model_changed"]);
+    });
+
+    it("reads again, whole, a default that changes while it backs off", async () => {
+        // Alice moves her default from b to c while another delete holds b's row.
+        const alice = await makeUser("alice");
+        for (const name of ["team", "b", "c"]) await createShared(name);
+        await sql(`SELECT @cms_provider_set_user_default($1,'b','b:gpt',NULL,NULL)`, [alice]);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT @cms_provider_set_user_default($1,'c','c:gpt',NULL,NULL)`), [alice]);
+        await other.query(qualify(`SELECT 1 FROM @provider_instances WHERE name = 'b' FOR UPDATE`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+        expect(await sessionModel("s1")).toBe("c:gpt");
+    });
+
+    it("is not held up by a busy fallback that no session needs", async () => {
+        const alice = await makeUser("alice");
+        for (const name of ["team", "b", "c"]) await createShared(name);
+        await sql(`SELECT @cms_provider_set_user_default($1,'b','b:gpt',NULL,NULL)`, [alice]);
+        await sql(`SELECT @cms_provider_set_cluster_default('c','c:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        // Another delete of "c" holds its row; Alice's first choice is "b".
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @provider_instances WHERE name = 'c' FOR UPDATE`));
+        const deleting = await startDelete("team");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+        expect(await sessionModel("s1")).toBe("b:gpt");
+    });
+
+    it("waits out a change in progress on the provider it chose, then chooses again", async () => {
+        // The system default is an administrator's provider that is losing system use.
+        const ada = await makeUser("ada");
+        await createShared("team");
+        await createShared("c");
+        await createPersonal("ada-ghcp", ada);
+        await sql(`SELECT @cms_provider_set_system_use('ada-ghcp',TRUE,$1,TRUE)`, [ada]);
+        await sql(`SELECT @cms_provider_set_system_default('ada-ghcp','ada-ghcp:claude',NULL,NULL,$1,TRUE)`, [ada]);
+        await sql(`SELECT @cms_provider_set_cluster_default('c','c:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("sys", { model: "team:gpt", isSystem: true });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`UPDATE @provider_instances SET system_use_enabled = FALSE WHERE name = 'ada-ghcp'`));
+        const deleting = await startDelete("team");
+        await deleteReaches(deleting, backsOff);
+        await other.query("COMMIT");
+
+        expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+        expect(await sessionModel("sys")).toBe("c:gpt-c");
+    });
+
+    it("chooses again when its first choice goes between its two reads of the defaults", async () => {
+        const alice = await makeUser("alice");
+        for (const name of ["team", "b", "c"]) await createShared(name);
+        await sql(`SELECT @cms_provider_set_user_default($1,'b','b:gpt',NULL,NULL)`, [alice]);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+
+        // A gate in this test's schema, swapped in and out in one statement each: the
+        // delete's first read of the defaults pauses, after it has chosen "b", while
+        // another transaction holds the gate's lock. The key is this run's own.
+        const gate = randomBytes(4).readInt32BE(0);
+        await sql(`ALTER FUNCTION @cms_provider_delete_plan(TEXT, TEXT[], JSONB) RENAME TO cms_provider_delete_plan_ungated;
+                   CREATE FUNCTION @cms_provider_delete_plan(p_name TEXT, p_sessions TEXT[], p_runnable JSONB)
+                   RETURNS JSONB AS $$
+                   DECLARE v JSONB;
+                   BEGIN
+                       v := @cms_provider_delete_plan_ungated(p_name, p_sessions, p_runnable);
+                       IF current_setting('test.plan_gate', TRUE) IS DISTINCT FROM 'passed' THEN
+                           PERFORM set_config('test.plan_gate', 'passed', TRUE);
+                           PERFORM pg_advisory_xact_lock_shared(${gate});
+                       END IF;
+                       RETURN v;
+                   END;
+                   $$ LANGUAGE plpgsql VOLATILE`);
+        let deleting;
+        try {
+            await other.query("BEGIN");
+            await other.query("SELECT pg_advisory_xact_lock($1)", [gate]);
+            deleting = await startDelete("team");
+            await deleteReaches(deleting, (row) => row.wait_event_type === "Lock" && row.wait_event === "advisory");
+            // Between the two reads, and with the gate's commit: Alice's default moves to "c", and "b" goes.
+            await other.query(qualify(`SELECT @cms_provider_set_user_default($1,'c','c:gpt',NULL,NULL)`), [alice]);
+            await other.query(qualify(`DELETE FROM @provider_instances WHERE name = 'b'`));
+            await other.query("COMMIT");
+
+            expect(await deleting.promise).toEqual({ result: { moved: 1, waiting: 0 } });
+            expect(await sessionModel("s1")).toBe("c:gpt");
+        } finally {
+            await other.query("ROLLBACK").catch(() => {});
+            await deleting?.promise;
+            await sql(`DROP FUNCTION @cms_provider_delete_plan(TEXT, TEXT[], JSONB);
+                       ALTER FUNCTION @cms_provider_delete_plan_ungated(TEXT, TEXT[], JSONB) RENAME TO cms_provider_delete_plan`);
+        }
+    });
+
+    it("gives up after its retries, says what stayed busy, and changes nothing", { timeout: 60_000 }, async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_cluster_default('other','other:gpt-c',NULL,NULL,TRUE)`);
+        await makeSession("s1", { model: "team:gpt", userId: alice });
+        await makeSession("s2", { model: "team:gpt", userId: alice });
+
+        await other.query("BEGIN");
+        await other.query(qualify(`SELECT 1 FROM @sessions WHERE session_id = 's2' FOR UPDATE`));
+        const deleting = await startDelete("team");
+        expect(await deleting.promise).toEqual({
+            error: expect.stringMatching(/PROVIDER_CONFLICT: "team" was not deleted because its sessions stayed busy/),
+        });
+        await other.query("ROLLBACK");
+
+        expect(await sessionModel("s1")).toBe("team:gpt");
+        expect(await modelChangesFor("s1")).toEqual([]);
+        expect(await sql(`SELECT 1 FROM @provider_instances WHERE name = 'team'`)).toHaveLength(1);
     });
 });
 
