@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Durable signals and webhooks never target a Run-as-me session
+
+`raiseSignal`, `createSignalEndpoint` and webhook bindings (`raise_signal`, `enqueue_prompt`, created or retargeted) that
+target an owner-bound (Run-as-me) session, or a session whose stored identity cannot be read, are refused with
+`403 IDENTITY_SESSION_DENIED`, also for the session's owner and an administrator. Nothing is created, queued or woken.
+The portal, the management client, the client and the webhook store refuse it. Webhook routing rejects a delivery
+through an endpoint or binding that names such a session before it routes it (receipt `rejected`, error
+`IDENTITY_SESSION_DENIED`). Default sessions are unchanged.
+
 ### Independent session creation by logical identity name (`identity`)
 
 A new root names its identity with one free-form `identity` logical name, on dedicated named create operations:

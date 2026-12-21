@@ -46,6 +46,7 @@ import {
     isIdentitySessionRefusal,
     rethrowIdentityError,
     resolveSessionIdentityId,
+    sessionIdentityFromRow,
     type SessionIdentity,
     type SessionIdentityMode,
 } from "./identity-sessions.js";
@@ -5134,17 +5135,7 @@ function identityListingVisibility(): { open: string[]; private: string[] } {
 }
 
 function rowToSessionIdentity(row: any): SessionIdentity | null {
-    // Only an explicit catalog mode counts; anything else is treated as unknown (callers fail closed).
-    if (row.identity_mode !== "user" && row.identity_mode !== DEFAULT_IDENTITY_MODE) return null;
-    const mode: SessionIdentityMode = row.identity_mode;
-    return {
-        mode,
-        provider: mode === "user" ? (row.identity_provider ?? null) : null,
-        subject: mode === "user" ? (row.identity_subject ?? null) : null,
-        rootSessionId: row.root_session_id ?? row.session_id ?? null,
-        incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
-        identity: typeof row.identity === "string" && row.identity ? row.identity : null,
-    };
+    return sessionIdentityFromRow(row);
 }
 
 function rowToSessionRow(row: any): SessionRow {

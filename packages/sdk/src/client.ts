@@ -51,7 +51,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW } from "./identity-sessions.js";
+import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW, assertSignalTarget } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
@@ -1526,6 +1526,7 @@ export class PilotSwarmClient {
         if (cmsRow.sessionKind === "workflow") {
             throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
         }
+        await assertSignalTarget(this._catalog, sessionId, "Raise signal");
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "raiseSignal");
 
         if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || cmsRow.state === "completed") {

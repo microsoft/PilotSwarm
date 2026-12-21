@@ -15,7 +15,7 @@ import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
-    identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY,
+    identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, runAsMeRegistered,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
 } from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
@@ -129,6 +129,50 @@ export function sessionIsOwnerBound(identity: SessionIdentity | null | undefined
     // An owner-bound mode whose identity cannot be resolved stays private (fail closed).
     if (!id) return identity.mode === "user";
     return identityRegistry().get(id)?.ownerBound === true;
+}
+
+/** A session's stored identity from its catalog row (identity_mode, identity_provider, identity_subject, root_session_id,
+ * incarnation, identity). Only an explicit catalog mode counts; anything else is unknown (null), and callers fail closed. */
+export function sessionIdentityFromRow(row: any): SessionIdentity | null {
+    if (!row || (row.identity_mode !== "user" && row.identity_mode !== DEFAULT_IDENTITY_MODE)) return null;
+    const mode: SessionIdentityMode = row.identity_mode;
+    return {
+        mode,
+        provider: mode === "user" ? (row.identity_provider ?? null) : null,
+        subject: mode === "user" ? (row.identity_subject ?? null) : null,
+        rootSessionId: row.root_session_id ?? row.session_id ?? null,
+        incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
+        identity: typeof row.identity === "string" && row.identity ? row.identity : null,
+    };
+}
+
+/**
+ * Durable signals, signal endpoints and webhook bindings never reach an owner-bound session, whoever asks, its owner
+ * included: a raised signal, a minted endpoint or a binding would let an outside caller wake that session or put data in
+ * it without the owner's turn. A session whose stored identity is unknown or cannot be read is refused too (fail closed).
+ * Null means the session accepts them. The caller checks first that the session exists, so not-found answers are unchanged.
+ */
+export function signalTargetRefusal(identity: SessionIdentity | null | undefined, sessionId: string, action: string): IdentitySessionError | null {
+    if (identity && !sessionIsOwnerBound(identity)) return null;
+    const why = identity ? "it is an identity session" : "its identity could not be established";
+    return new IdentitySessionError(
+        `${IDENTITY_SESSION_DENIED}: ${action} refused for session ${String(sessionId).slice(0, 8)}: ${why}. Signals and webhooks cannot target identity sessions; nothing was created, queued or woken.`,
+        IDENTITY_SESSION_DENIED, 403);
+}
+
+/** signalTargetRefusal through a session catalog's identity lookup. A catalog without the lookup has no identity
+ * sessions only when this process registers no Run-as-me identity; otherwise, and when the lookup fails, it refuses. */
+export async function assertSignalTarget(catalog: SessionIdentityCatalog | null | undefined, sessionId: string, action: string): Promise<void> {
+    let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
+    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
+    if (typeof lookup !== "function") {
+        if (!runAsMeRegistered()) return;
+        throw signalTargetRefusal(null, sessionId, action)!;
+    }
+    let identity: SessionIdentity | null;
+    try { identity = await lookup.call(catalog, sessionId); } catch { identity = null; }
+    const refusal = signalTargetRefusal(identity, sessionId, action);
+    if (refusal) throw refusal;
 }
 
 /**

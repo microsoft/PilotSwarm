@@ -13,7 +13,7 @@
 
 import { readCreateSelector } from "./identity-selector.js";
 import { discoveryContext, identityBindError, identityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
-import { resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
+import { assertSignalTarget, resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LATEST_VERSION,
@@ -4506,6 +4506,7 @@ export class PilotSwarmManagementClient {
         if (session.sessionKind === "workflow") {
             throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
         }
+        await assertSignalTarget(this._catalog, sessionId, "Raise signal");
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
 
         const orchId = `session-${sessionId}`;
