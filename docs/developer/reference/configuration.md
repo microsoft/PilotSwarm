@@ -422,8 +422,7 @@ previously accepted; never combine selectors. Children inherit and do not accept
 session view with `identityId`. An explicit `"default"` requests that literal name, not the configured default.
 
 The SDK clients take the same `identity` option (`createSession({ identity: "as-me" })`, `createSessionForAgent`,
-`createSessionForWorkflow`), MCP `create_session` takes `identity`, and the CLI takes
-`pilotswarm sessions create --identity <name>`. Every sender reads the selector on the raw input before it chooses an operation: a repeated, retired,
+`createSessionForWorkflow`) and MCP `create_session` takes `identity`. Every sender reads the selector on the raw input before it chooses an operation: a repeated, retired,
 mixed, malformed or override selector is refused locally with no request (MCP reads `create_session`'s raw arguments at
 its stdio and HTTP boundaries, before the message is parsed). A personal MCP login whose pinned account is not confirmed
 gets `401 IDENTITY_USER_AUTHENTICATION_REQUIRED` on every create, with nothing created. A Workflow create's result
