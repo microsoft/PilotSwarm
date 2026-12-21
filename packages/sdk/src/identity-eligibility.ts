@@ -282,7 +282,7 @@ export interface IdentityEligibilityPublisher {
     write(snapshot: IdentityEligibilitySnapshot): Promise<void>;
 }
 
-/** Publish an eligibility snapshot. True when written; false when there is no store or the write failed. Never throws. */
+/** Publish an eligibility snapshot. True when written; false when there is no store or the write failed. Never throws, and never logs the store error. */
 export async function publishIdentityEligibility(
     store: IdentityEligibilityPublisher | null | undefined,
     snapshot: IdentityEligibilitySnapshot,
@@ -291,8 +291,9 @@ export async function publishIdentityEligibility(
     try {
         await store.write(snapshot);
         return true;
-    } catch (error: any) {
-        console.warn(`[PilotSwarm] identity eligibility was not published: ${error?.message ?? error}`);
+    } catch {
+        // A store error can carry connection details or credentials: log a fixed line only.
+        console.warn("[PilotSwarm] identity eligibility was not published");
         return false;
     }
 }
