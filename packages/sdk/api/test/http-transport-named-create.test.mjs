@@ -61,3 +61,38 @@ test("portal transport: pass-through of authentication challenges and documented
         assert.deepEqual(plain.requests.map((r) => r.path), [ordinary]);
     }
 });
+
+// ─── SEC-2: the raw options are read before an operation is chosen or serialized ─────────────────────────────────
+
+test("SEC-2 portal transport, real serializer: undefined, mixed, retired and override selectors send nothing; one literal name is one named request; omission is one ordinary request", async (t) => {
+    for (const [name, named, ordinary, create] of CREATES) {
+        for (const [label, selector, code] of [
+            ["identity undefined", { identity: undefined }, "IDENTITY_SELECTOR_INVALID"],
+            ["identityId undefined", { identityId: undefined }, "IDENTITY_SELECTOR_INVALID"],
+            ["identity null", { identity: null }, "IDENTITY_SELECTOR_INVALID"],
+            ["mixed", { identity: "as-me", identityId: "as-me" }, "IDENTITY_SELECTOR_CONFLICT"],
+            ["mixed, different", { identity: "as-me", identityId: "work" }, "IDENTITY_SELECTOR_CONFLICT"],
+            ["retired", { identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
+            ["retired with a name", { identity: "as-me", identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
+            ["owner override", { identity: "as-me", owner: { provider: "x", subject: "y" } }, "IDENTITY_SELECTOR_INVALID"],
+            ["bind-context override", { identityBindContext: { surface: "portal" } }, "IDENTITY_SELECTOR_INVALID"],
+            ["malformed", { identity: "As Me" }, "IDENTITY_SELECTOR_INVALID"],
+            ["other spelling", { identity_id: "as-me" }, "IDENTITY_SELECTOR_INVALID"],
+        ]) {
+            const stub = await startStubReceiver({ behavior: "compatible" });
+            t.after(stub.close);
+            const got = await outcome(create(new HttpApiTransport({ apiUrl: stub.url }), selector));
+            assert.equal(got.error?.code, code, `${name} ${label}: ${got.error?.message}`);
+            assert.deepEqual(stub.requests, [], `${name} ${label}: no request`);
+        }
+        for (const [selector, path, sent] of [[{ identity: "default" }, named, "default"], [{ identityId: "as-me" }, named, "as-me"], [{}, ordinary, undefined]]) {
+            const stub = await startStubReceiver({ behavior: "compatible" });
+            t.after(stub.close);
+            assert.ifError((await outcome(create(new HttpApiTransport({ apiUrl: stub.url }), selector))).error);
+            assert.deepEqual(stub.requests.map((r) => r.path), [path], `${name} ${JSON.stringify(selector)}`);
+            const body = JSON.parse(stub.requests[0].body || "{}");
+            assert.equal(body.identity, sent);
+            for (const key of ["identityId", "identityMode", "owner"]) assert.equal(Object.hasOwn(body, key), false, `${name}: no ${key} on the wire`);
+        }
+    }
+});

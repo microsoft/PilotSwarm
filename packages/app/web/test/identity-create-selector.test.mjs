@@ -19,6 +19,8 @@ import { identityPlatformRefusal } from "../../../sdk/dist/identity-base.js";
 import { normalizeEntraPrincipal } from "../auth/normalize/entra.js";
 import { RESTRICTED_CLIENT_IDS_SETTING, stampClientRestriction } from "../auth/client-restriction.js";
 import { createJsonRpcError } from "../server.js";
+import { PilotSwarmManagementClient } from "pilotswarm-sdk";
+import { NodeSdkTransport } from "../../host/src/node-sdk-transport.js";
 
 const PORTAL_CLIENT = "11111111-1111-1111-1111-111111111111";
 const MCP_CLIENT = "22222222-2222-2222-2222-222222222222";
@@ -210,7 +212,48 @@ function echoingFixture({ echo } = {}) {
     const bound = (opts) => ({ identityId: echo !== undefined ? echo : (opts.identityId ?? "work") });
     made.runtime.transport.createSession = async (opts) => { made.writes.push(["createSession", opts]); return { sessionId: "s1", ...bound(opts) }; };
     made.runtime.transport.createSessionForAgent = async (name, opts) => { made.writes.push(["createSessionForAgent", name, opts]); return { sessionId: "s2", ...bound(opts) }; };
-    made.runtime.transport.createSessionForWorkflow = async (ref, opts) => { made.writes.push(["createSessionForWorkflow", ref, opts]); return { sessionId: "s3", ...bound(opts) }; };
+    // SEC-1: the Workflow route is the real host transport and the real management client; only the store below them is a
+    // fake, and it records the row exactly as asked (or `echo` when a test makes it bind something else). Nothing here
+    // supplies the result's identityId: it is whatever the management client returns.
+    workflowChain(made, { stored: (opts) => (echo !== undefined ? echo : (opts.identityId ?? "work")) });
+    return made;
+}
+
+/**
+ * The real Workflow create chain under a PortalRuntime: NodeSdkTransport.createSessionForWorkflow (host) →
+ * PilotSwarmManagementClient.createSessionForWorkflow (SDK) → a session writer and a catalog. `stored(opts)` is the
+ * identity the store binds; `made.kickoffs` counts the kickoff sends and `made.attaches` the definition attaches.
+ */
+function workflowChain(made, { stored }) {
+    made.kickoffs = [];
+    made.attaches = [];
+    const rows = new Map();
+    let next = 0;
+    const mgmt = {
+        _ensureStarted() {},
+        _definitionFailure: (error) => error,
+        _catalog: { getSessionIdentity: async (id) => (rows.has(id) ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: rows.get(id) } : null) },
+        prepareSessionForWorkflow: async () => ({ ref: "pkg/wf", packageId: "pkg-1", sha256: "a".repeat(64), title: "wf · pkg", systemMessage: "s", kickoff: "Greet them." }),
+        attachSessionWorkflowPackage: async (sessionId) => { made.attaches.push(sessionId); return { revision: 1, created: true }; },
+        deleteSession: async (sessionId) => { made.writes.push(["deleteSession", sessionId]); },
+        // The management view: no identityId of its own, so the result's identityId can only be the verified stored one.
+        getSession: async () => ({ model: "test:model" }),
+    };
+    mgmt.createSessionForWorkflow = PilotSwarmManagementClient.prototype.createSessionForWorkflow.bind(mgmt);
+    const host = Object.assign(Object.create(NodeSdkTransport.prototype), {
+        currentUser: null,
+        sessionHandles: new Map(),
+        mgmt,
+        client: {
+            createSession: async (config) => {
+                const sessionId = `wf-${++next}`;
+                made.writes.push(["createSessionForWorkflow", config.identity ?? config.identityId, config]);
+                rows.set(sessionId, stored(config.identity !== undefined ? { identityId: config.identity } : config));
+                return { sessionId, send: async (text) => { made.kickoffs.push([sessionId, text]); } };
+            },
+        },
+    });
+    made.runtime.transport.createSessionForWorkflow = (ref, opts) => host.createSessionForWorkflow(ref, opts);
     return made;
 }
 
@@ -276,6 +319,31 @@ test("named create: a bound identity that differs from the requested name is the
             assert.deepEqual(await publicRefusal(runtime.call(named, { ...base, identity: "work" }, person())), UNAVAILABLE, `${named} echo ${echo}`);
         }
     }
+});
+
+test("SEC-1 named Workflow create through the real host and management result: the exact stored identity, one session, one kickoff; a wrong stored binding starts nothing", async () => {
+    deploy({ ownerBoundDefault: false });
+    const made = workflowChain(fixture(), { stored: (opts) => opts.identityId ?? "work" });
+    const view = await made.runtime.call("createSessionForWorkflowWithIdentity", { ref: "pkg/wf", identity: "work" }, person());
+    assert.equal(view.identityId, "work", "the result carries the verified stored identity");
+    assert.equal(made.writes.filter(([op]) => op === "createSessionForWorkflow").length, 1, "one session");
+    assert.deepEqual(made.attaches, [view.sessionId], "one attach");
+    assert.deepEqual(made.kickoffs.map(([id]) => id), [view.sessionId], "one kickoff");
+    // The store binds another identity: refused before attach and kickoff; no retry, no delete.
+    const wrong = workflowChain(fixture(), { stored: () => "as-me" });
+    assert.deepEqual(await publicRefusal(wrong.runtime.call("createSessionForWorkflowWithIdentity", { ref: "pkg/wf", identity: "work" }, person())), UNAVAILABLE);
+    assert.equal(wrong.writes.filter(([op]) => op === "createSessionForWorkflow").length, 1, "one session, no retry");
+    assert.deepEqual(wrong.attaches, [], "no attach");
+    assert.deepEqual(wrong.kickoffs, [], "no kickoff");
+    assert.equal(wrong.writes.filter(([op]) => op === "deleteSession").length, 0, "no delete");
+});
+
+test("SEC-1 the Workflow create result's identityId is the stored binding for omission too (the configured default)", async () => {
+    deploy({ ownerBoundDefault: false });
+    const made = workflowChain(fixture(), { stored: (opts) => opts.identityId ?? "work" });
+    const view = await made.runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, person());
+    assert.equal(view.identityId, "work");
+    assert.equal(made.kickoffs.length, 1);
 });
 
 /** The real /api/v1 router and JSON body parsing in front of a real runtime; every request a raw HTTP body. */
