@@ -194,7 +194,7 @@ test("RQ16-1 personSignedIn: only a verified delegated token from an unrestricte
     }
 });
 
-test("RQ16-2 [REQ16-PROXY] a principal from the authenticating proxy is not a person (Andrew's REQ16-PROXY, leaning no person)", async () => {
+test("RQ16-2 [REQ16-PROXY] REQ16-PROXY = A: proxy authentication does not establish personSignedIn", async () => {
     const proxy = { principal: { provider: "proxy", subject: "alice-oid", roles: ["user"] }, authorization: { allowed: true, role: "user" } };
     assert.equal(personSignedIn(proxy), false);
     const { runtime } = fixture();
