@@ -14,7 +14,7 @@ Read `design-spec.md` first. Each step below is small and keeps the build green.
 | # | File | Change |
 |---|---|---|
 | 1 | `packages/sdk/src/model-providers.ts` | Add optional `copilotIntegrationId?: string` to `ModelProviderConfig` and to `ResolvedProvider`, with doc comments. |
-| 2 | `packages/sdk/src/model-providers.ts` | Add `COPILOT_INTEGRATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/` and `validateCopilotIntegrationId(provider)`. It throws `Invalid copilotIntegrationId on provider "<id>": only github providers may set it.` for a non-`github` type, and `Invalid copilotIntegrationId on provider "<id>": use 1-64 letters, ...` for a bad value. Place it after `validateProviderHeaders`, outside that function's doc comment. |
+| 2 | `packages/sdk/src/model-providers.ts` | Add `COPILOT_INTEGRATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/` and `validateCopilotIntegrationId(provider)`. It throws `Invalid copilotIntegrationId on provider "<id>": only github providers may set it.` for a non-`github` type, and `Invalid copilotIntegrationId on provider "<id>": use 1-64 letters, ...` for a bad value. Place it before `validateProviderHeaders`, outside that function's doc comment. |
 | 3 | `packages/sdk/src/model-providers.ts` | Call `validateCopilotIntegrationId(p)` in the `ModelProviderRegistry` constructor loop, next to `validateProviderHeaders(p)`. |
 | 4 | `packages/sdk/src/model-providers.ts` | In the `github` branch of `resolveCatalogProvider`, spread `copilotIntegrationId` when the type sets it. |
 | 5 | `packages/sdk/src/provider-catalog.ts` | In the `github` branch of `resolveCatalogProviderCredential`, spread the type's `copilotIntegrationId`. A credential row has no id of its own. `buildRuntimeRegistry` already copies type fields into each instance, so no change there. |
@@ -27,7 +27,7 @@ Read `design-spec.md` first. Each step below is small and keeps the build green.
 | 12 | `packages/sdk/src/session-manager.ts` | `getModelVisionInfo`: build the cold key with `_buildPoolKey` and `_copilotIntegrationIdFor(normalizedRef)`. Add `_copilotIntegrationIdFor(model)`, which never throws. Place it before the doc comment of `_resolveProviderConfig`. |
 | 13 | `packages/sdk/src/session-manager.ts` | `resolveModelSessionOptions` returns `copilotIntegrationId` for a `github` model that has one. Widen its return type. |
 | 14 | `packages/sdk/src/regen-worker.ts` | Widen `RegenWorkerDeps.resolveModelOptions` and the local `resolved` type with `copilotIntegrationId?: string`. Add `copilotIntegrationEnv(resolved.copilotIntegrationId)` to the distiller client env. |
-| 15 | `docs/developer/reference/configuration.md` | Add the section "Copilot Integration Id (`copilotIntegrationId`)" before "Tool Catalog Overflow". |
+| 15 | `docs/developer/reference/configuration.md` | Add the section "Copilot Integration Id (`copilotIntegrationId`)" before "Tool Catalog Overflow". It also says that the image-support lookup and the regen distiller use the id. |
 | 16 | `CHANGELOG.md` | Add the entry under `## Unreleased`. |
 
 ## Not changed

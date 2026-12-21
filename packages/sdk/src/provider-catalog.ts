@@ -599,6 +599,8 @@ function resolveCatalogProviderCredential(
             type: "github",
             modelName,
             ...(token ? { githubToken: token } : {}),
+            // Always the type's: the row has no integration id of its own.
+            ...(type.copilotIntegrationId ? { copilotIntegrationId: type.copilotIntegrationId } : {}),
         };
     }
 

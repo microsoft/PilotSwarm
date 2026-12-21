@@ -109,6 +109,7 @@ The reference is kept in design and in every name. These changes were made:
 |---|---|
 | The two new helpers are placed outside the existing doc comments. | In the reference, `validateCopilotIntegrationId` and `_copilotIntegrationIdFor` sat between an existing doc comment and its function, so the old comments described the wrong function. |
 | One helper, `copilotIntegrationEnv`, builds the environment part in both the session manager and the distiller. | One spelling of the variable name, used by every runtime start. |
+| The configuration reference also says that the image-support lookup and the regen distiller use the id. | Operators can see every place that the id reaches. |
 | New unit tests cover the SDK v2 runtime env, the vision lookup, borrowing of started runtimes, the regen distiller and `resolveModelSessionOptions`. | The reference tested these paths only through the opt-in live test. |
 
 ## (i) Rules relaxed for this change
