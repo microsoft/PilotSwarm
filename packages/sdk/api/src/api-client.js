@@ -1,4 +1,5 @@
 import { API_PREFIX, ApiError, WS_PATH, artifactDownloadPath, buildOperationRequest } from "./protocol.js";
+import { NAMED_CREATE_OPERATIONS, readSenderSelector } from "./named-create.js";
 import { jsonMergePatch } from "./canvas-live-mirror.js";
 
 const RECONNECT_DELAY_MS = 1500;
@@ -77,6 +78,23 @@ function errorExtras(error) {
  * created, no root marked personal). The portal honours it only in that restrictive direction.
  */
 export const NON_PERSONAL_HEADER = "x-pilotswarm-non-personal";
+
+const ORDINARY_CREATES = new Set(Object.keys(NAMED_CREATE_OPERATIONS));
+const NAMED_CREATES = new Set(Object.values(NAMED_CREATE_OPERATIONS));
+
+/** The six create operations' raw selector rules on the client side (the server applies the same ones). */
+function assertCreateParams(name, params) {
+    if (!ORDINARY_CREATES.has(name) && !NAMED_CREATES.has(name)) return;
+    const raw = params && typeof params === "object" ? params : {};
+    const selection = readSenderSelector(raw);
+    const hasIdentity = Object.prototype.hasOwnProperty.call(raw, "identity");
+    if (ORDINARY_CREATES.has(name) && hasIdentity) {
+        throw new ApiError("The identity selector is not accepted on this operation.", { code: "IDENTITY_SELECTOR_INVALID", status: 400, fix: "Use the named create operation with identity." });
+    }
+    if (NAMED_CREATES.has(name) && (!hasIdentity || selection.identity === undefined)) {
+        throw new ApiError("Invalid identity selector.", { code: "IDENTITY_SELECTOR_INVALID", status: 400, fix: "Supply a nonempty logical name in identity." });
+    }
+}
 
 export class ApiClient {
     constructor({
@@ -181,6 +199,9 @@ export class ApiClient {
 
     /** Invoke a protocol operation by name with rpc-shaped params. */
     async call(name, params = {}, { signal } = {}) {
+        // START-ID SEC-2: a create operation's selector is read on the raw params before serialization, which keeps only
+        // declared fields and would otherwise drop a second or retired selector silently. An invalid one sends nothing.
+        assertCreateParams(name, params);
         const { method, path, query, body } = buildOperationRequest(name, params);
         // Avoid URLSearchParams.prototype.size (absent on Safari 16 / iOS 16,
         // which the portal build targets); toString() is universally supported.
