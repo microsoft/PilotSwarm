@@ -168,11 +168,11 @@ test("the SDK client refuses to create an identity session with managed identity
     };
     // START-ID: a named owner-bound identity with the feature off is the one generic selection refusal (refusal order
     // step 6), as an explicit identityId already was for the env signal.
-    await assert.rejects(fakeClient().createSession({ identity: "user", owner: ALICE }), (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403);
+    await assert.rejects(fakeClient().createSession({ identity: "user", owner: ALICE }), (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403 && err?.message === "This identity is not available for binding.");
     delete process.env[MI];
     // START-ID refusal order step 6: the caller hears the one generic selection refusal; the platform reason is not disclosed.
     await assert.rejects(fakeClient({ platformUsesManagedIdentity: true }).createSession({ identity: "user", owner: ALICE }),
-        (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403);
+        (err) => err?.code === "IDENTITY_NOT_BINDABLE" && err?.status === 403 && err?.message === "This identity is not available for binding.");
     assert.deepEqual(created, [], "nothing was created or started");
 });
 

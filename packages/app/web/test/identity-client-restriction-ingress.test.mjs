@@ -120,15 +120,23 @@ test("RC-I2 create: the unknown-identity 403 body for explicit, legacy, default-
             assert.equal(got.status, 403, `${token} ${path} ${JSON.stringify(body)}: ${JSON.stringify(got.body)}`);
             assert.deepEqual(got.body, unknown.body, `${token} ${path} ${JSON.stringify(body)}`);
         }
-        // START-ID: a conflicting or retired selector is decided on the input alone (refusal-order step 2), the same 400
-        // body for every caller, before the connection class.
-        for (const [path, body, code] of [
-            ["/sessions/with-identity", { identity: "default", identityId: "user" }, "IDENTITY_SELECTOR_CONFLICT"],
-            ["/sessions", { identityId: "default", identityMode: "user" }, "IDENTITY_SELECTOR_INVALID"],
-        ]) {
+    }
+    // START-ID: a conflicting or retired selector is decided on the input alone (refusal-order step 2): the complete fixed
+    // 400 body, the same for every caller (restricted, service and a signed-in person), before the connection class.
+    const CONFLICT = { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Multiple identity selectors were supplied.", fix: "Send identity alone." };
+    const RETIRED = { ok: false, code: "IDENTITY_SELECTOR_INVALID", error: "identityMode is not supported.", fix: "Send identity instead." };
+    for (const [path, body, expected] of [
+        ["/sessions/with-identity", { identity: "default", identityId: "user" }, CONFLICT],
+        ["/sessions/for-agent/with-identity", { agentName: "reader", identity: "user", identityId: "user" }, CONFLICT],
+        ["/sessions/for-workflow/with-identity", { ref: "pkg/wf", identity: "user", identityId: "default" }, CONFLICT],
+        ["/sessions", { identityId: "default", identityMode: "user" }, RETIRED],
+        ["/sessions/for-agent", { agentName: "reader", identityMode: "user" }, RETIRED],
+        ["/sessions/for-workflow", { ref: "pkg/wf", identityMode: "default" }, RETIRED],
+    ]) {
+        for (const token of [...RESTRICTED, "app-only", "portal"]) {
             const got = await call(token, "POST", path, body);
             assert.equal(got.status, 400, `${token} ${path} ${JSON.stringify(body)}: ${JSON.stringify(got.body)}`);
-            assert.equal(got.body.code, code);
+            assert.deepEqual(got.body, expected, `${token} ${path} ${JSON.stringify(body)}`);
         }
     }
     assert.deepEqual(writes, [], "no refused create reached the writer");

@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { HttpApiTransport } from "../src/http-api-transport.js";
-import { NAMED_ROUTES, ORDINARY_ROUTES, startStubReceiver } from "../../test/helpers/stub-receiver.mjs";
+import { countingStore, NAMED_ROUTES, ORDINARY_ROUTES, startStubReceiver } from "../../test/helpers/stub-receiver.mjs";
 
 const CREATES = [
     ["createSession", NAMED_ROUTES.createSessionWithIdentity, ORDINARY_ROUTES.createSession, (tr, o) => tr.createSession(o)],
@@ -25,7 +25,9 @@ test("portal transport: unsupported or indeterminate outcomes are 503 after one 
     for (const behavior of ["old-build", "405", "5xx", "echo-absent", "echo-wrong", "pre-existing"]) {
         for (const [name, named, , create] of CREATES) {
             for (const selector of [{ identityId: "as-me" }, { identity: "as-me" }]) {
-                const stub = await startStubReceiver({ behavior, echo: "default" });
+                const seeded = countingStore({ "existing-1": { sessionId: "existing-1", identityId: "default", title: "kept" } });
+                const before = seeded.bytes("existing-1");
+                const stub = await startStubReceiver({ behavior, echo: "default", store: seeded });
                 t.after(stub.close);
                 const got = await outcome(create(new HttpApiTransport({ apiUrl: stub.url }), selector));
                 assert.equal(got.error?.code, "IDENTITY_BIND_CHECK_UNAVAILABLE", `${name} ${behavior}`);
@@ -34,8 +36,12 @@ test("portal transport: unsupported or indeterminate outcomes are 503 after one 
                 const body = JSON.parse(stub.requests[0].body);
                 assert.equal(body.identity, "as-me");
                 assert.equal(Object.hasOwn(body, "identityId"), false);
-                const { deletes, renames, sends } = stub.store.counts;
-                assert.deepEqual({ deletes, renames, sends }, { deletes: 0, renames: 0, sends: 0 });
+                const { deletes, renames, sends, orchestrations, updates } = stub.store.counts;
+                assert.deepEqual({ deletes, renames, sends, orchestrations, updates }, { deletes: 0, renames: 0, sends: 0, orchestrations: 0, updates: 0 });
+                // TEST-2: the refusal carries no session reference, and a pre-existing session is left exactly as it was.
+                assert.doesNotMatch(JSON.stringify({ message: got.error.message, ...got.error }), /stub-\d|existing-1/, `${name} ${behavior}: no reference in the error`);
+                if (["old-build", "405", "5xx", "pre-existing"].includes(behavior)) assert.equal(stub.store.counts.writes, 0, `${name} ${behavior}: no session written`);
+                assert.equal(seeded.bytes("existing-1"), before, `${name} ${behavior}: the pre-existing session is unchanged`);
             }
         }
     }
