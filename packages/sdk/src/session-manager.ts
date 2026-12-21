@@ -3451,7 +3451,7 @@ export class SessionManager {
         // attach result the stored config still holds from an earlier turn
         // must not survive a clear.
         if (!effectiveSerializableConfig.workspace) delete config.workspace;
-        for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "workflowAgentChild", "workflowInsideWorkflow",
+        for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "signalsTurn", "workflowAgentChild", "workflowInsideWorkflow",
             "workflowToolLimit", "workflowContextTrigger", "canReadWorkerDisk"] as const) {
             if (!(effectiveSerializableConfig as ManagedSessionConfig)[key]) delete config[key];
         }
@@ -3770,6 +3770,7 @@ export class SessionManager {
         const systemTools = ManagedSession.systemToolDefs({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             ...(workspaceTools ? { workspaceTools: true } : {}),
+            ...(config.signalsTurn === true ? { signals: true } : {}),
             sdkVersion,
         }).filter((tool: any) => (!isTunerSession || !mutatingSystemToolNames.has(tool.name))
             && (config.workflowInsideWorkflow !== true || tool.name !== "set_session_workspace"))

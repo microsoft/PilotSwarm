@@ -34,6 +34,9 @@
 #                              no-defaults  repo clones only: a session started without a repo has no folders
 #                              no-portal    the workers have workspaces; the portal serves none of them
 #                              off          no workspaces at all
+#   PS_LOCAL_WEBHOOKS        enable loopback webhook ingress (/hooks/*) on the local portal (default off):
+#                              on           enables PILOTSWARM_WEBHOOKS_ENABLED=true with loopback HTTP allowed
+#                              off          keeps /hooks/* disabled (default)
 
 set -euo pipefail
 
@@ -46,9 +49,14 @@ REPO_PORT="${PS_LOCAL_REPO_PORT:-8080}"
 PORT="${PORT:-3001}"
 REPO_PID="$LOCAL_DIR/repo-service.pid"
 WORKSPACES="${PS_LOCAL_WORKSPACES:-on}"
+WEBHOOKS="${PS_LOCAL_WEBHOOKS:-off}"
 case "$WORKSPACES" in
     on|no-defaults|no-portal|off) ;;
     *) echo "[local] PS_LOCAL_WORKSPACES must be on, no-defaults, no-portal or off" >&2; exit 1 ;;
+esac
+case "$WEBHOOKS" in
+    on|off) ;;
+    *) echo "[local] PS_LOCAL_WEBHOOKS must be on or off" >&2; exit 1 ;;
 esac
 # The same two repos as the release environment (deploy/providers/azure/gitops/repo-cache).
 REPOS='{"duroxide": {"upstream": "https://github.com/microsoft/duroxide.git", "sandbox": true, "adopt": {"agents": true, "skills": true, "instructions": true}},
@@ -167,8 +175,22 @@ start_portal() {
     if [[ -z "${PS_MODEL_PROVIDERS_PATH:-}" && ! -f "$REPO_ROOT/.model_providers.json" ]]; then
         export PS_MODEL_PROVIDERS_PATH="$REPO_ROOT/deploy/config/model_providers.local-docker.json"
     fi
+    local ambient_webhook_origin="${PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN:-}"
     unset PILOTSWARM_EXTENSION_MODULES PS_WORKSPACE_ROOTS PS_PLAIN_ROOTS PS_HOME_ROOT PS_DEFAULT_EXTRAS \
-        REPO_SERVICE_URL PORTAL_WORKSPACE_ROOTS PORTAL_CANVAS_COMMANDS_RUNNER
+        REPO_SERVICE_URL PORTAL_WORKSPACE_ROOTS PORTAL_CANVAS_COMMANDS_RUNNER \
+        PILOTSWARM_WEBHOOKS_ENABLED PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN
+    if [[ "$WEBHOOKS" == on ]]; then
+        export PILOTSWARM_WEBHOOKS_ENABLED=true
+        export PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true
+        local default_origin="http://127.0.0.1:$PORT"
+        case "$PORTAL_HOST" in
+            127.0.0.1|localhost) default_origin="http://${PORTAL_HOST}:$PORT" ;;
+            ::1) default_origin="http://[::1]:$PORT" ;;
+        esac
+        export PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN="${ambient_webhook_origin:-$default_origin}"
+    else
+        export PILOTSWARM_WEBHOOKS_ENABLED=false
+    fi
     export PLUGIN_DIRS="$REPO_ROOT/packages/app/host/plugins"
     if [[ "$WORKSPACES" != off ]]; then
         export PLUGIN_DIRS="$PLUGIN_DIRS,$EXAMPLE/plugin"

@@ -41,6 +41,7 @@ import { decisionPerformanceMigration } from "./migrations/decision-performance-
 import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
+import { webhooksMigration } from "./migrations/webhooks-0112.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -462,6 +463,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
+        { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
     ];
 }
 

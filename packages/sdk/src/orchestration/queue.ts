@@ -1,6 +1,6 @@
 import type { CommandMessage, OrchestrationInput, TurnResult } from "../types.js";
 import { sanitizePromptAttachmentRefs, ATTACHMENTS_MAX_COUNT } from "../types.js";
-import { messageSenderKey, normalizeMessageSender } from "../message-sender.js";
+import { messageSenderKey, normalizeMessageSender, systemSender } from "../message-sender.js";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../turn-control-contract.js";
 import {
     applyChildUpdate,
@@ -50,6 +50,14 @@ import { handleTurnResult, processPrompt, processTimer } from "./turn.js";
 import { validClientMessageIds , noteMessageSender, applySenderAttribution, maybeQueueSharedPreamble } from "./utils.js";
 import { intakeDueAtMs } from "./intake-machine.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
+import {
+    hasReadySignal,
+    interruptSignalWait,
+    receiveSignalMessage,
+    resolveSignalRaceForUser,
+    takeReadySignal,
+} from "./signals.js";
+import { formatSignalRaceUserWinNote } from "../session-signals.js";
 
 // ─── KV FIFO bucket primitives ──────────────────────────────
 
@@ -616,6 +624,7 @@ function needsBlockingDequeue(runtime: DurableSessionRuntime): boolean {
         state.pendingToolActions.length === 0 &&
         !state.pendingPrompt &&
         !hasFifoItems(runtime) &&
+        !hasReadySignal(runtime) &&
         // 1.0.83 (design 5.4, N2): a due intake write is raced, never blocked on.
         intakeDueAtMs(state.intake) === null &&
         // 1.0.83 (design 5.5): nor is a turn the intake wants; decide starts it.
@@ -659,6 +668,8 @@ function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): b
     const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
     if (!timer && !digestOpen) return false;
     if (stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime)) return true;
+    // 1.0.89: a ready signal wakes immediately unless a budget or workspace gate timer is active.
+    if (!timerGate(timer) && hasReadySignal(runtime)) return true;
     // 1.0.83 (design 5.5, 6.2): a turn the intake wants runs now, as queued work does; it takes the timer note and the digest.
     if (intakeWantsTurn(runtime)) return true;
     if (!timer || (stash.length === 0 && !hasFifoItems(runtime))) return false;
@@ -841,8 +852,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
     const digestTakenAt = new WeakMap<object, number>();
     let digestsTaken = 0;
     const updateChronology = (entry: object) => digestTakenAt.get(entry) ?? Number.MAX_SAFE_INTEGER;
+    let drainedIterations = 0;
 
     for (let i = 0; i < MAX_DRAIN_PER_TURN; i++) {
+        drainedIterations = i + 1;
         let msg: any = null;
 
         // 1.0.82 (issue 192 review F4): lookups put off behind user work that
@@ -950,32 +963,50 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
             if (candidate.remainingMs === 0) {
                 if (candidate.kind === "active" && candidate.timer) {
-                    stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
-                    state.activeTimer = null;
+                    // 1.0.89 precedence: never commit signal-timeout without first checking
+                    // for already-queued Stop/cancel, user input, or matching signals.
+                    if (candidate.timer.type === "signal-timeout") {
+                        const sweepRace: any = yield ctx.race(
+                            ctx.dequeueEvent("messages"),
+                            ctx.scheduleTimer(NON_BLOCKING_TIMER_MS),
+                        );
+                        if (sweepRace.index === 0) {
+                            msg = typeof sweepRace.value === "string" ? JSON.parse(sweepRace.value) : sweepRace.value;
+                        } else {
+                            stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
+                            state.activeTimer = null;
+                            continue;
+                        }
+                    } else {
+                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
+                        state.activeTimer = null;
+                        continue;
+                    }
                 } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                     state.pendingChildDigest.ready = true;
                     break;
+                } else {
+                    continue;
                 }
-                continue;
-            }
+            } else {
+                const msgTask = ctx.dequeueEvent("messages");
+                const timerTask = ctx.scheduleTimer(candidate.remainingMs);
+                const race: any = yield ctx.race(msgTask, timerTask);
 
-            const msgTask = ctx.dequeueEvent("messages");
-            const timerTask = ctx.scheduleTimer(candidate.remainingMs);
-            const race: any = yield ctx.race(msgTask, timerTask);
-
-            if (race.index === 1) {
-                if (candidate.kind === "active" && candidate.timer) {
-                    const firedAt: number = yield ctx.utcNow();
-                    stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
-                    state.activeTimer = null;
-                } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
-                    state.pendingChildDigest.ready = true;
-                    break;
+                if (race.index === 1) {
+                    if (candidate.kind === "active" && candidate.timer) {
+                        const firedAt: number = yield ctx.utcNow();
+                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
+                        state.activeTimer = null;
+                    } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
+                        state.pendingChildDigest.ready = true;
+                        break;
+                    }
+                    continue;
                 }
-                continue;
-            }
 
-            msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
+                msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
+            }
 
         } else if (!state.regen && needsBlockingDequeue(runtime) && !stash.some((item) => item.kind !== "timer")
             && !(refusedThisPass && stash.length === 0)) {
@@ -987,6 +1018,12 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (i > 0) break;
             if (state.pendingInputQuestion) {
                 publishStatus(runtime, "input_required");
+            } else if (state.pendingSignalWait && !state.signalWaitInterrupted) {
+                publishStatus(runtime, "waiting", {
+                    waitKind: state.pendingSignalWait.mode === "any" ? "race" : "signal",
+                    waitReason: state.pendingSignalWait.reason,
+                    signalWait: { ...state.pendingSignalWait, names: [...state.pendingSignalWait.names] },
+                });
             } else if (state.blockedError) {
                 publishStatus(runtime, "error", {
                     error: state.blockedError.message,
@@ -1067,6 +1104,11 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             // 1.0.83 (design 3, 5.3): an enveloped copy takes the intake path
             // only; it is never a prompt, an answer or a child update.
             yield* intakeArrival(runtime, msg.workflowIntake, "drain");
+            continue;
+        }
+
+        if (Object.hasOwn(msg, "signal") && msg.signal !== undefined) {
+            yield* receiveSignalMessage(runtime, msg.signal);
             continue;
         }
 
@@ -1275,6 +1317,9 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 // workspace is still unavailable, that turn holds again.
                 ctx.traceInfo(`[drain] user prompt interrupted a workspace wait; the next turn attempts the workspace`);
                 state.activeTimer = null;
+            } else if (state.activeTimer?.type === "signal-timeout") {
+                ctx.traceInfo(`[drain] user prompt released signal-timeout timer`);
+                state.activeTimer = null;
             }
             if (releasing && !state.activeTimer) {
                 runtime.releasedForQueuedWork = {
@@ -1356,6 +1401,12 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
         const lostItems: any[] = yield* appendPromptStashToFifo(runtime, stash);
         giveBackCarriedWork(runtime, carriedByItem, lostItems, updateChronology, stash);
     }
+    // 1.0.89: if drain() hit MAX_DRAIN_PER_TURN while a signal wait/race is active,
+    // re-drain before dispatching so a queued Stop/cancel_signal_wait command behind
+    // >50 signals still maintains #1 precedence.
+    if (drainedIterations >= MAX_DRAIN_PER_TURN && state.pendingSignalWait && !state.signalWaitInterrupted) {
+        runtime.signalDrainPending = true;
+    }
     // 1.0.82 (issue 192): lookups put off behind user work are settled after
     // its turn. When no such work is left (it was cancelled or refused), no
     // turn is coming to settle them: do them now.
@@ -1429,6 +1480,11 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
             // 1.0.83 (design 5.3, 6.2): the sweep's intake path: claim before
             // any cancel, no timer release, no note, no digest taken.
             yield* intakeArrival(runtime, msg.workflowIntake, "sweep");
+            continue;
+        }
+
+        if (Object.hasOwn(msg, "signal") && msg.signal !== undefined) {
+            yield* receiveSignalMessage(runtime, msg.signal);
             continue;
         }
 
@@ -1643,6 +1699,13 @@ function* collectMergeablePrompts(
 export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean, any> {
     const { ctx, state } = runtime;
 
+    // Priority 0 (1.0.89): drain hit MAX_DRAIN_PER_TURN during an active signal
+    // wait/race; re-drain before dispatching so Stop/cancel_signal_wait wins.
+    if (runtime.signalDrainPending) {
+        runtime.signalDrainPending = false;
+        return true;
+    }
+
     // Priority 1: pending tool actions (in-memory, replay carry-forward).
     yield* drainLeadingQueuedScheduleActions(runtime);
     if (state.pendingToolActions.length > 0) {
@@ -1709,12 +1772,29 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
     }
 
     // Priority 3: FIFO — next item in arrival order, with prompt batching.
-    // 1.0.83 (formal finding so4b F2): the pre-dispatch sweep runs while the
-    // prompt is still queued, and the prompt is taken after it. A command the
-    // sweep handles that continues as new (set_model) leaves the prompt in the
-    // FIFO, which is KV, so the next execution runs it, once. Before, the
-    // prompt was taken first and that continue-as-new lost it.
+    // 1.0.89 precedence: interactive user input > matching external signal > timer.
     const next = peekNextDispatchFifoItem(runtime);
+    const nextIsInteractiveUser = Boolean(
+        next && isInteractiveFifoItem(next)
+        && !(state.pendingSignalWait?.mode === "any" && next.kind === "prompt"
+            && (next.bootstrap === true || promptAuthorClass(next) === "non-person")),
+    );
+    if (!nextIsInteractiveUser && hasReadySignal(runtime)) {
+        const taken = yield* takeReadySignal(runtime);
+        if (taken) {
+            removeQueuedTimerItemsOfKind(runtime, "signal-timeout|");
+            yield* processPrompt(
+                runtime,
+                taken.prompt,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                systemSender("signal"),
+            );
+            return true;
+        }
+    }
     if (next?.kind === "prompt" && Array.isArray(next.clientMessageIds) && next.clientMessageIds.length > 0) {
         yield* sweepMessagesBeforePromptDispatch(runtime);
         if (state.orchestrationResult !== null) return true;
@@ -1778,6 +1858,29 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                     }
                 }
                 maybeQueueSharedPreamble(runtime);
+                // 1.0.89: interactive user prompt resolves wait_for_any (winner="user")
+                // or interrupts wait_for_signal (re-arms with original deadline after turn).
+                if (state.pendingSignalWait && !state.signalWaitInterrupted) {
+                    if (state.pendingSignalWait.mode === "any") {
+                        if (!mergedBootstrap && promptAuthorClass(item) !== "non-person") {
+                            const raceOutcome = yield* resolveSignalRaceForUser(runtime);
+                            removeQueuedTimerItemsOfKind(runtime, "signal-timeout|");
+                            if (raceOutcome) {
+                                const raceNote = formatSignalRaceUserWinNote(raceOutcome);
+                                state.pendingSystemPrompt = state.pendingSystemPrompt
+                                    ? `${state.pendingSystemPrompt}\n\n${raceNote}`
+                                    : raceNote;
+                            }
+                        }
+                    } else if (state.pendingSignalWait.mode === "signal") {
+                        const interruptNote = yield* interruptSignalWait(runtime);
+                        if (interruptNote) {
+                            state.pendingSystemPrompt = state.pendingSystemPrompt
+                                ? `${state.pendingSystemPrompt}\n\n${interruptNote}`
+                                : interruptNote;
+                        }
+                    }
+                }
                 // Top-level named-agent metadata is translated into the same
                 // pending turn field as every other requiredTool. An explicit
                 // requirement on the queued prompt still wins.
@@ -1968,7 +2071,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
         return;
     }
 
-    if (state.activeTimer?.type === "idle") {
+    if (state.activeTimer?.type === "idle" || state.activeTimer?.type === "signal-timeout") {
         state.activeTimer = null;
     } else if (state.activeTimer?.type === "agent-poll") {
         state.waitingForAgentIds = null;
