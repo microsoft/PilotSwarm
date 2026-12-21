@@ -241,7 +241,8 @@ decides interaction). A deployment that enables Run-as-me registers its owner-bo
 default and its interaction rule. A literal `user` selector binds only when `user` is registered. At turn start every
 session's stored identity id is resolved against the registry, and PilotSwarm rejects removed or mode-incompatible
 identity ids (`IDENTITY_LOOKUP_UNAVAILABLE`) before any effect, also for default-mode sessions and Workflow agent steps:
-the stored id must still be registered, with the stored mode. A provider change that keeps the mode is not refused. A
+the stored id must still be registered, with the stored mode, and with the provider the tree was pinned to (a provider
+change that keeps the mode is refused too; see "A session tree is pinned to its identity's credential provider"). A
 child is not created under a session whose identity id is removed or mode-incompatible. A
 deployment that registers nothing keeps its configuration fingerprint.
 
