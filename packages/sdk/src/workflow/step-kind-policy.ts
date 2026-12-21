@@ -61,8 +61,7 @@ export function parseWorkflowStepKindPolicy(raw: string | null | undefined): Wor
         if (eq < 0) throw invalid(`entry '${entry}' has no '='.`);
         const mode = entry.slice(0, eq).trim();
         if (RETIRED_MODES.includes(mode)) {
-            throw invalid(`mode '${mode}' is retired: Workflow step kinds no longer depend on identity, so one default= list `
-                + "restricts every identity.");
+            throw invalid(`mode '${mode}' is retired: one default= list restricts every identity.`);
         }
         if (mode !== DEFAULT_IDENTITY_MODE) throw invalid(`unknown mode '${mode}'.`);
         if (kinds) throw invalid(`mode '${mode}' is named twice.`);

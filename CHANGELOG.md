@@ -191,11 +191,8 @@ its CMS migrations 0112..0119 were numbered differently; `docs/developer/deploy/
 
 ### Workflow steps run under the tree's one identity
 
-**Upgrade:** remove `PILOTSWARM_USER_SESSION_STEP_KINDS` and any `managed=` or `user=` entry of
-`PILOTSWARM_WORKFLOW_STEP_KINDS` before you roll out: each now stops the worker, portal or MCP server at startup.
-
-Workflow step kinds no longer depend on identity: `PILOTSWARM_WORKFLOW_STEP_KINDS` (`default=…`) is one list for every
-identity, and a Run-as-me tree runs Decision and spawn steps like any other (`PILOTSWARM_USER_SESSION_WORKFLOWS=false`
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (`default=<kind>[,<kind>...]`) is one list of the step kinds every session may run,
+the same for every identity, and a Run-as-me tree runs Decision and spawn steps like any other (`PILOTSWARM_USER_SESSION_WORKFLOWS=false`
 still turns its Workflows off). A logical identity does not change which Decision models or providers a Workflow can use:
 every identity uses the shared Decision catalog, and Start pins the model's provider incarnation on the run; every
 delivery, retry and resume calls exactly that incarnation, or refuses with no call (no other model or provider). A spawned child

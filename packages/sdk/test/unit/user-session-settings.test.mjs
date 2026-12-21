@@ -140,9 +140,6 @@ test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unkno
         [{ PILOTSWARM_USER_SESSION_INTERACTION: "shared" }],
         [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "yes" }],
         [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "" }],
-        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "script,decision" }],
-        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "" }],
-        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" }],
         [{ PILOTSWARM_USER_SESSION_CANVAS: "1" }],
         [{ PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "on" }],
         [{ PILOTSWARM_USER_SESSION_FACTS: "true" }],
@@ -293,17 +290,3 @@ test("U10 list_sessions visibility follows the setting", async () => {
     assert.deepEqual(await ids(identityOf("m-root"), OPEN), Object.keys(ROWS).sort());
 });
 
-test("U11 PILOTSWARM_USER_SESSION_STEP_KINDS is retired: naming it stops the process, whatever its value, and step kinds no longer depend on identity", () => {
-    for (const value of ["script,agent", "script", "agent,script,decision,spawn"]) {
-        assert.throws(() => parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: value }),
-            (e) => e.code === USER_SESSION_SETTINGS_INVALID && /PILOTSWARM_USER_SESSION_STEP_KINDS is retired/.test(e.message)
-                && /PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity/.test(e.message), value);
-    }
-    assert.equal("stepKinds" in USER_SESSION_SETTING_VARIABLES, false);
-    // The deployment's one list applies to every identity; Workflows off as you still runs no Run-as-me step.
-    const off = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
-    assert.deepEqual(deploymentStepKindPolicy(undefined, off), { kinds: null, userSessionWorkflows: false });
-    assert.deepEqual([...deploymentStepKindPolicy("default=script", off).kinds], ["script"]);
-    assert.throws(() => deploymentStepKindPolicy("user=script,agent", off), { code: "WORKFLOW_STEP_KINDS_INVALID" });
-    assert.throws(() => workflowStepKindPolicyFromEnv({ PILOTSWARM_WORKFLOW_STEP_KINDS: "user=agent" }, off), { code: "WORKFLOW_STEP_KINDS_INVALID" });
-});

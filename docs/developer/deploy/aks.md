@@ -792,8 +792,7 @@ To limit the Workflow step kinds, set `PILOTSWARM_WORKFLOW_STEP_KINDS` (for
 example `default=agent,script,decision,spawn`) to the same value on the
 workers, the portal and the MCP server. The list applies to every identity.
 Unset allows every kind; a malformed or blank value, or a retired `managed=` or
-`user=` entry, stops the pod at startup. `PILOTSWARM_USER_SESSION_STEP_KINDS`
-is retired: remove it before you roll out. See
+`user=` entry, stops the pod at startup. See
 [Configuration](../reference/configuration.md).
 
 > **Drain old workers first.** Only workers built with this setting enforce

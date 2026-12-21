@@ -19,8 +19,7 @@
  *
  * An option given to the worker or portal wins over its env setting. Any other env name that starts with
  * PILOTSWARM_USER_SESSION_, any unknown option key, or a bad value throws USER_SESSION_SETTINGS_INVALID, so the process
- * does not start. PILOTSWARM_USER_SESSION_STEP_KINDS is retired: Workflow step kinds no longer depend on identity
- * (PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity), so naming it stops the process too.
+ * does not start.
  *
  * Always on, whatever the settings: a session's binding is inherited from its root and cannot change, a tree never mixes
  * bindings, and a user token never leaves the user's tree.
@@ -32,11 +31,6 @@ export const WORKFLOWS_NOT_AS_YOU = "This deployment does not run Workflows as y
 export const USER_SESSION_SETTING_PREFIX = "PILOTSWARM_USER_SESSION_";
 
 export type UserSessionInteraction = "isolated" | "open";
-/** Retired names: a process that is given one does not start (a retired restriction is never silently dropped). */
-const RETIRED_USER_SESSION_SETTINGS: Readonly<Record<string, string>> = Object.freeze({
-    PILOTSWARM_USER_SESSION_STEP_KINDS: "Workflow step kinds no longer depend on identity. Remove it "
-        + "(PILOTSWARM_WORKFLOW_STEP_KINDS restricts every identity).",
-});
 /** A string, not a boolean, so a later value (a tree-scoped fact store) needs no rename. */
 export const USER_SESSION_FACTS_VALUES = ["off", "on"] as const;
 export type UserSessionFacts = typeof USER_SESSION_FACTS_VALUES[number];
@@ -136,7 +130,6 @@ export function parseUserSessionSettings(
 ): UserSessionSettings {
     const known = new Set(Object.values(USER_SESSION_SETTING_VARIABLES));
     for (const name of Object.keys(env ?? {})) {
-        if (Object.hasOwn(RETIRED_USER_SESSION_SETTINGS, name)) throw invalid(`${name} is retired; ${RETIRED_USER_SESSION_SETTINGS[name]}`);
         if (name.startsWith(USER_SESSION_SETTING_PREFIX) && !known.has(name)) {
             throw invalid(`${name} is not a setting. Known settings: ${[...known].join(", ")}.`);
         }
