@@ -23,7 +23,7 @@
 import fs from "node:fs";
 import { DEFAULT_IDENTITY_MODE, type SessionIdentityMode } from "./identity-base.js";
 import type { ResponseSchema } from "@microsoft/copilot-sdk";
-import { buildCopilotV2SessionModelConfig, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { buildCopilotV2SessionModelConfig, copilotIntegrationEnv, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import type { ToolCatalogCapability } from "./model-providers.js";
 import { TEXT_ARTIFACT_MAX_BYTES } from "./session-store.js";
@@ -104,7 +104,7 @@ export interface RegenWorkerDeps {
      * {githubToken}). Ref undefined = the deployment default. Returns null
      * when the ref doesn't resolve (dead model) — the caller falls back.
      */
-    resolveModelOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null;
+    resolveModelOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; copilotIntegrationId?: string; toolCatalog?: ToolCatalogCapability } | null;
     /** Optional resolver for which Copilot SDK backend this session uses. */
     resolveSdkVersion?: (sessionId: string) => Promise<CopilotSdkVersion> | CopilotSdkVersion;
     /** Deployment-configured fallback distiller model (mandatory per §9). */
@@ -129,7 +129,7 @@ export function regenTranscriptDisclosure(env: NodeJS.ProcessEnv = process.env):
     return { inProcess, spawned: true, reason: inProcess ? null : "llm-distiller-off" };
 }
 
-type ResolvedDistillerModel = { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability };
+type ResolvedDistillerModel = { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; copilotIntegrationId?: string; toolCatalog?: ToolCatalogCapability };
 
 /** A distiller model admitted for one served session, or why none was. */
 export type DistillerAdmission =
@@ -857,7 +857,11 @@ export async function runRegenDistill(
             sdk = (deps.createCopilotClient ?? createCopilotClient)({
                 ...(resolved.gitHubToken ? { githubToken: resolved.gitHubToken, gitHubToken: resolved.gitHubToken } : {}),
                 logLevel: "error",
-                env: { ...process.env, COPILOT_HOME: tempHome },
+                env: {
+                    ...process.env,
+                    COPILOT_HOME: tempHome,
+                    ...copilotIntegrationEnv(resolved.copilotIntegrationId),
+                },
             }, resolved.provider, resolved.toolCatalog, sdkVersion);
             await sdk.start();
             let sessionOpts: any;

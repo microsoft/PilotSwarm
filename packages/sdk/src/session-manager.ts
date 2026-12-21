@@ -26,6 +26,7 @@ import {
     BYOK_CLIENT_PREFIX,
     COPILOT_V2_CLIENT_PREFIX,
     buildCopilotV2SessionModelConfig,
+    copilotIntegrationEnv,
     createCopilotClient,
     isCopilotClientV1,
     isCopilotClientV2,
@@ -1143,6 +1144,19 @@ function folderReleaseRequest(
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
 /** A session's owner has no GitHub Copilot key (the web API answers 400); also the turn-start refusal for a worker with none. */
 const GHCP_KEY_MISSING = "GHCP_KEY_MISSING";
+/**
+ * Pool-key part for a provider type's Copilot integration id
+ * (ModelProviderConfig.copilotIntegrationId). A client with one is its own
+ * runtime process, started with GITHUB_COPILOT_INTEGRATION_ID, so sessions of
+ * other types never share it. Sits between the token and the workspace root.
+ */
+const COPILOT_INTEGRATION_CLIENT_SEPARATOR = "\0copilot-integration:";
+/**
+ * Pool-key part for the catalog type that set the integration id. It follows
+ * the id part, so two types that name the same id still get two runtimes,
+ * while every instance of one type shares its type's runtime.
+ */
+const COPILOT_INTEGRATION_TYPE_CLIENT_SEPARATOR = "\0copilot-type:";
 
 /** How long a one-shot activity (title, distillation) waits for the session's owner before using the cluster setting. */
 const ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
@@ -2176,6 +2190,22 @@ export class SessionManager {
                     key = undefined;
                 }
             }
+            // A key kept from an earlier turn names the integration id of the
+            // model the session had then. When the requested model's type now
+            // names another id (after a catalog change or a model switch), the
+            // key is rebuilt below from the current transport and credential,
+            // so the lookup never reads models through the wrong runtime.
+            let recordedRoot: string | undefined;
+            if (key != null && !client) {
+                const recorded = this._parsePoolKey(key);
+                const current = this._copilotIntegrationFor(normalizedRef);
+                const recordedId = recorded.byokOpenAi ? undefined : recorded.copilotIntegrationId;
+                const recordedType = recorded.byokOpenAi ? undefined : recorded.copilotIntegrationTypeId;
+                if (current && ((recordedId ?? "") !== (current.id ?? "") || (recordedType ?? "") !== (current.typeId ?? ""))) {
+                    recordedRoot = recorded.workspaceRoot;
+                    key = undefined;
+                }
+            }
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
                 const token = (await getSessionToken()) || "";
                 let byokOpenAi = false;
@@ -2184,12 +2214,17 @@ export class SessionManager {
                 } catch {
                     byokOpenAi = false;
                 }
-                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
+                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId) || recordedRoot;
                 const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
-                key = (visionSdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
-                    + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
-                    + (visionSdkVersion === "v2" ? "" : token)
-                    + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+                const integration = byokOpenAi ? undefined : this._copilotIntegrationFor(normalizedRef);
+                key = this._buildPoolKey({
+                    sdkVersion: visionSdkVersion,
+                    byokOpenAi,
+                    token,
+                    copilotIntegrationId: integration?.id,
+                    copilotIntegrationTypeId: integration?.typeId,
+                    workspaceRoot,
+                });
             }
             poolKey = key;
             if (!client) {
@@ -2544,7 +2579,7 @@ export class SessionManager {
      * distiller walks its fallback chain on that (a dead session model must
      * not block the regeneration that exists to escape it).
      */
-    resolveModelSessionOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null {
+    resolveModelSessionOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; copilotIntegrationId?: string; toolCatalog?: ToolCatalogCapability } | null {
         const registry = this.workerDefaults.modelProviders;
         if (!registry) {
             return this.githubToken ? { gitHubToken: this.githubToken } : null;
@@ -2565,7 +2600,14 @@ export class SessionManager {
                     ...(resolved.toolCatalog ? { toolCatalog: resolved.toolCatalog } : {}),
                 };
             }
-            if (resolved.githubToken) return { model: resolved.modelName, providerId: resolved.providerId, gitHubToken: resolved.githubToken };
+            if (resolved.githubToken) {
+                return {
+                    model: resolved.modelName,
+                    providerId: resolved.providerId,
+                    gitHubToken: resolved.githubToken,
+                    ...(resolved.copilotIntegrationId ? { copilotIntegrationId: resolved.copilotIntegrationId } : {}),
+                };
+            }
             return null;
         } catch {
             return null;
@@ -2596,26 +2638,59 @@ export class SessionManager {
         byokOpenAi: boolean;
         token: string | undefined;
         workspaceRoot: string | undefined;
+        copilotIntegrationId: string | undefined;
+        copilotIntegrationTypeId: string | undefined;
     } {
         const sdkVersion: CopilotSdkVersion = key.startsWith(COPILOT_V2_CLIENT_PREFIX) ? "v2" : "v1";
         const withoutSdk = sdkVersion === "v2" ? key.slice(COPILOT_V2_CLIENT_PREFIX.length) : key;
         const rootAt = withoutSdk.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
         const workspaceRoot = rootAt >= 0 ? withoutSdk.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
-        const base = rootAt >= 0 ? withoutSdk.slice(0, rootAt) : withoutSdk;
+        const beforeRoot = rootAt >= 0 ? withoutSdk.slice(0, rootAt) : withoutSdk;
+        const typeAt = beforeRoot.indexOf(COPILOT_INTEGRATION_TYPE_CLIENT_SEPARATOR);
+        const copilotIntegrationTypeId = typeAt >= 0
+            ? beforeRoot.slice(typeAt + COPILOT_INTEGRATION_TYPE_CLIENT_SEPARATOR.length) || undefined
+            : undefined;
+        const beforeType = typeAt >= 0 ? beforeRoot.slice(0, typeAt) : beforeRoot;
+        const integrationAt = beforeType.indexOf(COPILOT_INTEGRATION_CLIENT_SEPARATOR);
+        const copilotIntegrationId = integrationAt >= 0
+            ? beforeType.slice(integrationAt + COPILOT_INTEGRATION_CLIENT_SEPARATOR.length) || undefined
+            : undefined;
+        const base = integrationAt >= 0 ? beforeType.slice(0, integrationAt) : beforeType;
         const byokOpenAi = base.startsWith(BYOK_CLIENT_PREFIX);
         const token = (byokOpenAi ? base.slice(BYOK_CLIENT_PREFIX.length) : base) || undefined;
-        return { sdkVersion, byokOpenAi, token, workspaceRoot };
+        return { sdkVersion, byokOpenAi, token, workspaceRoot, copilotIntegrationId, copilotIntegrationTypeId };
+    }
+
+    /**
+     * The one place a pool key is spelled. v2 keys leave the token out: v2
+     * sessions with different user tokens share a runtime process and carry
+     * their token on the session options instead. The type part exists only
+     * with an integration id.
+     */
+    private _buildPoolKey(parts: {
+        sdkVersion: CopilotSdkVersion;
+        byokOpenAi: boolean;
+        token?: string;
+        copilotIntegrationId?: string;
+        copilotIntegrationTypeId?: string;
+        workspaceRoot?: string;
+    }): string {
+        return (parts.sdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
+            + (parts.byokOpenAi ? BYOK_CLIENT_PREFIX : "")
+            + (parts.sdkVersion === "v2" ? "" : (parts.token || ""))
+            + (parts.copilotIntegrationId ? COPILOT_INTEGRATION_CLIENT_SEPARATOR + parts.copilotIntegrationId : "")
+            + (parts.copilotIntegrationId && parts.copilotIntegrationTypeId
+                ? COPILOT_INTEGRATION_TYPE_CLIENT_SEPARATOR + parts.copilotIntegrationTypeId
+                : "")
+            + (parts.workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + parts.workspaceRoot : "");
     }
 
     private _lookupPooledClient(key: string): CopilotClient | undefined {
         const direct = this.clients.get(key);
         if (direct && !this.runtimeMonitor.isLost(direct) && !this.retiringClients.has(direct)) return direct;
-        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
-        const effectiveToken = sdkVersion === "v2" ? undefined : (token ?? this._resolveDefaultGitHubToken());
-        const canonicalKey = (sdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
-            + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
-            + (effectiveToken || "")
-            + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+        const parsed = this._parsePoolKey(key);
+        const effectiveToken = parsed.sdkVersion === "v2" ? undefined : (parsed.token ?? this._resolveDefaultGitHubToken());
+        const canonicalKey = this._buildPoolKey({ ...parsed, token: effectiveToken });
         if (canonicalKey === key) return undefined;
         const canonical = this.clients.get(canonicalKey);
         if (canonical && !this.runtimeMonitor.isLost(canonical) && !this.retiringClients.has(canonical)) return canonical;
@@ -2654,6 +2729,8 @@ export class SessionManager {
             const parsed = this._parsePoolKey(pooledKey);
             if (parsed.sdkVersion !== target.sdkVersion) continue;
             if (parsed.byokOpenAi !== target.byokOpenAi) continue;
+            if ((parsed.copilotIntegrationId ?? "") !== (target.copilotIntegrationId ?? "")) continue;
+            if ((parsed.copilotIntegrationTypeId ?? "") !== (target.copilotIntegrationTypeId ?? "")) continue;
             if ((parsed.token ?? defaultToken) !== targetToken) continue;
             const cached = this.modelCatalogCaches.get(pooledKey);
             if (cached && now - cached.fetchedAt <= 5 * 60 * 1000) {
@@ -2669,6 +2746,8 @@ export class SessionManager {
         byokOpenAi = false,
         workspaceRoot?: string,
         sdkVersion: CopilotSdkVersion = "v1",
+        copilotIntegrationId?: string,
+        copilotIntegrationTypeId?: string,
     ): Promise<CopilotClient> {
         // Resolve the effective token:
         // - On v1: explicit override > worker default > first registry github provider token
@@ -2679,11 +2758,17 @@ export class SessionManager {
         const defaultToken = this._resolveDefaultGitHubToken();
         const clientToken = sdkVersion === "v2" ? defaultToken : (tokenOverride || defaultToken);
 
-        const clientKey = sdkVersion === "v2"
-            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
-                + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "")
-            : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (clientToken || "")
-                + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+        // A BYOK client never talks to the Copilot API as itself, so an
+        // integration id has no meaning there and must not split the pool.
+        const integrationId = byokOpenAi ? undefined : copilotIntegrationId;
+        const clientKey = this._buildPoolKey({
+            sdkVersion,
+            byokOpenAi,
+            token: clientToken,
+            copilotIntegrationId: integrationId,
+            copilotIntegrationTypeId: integrationId ? copilotIntegrationTypeId : undefined,
+            workspaceRoot,
+        });
         const existing = this.clients.get(clientKey);
         if (existing && !this.runtimeMonitor.isLost(existing)) return existing;
         if (existing) this._evictClient(existing);
@@ -2707,6 +2792,9 @@ export class SessionManager {
             env: {
                 ...process.env,
                 COPILOT_HOME: path.dirname(this.sessionStateDir),
+                // Read by the Copilot runtime when it calls the Copilot API.
+                // Only a client keyed by an integration id gets one.
+                ...copilotIntegrationEnv(integrationId),
             },
         }, byokOpenAi ? { type: "openai" } : undefined, byokOpenAi ? (request, context, model) => {
             const config = context.sessionId ? this.sessionConfigs.get(context.sessionId) : undefined;
@@ -3142,8 +3230,8 @@ export class SessionManager {
         const cached = this.clients.get(key);
         if (cached && !this.runtimeMonitor.isLost(cached)) return cached;
         if (cached) this._evictClient(cached);
-        const { sdkVersion, byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
-        return this.ensureClient(token, byokOpenAi, workspaceRoot, sdkVersion);
+        const { sdkVersion, byokOpenAi, token, workspaceRoot, copilotIntegrationId, copilotIntegrationTypeId } = this._parsePoolKey(key);
+        return this.ensureClient(token, byokOpenAi, workspaceRoot, sdkVersion, copilotIntegrationId, copilotIntegrationTypeId);
     }
 
     private async _ensureClientForSession(sessionId: string): Promise<CopilotClient> {
@@ -4466,11 +4554,18 @@ export class SessionManager {
         config.canonicalSdkModel = effectiveSdkModel || undefined;
 
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
-        const desiredClientKey = sdkVersion === "v2"
-            ? COPILOT_V2_CLIENT_PREFIX + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
-                + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "")
-            : (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
-                + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
+        const copilotIntegrationId = !byokOpenAi && resolvedProvider?.type === "github"
+            ? resolvedProvider.copilotIntegrationId
+            : undefined;
+        const copilotIntegrationTypeId = copilotIntegrationId ? resolvedProvider?.copilotIntegrationTypeId : undefined;
+        const desiredClientKey = this._buildPoolKey({
+            sdkVersion,
+            byokOpenAi,
+            token: userGithubToken,
+            copilotIntegrationId,
+            copilotIntegrationTypeId,
+            workspaceRoot: workspaceAttach?.root,
+        });
         const previousClientKey = this.sessionClientKeys.get(sessionId);
         const previousV2Routing = this.sessionModelRoutings.get(sessionId);
         const v2TokenChanged = sdkVersion === "v2"
@@ -4494,10 +4589,10 @@ export class SessionManager {
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
+        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion, copilotIntegrationId, copilotIntegrationTypeId);
         // A client taken from the pool cannot be retiring, but one stopped
         // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion);
+        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, sdkVersion, copilotIntegrationId, copilotIntegrationTypeId);
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
         this.sessionSdkVersions.set(sessionId, sdkVersion);
@@ -8168,6 +8263,22 @@ export class SessionManager {
             }
         }
         return deduped;
+    }
+
+    /**
+     * The Copilot integration id of a model's type, with that type's id: empty
+     * for a model whose type sets none, null when the model does not resolve.
+     * Never throws.
+     */
+    private _copilotIntegrationFor(model?: string): { id?: string; typeId?: string } | null {
+        try {
+            const resolved = model ? this.workerDefaults.modelProviders?.resolve(model) : undefined;
+            if (!resolved) return null;
+            if (resolved.type !== "github" || !resolved.copilotIntegrationId) return {};
+            return { id: resolved.copilotIntegrationId, typeId: resolved.copilotIntegrationTypeId };
+        } catch {
+            return null;
+        }
     }
 
     /**

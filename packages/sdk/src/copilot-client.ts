@@ -627,6 +627,18 @@ export const BYOK_CLIENT_PREFIX = "byok-openai\0";
 /** Pool key prefix isolating SDK v2 runtime processes from v1 pools. */
 export const COPILOT_V2_CLIENT_PREFIX = "v2:";
 
+/**
+ * Environment the Copilot runtime reads, when its process starts, for the
+ * integration id it declares to the Copilot API. Set only for a runtime that
+ * serves a `github` provider type with `copilotIntegrationId`.
+ */
+export const COPILOT_INTEGRATION_ID_ENV = "GITHUB_COPILOT_INTEGRATION_ID";
+
+/** The runtime environment part for an integration id; empty without one. */
+export function copilotIntegrationEnv(copilotIntegrationId?: string): Record<string, string> {
+    return copilotIntegrationId ? { [COPILOT_INTEGRATION_ID_ENV]: copilotIntegrationId } : {};
+}
+
 /** True when `value` is a real `@github/copilot-sdk` (v1) client instance. */
 export function isCopilotClientV1(value: unknown): boolean {
     return value instanceof CopilotClientV1;
