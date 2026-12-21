@@ -4,12 +4,13 @@
 
 ### Copilot integration id on a github provider type
 
-A `github` provider type may set `copilotIntegrationId`. Its sessions run on
-their own pooled Copilot runtime process, started with
+A `github` provider type may set `copilotIntegrationId`. Sessions of that type
+run on the type's own pooled Copilot runtime process, started with
 `GITHUB_COPILOT_INTEGRATION_ID` set to that value, so they can reach a model
-that Copilot offers only to that client. Sessions of every other type keep the
-runtime's default id. The catalog load refuses the field on a non-`github`
-type and refuses a malformed value. See
+that Copilot offers only to that client. This covers session create and resume,
+the image-support model lookup and the opt-in LLM distiller. Sessions of every
+other type keep the runtime's default id. The catalog load refuses the field
+on a non-`github` type and refuses a malformed value. See
 `docs/developer/reference/configuration.md`.
 
 ### Safari 27.3 mobile composer viewport pan and layout height
