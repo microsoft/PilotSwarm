@@ -261,16 +261,22 @@ function boundIdentityFields(row: { identityId?: string | null; identityMode?: s
     return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true, ...(sharing ? { sharing } : {}) } : {};
 }
 
-/** START-ID: the bound row's identity is exactly `requested`; otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
-async function assertBoundIdentity(catalog: unknown, sessionId: string, requested: string): Promise<void> {
-    let bound: unknown = null;
+/** START-ID: the identity stored on a session's row, or null when it cannot be read. */
+async function storedIdentityOf(catalog: unknown, sessionId: string): Promise<string | null> {
     try {
         const read = (catalog as any)?.getSessionIdentity;
-        bound = typeof read === "function" ? (await read.call(catalog, sessionId))?.identity ?? null : null;
+        const bound = typeof read === "function" ? (await read.call(catalog, sessionId))?.identity : null;
+        return typeof bound === "string" && bound !== "" ? bound : null;
     } catch {
-        bound = null;
+        return null;
     }
+}
+
+/** START-ID: the bound row's identity is exactly `requested` (and returned); otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
+async function assertBoundIdentity(catalog: unknown, sessionId: string, requested: string): Promise<string> {
+    const bound = await storedIdentityOf(catalog, sessionId);
     if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+    return bound;
 }
 
 export interface CreateSessionForWorkflowOptions {
@@ -303,6 +309,8 @@ export interface CreatedWorkflowCoordinatingSession {
     reasoningEffort?: string;
     workflowRef: string;
     title: string;
+    /** START-ID: the identity stored on the new root, read back before the definition was attached (absent if unreadable). */
+    identityId?: string;
 }
 
 const cachedBaseWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
@@ -3288,7 +3296,10 @@ export class PilotSwarmManagementClient {
                 } as any);
                 // START-ID post-bind check: a named create's root is bound to exactly the requested name before the
                 // definition is attached or the kickoff dispatched; otherwise the fixed 503 and the root is left as written.
-                if (selection.identityId !== undefined) await assertBoundIdentity(this._catalog, session.sessionId, selection.identityId);
+                // For an omitted selector the stored binding is read once here too, before anything else happens to the root.
+                const storedIdentityId = selection.identityId !== undefined
+                    ? await assertBoundIdentity(this._catalog, session.sessionId, selection.identityId)
+                    : await storedIdentityOf(this._catalog, session.sessionId);
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
@@ -3320,6 +3331,8 @@ export class PilotSwarmManagementClient {
                     reasoningEffort: created?.reasoningEffort || (options.reasoningEffort as string | undefined) || undefined,
                     workflowRef: prepared.ref,
                     title: prepared.title,
+                    // The verified stored identity, never the request's value.
+                    ...(storedIdentityId ? { identityId: storedIdentityId } : {}),
                 };
             } finally {
                 if (tempClient) {
