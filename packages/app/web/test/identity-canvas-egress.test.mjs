@@ -74,9 +74,9 @@ async function harness() {
 
 // What the portal draws for a session: the scripted frame only when the policy renders, otherwise the notice and the
 // source as one text node in <pre><code> (React's text child), replaced on each update.
-async function show(page, html, { mode }) {
-    await page.evaluate(({ html, mode }) => new Promise((resolve) => {
-        const policy = canvasFramePolicy(mode === undefined ? { sessionId: "unknown" } : { identityMode: mode });
+async function show(page, html, { mode, ui }) {
+    await page.evaluate(({ html, mode, ui }) => new Promise((resolve) => {
+        const policy = canvasFramePolicy(mode === undefined ? { sessionId: "unknown" } : { identityMode: mode }, ui);
         document.body.replaceChildren();
         if (policy.rendered) {
             const frame = document.createElement("iframe");
@@ -94,22 +94,50 @@ async function show(page, html, { mode }) {
         pre.appendChild(code);
         document.body.append(notice, pre);
         resolve();
-    }), { html, mode });
+    }), { html, mode, ui });
 }
 
 async function settle(page) { await page.waitForTimeout(600); }
 
-for (const mode of ["default", "user"]) {
+const SCRIPTED_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox";
+
+// A user session renders scripted only when the deployment allows canvas scripts (state.ui.userSessionCanvasScripts).
+for (const { mode, ui } of [{ mode: "default" }, { mode: "user", ui: { userSessionCanvasScripts: true } }]) {
     test(`control: a ${mode} session's document renders in the scripted sandbox and does reach the network`, { skip }, async () => {
         const { context, page, requests } = await harness();
         try {
-            await show(page, HOSTILE, { mode });
+            await show(page, HOSTILE, { mode, ui });
             await settle(page);
+            assert.equal(await page.locator("body > iframe").getAttribute("sandbox"), SCRIPTED_SANDBOX);
             assert.equal(page.frames().length, 2, "a known identity mode renders in a frame");
             assert.ok(requests.length > 0, "the recorder saw no request; the harness cannot detect egress");
         } finally { await context.close(); }
     });
 }
+
+// Without that setting a user session renders static: an empty sandbox attribute, so no script runs, the meta refresh
+// is refused and nothing navigates. The static sandbox does not stop passive loads (images, styles, fonts, media and
+// the nested iframe, object and embed), which still reach the network.
+test("a user session without the canvas-scripts setting renders in the static sandbox: no script runs, passive loads still go out", { skip }, async () => {
+    const { context, page, requests } = await harness();
+    try {
+        await show(page, HOSTILE, { mode: "user" });
+        await settle(page);
+        assert.equal(await page.locator("body > iframe").getAttribute("sandbox"), "");
+        const doc = page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
+        assert.ok(doc, "the static document is in a frame");
+        assert.equal(await doc.locator("h1").textContent(), "Quarterly report", "the document stays; the refresh did not navigate");
+        assert.equal(page.frames().length, 4, "the frame and the page's nested iframe and object/embed frames");
+        for (const path of ["/fetch", "/script-img", "/refresh", "/onclick"]) {
+            assert.ok(!requests.some((url) => url.endsWith(path)), `no script or refresh ran: ${path}`);
+        }
+        assert.ok(!requests.some((url) => url.startsWith("popup:")), "no popup");
+        assert.ok(requests.includes("https://egress.invalid/noscript.png"), "scripting is off, so the <noscript> content loads");
+        for (const url of ["https://egress.invalid/img.png", "https://egress.invalid/sheet.css", "https://egress.invalid/frame", "https://egress.invalid/object"]) {
+            assert.ok(requests.includes(url), `the static sandbox does not stop the passive load ${url}`);
+        }
+    } finally { await context.close(); }
+});
 
 test("an unknown-mode canvas or HTML preview is source text: no frame, no element from the page, no request (first and live update)", { skip }, async () => {
     const { context, page, requests } = await harness();
