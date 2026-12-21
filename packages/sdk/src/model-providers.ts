@@ -203,6 +203,20 @@ export interface ModelProviderConfig {
      */
     headers?: Record<string, string>;
     /**
+     * Copilot integration id for this type's sessions (type=github only).
+     *
+     * GitHub's Copilot API decides which models a caller sees by the
+     * integration id the client declares. The Copilot runtime started by
+     * the SDK declares its own; a model offered only to another client
+     * (for example an early-access model offered to the Copilot CLI) is
+     * "not available" through it. Set this to that client's id to reach such
+     * a model. Sessions on a type with this field run on their own pooled
+     * runtime process, started with `GITHUB_COPILOT_INTEGRATION_ID` set to
+     * this value; every other type keeps the runtime's default. Every shared
+     * and personal instance of the type uses the type's value.
+     */
+    copilotIntegrationId?: string;
+    /**
      * Available chat models. Can be plain strings (legacy) or ModelEntry objects. A Decision-only type uses an empty
      * array: a release before Decision support iterates this field and cannot load an entry without it.
      */
@@ -275,6 +289,11 @@ export interface ResolvedProvider {
     modelName: string;
     /** Resolved GitHub token (type=github only). */
     githubToken?: string;
+    /**
+     * The type's Copilot integration id (type=github only) — see
+     * ModelProviderConfig.copilotIntegrationId.
+     */
+    copilotIntegrationId?: string;
     /**
      * True when this provider authenticates as the worker rather than with a
      * key, so `sdkProvider` carries no `apiKey` and is incomplete on its own.
@@ -372,6 +391,27 @@ const RESERVED_HEADERS = new Set([
  * Check a provider's `headers` once, when the registry is built. A bad entry
  * fails the load by provider id instead of failing a request later.
  */
+const COPILOT_INTEGRATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * Check a provider's `copilotIntegrationId` once, when the registry is built.
+ * Only a `github` type may set it: every other type talks to its endpoint
+ * through the SDK's provider config, not through the Copilot API identity.
+ */
+function validateCopilotIntegrationId(provider: ModelProviderConfig): void {
+    const value: unknown = provider.copilotIntegrationId;
+    if (value === undefined) return;
+    const label = `provider "${provider.id}"`;
+    if (provider.type !== "github") {
+        throw new Error(`Invalid copilotIntegrationId on ${label}: only github providers may set it.`);
+    }
+    if (typeof value !== "string" || !COPILOT_INTEGRATION_ID_PATTERN.test(value)) {
+        throw new Error(
+            `Invalid copilotIntegrationId on ${label}: use 1-64 letters, digits, ".", "_" or "-", starting with a letter or digit.`,
+        );
+    }
+}
+
 function validateProviderHeaders(provider: ModelProviderConfig): void {
     const headers: unknown = provider.headers;
     if (headers === undefined) return;
@@ -502,6 +542,7 @@ export class ModelProviderRegistry {
         // the load whether or not its key happens to be set.
         for (const p of config.providers) {
             validateProviderHeaders(p);
+            validateCopilotIntegrationId(p);
             validateDecisionModels(p);
             validateTypeSafeProvider(p);
         }
@@ -699,6 +740,7 @@ export class ModelProviderRegistry {
                 type: "github",
                 modelName: desc.modelName,
                 githubToken: resolveEnvValue(provider.githubToken),
+                ...(provider.copilotIntegrationId ? { copilotIntegrationId: provider.copilotIntegrationId } : {}),
             };
         }
 

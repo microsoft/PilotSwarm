@@ -87,7 +87,7 @@ export interface RegenWorkerDeps {
      * {githubToken}). Ref undefined = the deployment default. Returns null
      * when the ref doesn't resolve (dead model) — the caller falls back.
      */
-    resolveModelOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null;
+    resolveModelOptions(ref?: string): { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; copilotIntegrationId?: string; toolCatalog?: ToolCatalogCapability } | null;
     /** Optional resolver for which Copilot SDK backend this session uses. */
     resolveSdkVersion?: (sessionId: string) => Promise<CopilotSdkVersion> | CopilotSdkVersion;
     /** Deployment-configured fallback distiller model (mandatory per §9). */
@@ -717,7 +717,7 @@ export async function runRegenDistill(
     }
 
     const candidates = [input.distillerModel, input.sessionModel, deps.fallbackDistillerModel, undefined];
-    let resolved: { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null = null;
+    let resolved: { model?: string; providerId?: string; provider?: unknown; gitHubToken?: string; copilotIntegrationId?: string; toolCatalog?: ToolCatalogCapability } | null = null;
     let resolvedRef: string | undefined;
     for (const ref of candidates) {
         resolved = deps.resolveModelOptions(ref);
@@ -747,7 +747,11 @@ export async function runRegenDistill(
             sdk = createCopilotClient({
                 ...(resolved!.gitHubToken ? { githubToken: resolved!.gitHubToken, gitHubToken: resolved!.gitHubToken } : {}),
                 logLevel: "error",
-                env: { ...process.env, COPILOT_HOME: tempHome },
+                env: {
+                    ...process.env,
+                    COPILOT_HOME: tempHome,
+                    ...(resolved!.copilotIntegrationId ? { GITHUB_COPILOT_INTEGRATION_ID: resolved!.copilotIntegrationId } : {}),
+                },
             }, resolved!.provider, resolved!.toolCatalog, sdkVersion);
             await sdk.start();
             let sessionOpts: any;
