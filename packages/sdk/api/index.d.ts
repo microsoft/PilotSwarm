@@ -236,5 +236,7 @@ export declare function bindCheckUnavailable(): ApiError;
 export declare function namedCreateOutcome(error: unknown, unavailable?: () => unknown): unknown;
 /** Calls a named create once; releases the view only when its identityId is exactly `requested`. */
 export declare function callNamedCreate<T = any>(call: () => Promise<T>, requested: string, unavailable?: () => unknown): Promise<T>;
-/** A create through api.call: an explicit identity (or identityId) only on the named operation; omission on the ordinary one. */
+/** SEC-2: the sender's selector read on raw options before any request; throws the fixed 400 refusal; {} only for true omission. */
+export declare function readSenderSelector(options: unknown): { identity?: string };
+/** A create through api.call: raw options checked first; one name only on the named operation; omission on the ordinary one. */
 export declare function sendCreate(api: { call(name: string, params?: Record<string, unknown>): Promise<any> }, operation: "createSession" | "createSessionForAgent" | "createSessionForWorkflow", params: Record<string, unknown>): Promise<any>;

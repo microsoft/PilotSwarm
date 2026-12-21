@@ -49,15 +49,61 @@ export async function callNamedCreate(call, requested, unavailable = bindCheckUn
     return view;
 }
 
+const has = (raw, key) => Object.prototype.hasOwnProperty.call(raw, key);
+const SELECTOR_KEYS = Object.freeze(["identity", "identityId"]);
+const RETIRED_KEYS = Object.freeze(["identityMode", "identity_mode"]);
+const OVERRIDE_KEYS = Object.freeze([
+    "owner", "principal", "provider", "user", "subject", "token", "approval", "origin",
+    "identityOwner", "credential", "runAs", "identityLabel", "identityBindContext", "bindContext",
+]);
+const IDENTITY_LIKE = /^identity|logical[_-]?identity/i;
+const NAME = /^[a-z0-9-]{1,40}$/;
+
+function selectorRefusal(code, message, fix) {
+    return new ApiError(message, { code, status: 400, fix });
+}
+
 /**
- * A create through `api.call`: `params` with an explicit `identity` (or the deprecated `identityId`, sent as identity)
- * goes once to the named operation; without one, to the ordinary operation. When both are present both are sent, and
- * the receiver refuses the mix (IDENTITY_SELECTOR_CONFLICT, passed through).
+ * SEC-2: a sender's selector, read on the caller's raw options before an operation is chosen or anything is serialized,
+ * in the same order as the server (identity-selector.ts): a retired key, an owner or credential override, more than one
+ * selector (even equal, even undefined), a selector that is not one registry name (undefined and null included), and any
+ * other identity-like spelling are refused here, with no request. Returns { identity } for one name, or {} only for true
+ * omission (no selector key at all). The deprecated identityId is the one other accepted spelling.
+ */
+export function readSenderSelector(options) {
+    const raw = options && typeof options === "object" && !Array.isArray(options) ? options : {};
+    if (RETIRED_KEYS.some((key) => has(raw, key))) {
+        throw selectorRefusal("IDENTITY_SELECTOR_INVALID", "identityMode is not supported.", "Send identity instead.");
+    }
+    if (OVERRIDE_KEYS.some((key) => has(raw, key))) {
+        throw selectorRefusal("IDENTITY_SELECTOR_INVALID", "The caller cannot set the session owner or credentials.", "Send only the logical identity and ordinary create options.");
+    }
+    const present = SELECTOR_KEYS.filter((key) => has(raw, key));
+    if (present.length > 1) throw selectorRefusal("IDENTITY_SELECTOR_CONFLICT", "Multiple identity selectors were supplied.", "Send identity alone.");
+    const malformed = () => selectorRefusal("IDENTITY_SELECTOR_INVALID", "Invalid identity selector.", "Supply a nonempty logical name in identity.");
+    if (Object.keys(raw).some((key) => IDENTITY_LIKE.test(key) && !SELECTOR_KEYS.includes(key) && !RETIRED_KEYS.includes(key) && !OVERRIDE_KEYS.includes(key))) {
+        throw malformed();
+    }
+    if (present.length === 0) return {};
+    const value = raw[present[0]];
+    if (typeof value !== "string" || !NAME.test(value)) throw malformed();
+    return { identity: value };
+}
+
+/**
+ * A create through `api.call`. The raw options are read first (readSenderSelector): an invalid selector sends nothing.
+ * One name goes once to the named operation, as `identity` only; true omission goes once to the ordinary operation with
+ * no selector key at all.
  */
 export function sendCreate(api, operation, params) {
-    const has = (key) => Object.prototype.hasOwnProperty.call(params, key) && params[key] !== undefined;
-    if (!has("identity") && !has("identityId")) return api.call(operation, params);
-    const { identityId, ...rest } = params;
-    const named = has("identity") ? { ...rest, ...(has("identityId") ? { identityId } : {}) } : { ...rest, identity: identityId };
-    return callNamedCreate(() => api.call(NAMED_CREATE_OPERATIONS[operation], named), named.identity);
+    let selection;
+    try {
+        selection = readSenderSelector(params);
+    } catch (error) {
+        return Promise.reject(error);
+    }
+    const body = { ...params };
+    for (const key of SELECTOR_KEYS) delete body[key];
+    if (selection.identity === undefined) return api.call(operation, body);
+    return callNamedCreate(() => api.call(NAMED_CREATE_OPERATIONS[operation], { ...body, identity: selection.identity }), selection.identity);
 }
