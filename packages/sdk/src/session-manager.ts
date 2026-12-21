@@ -1,6 +1,6 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
-import { resolveSessionIdentityId } from "./identity-sessions.js";
+import { resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
@@ -3801,7 +3801,8 @@ export class SessionManager {
                 try { name = (stored as { identity?: unknown } | null)?.identity; mode = (stored as { mode?: unknown } | null)?.mode; }
                 catch { return null; }
                 if ((name === undefined || name === null || name === "") && (mode === undefined || mode === null)) id = defaultOnlyCallerIdentity();
-                else id = resolveSessionIdentityId(typeof name === "string" ? name : null, typeof mode === "string" ? mode : null);
+                else id = resolveSessionIdentityId(typeof name === "string" ? name : null, typeof mode === "string" ? mode : null,
+                    storedIdentityBinding(stored));
             }
         } catch {
             return null;
@@ -3841,7 +3842,7 @@ export class SessionManager {
         catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED); }
         const name = typeof stored?.identity === "string" && stored.identity !== "" ? stored.identity : null;
         const mode = typeof stored?.mode === "string" ? stored.mode : null;
-        const current = stored && (name || mode) ? resolveSessionIdentityId(name, mode) : null;
+        const current = stored && (name || mode) ? resolveSessionIdentityId(name, mode, storedIdentityBinding(stored)) : null;
         const caller = await this._toolCallerIdentityId(sessionId).catch(() => null);
         if (!current || current !== caller) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
         let bound: ReturnType<ReturnType<typeof identityRegistry>["get"]>;
@@ -3882,8 +3883,9 @@ export class SessionManager {
     /**
      * A default-mode session's stored identity id, resolved against the sealed registry before any turn. It rejects
      * removed or mode-incompatible identity ids: the named id must still be registered, and its registered mode must be
-     * the stored mode. A provider change that keeps the mode is not refused here. A failed lookup refuses too. A catalog
-     * without the identity schema or lookup, no row, or a legacy row without a name keeps today's behaviour.
+     * the stored mode. It also rejects a provider change that keeps the mode: the registered provider must be the one
+     * the tree was pinned to at root creation (requirement 2). A failed lookup refuses too. A catalog without the
+     * identity schema or lookup, no row, or a legacy row without a name keeps today's behaviour.
      */
     private async _assertStoredIdentityRegistered(sessionId: string): Promise<void> {
         const catalog = this.sessionCatalog;
@@ -3892,17 +3894,20 @@ export class SessionManager {
             `Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`, IDENTITY_LOOKUP_UNAVAILABLE, 503);
         let name: unknown;
         let storedMode: unknown;
+        let binding: string | null | undefined;
         try {
             if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return;
             const stored = await catalog.getSessionIdentity(sessionId);
             if (!stored) return;
             name = (stored as { identity?: unknown }).identity;
             storedMode = (stored as { mode?: unknown }).mode;
+            binding = storedIdentityBinding(stored);
         } catch {
             throw refuse();
         }
         if (name === undefined || name === null || name === "") return;
-        if (typeof name !== "string" || resolveSessionIdentityId(name, typeof storedMode === "string" ? storedMode : DEFAULT_IDENTITY_MODE) === null) {
+        if (typeof name !== "string"
+            || resolveSessionIdentityId(name, typeof storedMode === "string" ? storedMode : DEFAULT_IDENTITY_MODE, binding) === null) {
             throw refuse();
         }
     }
@@ -3928,7 +3933,7 @@ export class SessionManager {
         // The logical identity, revalidated before any turn: it must resolve now to a registered owner-bound identity on
         // the owner-token broker. It rejects removed or mode-incompatible identity ids; it never runs as another.
         const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId).catch(() => null);
-        const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode) : null;
+        const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
         const registered = logical ? identityRegistry().get(logical) : null;
         if (!registered || !registered.ownerBound || registered.providerKind !== "owner-token-broker") {
             throw new IdentitySessionError(`Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`,

@@ -35,7 +35,7 @@ import {
     IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, getIdentityTokenResource, identityTokenResourceForAudience,
     resolveIdentityTokenResources, type IdentityTokenResource,
 } from "./identity-token-resources.js";
-import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, resolveSessionIdentityId, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
+import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, resolveSessionIdentityId, storedIdentityBinding, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
 import { identityRegistry } from "./identity-registry.js";
 import { registerStampTool } from "./identity-tool-policy.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
@@ -225,6 +225,8 @@ export interface IdentityTreeInfo {
     subject: string | null;
     /** The stored identity name (CMS 0117); absent on older catalogs (then the mode's legacy name). */
     identity?: string | null;
+    /** The tree's provider binding key (CMS 0121): null when none was pinned; absent from a catalog that does not report it. */
+    binding?: string | null;
 }
 
 /**
@@ -232,7 +234,7 @@ export interface IdentityTreeInfo {
  * owner-bound identity on the owner-token broker. A removed, renamed or re-providered identity refuses.
  */
 function ownerTokenIdentityValid(identity: IdentityTreeInfo): boolean {
-    const id = resolveSessionIdentityId(identity.identity ?? null, identity.mode);
+    const id = resolveSessionIdentityId(identity.identity ?? null, identity.mode, storedIdentityBinding(identity));
     const registered = id ? identityRegistry().get(id) : null;
     return Boolean(registered && registered.ownerBound && registered.providerKind === "owner-token-broker");
 }
@@ -857,7 +859,7 @@ export function createIdentityUserDelegation(options: {
         let logical: string | undefined;
         try {
             const stored = bound.durableSessionId ? await catalog.getSessionIdentity(bound.durableSessionId) : null;
-            logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode) ?? undefined : undefined;
+            logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) ?? undefined : undefined;
         } catch { logical = undefined; }
         const identity = Object.freeze({ mode: "user" as const, ...(logical ? { identity: logical } : {}),
             userFetch: userFetchFor(bound), getToken: getTokenFor(bound) });

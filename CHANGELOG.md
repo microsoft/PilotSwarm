@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### A session tree is pinned to its identity's credential provider
+
+A new root stores the provider binding of its identity (CMS migration 0121): a non-secret key, `ambient`,
+`owner-token-broker`, or `custom:` plus a sha256 of a custom provider's id and `getToken` source. Children inherit it,
+Workflow runs copy it, and it never changes. When a deployment gives the same identity id another provider, its
+existing trees are refused with `503 IDENTITY_LOOKUP_UNAVAILABLE` even when the mode is unchanged (ambient to custom,
+custom A to custom B): at turn start, at child or Workflow step create, before a governed Workflow step, when a tool
+call's caller is resolved and at each owner-token use. Nothing is opened, written or sent. A missing, unknown or
+malformed key refuses too. Rows that existed when 0121 ran are marked as proven legacy rows (`legacy:` plus the
+provider kind of their stored mode) and resume while their identity keeps that built-in provider. A named root written
+after 0121 without a key (an older writer during a rolling upgrade) is refused. New roots bind to the provider registered
+at the time; there is no deployment-wide pin.
+
 ### Durable signals and webhooks never target a Run-as-me session
 
 `raiseSignal`, `createSignalEndpoint` and webhook bindings (`raise_signal`, `enqueue_prompt`, created or retargeted) that

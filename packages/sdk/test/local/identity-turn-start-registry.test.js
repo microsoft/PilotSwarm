@@ -1,8 +1,8 @@
 /**
  * Turn start resolves every session's stored identity id against the sealed registry, on the real SessionManager and
  * the real PgSessionCatalog. Only the Copilot client (the model) is faked. PilotSwarm rejects removed or
- * mode-incompatible identity ids: it checks the stored id against the registered ids and the stored mode. It does not
- * refuse a provider change that keeps the mode.
+ * mode-incompatible identity ids: it checks the stored id against the registered ids and the stored mode. A provider
+ * change that keeps the mode is refused too (the tree's pinned provider binding): identity-req-binding.test.js.
  *
  * - Persisted resume: a session bound to a registered id `x` is created on the normal create path and runs a turn.
  *   A new process seals a registry without `x`, or with `x` on a provider of the other mode; the resumed turn is

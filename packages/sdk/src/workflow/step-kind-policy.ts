@@ -17,7 +17,7 @@
  * Before any governed effect (workflowStepKindRefusal), a session bound to an identity the sealed registry does not list
  * is refused, with or without a policy: it backs up the startup store check.
  */
-import { DEFAULT_IDENTITY_MODE, resolveSessionIdentityId, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, resolveSessionIdentityId, storedIdentityBinding, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
 import { USER_SESSION_SETTING_VARIABLES, userSessionSettings, type UserSessionSettings } from "../user-session-settings.js";
@@ -193,7 +193,8 @@ export async function workflowStepKindRefusal(policy: WorkflowStepKindPolicy | n
         try { stored = (identity as { identity?: unknown }).identity; storedMode = (identity as { mode?: unknown }).mode; }
         catch { stored = undefined; storedMode = undefined; }
         const listed = typeof storedMode === "string" || storedMode === undefined
-            ? resolveSessionIdentityId(typeof stored === "string" ? stored : null, typeof storedMode === "string" ? storedMode : null)
+            ? resolveSessionIdentityId(typeof stored === "string" ? stored : null, typeof storedMode === "string" ? storedMode : null,
+                storedIdentityBinding(identity))
             : null;
         if (!listed) {
             return { setting: WORKFLOW_IDENTITY_REGISTRY_SETTING, text: `${kind} steps are not allowed in this session: it is bound `

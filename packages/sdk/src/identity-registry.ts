@@ -562,6 +562,25 @@ function fnSource(fn: unknown): string | null {
     return typeof fn === "function" ? Function.prototype.toString.call(fn) : null;
 }
 
+/** The shape of a provider binding key a session tree is pinned to (CMS 0121). Legacy keys only come from the migration. */
+export const IDENTITY_BINDING_KEY_PATTERN = /^(ambient|owner-token-broker|custom:[0-9a-f]{64})$/;
+/** A proven legacy key: written by migration 0121 for a row that predates it, from the row's stored mode. */
+export const IDENTITY_LEGACY_BINDING_KEY_PATTERN = /^legacy:(ambient|owner-token-broker)$/;
+
+/**
+ * The provider binding key of a registered identity: a stable, non-secret name of its credential provider only.
+ * "ambient" and "owner-token-broker" for the built-in providers; for a custom provider "custom:" plus the sha256 of its
+ * id and its getToken source (the same inputs the fingerprint uses). Label, sharing and policy are not part of it, so
+ * only a provider change changes the key. A session tree is pinned to it at root creation (requirement 2).
+ */
+export function identityProviderBindingKey(identity: Pick<RegisteredIdentity, "provider" | "providerKind">): string {
+    if (identity.providerKind !== "custom") return identity.providerKind;
+    const digest = createHash("sha256")
+        .update(JSON.stringify(["custom", identity.provider.id, fnSource(identity.provider.getToken)]))
+        .digest("hex");
+    return `custom:${digest}`;
+}
+
 /**
  * Policy fields that are display text, not configuration: kept out of the fingerprint, so a wording change does not
  * strand queued work (Developer default pending Architect, Q1). Every surface still reads the live text.

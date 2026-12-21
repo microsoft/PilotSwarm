@@ -51,7 +51,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, SESSION_IDENTITY_ROW, assertSignalTarget } from "./identity-sessions.js";
+import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, storedIdentityBinding, SESSION_IDENTITY_ROW, assertSignalTarget } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
@@ -353,7 +353,7 @@ export class PilotSwarmClient {
                 }
                 if (!parent) throw identityParentMissing(config?.sessionId ?? null, config!.parentSessionId!);
             }
-            const inherited = parent ? resolveSessionIdentityId(parent.identity, parent.mode) : null;
+            const inherited = parent ? resolveSessionIdentityId(parent.identity, parent.mode, storedIdentityBinding(parent)) : null;
             if (parent && typeof parent.identity === "string" && parent.identity !== "" && !inherited) {
                 throw new IdentitySessionError(
                     `Create refused: the identity of session ${config!.parentSessionId} is no longer registered as it was; no child was created.`,

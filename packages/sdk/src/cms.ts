@@ -56,6 +56,7 @@ import {
     IDENTITY_SELECTOR_INVALID,
     LEGACY_IDENTITY_SENTINELS,
     identityBindError,
+    identityProviderBindingKey,
     identityRegistry,
     isAdmittedIdentityRoot,
     type IdentityBindContext,
@@ -67,6 +68,8 @@ import { storedPickerContext } from "./logical-identity-catalog.js";
 const IDENTITY_NAME_GUC = "pilotswarm.identity_id";
 /** Read by the 0120 BEFORE INSERT trigger: <session_id> chr(31) <stored picker context JSON>; transaction-local. */
 const IDENTITY_BIND_CONTEXT_GUC = "pilotswarm.identity_bind_context";
+/** Read by the 0121 BEFORE INSERT trigger: <session_id> chr(31) <provider binding key>, for exactly that root. */
+const IDENTITY_BINDING_GUC = "pilotswarm.identity_binding";
 import { workflowEventActorView } from "./workflow/actor-view.js";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -2419,6 +2422,11 @@ export class PgSessionCatalog implements SessionCatalog {
                 // Read by the 0120 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
                 await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BIND_CONTEXT_GUC, `${sessionId}\x1f${JSON.stringify(bindContext)}`]);
             }
+            // Requirement 2: a root is pinned to the provider binding of its identity as the sealed registry has it now.
+            // Read by the 0121 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below. A child
+            // inherits its parent's key in the trigger.
+            const bindingKey = identityName && !opts?.parentSessionId ? rootBindingKey(identityName) : null;
+            if (bindingKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${bindingKey}`]);
             if (useVisibilityCreate) {
                 await client.query(
                     `SELECT ${this.sql.fn.createSession}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -2437,6 +2445,7 @@ export class PgSessionCatalog implements SessionCatalog {
             }
 
             if (bindContext) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BIND_CONTEXT_GUC]);
+            if (bindingKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
             if (identityName) {
                 await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
                 // An existing row with this id keeps its identity: a retry of the same binding is accepted, any other refused.
@@ -2931,7 +2940,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity, identity_binding
                FROM "${this.sql.schema}".sessions WHERE session_id = $1 AND deleted_at IS NULL`,
             [sessionId],
         );
@@ -2944,7 +2953,7 @@ export class PgSessionCatalog implements SessionCatalog {
         if (ids.length === 0) return out;
         const live = opts?.includeDeleted === true ? "" : " AND deleted_at IS NULL";
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity, identity_binding
                FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[])${live}`,
             [ids],
         );
@@ -5132,6 +5141,12 @@ function identityListingVisibility(): { open: string[]; private: string[] } {
         (!entry.ownerBound && entry.sharing !== "private" ? open : privateNames).push(name);
     }
     return { open, private: privateNames };
+}
+
+/** The provider binding key a new root under `identityName` is pinned to, or null when the name is not registered. */
+function rootBindingKey(identityName: string): string | null {
+    const identity = identityRegistry().get(identityName);
+    return identity ? identityProviderBindingKey(identity) : null;
 }
 
 function rowToSessionIdentity(row: any): SessionIdentity | null {

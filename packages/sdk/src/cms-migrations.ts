@@ -50,6 +50,7 @@ import { identityListingFilterMigration } from "./migrations/identity-listing-fi
 import { identitySharingMigration } from "./migrations/identity-sharing-0118.js";
 import { identitySharingCreateMigration } from "./migrations/identity-sharing-create-0119.js";
 import { identityBindContextMigration } from "./migrations/identity-bind-context-0120.js";
+import { identityBindingMigration } from "./migrations/identity-binding-0121.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -480,6 +481,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0118", name: "identity_sharing", sql: identitySharingMigration(schema) },
         { version: "0119", name: "identity_sharing_create", sql: identitySharingCreateMigration(schema) },
         { version: "0120", name: "identity_bind_context", sql: identityBindContextMigration(schema) },
+        { version: "0121", name: "identity_binding", sql: identityBindingMigration(schema) },
     ];
 }
 

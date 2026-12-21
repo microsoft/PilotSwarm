@@ -15,7 +15,8 @@ import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
-    identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, runAsMeRegistered,
+    identityBindError, identityProviderBindingKey, identityRegistry, IDENTITY_BINDING_KEY_PATTERN, IDENTITY_LEGACY_BINDING_KEY_PATTERN,
+    IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, runAsMeRegistered,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
 } from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
@@ -37,6 +38,11 @@ export interface SessionIdentity {
     incarnation?: string | null;
     /** The stored identity name (CMS 0117): a registered id or a legacy sentinel. Absent on older catalogs. */
     identity?: string | null;
+    /**
+     * The provider binding key the tree was pinned to at root creation (CMS 0121), or null when none was pinned.
+     * Absent (undefined) only from a catalog that does not report bindings.
+     */
+    binding?: string | null;
 }
 
 let legacyPins: LegacyIdentityPins | null = null;
@@ -56,11 +62,30 @@ function isSentinel(value: string): value is LegacyIdentitySentinel {
 }
 
 /**
+ * Whether a registered identity's provider is the one a stored binding key pins (requirement 2). A key equal to the
+ * identity's key matches. A proven legacy key (migration 0121, from the stored mode of a row that predates it) matches
+ * the built-in provider of that kind. NULL (no key: not proof of anything), an unknown or a malformed key never matches.
+ */
+function bindingMatches(identity: { provider: unknown; providerKind: string }, binding: string | null): boolean {
+    if (typeof binding !== "string") return false;
+    const key = identityProviderBindingKey(identity as Parameters<typeof identityProviderBindingKey>[0]);
+    if (IDENTITY_BINDING_KEY_PATTERN.test(binding)) return binding === key;
+    const legacy = IDENTITY_LEGACY_BINDING_KEY_PATTERN.exec(binding);
+    return legacy !== null && legacy[1] === key;
+}
+
+/**
  * The registered identity a stored row runs under, or null when it cannot be established (an unknown name, a sentinel
  * whose pinned identity is gone or changed provider, or a name that disagrees with the stored mode). A sentinel resolves
  * only through the CMS pin (or, with no pin read, the registry's single compatible identity); it never rebinds.
+ *
+ * `binding` is the tree's stored provider binding key (CMS 0121). When the caller passes it (null included), a named
+ * row's registered identity must still have the pinned provider: a provider change refuses even when the mode matches,
+ * and a missing (NULL), unknown or malformed key refuses. A sentinel row is pinned by its sentinel's provider kind; a key
+ * it carries must agree too. Execution and credential paths pass it; a caller without the stored key (undefined) keeps
+ * the id and mode check.
  */
-export function resolveSessionIdentityId(stored: string | null | undefined, mode: string | null | undefined): string | null {
+export function resolveSessionIdentityId(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): string | null {
     const registry = identityRegistry();
     const name = typeof stored === "string" && stored
         ? stored
@@ -73,12 +98,32 @@ export function resolveSessionIdentityId(stored: string | null | undefined, mode
         const wanted = name === LEGACY_USER_IDENTITY ? "owner-token-broker" : "ambient";
         if (target.providerKind !== wanted) return null;
         if (mode && registry.projectedMode(target.id) !== mode) return null;
+        // A sentinel row's provider kind is pinned by the sentinel itself (checked above). A key it carries must agree;
+        // a sentinel row without one (a writer that named no identity) keeps that rule.
+        if (typeof binding === "string" && !bindingMatches(target, binding)) return null;
         return target.id;
     }
     const found = registry.get(name);
     if (!found) return null;
     if (mode && registry.projectedMode(found.id) !== mode) return null;
+    if (binding !== undefined && !bindingMatches(found, binding)) return null;
     return found.id;
+}
+
+/**
+ * The stored provider binding key of a catalog row (CMS 0121), as resolveSessionIdentityId takes it: the key, null when
+ * the row has none (refused for a named row), or undefined when the catalog did not report bindings at all. A getter
+ * that throws reads as null (refused), never as undefined.
+ */
+export function storedIdentityBinding(stored: unknown): string | null | undefined {
+    if (!stored || typeof stored !== "object") return null;
+    try {
+        if (!("binding" in stored)) return undefined;
+        const value = (stored as { binding?: unknown }).binding;
+        return typeof value === "string" ? value : null;
+    } catch {
+        return null;
+    }
 }
 
 function principalOf(value: { provider?: string | null; subject?: string | null } | null | undefined): { provider: string; subject: string } | null {
@@ -143,6 +188,8 @@ export function sessionIdentityFromRow(row: any): SessionIdentity | null {
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
         incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
         identity: typeof row.identity === "string" && row.identity ? row.identity : null,
+        // Only a row read with the 0121 column carries the key (null when none was pinned).
+        ...("identity_binding" in row ? { binding: typeof row.identity_binding === "string" ? row.identity_binding : null } : {}),
     };
 }
 
