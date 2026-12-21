@@ -62,27 +62,36 @@ export function mayHoldKeyboardFocus(element) {
  * Reconcile mobile layout and visual viewport measurements into the fixed shell
  * rectangle { height, top, unscaled } for --ps-app-height and --ps-app-top.
  *
+ * Uses `layoutHeight = Math.max(innerHeight, clientHeight)` as the fixed
+ * positioning container height: on iOS Safari under default `resizes-visual`,
+ * `position: fixed` is laid out against `layoutViewportRect`
+ * (`documentElement.clientHeight`), whereas `window.innerHeight` can dip below
+ * `clientHeight` while panning with the software keyboard open.
+ *
  * Handles four mobile Safari/WKWebView states at scale === 1:
  *  1. Standard iOS visualViewport shrink + pan (offsetTop / pageTop).
  *  2. iOS 26 pan under-report (WebKit Bug 311821): pageTop or -bodyTop exceeds
  *     offsetTop; pick the largest pan signal net of document scrollY, clamped
- *     to [0, innerHeight - vvHeight].
- *  3. Safari 27.3 interactive-widget=resizes-content (WebKit Bug 332686): when
- *     window.innerHeight shrinks to match visualViewport.height, the exact
- *     upper bound innerHeight - vvHeight === 0 zeroes stale offsetTop.
+ *     to [0, layoutHeight - vvHeight].
+ *  3. Layout-viewport resize (resizes-content / WebKit Bug 332686): when both
+ *     window.innerHeight and documentElement.clientHeight shrink to match
+ *     visualViewport.height, the exact upper bound layoutHeight - vvHeight === 0
+ *     zeroes stale offsetTop.
  *  4. Dynamic Island post-keyboard height drift (WebKit Bug 300523): when no
- *     editable element or iframe holds focus and 0 < innerHeight - vvHeight < 120,
- *     restore innerHeight and top 0.
+ *     editable element or iframe holds focus and 0 < layoutHeight - vvHeight < 120,
+ *     restore layoutHeight and top 0.
  */
 export function reconcileVisualViewport(sample) {
     const innerHeight = Math.max(0, finiteNumber(sample?.innerHeight, 0));
+    const clientHeight = Math.max(0, finiteNumber(sample?.clientHeight, 0));
+    const layoutHeight = Math.max(innerHeight, clientHeight);
     const vvHeight = finiteNumber(sample?.vvHeight, 0);
     const scale = finiteNumber(sample?.vvScale, 1);
     const unscaled = Math.abs(scale - 1) <= VISUAL_VIEWPORT_SCALE_EPSILON;
 
     if (!(vvHeight > 0)) {
         return {
-            height: Math.round(innerHeight),
+            height: Math.round(layoutHeight),
             top: 0,
             unscaled,
         };
@@ -98,10 +107,10 @@ export function reconcileVisualViewport(sample) {
     }
 
     const editableFocused = Boolean(sample?.editableFocused);
-    const drift = innerHeight - vvHeight;
-    if (!editableFocused && innerHeight > 0 && drift > 0 && drift < VISUAL_VIEWPORT_POST_KB_DRIFT_MAX_PX) {
+    const drift = layoutHeight - vvHeight;
+    if (!editableFocused && layoutHeight > 0 && drift > 0 && drift < VISUAL_VIEWPORT_POST_KB_DRIFT_MAX_PX) {
         return {
-            height: Math.round(innerHeight),
+            height: Math.round(layoutHeight),
             top: 0,
             unscaled: true,
         };
@@ -112,7 +121,7 @@ export function reconcileVisualViewport(sample) {
     const bodyTop = finiteNumber(sample?.bodyTop, 0);
     const bodyPan = Math.max(0, -bodyTop - scrollY);
     const reconciledTop = Math.max(rawOffsetTop, pageTopPan, bodyPan);
-    const maxTop = innerHeight > 0 ? Math.max(0, innerHeight - vvHeight) : reconciledTop;
+    const maxTop = layoutHeight > 0 ? Math.max(0, layoutHeight - vvHeight) : reconciledTop;
 
     return {
         height: Math.round(vvHeight),
@@ -129,6 +138,7 @@ export function readBrowserViewportSample(win, doc) {
     return {
         innerWidth: win?.innerWidth ?? 0,
         innerHeight: win?.innerHeight ?? 0,
+        clientHeight: doc?.documentElement?.clientHeight ?? 0,
         scrollY: win?.scrollY ?? win?.pageYOffset ?? 0,
         bodyTop,
         vvWidth: viewport?.width ?? null,
