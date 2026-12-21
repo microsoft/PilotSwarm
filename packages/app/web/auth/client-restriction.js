@@ -14,8 +14,8 @@ const CLIENT_RESTRICTION = Symbol("pilotswarm.portal.clientRestriction");
 const PERSON_SIGNED_IN = Symbol("pilotswarm.portal.personSignedIn");
 
 /**
- * REQ16-PROXY (Andrew's decision): whether a principal from the authenticating proxy (auth/providers/proxy.js) is a
- * signed-in person. Pending the decision, no: As Me stays hidden behind the proxy, as before.
+ * REQ16-PROXY = A (2026-12-21): proxy authentication (auth/providers/proxy.js) does not establish personSignedIn; a
+ * principal from the authenticating proxy is not a signed-in person.
  */
 export const PROXY_PRINCIPAL_IS_PERSON = false;
 
