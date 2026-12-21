@@ -247,7 +247,8 @@ function workflowChain(made, { stored }) {
         client: {
             createSession: async (config) => {
                 const sessionId = `wf-${++next}`;
-                made.writes.push(["createSessionForWorkflow", config.identity ?? config.identityId, config]);
+                // Recorded as the writer sees it: the one name the management client passes on (as identity), or none.
+                made.writes.push(["createSessionForWorkflow", config.identity ?? config.identityId, { ...config, identityId: config.identity ?? config.identityId }]);
                 rows.set(sessionId, stored(config.identity !== undefined ? { identityId: config.identity } : config));
                 return { sessionId, send: async (text) => { made.kickoffs.push([sessionId, text]); } };
             },
