@@ -345,3 +345,41 @@ test("a cold vision lookup rebinds a session's recorded key to its type's curren
         }
     }
 });
+
+test("a cold vision lookup after a model switch rebuilds the key from the new provider's transport and token", async (t) => {
+    const byok = { id: "chat", type: "openai", baseUrl: "https://example.invalid/v1", apiKey: "k", models: ["byok-model"] };
+    const registry = new ModelProviderRegistry({ providers: [
+        byok,
+        plainGithub({ models: ["early-model"] }),
+        cliGithub({ githubToken: "cli-token" }),
+    ] });
+    const visionCatalog = [{ id: "early-model", capabilities: { supports: { vision: true } } }];
+    const fake = (models) => ({ listModels: async () => models, rpc: { models: { list: async () => ({ models }) } } });
+    const cases = [
+        // From a BYOK model to the configured github type, on both SDKs.
+        ...["v1", "v2"].map((sdkVersion) => ({ sdkVersion, label: "byok", recorded: { byokOpenAi: true, token: "type-token" } })),
+        // From a plain github type with one token to the configured type with another (v1 keys carry the token).
+        { sdkVersion: "v1", label: "token", recorded: { byokOpenAi: false, token: "type-token" } },
+    ];
+    for (const { sdkVersion, label, recorded } of cases) {
+        const h = sessionFixture(t, registry);
+        const sessionId = `switch-${sdkVersion}-${label}`;
+        h.manager.setConfig(sessionId, { model: "copilot-cli:early-model", copilotSdkVersion: sdkVersion });
+        const oldKey = h.manager._buildPoolKey({ sdkVersion, ...recorded });
+        h.manager.sessionClientKeys.set(sessionId, oldKey);
+        const stale = [
+            oldKey,
+            h.manager._buildPoolKey({ sdkVersion, ...recorded, copilotIntegrationId: ID, copilotIntegrationTypeId: "copilot-cli" }),
+        ];
+        const want = h.manager._buildPoolKey({
+            sdkVersion, byokOpenAi: false, token: "cli-token", copilotIntegrationId: ID, copilotIntegrationTypeId: "copilot-cli",
+        });
+        assert.equal(stale.includes(want), false);
+        for (const key of stale) h.manager.clients.set(key, fake([]));
+        h.manager.clients.set(want, fake(visionCatalog));
+        const info = await h.manager.getModelVisionInfo("copilot-cli:early-model", { sessionId });
+        assert.equal(info.known, true, `${sdkVersion} ${label}: read through the configured type's runtime`);
+        assert.equal(info.vision, true, `${sdkVersion} ${label}`);
+        for (const key of [...stale, want]) h.manager.clients.delete(key);
+    }
+});

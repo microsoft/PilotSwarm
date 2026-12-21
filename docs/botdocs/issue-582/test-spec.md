@@ -32,8 +32,9 @@ Added after review round 1:
 | 11 | A started client of another type with the same id is never borrowed across workspace roots. The same type's client is borrowed. | Borrowing compares only the id. |
 | 12 | A catalog change adds or removes the id. Then a cold vision lookup reads through the runtime of the current id, on SDK v1 and v2. | The recorded key is reused as is. |
 | 13 | Test 3 and test 4 also check the type part of the key. | The key has no type part. |
+| 14 | The session switches from a BYOK model (SDK v1 and v2) or from another github token (SDK v1). Then a cold vision lookup reads through the configured type's runtime, with the new token. | The recorded transport and token are reused. Added after review round 2. |
 
-The live negative control now runs in the same manager as a served session of the configured type. Without the feature, the configured turn is refused and the test fails.
+The live negative control now runs in the same manager as a served session of the configured type. Without the feature, the configured turn is refused and the test fails. It also checks that both sessions recorded a key, and that their pooled clients exist and differ.
 
 Each test must fail on `origin/main` (after the test file is added) and pass with the fix. Command:
 

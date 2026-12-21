@@ -1876,19 +1876,20 @@ export class SessionManager {
                 client = warm;
                 key = warmKey;
             }
+            // A key kept from an earlier turn names the integration id of the
+            // model the session had then. When the requested model's type now
+            // names another id (after a catalog change or a model switch), the
+            // key is rebuilt below from the current transport and credential,
+            // so the lookup never reads models through the wrong runtime.
+            let recordedRoot: string | undefined;
             if (key != null && !client) {
-                // A key kept from an earlier turn names the integration id the
-                // model's type had then. Rebind it to the type's current id, so
-                // a catalog change never reads models through the wrong runtime.
                 const recorded = this._parsePoolKey(key);
-                const current = recorded.byokOpenAi ? null : this._copilotIntegrationFor(normalizedRef);
-                if (current && ((recorded.copilotIntegrationId ?? "") !== (current.id ?? "")
-                    || (recorded.copilotIntegrationTypeId ?? "") !== (current.typeId ?? ""))) {
-                    key = this._buildPoolKey({
-                        ...recorded,
-                        copilotIntegrationId: current.id,
-                        copilotIntegrationTypeId: current.typeId,
-                    });
+                const current = this._copilotIntegrationFor(normalizedRef);
+                const recordedId = recorded.byokOpenAi ? undefined : recorded.copilotIntegrationId;
+                const recordedType = recorded.byokOpenAi ? undefined : recorded.copilotIntegrationTypeId;
+                if (current && ((recordedId ?? "") !== (current.id ?? "") || (recordedType ?? "") !== (current.typeId ?? ""))) {
+                    recordedRoot = recorded.workspaceRoot;
+                    key = undefined;
                 }
             }
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
@@ -1899,7 +1900,7 @@ export class SessionManager {
                 } catch {
                     byokOpenAi = false;
                 }
-                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
+                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId) || recordedRoot;
                 const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
                 const integration = byokOpenAi ? undefined : this._copilotIntegrationFor(normalizedRef);
                 key = this._buildPoolKey({

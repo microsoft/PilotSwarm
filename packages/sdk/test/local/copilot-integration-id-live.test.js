@@ -117,11 +117,17 @@ describe.skipIf(!LIVE)(`a github type with copilotIntegrationId (live, ${MODEL},
                 } catch (error) {
                     outcome = { error: String(error?.message ?? error) };
                 }
-                const plainKey = m.sessionClientKeys.get(plain) ?? "";
+                // Both sessions recorded a key (a v1 key may be "": the worker token).
+                expect(m.sessionClientKeys.has(plain)).toBe(true);
+                const plainKey = m.sessionClientKeys.get(plain);
                 expect(plainKey).not.toContain("copilot-integration");
-                // The plain session never reused the configured runtime.
                 expect(plainKey).not.toBe(withIdKey);
-                if (plainKey) expect(m.clients.get(plainKey)).not.toBe(m.clients.get(withIdKey));
+                // The plain session never reused the configured runtime.
+                const withIdClient = m._lookupPooledClient(withIdKey);
+                const plainClient = m._lookupPooledClient(plainKey);
+                expect(withIdClient).toBeTruthy();
+                expect(plainClient).toBeTruthy();
+                expect(plainClient).not.toBe(withIdClient);
                 expect(outcome.served ?? []).toEqual([]);
                 expect(JSON.stringify(outcome)).toMatch(/not available/i);
             } finally { await m.shutdown(); }

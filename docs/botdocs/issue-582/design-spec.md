@@ -65,7 +65,7 @@ Three other places pick a runtime for a session of the type, and all use the sam
 | Place | What it does with the id |
 |---|---|
 | Session resume | Rebuilds the same key, so a cold resume lands on a runtime with the id. |
-| `getModelVisionInfo` | Reads the model list through a runtime with the type's id. It never borrows a started runtime of another id or type. A key recorded on an earlier turn is checked against the type's current id first. |
+| `getModelVisionInfo` | Reads the model list through a runtime with the type's id. It never borrows a started runtime of another id or type. A key recorded on an earlier turn is checked against the requested model's current id first. If they differ, the key is built again from the current transport and token. |
 | Regen LLM distiller (opt-in) | Starts its one-shot runtime with the variable when the resolved distiller model is on such a type. |
 
 The catalog load checks the field. It refuses the field on a type that is not `github`. It refuses a value that is not 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit. The error names the provider.
@@ -113,7 +113,7 @@ The reference is kept in design and in every name. These changes were made:
 | One helper, `copilotIntegrationEnv`, builds the environment part in both the session manager and the distiller. | One spelling of the variable name, used by every runtime start. |
 | The configuration reference also says that the image-support lookup and the regen distiller use the id. | Operators can see every place that the id reaches. |
 | The pool key also names the type that set the id, and the runtime registry keeps that type id on each personal instance. | The reference pooled by id only, so two types that named the same id shared one runtime. Requirement 2 says sessions of the type never share a runtime with another type. |
-| A cold image-support lookup checks a key recorded on an earlier turn against the type's current id, and rebinds it when they differ. | With the reference, a catalog change between turns made the lookup read models through the runtime of the old id. |
+| A cold image-support lookup checks a key recorded on an earlier turn against the requested model's current id. If they differ, it builds the key again from the current transport, token and SDK, and keeps the workspace. | With the reference, a catalog change or a model switch between turns made the lookup read models through the old runtime. |
 | The live test's negative control runs in the same manager as a served session of the configured type, on SDK v1 and v2. | The reference control ran alone, so it also passed without the feature. |
 | New unit tests cover the SDK v2 runtime env, the vision lookup, borrowing of started runtimes and the regen distiller. Others cover `resolveModelSessionOptions`, types that share an id, and the rebind. | These are new coverage: the reference tests did not exercise these paths. |
 
