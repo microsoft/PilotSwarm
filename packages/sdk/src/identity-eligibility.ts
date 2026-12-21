@@ -266,3 +266,33 @@ export function runAsMeWorkerFence(
         ? { ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: blocking }
         : { ok: true, reason: null, blockingWorkers: [] };
 }
+
+// ── Generic names (ASME-DELEAK): the same contracts, named for any identity; the old names stay until consumers move. ──
+
+export type IdentitySupportSource = RunAsMeSupportSource;
+export type IdentityEligibility = RunAsMeEligibility;
+export type IdentityEligibilityOptions = RunAsMeEligibilityOptions;
+export type IdentityEligibilitySnapshot = RunAsMeEligibilitySnapshot;
+export const identityEligibility = runAsMeEligibility;
+export const staticIdentitySupport = staticRunAsMeSupport;
+export const buildIdentityEligibilitySnapshot = buildRunAsMeEligibilitySnapshot;
+
+/** Where a worker publishes its eligibility snapshot (the PostgreSQL store, or a stand-in). */
+export interface IdentityEligibilityPublisher {
+    write(snapshot: IdentityEligibilitySnapshot): Promise<void>;
+}
+
+/** Publish an eligibility snapshot. True when written; false when there is no store or the write failed. Never throws. */
+export async function publishIdentityEligibility(
+    store: IdentityEligibilityPublisher | null | undefined,
+    snapshot: IdentityEligibilitySnapshot,
+): Promise<boolean> {
+    if (!store || typeof store.write !== "function") return false;
+    try {
+        await store.write(snapshot);
+        return true;
+    } catch (error: any) {
+        console.warn(`[PilotSwarm] identity eligibility was not published: ${error?.message ?? error}`);
+        return false;
+    }
+}

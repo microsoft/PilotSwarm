@@ -362,6 +362,9 @@ export {
     mcpToolPolicyGeneration,
     discoveryContext,
     rootBindRecord,
+    identityLookup,
+    identityBindingOf,
+    identityPinMatches,
 } from "./identity-registry.js";
 export {
     CREATE_SELECTOR_KEYS,
@@ -412,6 +415,8 @@ export type {
     ListBindableIdentitiesResult,
     SealedIdentityRegistry,
     SealIdentityRegistryOptions,
+    IdentityBinding,
+    IdentityLookup,
     DefaultIdentityConfiguration,
 } from "./identity-registry.js";
 // The credential PilotSwarm's service sites (managed-identity blob store, PostgreSQL AAD auth, Foundry) use instead of
@@ -720,6 +725,8 @@ export { loadSkills, loadSkillsSync, composeDeclaredSkillsPrompt } from "./skill
 export { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, listBundledAgentNames, agentSupportsDirectStart } from "./agent-loader.js";
 export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames } from "./mcp-loader.js";
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
+export { identityEligibility, staticIdentitySupport, buildIdentityEligibilitySnapshot, publishIdentityEligibility } from "./identity-eligibility.js";
+export type { IdentitySupportSource, IdentityEligibility, IdentityEligibilityOptions, IdentityEligibilitySnapshot, IdentityEligibilityPublisher } from "./identity-eligibility.js";
 export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA, RUN_AS_ME_WORKER_CHECK, runAsMeCopyKey, runAsMeWorkerFence } from "./identity-eligibility.js";
 export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource, RunAsMeToolContext, RunAsMeAgentEligibility, RunAsMeEligibilitySnapshot, RunAsMeWorkerFence } from "./identity-eligibility.js";
 export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind } from "./identity-mcp-paths.js";

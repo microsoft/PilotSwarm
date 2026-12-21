@@ -293,6 +293,18 @@ export interface RegisteredIdentity {
     readonly policy: Readonly<IdentityPolicy>;
 }
 
+/**
+ * A stored tree's identity, resolved by its exact registered name and its provider pin. Ids and non-secret keys only;
+ * no class or capability: what the identity may do is declared per exact name, and how it gets credentials is its
+ * provider's behaviour.
+ */
+export interface IdentityBinding {
+    readonly id: string;
+    readonly label: string;
+    /** The registered identity's provider binding key (identityProviderBindingKey). */
+    readonly providerKey: string;
+}
+
 /** One side of an interaction, from authenticated ingress and persisted state; never from caller fields. */
 export interface InteractionPartyRef {
     /** Registered identity id, or null when the session's identity is unknown. */
@@ -357,6 +369,12 @@ export interface SealedIdentityRegistry {
     legacyCandidate(sentinel: LegacyIdentitySentinel): RegisteredIdentity | null;
     /** The compatibility projection: owner-token broker identities are "user", everything else "default". */
     projectedMode(id: string): SessionIdentityMode;
+    /**
+     * The binding of a stored name under its provider pin, or null: an unknown, malformed or sentinel name, a custom
+     * provider (binding disabled), or a pin that is not exactly the identity's built-in provider key (missing, legacy,
+     * custom or another provider's). Never falls back to another identity.
+     */
+    bindingOf(name: unknown, providerPin: unknown): IdentityBinding | null;
     listBindable(principal: IdentityBindPrincipal | null, ctx: IdentityBindContext): ListBindableIdentitiesResult;
     /**
      * The identity a create binds to, bind-checked. `bindCheck: false` resolves the target only (syntax, unknown,
@@ -367,6 +385,10 @@ export interface SealedIdentityRegistry {
     /** F2, then F3, then F4 (cross-tree messages), then the sealed rule. */
     interaction(caller: InteractionPartyRef, target: InteractionPartyRef, kind: InteractionKind): InteractionDecision;
 }
+
+/** The registry as consumers read it: names and bindings, with no session mode and no identity class. */
+export type IdentityLookup = Readonly<Pick<SealedIdentityRegistry, "fingerprint" | "implicit" | "interactionMode" | "ids" | "get"
+    | "defaultIdentity" | "bindingOf" | "listBindable" | "resolveCreate" | "interaction">>;
 
 /** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0117 pin rule). */
 export type LegacyIdentityPins = Readonly<Partial<Record<LegacyIdentitySentinel, string | null>>>;
@@ -582,6 +604,17 @@ export function identityProviderBindingKey(identity: Pick<RegisteredIdentity, "p
 }
 
 /**
+ * Whether a stored provider pin binds this identity: only the exact key of its own built-in provider ("ambient" or
+ * "owner-token-broker"). Custom provider binding stays disabled: a source-text key cannot tell a changed credential
+ * configuration from an unchanged one, so no custom key binds, its own included. A legacy key (inferred from a stored
+ * mode), NULL or any other value never binds; there is no fallback.
+ */
+export function identityPinMatches(identity: Pick<RegisteredIdentity, "provider" | "providerKind">, pin: unknown): boolean {
+    if (identity.providerKind === "custom" || typeof pin !== "string") return false;
+    return pin === identityProviderBindingKey(identity);
+}
+
+/**
  * Policy fields that are display text, not configuration: kept out of the fingerprint, so a wording change does not
  * strand queued work (Developer default pending Architect, Q1). Every surface still reads the live text.
  */
@@ -729,6 +762,12 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
         get: (id) => (typeof id === "string" ? byId.get(id) ?? null : null),
         defaultIdentity: () => defaultIdentity,
         legacyCandidate,
+        bindingOf(name, providerPin) {
+            if (typeof name !== "string" || !IDENTITY_ID_PATTERN.test(name)) return null;
+            const identity = byId.get(name);
+            if (!identity || !identityPinMatches(identity, providerPin)) return null;
+            return Object.freeze({ id: identity.id, label: identity.label, providerKey: identityProviderBindingKey(identity) });
+        },
         projectedMode: (id) => (byId.get(id)?.providerKind === "owner-token-broker" ? "user" : DEFAULT_IDENTITY_MODE),
 
         listBindable(principal, ctx) {
@@ -873,6 +912,28 @@ export function systemSessionIdentityId(): string | null {
 /** This process's sealed registry; the first read seals it (an SDK client without a worker or portal). */
 export function identityRegistry(): SealedIdentityRegistry {
     return sealed ?? sealIdentityRegistry();
+}
+
+/** This process's sealed registry as consumers read it: no session mode. The first read seals it. */
+export function identityLookup(): IdentityLookup {
+    const registry = identityRegistry();
+    return Object.freeze({
+        fingerprint: registry.fingerprint,
+        implicit: registry.implicit,
+        interactionMode: registry.interactionMode,
+        ids: registry.ids,
+        get: registry.get,
+        defaultIdentity: registry.defaultIdentity,
+        bindingOf: registry.bindingOf,
+        listBindable: registry.listBindable,
+        resolveCreate: registry.resolveCreate,
+        interaction: registry.interaction,
+    });
+}
+
+/** The binding of a stored name under its provider pin in this process's sealed registry (SealedIdentityRegistry.bindingOf). */
+export function identityBindingOf(name: unknown, providerPin: unknown): IdentityBinding | null {
+    return identityRegistry().bindingOf(name, providerPin);
 }
 
 /** True once this process's registry is sealed. */
