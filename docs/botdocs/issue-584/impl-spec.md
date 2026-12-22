@@ -1,0 +1,54 @@
+# Implementation spec: issue #584
+
+Read `design-spec.md` first. Paths are under `packages/sdk/` unless they start with `docs/`. The steps are in order.
+
+## Part 1: the stored visit
+
+| Step | File | Change |
+|---|---|---|
+| 1 | `src/migrations/workflow-turn-visit-0113.ts` | New. The column `sessions.workflow_turn_visit`, `cms_workflow_newest_visit`, the six-argument `cms_turn_start`, the five-argument form that calls it, and the backfill. |
+| 2 | `src/cms-migrations.ts` | Register version `0113`, name `workflow_turn_visit`. |
+| 3 | `src/migrations/0113_diff.md` | The diff note. |
+| 4 | `src/cms.ts` | `turnStart` takes an optional last argument `promptIds`. The SQL call gets the sixth argument only when it is given. |
+| 5 | `src/session-proxy.ts` | Turn start passes the turn's client message ids. |
+| 6 | `src/workflow/store.ts` | `readTurnVisit` reads `workflow_turn_visit` for a turn whose ids name no visit. The search of `session_events` goes away. |
+
+```sql
+-- inside cms_turn_start, after the row lock and the stale check
+v_visit := COALESCE(cms_workflow_newest_visit(p_session, array_append(v_named, v_visit)), v_visit);
+```
+
+## Part 2: a refused turn is kept
+
+| Step | File | Change |
+|---|---|---|
+| 1 | `src/types.ts` | Optional fields: `workflowStep` on a gate's wait, `notRun` on a stopped turn, `parked` on `pendingChildDigest`. |
+| 2 | `src/session-proxy.ts` | `withWorkflowStep` marks a gate's wait when `readWorkflowLineage` says that the session is an agent state's. A turn that is not run for its visit returns `notRun: true`. |
+| 3 | `src/orchestration/state.ts` | `OwnedRetry` gets the optional fields `refused`, `note` and `childDigest`, checked on restore. `gateHoldsTurn(state)`. `TurnAttempt`, what an attempt starts with. |
+| 4 | `src/orchestration/turn.ts` | `processPrompt` records the attempt in `runtime.turnAttempt`, and takes `refused` (words and note apart, nothing parsed). `keepRefusedTurn` puts the refused attempt in `ownedRetry`. Both gates use it when `workflowStep` is set. |
+| 5 | `src/orchestration/queue.ts` | While `gateHoldsTurn`: `decide` starts nothing, queued work does not release the timer, and an arriving prompt or provider wake ends the wait. `fireActiveTimer` clears a gate's timer without a wake item. |
+| 6 | `src/orchestration/lifecycle.ts` | "Retry now", a workspace change and a model switch end the wait with no wake text. A context regeneration puts its package at the start of the refused turn's note. |
+| 7 | `src/provider-budgets.ts`, `src/provider-wake.ts` | `PROVIDER_WAKE_SENDER` and `isProviderWakeSender`. |
+
+```ts
+/** A refused turn waits for a gate: it is owed, and the gate's timer is armed. */
+export function gateHoldsTurn(state: DurableSessionState): boolean {
+    return state.ownedRetry?.refused === true && timerGate(state.activeTimer) !== undefined;
+}
+```
+
+## Part 3: child updates of a turn that is not run
+
+| Step | File | Change |
+|---|---|---|
+| 1 | `src/orchestration/lifecycle.ts` | `takeChildDigestForTurn` puts the buffered updates into a turn's text and keeps them as data. `joinChildDigests` is the existing join, as a function. |
+| 2 | `src/orchestration/turn.ts` | On `notRun`, the attempt's updates go back to `pendingChildDigest` with `parked: true`. A failed turn's retry carries them too. |
+| 3 | `src/orchestration/queue.ts`, `agents.ts` | A parked digest opens no window and starts no turn, also when a late status shows that all sub-agents are settled. The next prompt, timer or new update takes it. |
+
+## Part 4: models and documents
+
+| Step | File | Change |
+|---|---|---|
+| 1 | `docs/formal/workflow/continued-session/WfTurnVisit.tla` | New module and 14 cases (`gen-cases.py`), `CORRESPONDENCE-issue584.md`, the README and `SHA256SUMS`. |
+| 2 | `docs/formal/session-orchestration/OwnedRetry.tla` | `GateRefuses`, `GateWaitEnds`, 6 cases, `CORRESPONDENCE-issue584-gr1.md`. |
+| 3 | `docs/developer/building/workflow-sessions.md`, `docs/architecture/orchestration/design.md`, `docs/proposals/session-workspaces.md` | The rule of the turn's visit, and the kept turn. |
