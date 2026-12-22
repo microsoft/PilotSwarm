@@ -459,6 +459,7 @@ export class PilotSwarmClient {
             await this._catalog.createSession(sessionId, {
                 ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
                 ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
+                ...(config?.[WORKFLOW_STEP_PARENT] === true && config.parentSessionId ? { workflowStep: true } : {}),
                 model: resolvedConfig.model,
                 reasoningEffort: resolvedConfig.reasoningEffort ?? undefined,
                 contextTier: resolvedConfig.contextTier ?? undefined,

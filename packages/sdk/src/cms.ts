@@ -1322,6 +1322,12 @@ export interface SessionCatalog {
          */
         refuseDeleted?: boolean;
         /**
+         * Row 13: this create is a Workflow agent step under `parentSessionId` (a Workflow). An existing live row with this id
+         * is used only when it is that Workflow's child with the Workflow's identity name, provider binding and owner pair (and
+         * tree root, in an owner-bound tree); anything else refuses with IDENTITY_STEP_MISMATCH before any write.
+         */
+        workflowStep?: boolean;
+        /**
          * Identity sessions (migration 0114): "user" creates a ROOT bound to `owner`'s identity (only when
          * the sealed identity registry lists Run-as-me). Children never pass it: they inherit their parent's identity.
          */
@@ -2186,6 +2192,35 @@ export class PgSessionCatalog implements SessionCatalog {
         }
     }
 
+    /**
+     * Row 13 (R13-G1): under the parent's lock (taken first) and then the row's own FOR UPDATE, before any write: an existing live row with a Workflow
+     * agent step's id must be that Workflow's child, with its identity name, provider binding and owner pair, and its tree
+     * root when the tree is owner-bound. Otherwise IDENTITY_STEP_MISMATCH and the transaction is rolled back: another
+     * session's row, creation config and events are never touched, and nothing is sent to it. No row: the insert inherits.
+     */
+    private async requireWorkflowStepRowLocked(client: import("pg").PoolClient, sessionId: string, parentSessionId: string): Promise<void> {
+        const s = `"${this.sql.schema}"`;
+        const { rows } = await client.query(
+            `SELECT c.parent_session_id, c.deleted_at, c.identity, c.identity_binding, c.identity_provider, c.identity_subject,
+                    COALESCE(c.root_session_id, c.session_id) AS root,
+                    p.identity AS p_identity, p.identity_binding AS p_binding, p.identity_provider AS p_provider,
+                    p.identity_subject AS p_subject, COALESCE(p.root_session_id, p.session_id) AS p_root
+               FROM ${s}.sessions c JOIN ${s}.sessions p ON p.session_id = $2
+              WHERE c.session_id = $1
+                FOR UPDATE OF c`, [sessionId, parentSessionId]);
+        const row = rows[0];
+        if (!row || row.deleted_at) return;
+        const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+        if (row.parent_session_id === parentSessionId && same(row.identity, row.p_identity) && same(row.identity_binding, row.p_binding)
+            && same(row.identity_provider, row.p_provider) && same(row.identity_subject, row.p_subject)
+            && (row.p_provider === null || row.root === row.p_root)) {
+            return;
+        }
+        throw new IdentitySessionError(
+            `Spawn under refused: session ${sessionId} is not an agent step of Workflow ${parentSessionId} in its identity tree.`,
+            SPAWN_IDENTITY_MISMATCH, 403);
+    }
+
     private async requireSpawnedRowLocked(client: import("pg").PoolClient, sessionId: string, parentSessionId: string,
         expected: WorkflowSpawnBinding): Promise<void> {
         const s = `"${this.sql.schema}"`;
@@ -2325,6 +2360,8 @@ export class PgSessionCatalog implements SessionCatalog {
         childBudget?: { max: number } | null;
         /** Review DRR-1: refuse a deleted row (SESSION_DELETED) instead of reviving it; see the interface. */
         refuseDeleted?: boolean;
+        /** Row 13: a Workflow agent step; see the interface. */
+        workflowStep?: boolean;
         /** Identity sessions (migration 0114); see the interface. */
         identityMode?: SessionIdentityMode;
         /** The registered identity a new root binds to (migration 0114); resolved and bind-checked by the caller. */
@@ -2397,6 +2434,11 @@ export class PgSessionCatalog implements SessionCatalog {
                         `Create refused: session ${opts.parentSessionId} is an identity session; only its owner can create children under it.`);
                 }
             }
+            // Row 13 lock order: the id's advisory lock (refuseDeleted, which every agent step sets), the parent
+            // (lockLiveParent above), then this step row FOR UPDATE, before any write in this transaction (the create
+            // procedure, creation config, model columns), so a refusal writes nothing and nothing is sent or recorded. A
+            // missing row is not locked here; the check runs again on the stored row right after the create procedure.
+            if (opts?.workflowStep && opts.parentSessionId) await this.requireWorkflowStepRowLocked(client, sessionId, opts.parentSessionId);
             if (opts?.refuseDeleted) {
                 // Review DRR-1: the row is locked first, so a deletion either committed before (refused here) or waits for
                 // this creation and applies after it; a deleted row is never revived by cms_create_session's upsert.
@@ -2453,6 +2495,10 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
 
+            // Row 13: a row that did not exist at the check above (a concurrent create committed it while this insert waited on
+            // its unique key) is left as it was by the create procedure's conflict path (it updates only a deleted row). Read
+            // the stored row again, now locked FOR UPDATE, before the creation-config and model-column writes below.
+            if (opts?.workflowStep && opts.parentSessionId) await this.requireWorkflowStepRowLocked(client, sessionId, opts.parentSessionId);
             if (bindContext) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BIND_CONTEXT_GUC]);
             if (bindingKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
             if (writeName) {

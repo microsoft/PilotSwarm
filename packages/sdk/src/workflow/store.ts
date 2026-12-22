@@ -289,6 +289,8 @@ export interface WorkflowRunRow {
      * Undefined when the schema or the row source does not carry it.
      */
     identity?: string | null;
+    /** The run's persisted provider binding key (migration 0114), with the identity name. */
+    identityBinding?: string | null;
     identityProvider?: string | null;
     identitySubject?: string | null;
     /** Re-run from a chosen visit provenance & cut guard (migration 0104). */
@@ -690,6 +692,7 @@ function runFrom(row: Row): WorkflowRunRow {
         decisionProviderBindings: Object.hasOwn(row, "decision_provider_bindings")
             ? strOrNull(row, "decision_provider_bindings") : null,
         ...(Object.hasOwn(row, "identity") ? { identity: strOrNull(row, "identity"),
+            ...(Object.hasOwn(row, "identity_binding") ? { identityBinding: strOrNull(row, "identity_binding") } : {}),
             identityProvider: Object.hasOwn(row, "identity_provider") ? strOrNull(row, "identity_provider") : null,
             identitySubject: Object.hasOwn(row, "identity_subject") ? strOrNull(row, "identity_subject") : null } : {}),
         rerunOfWorkflowSessionId: Object.hasOwn(row, "rerun_of_workflow_session_id") ? strOrNull(row, "rerun_of_workflow_session_id") : null,

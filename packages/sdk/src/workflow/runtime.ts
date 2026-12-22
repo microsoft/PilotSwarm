@@ -2401,6 +2401,26 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, state: node.id, setting: refusal.setting });
     };
 
+    /**
+     * Row 13: a script, Decision or agent step starts its effect only while its run's persisted identity binding (copied
+     * from the Workflow at the run's insert, migration 0114) is still the Workflow's: the identity name, provider binding
+     * and owner pair. Anything else refuses the step (forbidden, IDENTITY_STEP_MISMATCH) before a process, provider call or
+     * child session. A spawn compares the same under the parent's lock (cms.ts requireSpawnBindingLocked).
+     */
+    const runBindingRefusalOf = async (run: WorkflowRunRow): Promise<NodeResultInput | null> => {
+        if (run.identity === undefined || typeof deps.catalog.getSessionIdentity !== "function") return null;
+        const identity = await deps.catalog.getSessionIdentity(run.workflowSessionId);
+        if (identity && identity.identity === undefined) return null;
+        const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+        if (identity && same(run.identity, identity.identity) && same(run.identityProvider, identity.provider)
+            && same(run.identitySubject, identity.subject)
+            && (run.identityBinding === undefined || identity.binding === undefined || same(run.identityBinding, identity.binding))) {
+            return null;
+        }
+        return runtimeError("forbidden", `${IDENTITY_STEP_MISMATCH}: Workflow ${run.workflowSessionId} is not the identity its run `
+            + "recorded; this step was not started.", { code: IDENTITY_STEP_MISMATCH });
+    };
+
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
         const input = record(rawInput, "enter input");
         const runId = text(input.runId, "runId");
@@ -3450,6 +3470,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const kindRefusal = await stepKindRefusalOf(run, node);
         if (kindRefusal) return { kind: "result", result: kindRefusal };
+        const bindingRefusal = await runBindingRefusalOf(run);
+        if (bindingRefusal) return { kind: "result", result: bindingRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Decision state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3548,6 +3570,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const kindRefusal = await stepKindRefusalOf(run, node);
         if (kindRefusal) return { kind: "result", result: kindRefusal };
+        const bindingRefusal = await runBindingRefusalOf(run);
+        if (bindingRefusal) return { kind: "result", result: bindingRefusal };
         // Scripts run in identity session trees too, but never with the worker's credentials. Each
         // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
         // entry is stored or any process starts: an explicit "default" answer, as always; "user" (an identity tree), credential-
@@ -4175,6 +4199,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         {
             const kindRefusal = await stepKindRefusalOf(run, nodeOf(await irOf(run), begun.node.nodeId));
             if (kindRefusal) return fail({ ...kindRefusal, winner: "controller" });
+            const bindingRefusal = await runBindingRefusalOf(run);
+            if (bindingRefusal) return fail({ ...bindingRefusal, winner: "controller" });
         }
         let cycle: WorkflowAgentCycle | null = null;
         let rerunRecap: WorkflowAgentRerunRecap | null = null;
