@@ -432,7 +432,7 @@ export {
     configureServiceCredential, ServiceCredentialError, SERVICE_CREDENTIAL_INVALID, SERVICE_CREDENTIAL_SEALED,
 } from "./service-credential.js";
 // Migrate-only runbook step: apply pending CMS (session catalog) migrations to a schema without starting a worker.
-export { runCmsMigrations } from "./cms-migrator.js";
+export { runCmsMigrations, assertStoreReaderFloor, STORE_READER_GENERATION, STORE_READER_FLOOR_TOO_HIGH } from "./cms-migrator.js";
 // The retired PILOTSWARM_USER_SESSION_* settings (refused at startup) and the session-interaction helper.
 export {
     USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTINGS_RETIRED, assertNoUserSessionSettings, sessionInteractionPermits, WORKFLOWS_NOT_AS_YOU,

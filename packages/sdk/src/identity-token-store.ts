@@ -1,5 +1,5 @@
 /**
- * The PG store behind the user token broker (migration 0113).
+ * The PG store behind the user token broker (migration 0115).
  *
  * A handoff answers exactly one request and is taken by that
  * request id only. Every tree has a generation; cancel and delete bump it and
@@ -23,7 +23,7 @@ import {
 
 export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
 export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
-/** A handoff ends with its request, and never later than this after the answer (migration 0114). */
+/** A handoff ends with its request, and never later than this after the answer (migration 0115). */
 export const IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS = 24 * 60 * 60_000;
 
 export interface IdentityTokenOwner { provider: string; subject: string }
@@ -269,11 +269,11 @@ const MS = (column: string) => `(EXTRACT(EPOCH FROM ${column}) * 1000)::float8`;
 const TS = (param: string) => `to_timestamp(${param}::float8 / 1000.0)`;
 
 /** Surface the trigger's IDENTITY_TOKEN_* code as a typed error. */
-// Migration 0113: the insert trigger refuses a request, handoff or token row without this writer epoch.
+// Migration 0115: the insert trigger refuses a request, handoff or token row without this writer epoch.
 const WRITER_EPOCH = 1;
 
 /**
- * Migration 0113: request, handoff, token and waiting rows are visible and writable only on a connection that sets
+ * Migration 0115: request, handoff, token and waiting rows are visible and writable only on a connection that sets
  * this release epoch. The session catalog sets it on every connection it opens; an older build sets nothing.
  */
 export const IDENTITY_TOKEN_RELEASE_SETTING = "pilotswarm.identity_epoch";
@@ -320,7 +320,7 @@ function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner
 export const IDENTITY_TOKEN_LOGIN_BYPASSES_RLS = "IDENTITY_TOKEN_LOGIN_BYPASSES_RLS";
 
 /**
- * The release fence (migration 0113) is row-level security, and a superuser or BYPASSRLS role skips it. Refuse such a
+ * The release fence (migration 0115) is row-level security, and a superuser or BYPASSRLS role skips it. Refuse such a
  * login (the current role, so a SET ROLE counts) before it reads or writes a user token.
  */
 export async function checkIdentityTokenLogin(pool: any): Promise<void> {
@@ -386,7 +386,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 await client.query("BEGIN");
                 let result: Awaited<ReturnType<IdentityTokenStore["createApprovalRequestOnce"]>>;
                 try {
-                    // The tree lock first (the order of every token-row write, migration 0113): a second asker waits here
+                    // The tree lock first (the order of every token-row write, migration 0115): a second asker waits here
                     // and then sees the first one's committed request.
                     await client.query(`SELECT ${s}.cms_identity_token_lock_tree($1)`, [row.rootSessionId]);
                     const { rows: open } = await client.query(
@@ -508,7 +508,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                         const stop = await client.query(`SELECT stopped FROM ${s}.identity_token_stop WHERE id = 1 FOR SHARE`);
                         if (stop.rows[0]?.stopped !== false) throw identityTokenStoppedError();
                     }
-                    // Lock order is generation row, then token rows (migration 0113): take the tree lock before the request.
+                    // Lock order is generation row, then token rows (migration 0115): take the tree lock before the request.
                     await client.query(
                         `SELECT ${s}.cms_identity_token_lock_tree(r.root_session_id) FROM ${s}.identity_token_requests r WHERE r.request_id = $1`,
                         [input.requestId],
@@ -585,7 +585,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const generation = Number.isSafeInteger(input.generation) ? input.generation : null;
             const ownerGeneration = Number.isSafeInteger(input.ownerGeneration) ? input.ownerGeneration : null;
             // A write from before a revoke (tree or owner) is refused; a fresh one replaces a refused row. The insert
-            // holds the tree generation (migration 0113), so a write that waited behind an eviction or revoke is refused.
+            // holds the tree generation (migration 0115), so a write that waited behind an eviction or revoke is refused.
             let result;
             try {
                 result = await pool.query(
@@ -673,7 +673,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             try {
                 await client.query("BEGIN");
                 try {
-                    // Lock the tree generation first (the lock every token-row insert takes, migration 0113), then,
+                    // Lock the tree generation first (the lock every token-row insert takes, migration 0115), then,
                     // in a new statement that sees every write committed before the lock, move it on only while the
                     // refused row version is still the stored one. A renewal that committed first wins and survives;
                     // a write that waits behind this lock is refused as an older generation.
@@ -770,7 +770,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                         const bumped = await client.query(
                             `INSERT INTO ${s}.identity_token_generations (root_session_id, generation, updated_at)
                              SELECT x.session_id, 1, now() FROM ${s}.sessions x
-                              WHERE x.session_id = $1 AND x.identity_mode = 'user' AND x.deleted_at IS NULL
+                              WHERE x.session_id = $1 AND x.identity_binding = 'owner-token-broker' AND x.identity_provider IS NOT NULL AND x.deleted_at IS NULL
                                 AND x.identity_provider = $2 AND x.identity_subject = $3
                                 AND COALESCE(x.root_session_id, x.session_id) = x.session_id
                              ON CONFLICT (root_session_id) DO UPDATE

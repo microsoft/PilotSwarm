@@ -32,16 +32,32 @@ false, facts: "off" }`); interaction across trees is the registered interaction 
 
 ### A session tree is pinned to its identity's credential provider
 
-A new root stores the provider binding of its identity (CMS migration 0121): a non-secret key, `ambient`,
-`owner-token-broker`, or `custom:` plus a sha256 of a custom provider's id and `getToken` source. Children inherit it,
-Workflow runs copy it, and it never changes. When a deployment gives the same identity id another provider, its
+A new root stores the provider binding of its identity (CMS migration 0114): a non-secret key of a built-in provider,
+`ambient` or `owner-token-broker` (custom provider binding is disabled). Children inherit it, Workflow runs copy it, and
+it never changes. When a deployment gives the same identity id another provider, its
 existing trees are refused with `503 IDENTITY_LOOKUP_UNAVAILABLE` even when the mode is unchanged (ambient to custom,
 custom A to custom B): at turn start, at child or Workflow step create, before a governed Workflow step, when a tool
 call's caller is resolved and at each owner-token use. Nothing is opened, written or sent. A missing, unknown or
-malformed key refuses too. Rows that existed when 0121 ran are marked as proven legacy rows (`legacy:` plus the
-provider kind of their stored mode) and resume while their identity keeps that built-in provider. A named root written
-after 0121 without a key (an older writer during a rolling upgrade) is refused. New roots bind to the provider registered
-at the time; there is no deployment-wide pin.
+malformed key refuses too. Storage supplies no key: a root create that names no registered identity and built-in pin
+(an older writer during a rolling upgrade, for example) is refused and writes no row. New roots bind to the provider
+registered at the time; there is no deployment-wide pin.
+
+### Identity migrations in their final form, and the upgrade from main
+
+CMS migration 0113 `reader_floor` runs first, in its own transaction: it creates `store_reader_floor` with minimum
+reader generation 2, never lowered. The SDK exports `STORE_READER_GENERATION` (2) and refuses a store whose floor is
+higher (`STORE_READER_FLOOR_TOO_HIGH`), before and after migrating, with nothing changed.
+
+The identity schema is CMS migrations 0114 `logical_identities`, 0115 `identity_token_store` and 0116
+`identity_eligibility`, after main's 0112 and the reader floor. Sessions store the exact identity name, the provider pin and, for an
+owner-bound tree, the owner pair; there is no session mode column, sentinel name or inferred pin. On a database with
+exactly main's history through 0112 (then 0113), 0114 binds the existing sessions once, in one transaction, to the registry's
+default identity with the `ambient` pin, only when that default is on the ambient provider, not owner-bound,
+shareable, declares no wider features or session policy, and no tool or MCP method visible to it runs as an owner-bound
+or non-ambient identity (a deployment without identity configuration has `default`). Otherwise it stops with nothing changed but the reader floor
+(`IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE`, or `IDENTITY_UPGRADE_UNPROVEN` for other history). Owners, shares,
+visibility, groups, queues and timestamps are unchanged; nothing is rebound later. A database that recorded an interim
+PR 457 build's identity migrations is refused (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset.
 
 ### Durable signals and webhooks never target a Run-as-me session
 
@@ -78,10 +94,10 @@ shows them (rows the picker shows disabled are left out), and the session's boun
 session state on every call (the tree's owner and the session's binding), the same in sub-agents, Workflow steps and
 scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
 descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
-change. The owner's picker context is the one the tree's root was created in: migration 0120 stores
+change. The owner's picker context is the one the tree's root was created in: migration 0114 stores
 `{ surface, personSignedIn }` on the root (`sessions.identity_bind_context`) from the context the create boundary
-verified; it never changes, and children, Workflow sessions and steps read their root's. A root without one (created
-before 0120) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
+verified; it never changes, and children, Workflow sessions and steps read their root's. A root without one (one bound
+by the upgrade from main) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
 
 As Me (any owner-bound identity) is shown only where a person signed in: a portal Entra sign-in, or MCP or the SDK in
 Web API mode after `pilotswarm auth login`. It is hidden for direct-store SDK and MCP callers, the worker's
@@ -215,7 +231,7 @@ continue-as-new onto the current handler.
 (`orchestration_1_0_89/`), so a session regenerating on 1.0.89 when the new workers start replays unchanged and
 finishes deterministically; it moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed,
 except in an environment that ran a PR 457 build before this release: drain or reset it first (its 1.0.89 sessions and
-its CMS migrations 0112..0119 were numbered differently; `docs/developer/deploy/aks.md`).
+its interim CMS identity migrations are refused; `docs/developer/deploy/aks.md`).
 
 ### Workflow steps run under the tree's one identity
 
@@ -251,14 +267,13 @@ approval for the same tree, owner, resource and target is pending, and otherwise
 
 Each registered identity's `policy.sharing` now decides sharing for its sessions, not the stored identity mode. A
 `"private"` identity's sessions cannot be shared, and their existing grants and shared visibility no longer give
-anyone access; an `"allowed"` identity shares normally. CMS migration 0118 adds `identity_sharing`, which each process
+anyone access; an `"allowed"` identity shares normally. CMS migration 0114 adds `identity_sharing`, which each process
 writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
 Nothing is revoked: a private identity's stored grants, shared visibility and public canvas links stay, give no
 non-owner a read (the access check, the session lists, the agent session list and every public canvas link read follow
 the current policy; the portal enforces it even with ownership enforcement off), and apply again if the identity is
-allowed later. CMS migration 0119 stores a new session of a private identity's tree as private, whatever visibility its
-create names. A stored named identity that does not resolve is private; legacy rows follow their pinned identity, or
-their mode when the pin does not resolve.
+allowed later. CMS migration 0114 stores a new session of a private identity's tree as private, whatever visibility its
+create names. A stored identity that does not resolve is private.
 
 ### Deployment-defined identities
 

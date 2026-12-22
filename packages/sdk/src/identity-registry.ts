@@ -241,7 +241,7 @@ export function discoveryContext(surface: IdentityBindContext["surface"], person
     return { surface, route: "discovery", restrictedClient: personSignedIn !== true };
 }
 
-/** REQ16: a root's stored record (migration 0120): its surface, and a person only where the portal verified one. */
+/** REQ16: a root's stored record (migration 0114): its surface, and a person only where the portal verified one. */
 export interface RootBindRecord {
     readonly surface: IdentityBindContext["surface"];
     readonly personSignedIn: boolean;

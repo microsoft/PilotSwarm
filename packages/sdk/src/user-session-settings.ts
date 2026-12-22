@@ -58,9 +58,9 @@ export function assertNoUserSessionSettings(
 export interface InteractionParty {
     /** "default" or "user"; anything else is unknown and permits nothing. */
     identityMode?: string | null;
-    /** The stored identity name (CMS 0117), when the row has one; resolved through the identity registry. */
+    /** The stored identity name (CMS 0114), when the row has one; resolved through the identity registry. */
     identityId?: string | null;
-    /** The stored provider pin (CMS 0121), resolved with the name; missing or wrong: the party is unknown. */
+    /** The stored provider pin (CMS 0114), resolved with the name; missing or wrong: the party is unknown. */
     binding?: string | null;
     identity?: { provider?: string | null; subject?: string | null } | null;
     rootSessionId?: string | null;

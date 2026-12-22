@@ -1,6 +1,6 @@
 /**
- * Identity sessions: a session created under its owner's identity
- * context (sessions.identity_mode = 'user', migration 0113). The identity is
+ * Identity sessions: a session tree bound at its root to an exact registered identity name and its provider pin
+ * (sessions.identity, sessions.identity_binding, migration 0114); an owner-bound tree also stores its owner pair. The identity is
  * bound at creation and never changes; the session cannot be shared, and it
  * can only be reached by its owner (portal) or from its own spawn tree
  * (agent tools). Children inherit the identity.
@@ -34,12 +34,12 @@ export interface SessionIdentity {
     provider: string | null;
     subject: string | null;
     rootSessionId: string | null;
-    /** Immutable per catalog row (CMS 0113); a reused session ID gets a new one. */
+    /** Immutable per catalog row (CMS 0114); a reused session ID gets a new one. */
     incarnation?: string | null;
-    /** The stored identity name (CMS 0117): a registered id or a legacy sentinel. Absent on older catalogs. */
+    /** The stored identity name (CMS 0114): a registered id or a legacy sentinel. Absent on older catalogs. */
     identity?: string | null;
     /**
-     * The provider binding key the tree was pinned to at root creation (CMS 0121), or null when none was pinned.
+     * The provider binding key the tree was pinned to at root creation (CMS 0114), or null when none was pinned.
      * Absent (undefined) only from a catalog that does not report bindings.
      */
     binding?: string | null;
@@ -109,7 +109,7 @@ export function boundSessionIdentity(stored: Pick<SessionIdentity, "identity" | 
 }
 
 /**
- * The stored provider binding key of a catalog row (CMS 0121), as resolveSessionIdentityId takes it: the key, null when
+ * The stored provider binding key of a catalog row (CMS 0114), as resolveSessionIdentityId takes it: the key, null when
  * the row has none (refused for a named row), or undefined when the catalog did not report bindings at all. A getter
  * that throws reads as null (refused), never as undefined.
  */
@@ -173,11 +173,21 @@ export function sessionIsOwnerBound(identity: SessionIdentity | null | undefined
     return bound ? bound.ownerBound === true : true;
 }
 
-/** A session's stored identity from its catalog row (identity_mode, identity_provider, identity_subject, root_session_id,
- * incarnation, identity). Only an explicit catalog mode counts; anything else is unknown (null), and callers fail closed. */
+/**
+ * The compatibility mode of a stored row (wire field identityMode, removed in commit 5b), projected from its stored
+ * provider pin: the owner-token broker pin (an owner-bound tree, which stores its owner pair) is "user", the ambient
+ * pin "default". Any other or a missing pin is unknown (null). It is never stored, and nothing resolves through it alone:
+ * every reader still resolves the stored name with its pin.
+ */
+export function storedIdentityMode(binding: unknown): SessionIdentityMode | null {
+    return binding === "owner-token-broker" ? "user" : binding === "ambient" ? DEFAULT_IDENTITY_MODE : null;
+}
+
+/** A session's stored identity from its catalog row (identity, identity_binding, identity_provider, identity_subject,
+ * root_session_id, incarnation). A row read without a known pin is unknown (null), and callers fail closed. */
 export function sessionIdentityFromRow(row: any): SessionIdentity | null {
-    if (!row || (row.identity_mode !== "user" && row.identity_mode !== DEFAULT_IDENTITY_MODE)) return null;
-    const mode: SessionIdentityMode = row.identity_mode;
+    const mode = row ? storedIdentityMode(row.identity_binding) : null;
+    if (!mode) return null;
     return {
         mode,
         provider: mode === "user" ? (row.identity_provider ?? null) : null,
@@ -185,8 +195,7 @@ export function sessionIdentityFromRow(row: any): SessionIdentity | null {
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
         incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
         identity: typeof row.identity === "string" && row.identity ? row.identity : null,
-        // Only a row read with the 0121 column carries the key (null when none was pinned).
-        ...("identity_binding" in row ? { binding: typeof row.identity_binding === "string" ? row.identity_binding : null } : {}),
+        binding: row.identity_binding,
     };
 }
 
@@ -511,7 +520,7 @@ export async function checkSessionInteraction(
 export const SESSION_IDENTITY_ROW: unique symbol = Symbol("pilotswarm.sessionIdentityRow");
 export interface SessionIdentityRow {
     identityId: string | null;
-    /** The tree's provider pin (CMS 0121); resolved with identityId, never the mode. */
+    /** The tree's provider pin (CMS 0114); resolved with identityId, never the mode. */
     binding?: string | null;
     identity: { provider: string; subject: string } | null;
 }
@@ -530,7 +539,7 @@ export function filterIdentityVisibleSessions<T extends {
     const callerRoot = callerIdentity?.rootSessionId || null;
     return rows.filter((row) => {
         const root = row.rootSessionId || row.sessionId;
-        // A tree has one binding (migration 0113 triggers): a row of the caller's own tree carries the caller's.
+        // A tree has one binding (migration 0114 triggers): a row of the caller's own tree carries the caller's.
         const ownTree = callerIdentity && callerRoot && root === callerRoot;
         const stored = (row as { [SESSION_IDENTITY_ROW]?: SessionIdentityRow })[SESSION_IDENTITY_ROW];
         return interactionAllowed(caller, {
@@ -632,9 +641,9 @@ export function applyIdentitySharing<T extends { visibility: string; viewerShare
     return { ...access, sharing, ...typed, visibility: "private", viewerShareAccess: null };
 }
 
-const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:"];
+const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:", "IDENTITY_BINDING_REQUIRED:"];
 
-/** True for an identity-session trigger RAISE (migration 0113) or an IdentitySessionError. */
+/** True for an identity-session trigger RAISE (migration 0114) or an IdentitySessionError. */
 export function isIdentitySessionRefusal(error: unknown): boolean {
     if (error instanceof IdentitySessionError) return true;
     const message = String((error as { message?: unknown } | null)?.message ?? "").trim();
@@ -1088,9 +1097,10 @@ export async function assertWorkflowStepRow(
     }
 }
 
-/** Transaction-local request the 0113 triggers read (fields joined by chr(31)). */
+/** Transaction-local request the 0114 triggers read (fields joined by chr(31)). */
 export const IDENTITY_REQUEST_GUC = "pilotswarm.identity_request";
 
+/** The owner pair of one new owner-bound root: 'owner' chr(31) provider chr(31) subject chr(31) session id. */
 export function identityRequestValue(provider: string, subject: string, sessionId: string): string {
-    return ["user", provider, subject, sessionId].join("\x1f");
+    return ["owner", provider, subject, sessionId].join("\x1f");
 }

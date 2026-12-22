@@ -108,12 +108,15 @@ export function validateMigrationEntries(migrations: MigrationEntry[]): void {
  * @param schema    - target schema name (e.g. "copilot_sessions", "pilotswarm_facts")
  * @param migrations - ordered list of migrations to apply
  * @param lockSeed  - unique seed per system so different schemas don't block each other
+ * @param verifyApplied - optional: checks the recorded (version, name) rows under the lock, before any migration runs;
+ *                    a throw stops the run with nothing applied
  */
 export async function runMigrations(
     pool: any,
     schema: string,
     migrations: MigrationEntry[],
     lockSeed: number,
+    verifyApplied?: (applied: Array<{ version: string; name: string }>) => void,
 ): Promise<void> {
     validateMigrationEntries(migrations);
     const lockKey = hashSchemaName(schema, lockSeed);
@@ -166,8 +169,9 @@ export async function runMigrations(
         `);
 
         const { rows: applied } = await client.query(
-            `SELECT version FROM ${migrationsTable} ORDER BY version`,
+            `SELECT version, name FROM ${migrationsTable} ORDER BY version`,
         );
+        verifyApplied?.(applied.map((r: any) => ({ version: String(r.version), name: String(r.name) })));
         const appliedSet = new Set(applied.map((r: any) => r.version));
 
         for (const migration of migrations) {

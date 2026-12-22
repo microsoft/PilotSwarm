@@ -11,7 +11,7 @@ import {
     assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, jsonbSafeValue, jsonSha256, kindValueSha256, parseStoredJson, sha256Hex,
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
-import { interactionAllowed } from "../identity-sessions.js";
+import { storedIdentityMode, interactionAllowed } from "../identity-sessions.js";
 import { IDENTITY_SESSION_DENIED, IdentitySessionError } from "../identity-base.js";
 import { assertIdentityFingerprint, identityRegistry } from "../identity-registry.js";
 import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority, type WorkflowMessageDirection } from "./authority.js";
@@ -285,7 +285,7 @@ export interface WorkflowRunRow {
     /** Private immutable shared-provider bindings for Decision states (migration 0100). */
     decisionProviderBindings?: string | null;
     /**
-     * The run's persisted identity binding (migration 0117): copied from its Workflow session at insert and immutable.
+     * The run's persisted identity binding (migration 0114): copied from its Workflow session at insert and immutable.
      * Undefined when the schema or the row source does not carry it.
      */
     identity?: string | null;
@@ -573,15 +573,18 @@ function authoritySessionFrom(row: Row): AuthoritySession {
         ...identityOfAuthorityRow(row),
     };
 }
-/** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
+/**
+ * The identity columns as stored (CMS 0114). The mode is only the compatibility projection of the stored provider pin
+ * (storedIdentityMode); a row read without a known pin stays unknown (null), so the rule refuses it. Nothing is defaulted.
+ */
 function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "binding" | "identity" | "rootSessionId"> {
-    const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "default" ? "default" as const : null;
+    const mode = storedIdentityMode(row.identity_binding);
     const provider = strOrNull(row, "identity_provider");
     const subject = strOrNull(row, "identity_subject");
     return {
         identityMode: mode,
         identityId: strOrNull(row, "identity"),
-        // The tree's provider pin (CMS 0121): resolved with the name; a row read without it is unresolved (refused).
+        // The tree's provider pin (CMS 0114): resolved with the name; a row read without it is unresolved (refused).
         binding: strOrNull(row, "identity_binding"),
         identity: mode === "user" && provider && subject ? { provider, subject } : null,
         rootSessionId: strOrNull(row, "root_session_id"),
@@ -2094,7 +2097,7 @@ export class WorkflowStore {
     /**
      * A message is delivered only by a process with the identity configuration that admitted it (registry
      * fingerprint). Another configuration throws IDENTITY_REGISTRY_MISMATCH before any side effect: the delivery may be
-     * retried after the rollout and is never revived as allowed. A message admitted before 0117 carries none.
+     * retried after the rollout and is never revived as allowed. A message admitted before 0114 carries none.
      */
     private async assertAdmittedUnderThisConfiguration(client: PoolClient, exchangeId: string): Promise<void> {
         const { rows } = await client.query(`SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [exchangeId]);
@@ -2163,14 +2166,7 @@ export class WorkflowStore {
         }
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
-                    CASE WHEN to_jsonb(s) ? 'identity_mode'
-                         THEN to_jsonb(s) ->> 'identity_mode'
-                         ELSE 'default'
-                    END AS identity_mode,
-                    to_jsonb(s) ->> 'identity_provider' AS identity_provider,
-                    to_jsonb(s) ->> 'identity_subject' AS identity_subject,
-                    to_jsonb(s) ->> 'identity' AS identity,
-                    to_jsonb(s) ->> 'identity_binding' AS identity_binding,
+                    s.identity_binding, s.identity_provider, s.identity_subject, s.identity,
                     COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
@@ -7104,7 +7100,7 @@ export class WorkflowStore {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }
             // Admitted under another identity configuration (registry fingerprint): not delivered here; a retry after the
-            // rollout may deliver it, it is never revived as allowed. A message admitted before 0117 carries none.
+            // rollout may deliver it, it is never revived as allowed. A message admitted before 0114 carries none.
             const { rows: admitted } = await client.query(
                 `SELECT admission_fingerprint FROM ${this.t.outbox} WHERE exchange_id = $1`, [envelope.exchangeId]);
             const fingerprint = admitted[0]?.admission_fingerprint ?? null;
@@ -7177,11 +7173,7 @@ export class WorkflowStore {
         const sessionIds = [...new Set([recipientSessionId, ...messages.map((row: Row) => str(row, "workflow_session_id"))])];
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
-                    CASE WHEN to_jsonb(s) ? 'identity_mode' THEN to_jsonb(s) ->> 'identity_mode' ELSE 'default' END AS identity_mode,
-                    to_jsonb(s) ->> 'identity_provider' AS identity_provider,
-                    to_jsonb(s) ->> 'identity_subject' AS identity_subject,
-                    to_jsonb(s) ->> 'identity' AS identity,
-                    to_jsonb(s) ->> 'identity_binding' AS identity_binding,
+                    s.identity_binding, s.identity_provider, s.identity_subject, s.identity,
                     COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     NULL::text AS owner_provider, NULL::text AS owner_subject
                FROM ${this.t.sessions} s WHERE s.session_id = ANY($1::text[])`, [sessionIds]);

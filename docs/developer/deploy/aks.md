@@ -1061,9 +1061,10 @@ reset before it runs the merged build. An environment that ran only main's relea
   build, 1.0.89 is main's signals tree and the recheck is in 1.0.90. A session that a PR 457 worker recorded at 1.0.89
   in the middle of a queued-message recheck would replay on main's 1.0.89 and fail as nondeterministic. A session that
   a PR 457 worker recorded at 1.0.90 has history from a different 1.0.90.
-- **CMS migrations.** PR 457 builds recorded its identity migrations as 0112..0119. In the merged build, 0112 is main's
-  webhooks migration and the identity migrations are 0113..0120. The migrator records only the number, so on such a
-  database it never runs the webhooks migration: signal endpoints and webhooks then fail at runtime.
+- **CMS migrations.** PR 457 builds recorded interim identity migrations (0112..0119, later 0113..0121). The final build
+  has main's 0112 webhooks migration and the identity migrations 0114 `logical_identities`, 0115
+  `identity_token_store` and 0116 `identity_eligibility`. A database that recorded an interim build's identity
+  migrations is refused at startup (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset; it is never converted.
 
 Before you upgrade such an environment: stop every worker, then either drain it (no running or pending sessions,
 no queued messages), or reset its session state, CMS schema and duroxide schema. Then deploy the merged build and

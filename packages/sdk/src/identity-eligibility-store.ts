@@ -1,5 +1,5 @@
 /**
- * The published Run-as-me eligibility snapshot on PostgreSQL (migration 0116).
+ * The published identity eligibility snapshot on PostgreSQL (migration 0116, table identity_eligibility).
  *
  * @module
  */
@@ -14,7 +14,7 @@ export interface RunAsMeEligibilityStore {
 }
 
 export function createPgRunAsMeEligibilityStore(opts: { pool: any; schema: string }): RunAsMeEligibilityStore {
-    const table = `"${opts.schema.replace(/"/g, '""')}".identity_runasme_eligibility`;
+    const table = `"${opts.schema.replace(/"/g, '""')}".identity_eligibility`;
     return {
         async write(snapshot) {
             await opts.pool.query(

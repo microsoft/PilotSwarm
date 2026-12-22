@@ -3946,7 +3946,7 @@ export class SessionManager {
      */
     /**
      * Requirement 16, option A: the owner's picker context of the session's tree, as its root stored it at create
-     * (migration 0120). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
+     * (migration 0114). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
      * refuses LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE.
      */
     private async _logicalIdentityPickerContext(sessionId: string): Promise<LogicalIdentityPickerContext | null> {

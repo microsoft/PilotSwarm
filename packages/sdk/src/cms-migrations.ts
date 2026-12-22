@@ -42,22 +42,41 @@ import { turnControlAttemptFenceMigration } from "./migrations/turn-control-atte
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
 import { webhooksMigration } from "./migrations/webhooks-0112.js";
-import { identitySessionsMigration } from "./migrations/identity-sessions-0113.js";
-import { identitySigninPendingMigration } from "./migrations/identity-signin-pending-0114.js";
-import { identityTokenStopMigration } from "./migrations/identity-token-stop-0115.js";
-import { identityRunAsMeEligibilityMigration } from "./migrations/identity-runasme-eligibility-0116.js";
-import { identityListingFilterMigration } from "./migrations/identity-listing-filter-0117.js";
-import { identitySharingMigration } from "./migrations/identity-sharing-0118.js";
-import { identitySharingCreateMigration } from "./migrations/identity-sharing-create-0119.js";
-import { identityBindContextMigration } from "./migrations/identity-bind-context-0120.js";
-import { identityBindingMigration } from "./migrations/identity-binding-0121.js";
+import { readerFloorMigration } from "./migrations/reader-floor-0113.js";
+import { logicalIdentitiesMigration, type IdentityUpgradeDefault } from "./migrations/logical-identities-0114.js";
+import { identityTokenStoreMigration } from "./migrations/identity-token-store-0115.js";
+import { identityEligibilityMigration } from "./migrations/identity-eligibility-0116.js";
+
+export type { IdentityUpgradeDefault } from "./migrations/logical-identities-0114.js";
+
+/** The last migration main shipped before the identity migrations: the upgrade starts from exactly this history. */
+export const MAIN_LAST_MIGRATION = "0112";
+/**
+ * The migrations after main, in order (version, name): the store reader floor, then the identity migrations. A database
+ * that recorded another name at one of these versions is mixed history.
+ */
+export const IDENTITY_MIGRATIONS: ReadonlyArray<readonly [string, string]> = Object.freeze([
+    Object.freeze(["0113", "reader_floor"] as const),
+    Object.freeze(["0114", "logical_identities"] as const),
+    Object.freeze(["0115", "identity_token_store"] as const),
+    Object.freeze(["0116", "identity_eligibility"] as const),
+]);
+
+export interface CmsMigrationOptions {
+    /**
+     * The compatibility default a populated main-0112 database is bound to, once (migration 0114). Omitted or null:
+     * none, so a fresh schema migrates and a populated main database stops before any change.
+     */
+    identityUpgrade?: IdentityUpgradeDefault | null;
+}
 
 /**
- * Return the ordered list of CMS migrations for a given schema.
- * Migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS).
+ * Return the ordered list of CMS migrations for a given schema: main's (0001-0112), the store reader floor (0113, its
+ * own transaction, before any identity migration), then the identity migrations (0114-0116). Main's migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS); 0114 runs only on a
+ * proven main-0112 history (logical-identities-0114.ts).
  */
-export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
-    return [
+export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}): MigrationEntry[] {
+    const main: MigrationEntry[] = [
         {
             version: "0001",
             name: "baseline",
@@ -473,16 +492,27 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
         { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
-        { version: "0113", name: "identity_sessions", sql: identitySessionsMigration(schema) },
-        { version: "0114", name: "identity_signin_pending", sql: identitySigninPendingMigration(schema) },
-        { version: "0115", name: "identity_token_stop", sql: identityTokenStopMigration(schema) },
-        { version: "0116", name: "identity_runasme_eligibility", sql: identityRunAsMeEligibilityMigration(schema) },
-        { version: "0117", name: "identity_names", sql: identityListingFilterMigration(schema) },
-        { version: "0118", name: "identity_sharing", sql: identitySharingMigration(schema) },
-        { version: "0119", name: "identity_sharing_create", sql: identitySharingCreateMigration(schema) },
-        { version: "0120", name: "identity_bind_context", sql: identityBindContextMigration(schema) },
-        { version: "0121", name: "identity_binding", sql: identityBindingMigration(schema) },
     ];
+    // 0114's proof: main's history through 0112, then the reader floor (0113, committed in its own transaction first).
+    const history = [...main.map((entry) => [entry.version, entry.name] as const), IDENTITY_MIGRATIONS[0]];
+    const sql: Record<string, string> = {
+        "0113": readerFloorMigration(schema),
+        "0114": logicalIdentitiesMigration(schema, history, options.identityUpgrade ?? null),
+        "0115": identityTokenStoreMigration(schema),
+        "0116": identityEligibilityMigration(schema),
+    };
+    return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({ version, name, sql: sql[version] }))];
+}
+
+/**
+ * Mixed history: a recorded version after main's last one whose name is not the registered identity migration of that
+ * version (an interim build's 0113-0121, for example). Such a database is refused before any migration runs.
+ */
+export function mixedIdentityHistory(applied: ReadonlyArray<{ version: string; name: string }>): string[] {
+    const expected = new Map(IDENTITY_MIGRATIONS.map(([version, name]) => [version, name]));
+    return applied
+        .filter((row) => row.version > MAIN_LAST_MIGRATION && expected.get(row.version) !== row.name)
+        .map((row) => `${row.version}:${row.name}`);
 }
 
 /** Additive page filter used by the portal's independent system-session load. */
