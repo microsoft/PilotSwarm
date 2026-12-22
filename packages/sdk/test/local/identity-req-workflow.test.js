@@ -122,10 +122,12 @@ async function startWorker(env, edge, modelProvidersPath) {
                 throw error;
             }
             return { send: async (prompt, opts) => {
-                edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId, prompt });
                 const instanceId = `session-${config.sessionId}`;
                 await client.startOrchestrationVersioned(instanceId, AGENT_CHILD, {}, "1.0.0");
                 await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt, clientMessageIds: opts.clientMessageIds }));
+                // Recorded once delivered: a test that restarts the worker on this record never cuts the delivery short (an agent
+                // session whose orchestration was never started reads as ended, and its next visit gets a new session).
+                edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId, prompt });
             } };
         },
     });
