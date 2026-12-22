@@ -188,7 +188,10 @@ type TurnResultVariant =
     // workspace wait carries the failure `code`, the `workerNodeId` that
     // failed, and the provider's `retryAfterMs`; the orchestration picks the
     // wait length, and `seconds` is only a fallback for older handlers.
-    | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
+    //
+    // `workflowStep` (issue 584), on a gate's refusal only: the session is a Workflow agent state's (the Workflow store
+    // says so), and the orchestration keeps the refused turn whole.
+    | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; workflowStep?: true; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "cancel"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
@@ -206,7 +209,8 @@ type TurnResultVariant =
     | ({ type: "set_workspace"; workspace: SessionWorkspace | null; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "set_workspace_extra"; extra: Record<string, SessionWorkspaceExtra | null>; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | { type: "cancelled" }
-    | { type: "stopped"; reason?: string; events?: CapturedEvent[] }
+    // `notRun` (issue 584): the turn's Workflow visit was over when the turn started, so nothing of it reached the model.
+    | { type: "stopped"; reason?: string; notRun?: true; events?: CapturedEvent[] }
     // `transportLoss` (issue 329): the turn ended because its Copilot runtime connection was lost (the runtime
     // exited, or the SDK reported the connection gone when the turn's error was raised). Only ManagedSession sets it,
     // from typed evidence; the activity then drops the warm session and does not commit. The orchestration never
@@ -1550,6 +1554,8 @@ export interface OrchestrationInput {
     pendingChildDigest?: {
         startedAtMs: number;
         ready?: boolean;
+        /** 1.0.89 (issue 584): given back by a turn that was not run. It goes with the next turn and starts none of its own. */
+        parked?: boolean;
         updates: Array<{
             sessionId: string;
             updateType: string;

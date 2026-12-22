@@ -1282,7 +1282,7 @@ export interface SessionCatalog {
      * setActiveTurnIndex on the turn-control path. Records the turn's prompt
      * and system message (`records`) in the same transaction (migration 0083).
      */
-    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult>;
+    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string, attemptId?: string, promptIds?: readonly string[]): Promise<TurnStartResult>;
     /** Worker: one batched look for the worker's running turns. */
     turnLook(turns: TurnLookInput[]): Promise<TurnLookRow[]>;
     /**
@@ -2266,16 +2266,15 @@ export class PgSessionCatalog implements SessionCatalog {
      * turn's first start only.
      */
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
-    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult> {
-        const hasAttempt = attemptId !== undefined;
+    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string, attemptId?: string, promptIds?: readonly string[]): Promise<TurnStartResult> {
+        const args: unknown[] = [sessionId, turn, JSON.stringify(records), workerNodeId ?? null];
+        const types = ["", "", "::jsonb", "::text"];
+        if (attemptId !== undefined || promptIds !== undefined) { args.push(attemptId ?? null); types.push("::text"); }
+        if (promptIds !== undefined) { args.push(JSON.stringify(promptIds)); types.push("::jsonb"); }
         const { rows } = await this.turnControlQuery(
             "turnStart",
-            hasAttempt
-                ? `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text, $5::text) AS r`
-                : `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text) AS r`,
-            hasAttempt
-                ? [sessionId, turn, JSON.stringify(records), workerNodeId ?? null, attemptId]
-                : [sessionId, turn, JSON.stringify(records), workerNodeId ?? null],
+            `SELECT ${this.sql.fn.turnStart}(${types.map((type, i) => `$${i + 1}${type}`).join(", ")}) AS r`,
+            args,
         );
         const r = rows[0]?.r ?? {};
         if (r.stale) return { stale: true };

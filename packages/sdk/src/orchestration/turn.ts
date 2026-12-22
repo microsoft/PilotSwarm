@@ -30,10 +30,12 @@ import {
     drainLeadingQueuedScheduleActions,
     dropConvertedMessages,
     ensureTaskContext,
-    flushPendingChildDigestIntoPrompt,
     maybeSummarize,
+    observedChronology,
     publishStatus,
     releaseAffinity,
+    restorePendingChildDigest,
+    takeChildDigestForTurn,
     versionedContinueAsNew,
     wrapWithResumeContext,
     writeCommandResponse,
@@ -54,7 +56,9 @@ import {
     extraFoldersChangedNote,
     workspaceRetryDelayMs,
     ownedRetryOverrides,
+    restoreOwnedRetry,
     type DurableSessionRuntime,
+    type PendingChildDigest,
 } from "./state.js";
 import {
     AUTH_FAILURE_USER_HINT,
@@ -102,6 +106,8 @@ interface RetryContext {
      * as it was. Never set because an attempt returned, and never set for a prompt that is no opening prompt.
      */
     promptRecorded: boolean;
+    /** Issue 584: the sub-agents' updates that the prompt's text holds, as data. */
+    childDigest: PendingChildDigest | null;
 }
 
 function currentModelLabel(runtime: DurableSessionRuntime): string {
@@ -174,7 +180,7 @@ function* handleConnectionClosedRetry(
         }
 
         yield runtime.ctx.scheduleTimer(COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS * 1000);
-        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
+        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded, rc.childDigest)));
         return;
     }
 
@@ -211,7 +217,7 @@ function* handleConnectionClosedRetry(
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, RunDead
         yield* versionedContinueAsNew(runtime, continueInput(runtime, {
             // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
-            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded),
+            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded, rc.childDigest),
             retryCount: 0,
             rehydrationMessage: buildLossyHandoffRehydrationMessage(errorMessage),
         }));
@@ -426,7 +432,7 @@ function* handleGenericRetry(
         });
     }
     yield runtime.ctx.scheduleTimer(retryDelay * 1000);
-    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
+    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded, rc.childDigest)));
 }
 
 // ─── processPrompt: hydrate → runTurn → handleTurnResult ────
@@ -443,8 +449,13 @@ export function* processPrompt(
     // Issue 513 (1.0.88): set by decide's dispatch of the owed retry, when a record step of an earlier attempt
     // confirmed this opening prompt's record (OwnedRetry.promptRecorded).
     promptRecorded = false,
+    // Issue 584: set by decide's dispatch of a turn that a gate refused. `promptText` is then the turn's words and
+    // `refused.note` its system note. Both are what an earlier attempt made of the prompt, so nothing is parsed again.
+    refused?: { note?: string },
 ): Generator<any, void, any> {
     const { ctx, state } = runtime;
+    const childDigest = runtime.turnChildDigest?.updates.length ? runtime.turnChildDigest : null;
+    runtime.turnChildDigest = null;
     // PR 270: a failed turn's report still owed is made before the next turn (no yield when none is owed).
     yield* settleWorkflowTurnFailure(runtime);
     // 1.0.82 (issue 192): count every turn attempt, whatever its outcome, so
@@ -464,7 +475,7 @@ export function* processPrompt(
     // own <system_context> block. Keep the marker as the whole prompt and move
     // every note into the turn's system context, so the worker can replace
     // the marker with the carried text and the model never sees it.
-    const splitPrompt = splitSystemContextBlock(promptText);
+    const splitPrompt = refused ? { prompt: promptText, note: undefined } : splitSystemContextBlock(promptText);
     const carriedOnlyTurn = state.carriedSteers.length > 0
         && splitPrompt.prompt.startsWith(CARRIED_STEERS_WAKE_PROMPT);
     let prompt = promptText;
@@ -480,9 +491,10 @@ export function* processPrompt(
 
     let carriedResumeNote: string | undefined;
     if (state.needsHydration && state.blobEnabled && prompt) {
-        if (carriedOnlyTurn) {
+        if (carriedOnlyTurn || refused) {
             // The marker must stay the whole prompt: deliver the resume note
             // (which consumes the pending rehydration message) as system context.
+            // So must the words of a refused turn (issue 584).
             carriedResumeNote = extractPromptSystemContext(wrapWithResumeContext(runtime, "")).systemPrompt;
         } else {
             prompt = wrapWithResumeContext(runtime, prompt);
@@ -498,12 +510,16 @@ export function* processPrompt(
     const ownedRetryMayAdopt = intakeReusesThrownTurnKey(state);
     let turnSystemPrompt = ownedRetryMayAdopt ? undefined : state.pendingSystemPrompt;
     if (!ownedRetryMayAdopt) state.pendingSystemPrompt = undefined;
-    const extractedPrompt = extractPromptSystemContext(carriedOnlyTurn
-        ? splitPrompt.prompt.slice(CARRIED_STEERS_WAKE_PROMPT.length)
-        : prompt);
-    prompt = extractedPrompt.prompt ?? "";
-    turnSystemPrompt = mergePrompt(turnSystemPrompt, extractedPrompt.systemPrompt);
-    if (carriedOnlyTurn) turnSystemPrompt = mergePrompt(mergePrompt(turnSystemPrompt, splitPrompt.note), carriedResumeNote);
+    if (refused) {
+        turnSystemPrompt = mergePrompt(mergePrompt(refused.note, turnSystemPrompt), carriedResumeNote);
+    } else {
+        const extractedPrompt = extractPromptSystemContext(carriedOnlyTurn
+            ? splitPrompt.prompt.slice(CARRIED_STEERS_WAKE_PROMPT.length)
+            : prompt);
+        prompt = extractedPrompt.prompt ?? "";
+        turnSystemPrompt = mergePrompt(turnSystemPrompt, extractedPrompt.systemPrompt);
+        if (carriedOnlyTurn) turnSystemPrompt = mergePrompt(mergePrompt(turnSystemPrompt, splitPrompt.note), carriedResumeNote);
+    }
     if (prompt && state.runtimeModelNotice && !ownedRetryMayAdopt) {
         turnSystemPrompt = mergePrompt(turnSystemPrompt, state.runtimeModelNotice);
         state.runtimeModelNotice = undefined;
@@ -528,6 +544,11 @@ export function* processPrompt(
     // See prompt-system-context.ts.
     state.config.turnSystemPrompt = turnSystemPrompt;
     state.config.systemContextInPrompt = true;
+    // Issue 584: what this attempt starts with, before the note goes into the prompt.
+    runtime.turnAttempt = {
+        prompt, note: turnSystemPrompt, bootstrap: promptIsBootstrap, requiredTool, cycleOrigin, clientMessageIds, sender, attachments,
+        retryCount: state.retryCount, promptRecorded, childDigest,
+    };
     prompt = appendSystemContextBlock(prompt, turnSystemPrompt);
 
     ctx.traceInfo(`[turn ${state.iteration}] session=${runtime.input.sessionId} prompt="${prompt.slice(0, 80)}"`);
@@ -758,6 +779,7 @@ export function* processPrompt(
             bootstrap: promptIsBootstrap,
             // A thrown attempt started its turn or not: the turn index is the same, and turn start decides.
             promptRecorded,
+            childDigest,
         };
 
         if (isCopilotConnectionClosedError(errorMsg)) {
@@ -1306,6 +1328,30 @@ function heldPromptRecorded(result: TurnResult, isBootstrap: boolean | undefined
 }
 
 /**
+ * Issue 584: keep a turn that a gate refused in the session of a Workflow agent state, whole. Its prompt is the visit's
+ * task, and its client message ids say which visit it works for, so the turn is owed as it is (OwnedRetry.refused): decide
+ * starts it again, before anything else, when the gate's wait ends. Nothing was recorded and nothing is recorded here: its
+ * turn start records it. The worker says whether the session is one (`workflowStep`, read from the Workflow store). False
+ * in every other session, which holds its prompts in the stash.
+ */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Refuse
+// TLA+: docs/formal/session-orchestration/OwnedRetry.tla GateRefuses
+function keepRefusedTurn(runtime: DurableSessionRuntime, result: TurnResult): boolean {
+    const turn = runtime.turnAttempt;
+    if ((result as any).workflowStep !== true || !turn) return false;
+    runtime.state.ownedRetry = restoreOwnedRetry({
+        prompt: turn.prompt, bootstrap: turn.bootstrap, requiredTool: turn.requiredTool || null, cycleOrigin: turn.cycleOrigin ?? null,
+        clientMessageIds: turn.clientMessageIds ?? [], sender: turn.sender ?? null, attachments: sanitizePromptAttachmentRefs(turn.attachments),
+        retryCount: turn.retryCount, thrownTurnKey: null, fresh: false, refused: true,
+        ...(turn.promptRecorded || result.promptRecorded ? { promptRecorded: true } : {}),
+        ...(turn.note ? { note: turn.note } : {}),
+        ...(turn.childDigest ? { childDigest: turn.childDigest } : {}),
+    });
+    runtime.ctx.traceInfo("[orch] kept a refused turn of a Workflow agent session; it starts again as it is");
+    return true;
+}
+
+/**
  * Session workspaces (1.0.80): the attach or the path check failed, so the
  * model was not called. Hold the prompt, pick the next attempt from the
  * schedule, and let another worker try after two failures in a row on one
@@ -1327,11 +1373,13 @@ function* holdForWorkspace(
     // owed: it resumes after the turn that finally runs, as the held note
     // tells the model. A gate's wait is never re-armed.
     if (timerGate(state.interruptedWaitTimer)) state.interruptedWaitTimer = null;
-    yield* stashBudgetRefusedPrompt(
-        runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "workspace", sender, attachments,
-        heldPromptRecorded(result, isBootstrap, sender, state.retryCount > 0),
-    );
-    holdRefusedTurnNote(runtime, sourcePrompt);
+    if (!keepRefusedTurn(runtime, result)) {
+        yield* stashBudgetRefusedPrompt(
+            runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "workspace", sender, attachments,
+            heldPromptRecorded(result, isBootstrap, sender, state.retryCount > 0),
+        );
+        holdRefusedTurnNote(runtime, sourcePrompt);
+    }
 
     const failedOn = typeof wait.workerNodeId === "string" ? wait.workerNodeId : "";
     const code = typeof wait.code === "string" ? wait.code : undefined;
@@ -1592,7 +1640,10 @@ export function* handleTurnResult(
                     publishIdle: false,
                 });
             }
-            state.interruptedWaitTimer = null;
+            // Issue 584: a refused turn that is kept also keeps the agent's own wait that it interrupted: its note says
+            // that the wait goes on after it (as holdForWorkspace).
+            const kept = budgetRefusal && keepRefusedTurn(runtime, result);
+            if (!kept || timerGate(state.interruptedWaitTimer)) state.interruptedWaitTimer = null;
             ensureTaskContext(runtime, sourcePrompt);
 
             // ── a gate refusal must not destroy the prompt that asked ──
@@ -1605,7 +1656,7 @@ export function* handleTurnResult(
             //
             // So: record it durably NOW (the ✓ becomes true), stash it, and
             // let it ride into every retry until a turn actually runs.
-            if (budgetRefusal) {
+            if (budgetRefusal && !kept) {
                 yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments,
                     heldPromptRecorded(result, isBootstrap, sender, false));
             }
@@ -1765,6 +1816,13 @@ export function* handleTurnResult(
             // avoid a second transcript line beside the durable user.stop.
             ctx.traceInfo("[session] turn reported stopped");
             state.retryCount = 0;
+            // Issue 584: a turn that was not run gives back the sub-agents' updates that its text held. They go with the next
+            // turn; they start none, or a session between two visits would start turns that are not run, one after another.
+            // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla NotRun
+            if (result.notRun === true && runtime.turnAttempt?.childDigest) {
+                const { startedAtMs, updates } = runtime.turnAttempt.childDigest;
+                restorePendingChildDigest(runtime, { startedAtMs, updates, parked: true }, observedChronology);
+            }
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
                 eventType: "session.turn_stopped",
                 data: {
@@ -1847,6 +1905,7 @@ export function* handleTurnResult(
                 // retry of any other prompt, a system-only turn's too, keeps the shape it had.
                 // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
                 promptRecorded: result.promptRecorded === true,
+                childDigest: runtime.turnAttempt?.childDigest ?? null,
             };
 
             if (isCopilotConnectionClosedError(result.message)) {
@@ -1875,7 +1934,7 @@ export function* processTimer(
             runtime.intakeStimulus = "timer";
             yield* processPrompt(
                 runtime,
-                flushPendingChildDigestIntoPrompt(runtime, timeoutPrompt) ?? timeoutPrompt,
+                takeChildDigestForTurn(runtime, timeoutPrompt),
                 true,
                 undefined,
                 undefined,
@@ -1894,7 +1953,7 @@ export function* processTimer(
             // it does not wake with the agent's wait text (test F11).
             if (timerGate(timer) === "budget") {
                 runtime.intakeStimulus = "gate_retry";
-                yield* processPrompt(runtime, flushPendingChildDigestIntoPrompt(runtime, BUDGET_TIMER_WAKE_PROMPT) ?? BUDGET_TIMER_WAKE_PROMPT, false);
+                yield* processPrompt(runtime, takeChildDigestForTurn(runtime, BUDGET_TIMER_WAKE_PROMPT), false);
                 return;
             }
             const timerPrompt = `The ${seconds} second wait is now complete. Continue with your task.`;
@@ -1911,7 +1970,7 @@ export function* processTimer(
             runtime.intakeStimulus = "timer";
             yield* processPrompt(
                 runtime,
-                flushPendingChildDigestIntoPrompt(runtime, appendSystemContext(timerPrompt, resumeSystemPrompt) ?? timerPrompt) ?? timerPrompt,
+                takeChildDigestForTurn(runtime, appendSystemContext(timerPrompt, resumeSystemPrompt) ?? timerPrompt),
                 false,
             );
             return;
@@ -1934,15 +1993,15 @@ export function* processTimer(
             if (timer.shouldRehydrate) {
                 yield* processPrompt(
                     runtime,
-                    flushPendingChildDigestIntoPrompt(runtime, wrapWithResumeContext(runtime, "Resume your recurring task.",
-                        `Scheduled cron wake-up for: "${activeCron.reason}". ${cycleReportGuidance}`)) ?? cronPrompt,
+                    takeChildDigestForTurn(runtime, wrapWithResumeContext(runtime, "Resume your recurring task.",
+                        `Scheduled cron wake-up for: "${activeCron.reason}". ${cycleReportGuidance}`)),
                     true,
                     undefined,
                     undefined,
                     "cron",
                 );
             } else {
-                yield* processPrompt(runtime, flushPendingChildDigestIntoPrompt(runtime, cronPrompt) ?? cronPrompt, true, undefined, undefined, "cron");
+                yield* processPrompt(runtime, takeChildDigestForTurn(runtime, cronPrompt), true, undefined, undefined, "cron");
             }
             return;
         }
@@ -1994,19 +2053,19 @@ export function* processTimer(
             if (timer.shouldRehydrate) {
                 yield* processPrompt(
                     runtime,
-                    flushPendingChildDigestIntoPrompt(runtime, wrapWithResumeContext(runtime, "Resume your recurring task.",
+                    takeChildDigestForTurn(runtime, wrapWithResumeContext(runtime, "Resume your recurring task.",
                         `Scheduled wall-clock cron wake-up for "${activeCronAt.reason}". ` +
                         `Schedule: ${description}. Scheduled fire: ${new Date(scheduledAtMs).toISOString()}. ` +
                         `If this cycle finds material changes or blockers that should wake your parent, call report_cycle(status='material' or status='blocked', summary='...') before finishing. ` +
                         `If nothing material changed, do NOT call report_cycle at all — just end the turn silently. ` +
-                        `Do not emit report_cycle(status='quiet') on an uneventful cycle, and never write a tool call as text.`)) ?? cronAtPrompt,
+                        `Do not emit report_cycle(status='quiet') on an uneventful cycle, and never write a tool call as text.`)),
                     true,
                     undefined,
                     undefined,
                     "cron_at",
                 );
             } else {
-                yield* processPrompt(runtime, flushPendingChildDigestIntoPrompt(runtime, cronAtPrompt) ?? cronAtPrompt, true, undefined, undefined, "cron_at");
+                yield* processPrompt(runtime, takeChildDigestForTurn(runtime, cronAtPrompt), true, undefined, undefined, "cron_at");
             }
             return;
         }

@@ -1,7 +1,6 @@
 /** Shared release path for management and in-session budget mutations. */
 import type { SessionCatalog } from "./cms.js";
-import { PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
-import { systemSender } from "./message-sender.js";
+import { PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_WAKE_SENDER } from "./provider-budgets.js";
 
 export interface ProviderWakeClient {
     enqueueEvent(instanceId: string, queue: string, payload: string): Promise<unknown>;
@@ -26,7 +25,7 @@ export async function wakeProviderPausedSessions(
                 // FU-9: the runtime's wake, never merged with a person's words.
                 await client.enqueueEvent(`session-${sessionId}`, "messages", JSON.stringify({
                     prompt: PROVIDER_BUDGET_WAKE_PROMPT,
-                    sender: systemSender("provider budget"),
+                    sender: PROVIDER_WAKE_SENDER,
                 }));
             } catch {
                 // One unreachable session must not prevent other sessions waking.

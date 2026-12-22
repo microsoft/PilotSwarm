@@ -12350,5 +12350,629 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "tv.fix-safety",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-safety.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [
+   "Prop_StoredForward"
+  ],
+  "deadlock": false,
+  "note": "Three cycles, two reports, a finished wait, a failed attempt and a refusal, in every order: every promise holds.",
+  "tlc": {
+   "comment": "tv.fix-safety (expected PASS): Three cycles, two reports, a finished wait, a failed attempt and a refusal, in every order: every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "2",
+    "MaxWait": "1",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [
+    "Prop_StoredForward"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-again",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-again.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [
+   "Prop_StoredForward"
+  ],
+  "deadlock": false,
+  "note": "A prompt is delivered twice, also after the next cycle's.",
+  "tlc": {
+   "comment": "tv.fix-again (expected PASS): A prompt is delivered twice, also after the next cycle's.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [
+    "Prop_StoredForward"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-live",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-live.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [
+   "Prop_StoredForward",
+   "Prop_TaskReachesModel"
+  ],
+  "deadlock": false,
+  "note": "A cycle's task reaches the model, or the cycle is over.",
+  "tlc": {
+   "comment": "tv.fix-live (expected PASS): A cycle's task reaches the model, or the cycle is over.",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [
+    "Prop_StoredForward",
+    "Prop_TaskReachesModel"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.old-report-behind-prompt",
+  "module": "WfTurnVisit",
+  "config": "tv.old-report-behind-prompt.cfg",
+  "mode": "comparison",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Before #584: a report behind a cycle's prompt leaves no prompt record, so the cycle's later turns are tied to the previous cycle.",
+  "tlc": {
+   "comment": "tv.old-report-behind-prompt (expected safety): Before #584: a report behind a cycle's prompt leaves no prompt record, so the cycle's later turns are tied to the previous cycle.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"old\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.old-known-id",
+  "module": "WfTurnVisit",
+  "config": "tv.old-known-id.cfg",
+  "mode": "comparison",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Before #584: a turn that merges a known id with a new cycle's leaves no prompt record.",
+  "tlc": {
+   "comment": "tv.old-known-id (expected safety): Before #584: a turn that merges a known id with a new cycle's leaves no prompt record.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "1",
+    "Workers": "\"old\"",
+    "Split": "FALSE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.old-gate-task",
+  "module": "WfTurnVisit",
+  "config": "tv.old-gate-task.cfg",
+  "mode": "comparison",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_TaskNotLost"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Before #584: a gate that refuses a cycle's prompt loses the cycle's task.",
+  "tlc": {
+   "comment": "tv.old-gate-task (expected safety): Before #584: a gate that refuses a cycle's prompt loses the cycle's task.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"drop\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_TaskNotLost"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.old-gate-report",
+  "module": "WfTurnVisit",
+  "config": "tv.old-gate-report.cfg",
+  "mode": "comparison",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReportOnce"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Before #584: a gate that refuses a turn loses the report in its text.",
+  "tlc": {
+   "comment": "tv.old-gate-report (expected safety): Before #584: a gate that refuses a turn loses the report in its text.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"drop\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReportOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.limit-older-worker",
+  "module": "WfTurnVisit",
+  "config": "tv.limit-older-worker.cfg",
+  "mode": "proposal",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Known limit during a roll-out: an older worker still searches the prompt records.",
+  "tlc": {
+   "comment": "tv.limit-older-worker (expected safety): Known limit during a roll-out: an older worker still searches the prompt records.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"mixed\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-store-last",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-store-last.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Turn start stores the visit that came last instead of the newest: a late prompt moves it back (Inv_LiveCycleTurnRuns).",
+  "tlc": {
+   "comment": "tv.fault-store-last (expected safety): Turn start stores the visit that came last instead of the newest: a late prompt moves it back (Inv_LiveCycleTurnRuns).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"store-last\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-store-after",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-store-after.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The visit is stored by a write of its own after turn start, which can be lost (Inv_LiveCycleTurnRuns).",
+  "tlc": {
+   "comment": "tv.fault-store-after (expected safety): The visit is stored by a write of its own after turn start, which can be lost (Inv_LiveCycleTurnRuns).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"store-after\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-join",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-join.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A refused turn is joined with what arrives, as the stash of other sessions does (Inv_NoExpiredTask).",
+  "tlc": {
+   "comment": "tv.fault-join (expected safety): A refused turn is joined with what arrives, as the stash of other sessions does (Inv_NoExpiredTask).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"join\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-drop-reports",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-drop-reports.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A turn that is not run does not give its reports back (Inv_ReportOnce).",
+  "tlc": {
+   "comment": "tv.fault-drop-reports (expected safety): A turn that is not run does not give its reports back (Inv_ReportOnce).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"drop-reports\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-restart-reports",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-restart-reports.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Reports that were given back start a turn of their own (Inv_NoSpin).",
+  "tlc": {
+   "comment": "tv.fault-restart-reports (expected safety): Reports that were given back start a turn of their own (Inv_NoSpin).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"restart-reports\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.wit-hard-paths",
+  "module": "WfTurnVisit",
+  "config": "tv.wit-hard-paths.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_HardPaths"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Witness: a refused prompt and a refused retry, an arrival behind a refused turn, a late prompt, a held cycle that is over, a report given back, a turn between two cycles and a later cycle's turn without an id, in one behaviour.",
+  "tlc": {
+   "comment": "tv.wit-hard-paths (expected safety): Witness: a refused prompt and a refused retry, an arrival behind a refused turn, a late prompt, a held cycle that is over, a report given back, a turn between two cycles and a later cycle's turn without an id, in one behaviour.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "2",
+    "MaxWait": "1",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_HardPaths"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
  }
 ]

@@ -154,8 +154,8 @@ describe("I8 store composite visit ordering (p.ordinal, n.ordinal)", () => {
 
             // 3. readTurnVisit: open visit nx21 wins, AND when all are completed nx21 still wins over nx12
             const pid = nx => `workflow:${workflowSessionId}:${runId}:agent:${nx}`;
-            await catalog.recordEvents(childSessionId, [{ eventType: "user.message", data: { content: "f1v2", clientMessageIds: [pid(nx12)] } }]);
-            await catalog.recordEvents(childSessionId, [{ eventType: "user.message", data: { content: "f2v1", clientMessageIds: [pid(nx21)] } }]);
+            await catalog.turnStart(childSessionId, 0, [{ eventType: "user.message", data: { content: "f1v2", clientMessageIds: [pid(nx12)] } }]);
+            await catalog.turnStart(childSessionId, 1, [{ eventType: "user.message", data: { content: "f2v1", clientMessageIds: [pid(nx21)] } }]);
             expect(await store.readTurnVisit(childSessionId, [pid(nx12), pid(nx21)]))
                 .toEqual({ nodeExecutionId: nx21, open: true, inherited: false });
             expect(await store.readTurnVisit(childSessionId, []))

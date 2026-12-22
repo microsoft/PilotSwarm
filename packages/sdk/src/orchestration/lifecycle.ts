@@ -31,6 +31,7 @@ import {
     WORKSPACE_RELEASE_CAP_MS,
     WORKSPACE_RETRY_WAKE_PROMPT,
     timerGate,
+    gateHoldsTurn,
     workspaceChangedNote,
     extraFoldersChangedNote,
     addCancelledMessageIds,
@@ -449,6 +450,9 @@ export function bufferChildUpdate(
             startedAtMs: observedAtMs,
             updates: [],
         };
+    } else if (runtime.state.pendingChildDigest.parked) {
+        // Issue 584: updates that wait for a turn that runs. With a new one they start a turn, as any update does.
+        runtime.state.pendingChildDigest = { startedAtMs: observedAtMs, updates: [...runtime.state.pendingChildDigest.updates] };
     }
 
     const nextEntry = {
@@ -494,10 +498,15 @@ export function restorePendingChildDigest(
     chronology: (entry: PendingChildDigest["updates"][number]) => number = () => 0,
 ): void {
     const current = runtime.state.pendingChildDigest;
-    if (!current) {
-        runtime.state.pendingChildDigest = digest;
-        return;
-    }
+    runtime.state.pendingChildDigest = current ? joinChildDigests(digest, current, chronology) : digest;
+}
+
+/** Two digests as one (restorePendingChildDigest's rule). Entries that `chronology` ranks equal count `current`'s as newer. */
+export function joinChildDigests(
+    digest: PendingChildDigest,
+    current: PendingChildDigest,
+    chronology: (entry: PendingChildDigest["updates"][number]) => number,
+): PendingChildDigest {
     const byChild = new Map<string, PendingChildDigest["updates"][number]>();
     for (const entry of [...digest.updates, ...current.updates]) {
         const held = byChild.get(entry.sessionId);
@@ -508,9 +517,11 @@ export function restorePendingChildDigest(
         const [older, newer] = chronology(entry) >= chronology(held) ? [held, entry] : [entry, held];
         byChild.set(entry.sessionId, childUpdateRank(newer.updateType) >= childUpdateRank(older.updateType) ? newer : older);
     }
-    runtime.state.pendingChildDigest = {
+    return {
         startedAtMs: Math.min(digest.startedAtMs, current.startedAtMs),
         ...(digest.ready || current.ready ? { ready: true } : {}),
+        // Issue 584: a parked digest starts no turn; one that a live digest joins goes with it.
+        ...(digest.parked && current.parked ? { parked: true } : {}),
         updates: [...byChild.values()].sort((a, b) => chronology(a) - chronology(b)),
     };
 }
@@ -569,6 +580,23 @@ export function flushPendingChildDigestIntoPrompt(
     if (!childDigestPrompt) return rawPrompt;
     clearPendingChildDigest(runtime);
     return appendSystemContext(rawPrompt, childDigestPrompt);
+}
+
+/** The buffered child updates go into the text of the turn about to start, which keeps them as data too (issue 584). */
+export function takeChildDigestForTurn(runtime: DurableSessionRuntime, prompt: string): string {
+    runtime.turnChildDigest = runtime.state.pendingChildDigest;
+    return flushPendingChildDigestIntoPrompt(runtime, prompt) ?? prompt;
+}
+
+/**
+ * 1.0.83 (formal finding so4b F1a): when a child update was observed
+ * (bufferChildUpdate sets observedAtMs on every entry; childDigestOf
+ * does not check it). An entry without a time counts as older than every
+ * timed one. On an equal time the pending entry counts as newer
+ * (restorePendingChildDigest's >=), as before.
+ */
+export function observedChronology(entry: PendingChildDigest["updates"][number]): number {
+    return typeof entry?.observedAtMs === "number" && Number.isFinite(entry.observedAtMs) ? entry.observedAtMs : 0;
 }
 
 // ─── Followup queueing ──────────────────────────────────────
@@ -877,9 +905,12 @@ export function* handleCommand(
             };
             yield* writeCommandResponse(runtime, resp);
             publishStatus(runtime, "idle");
-            yield* versionedContinueAsNew(runtime, continueInputWithPrompt(runtime, `Continue on ${newModelLabel}.`, {
-                bootstrapPrompt: true,
-            }));
+            // Issue 584: a refused turn that is owed starts on the new model; it needs no prompt to go on.
+            yield* versionedContinueAsNew(runtime, runtime.state.ownedRetry?.refused
+                ? continueInput(runtime)
+                : continueInputWithPrompt(runtime, `Continue on ${newModelLabel}.`, {
+                    bootstrapPrompt: true,
+                }));
             return;
         }
         case "regenerate": {
@@ -1006,11 +1037,7 @@ export function* handleCommand(
             // way a message would; the retry turn runs the held prompts, or
             // is held again with no model call.
             const waiting = runtime.state.activeTimer?.type === "workspace_retry";
-            if (waiting) {
-                runtime.state.activeTimer = null;
-                runtime.state.pendingPrompt = mergePrompt(runtime.state.pendingPrompt, WORKSPACE_RETRY_WAKE_PROMPT);
-                runtime.state.bootstrapPrompt = true;
-            }
+            if (waiting) endWorkspaceWait(runtime);
             yield* writeCommandResponse(runtime, {
                 id: cmdMsg.id,
                 cmd: cmdMsg.cmd,
@@ -1212,18 +1239,29 @@ function* handleSetWorkspaceCommand(runtime: DurableSessionRuntime, cmdMsg: Comm
     }]);
     // Prompts held by a workspace wait now run: in the new folder, or with
     // no workspace at all after a clear.
-    if (state.activeTimer?.type === "workspace_retry") {
-        state.activeTimer = null;
-        state.pendingPrompt = mergePrompt(state.pendingPrompt, WORKSPACE_RETRY_WAKE_PROMPT);
-        state.bootstrapPrompt = true;
-    }
+    if (state.activeTimer?.type === "workspace_retry") endWorkspaceWait(runtime);
     ctx.traceInfo(`[orch-cmd] workspace ${next ? "set" : "cleared"}: revision ${revision}${path ? ` path=${path}` : ""}`);
     yield* reply({ result: { ok: true, changed: true, revision, workspace: next, path } });
+}
+
+/** End an armed workspace wait: the next turn asks the gate at once. It is the refused turn that is owed (issue 584), else a wake. */
+function endWorkspaceWait(runtime: DurableSessionRuntime): void {
+    const { state } = runtime;
+    const held = gateHoldsTurn(state);
+    state.activeTimer = null;
+    if (held) return;
+    state.pendingPrompt = mergePrompt(state.pendingPrompt, WORKSPACE_RETRY_WAKE_PROMPT);
+    state.bootstrapPrompt = true;
 }
 
 function* captureModelSwitchInterruptedTimer(runtime: DurableSessionRuntime, newModelLabel: string): Generator<any, void, any> {
     const timer: ActiveTimer | null = runtime.state.activeTimer;
     if (!timer) return;
+    if (gateHoldsTurn(runtime.state)) {
+        // The gate's wait only holds the refused turn, which starts now. The agent's own wait that it interrupted stays owed.
+        runtime.state.activeTimer = null;
+        return;
+    }
     const now: number = yield runtime.ctx.utcNow();
     const notePrefix = `Model switch accepted; continuing immediately on ${newModelLabel}`;
     switch (timer.type) {
@@ -1465,8 +1503,12 @@ export function* advanceRegenPipeline(
         // Drop runtime notices that describe the dead transcript before the
         // carry-list is built.
         state.runtimeModelNotice = undefined;
+        // Issue 584: a refused turn that is owed is the first turn of the new conversation, so its note starts with what the
+        // model must know first.
+        const refused = state.ownedRetry?.refused ? state.ownedRetry : null;
+        if (refused) refused.note = mergePrompt(regen.bootstrap, refused.note);
         const canInput: OrchestrationInput = {
-            ...continueInputWithPrompt(runtime, regen.bootstrap ?? "", { bootstrapPrompt: true }),
+            ...(refused ? continueInput(runtime) : continueInputWithPrompt(runtime, regen.bootstrap ?? "", { bootstrapPrompt: true })),
             // Grounding is prompt-level in M1 (FIRST ACTIONS in the rendered
             // bootstrap): a hard requiredTool would fail the grounding turn on
             // deployments without fact tools. Enforce once fact tools are

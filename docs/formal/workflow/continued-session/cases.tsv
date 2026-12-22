@@ -157,3 +157,17 @@ i8.c570-fix-safety	i8.c570-fix-safety.cfg	WfBranchContinuedSession
 i8.c570-fix-live	i8.c570-fix-live.cfg	WfBranchContinuedSession
 i8.c570-fault-no-cancel	i8.c570-fault-no-cancel.cfg	WfBranchContinuedSession
 i8.c570-wit-cut-cancels	i8.c570-wit-cut-cancels.cfg	WfBranchContinuedSession
+tv.fix-safety	tv.fix-safety.cfg	WfTurnVisit
+tv.fix-again	tv.fix-again.cfg	WfTurnVisit
+tv.fix-live	tv.fix-live.cfg	WfTurnVisit
+tv.old-report-behind-prompt	tv.old-report-behind-prompt.cfg	WfTurnVisit
+tv.old-known-id	tv.old-known-id.cfg	WfTurnVisit
+tv.old-gate-task	tv.old-gate-task.cfg	WfTurnVisit
+tv.old-gate-report	tv.old-gate-report.cfg	WfTurnVisit
+tv.limit-older-worker	tv.limit-older-worker.cfg	WfTurnVisit
+tv.fault-store-last	tv.fault-store-last.cfg	WfTurnVisit
+tv.fault-store-after	tv.fault-store-after.cfg	WfTurnVisit
+tv.fault-join	tv.fault-join.cfg	WfTurnVisit
+tv.fault-drop-reports	tv.fault-drop-reports.cfg	WfTurnVisit
+tv.fault-restart-reports	tv.fault-restart-reports.cfg	WfTurnVisit
+tv.wit-hard-paths	tv.wit-hard-paths.cfg	WfTurnVisit

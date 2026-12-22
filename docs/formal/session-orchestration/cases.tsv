@@ -362,3 +362,9 @@ wit.op-early-error-knows-by-row	wit.op-early-error-knows-by-row.cfg	OpeningPromp
 wit.op-hold-records-later-attempt	wit.op-hold-records-later-attempt.cfg	OpeningPrompt
 wit.op-hold-skips-by-bit	wit.op-hold-skips-by-bit.cfg	OpeningPrompt
 wit.op-hold-skips-by-row	wit.op-hold-skips-by-row.cfg	OpeningPrompt
+or.gate-safety-wait	or.gate-safety-wait.cfg	OwnedRetry
+or.gate-safety-agent	or.gate-safety-agent.cfg	OwnedRetry
+or.gate-live-wait	or.gate-live-wait.cfg	OwnedRetry
+comparison.or-gate-1-0-88	comparison.or-gate-1-0-88.cfg	OwnedRetry
+fault.or-gate-other-first	fault.or-gate-other-first.cfg	OwnedRetry
+wit.or-gate-refused-retry	wit.or-gate-refused-retry.cfg	OwnedRetry

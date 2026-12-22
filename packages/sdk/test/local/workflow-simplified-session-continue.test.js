@@ -259,14 +259,14 @@ describe("session: continue in the store", () => {
             expect(await store.readAgentVisitsBefore(runId, "talk", "rt5-1001")).toEqual({ count: 0, previous: null });
 
             // RT-2/RT-3, the turn-to-visit fence: a turn's visit is the open one its prompt names, else the newest it names;
-            // a prompt that names none inherits the session's newest recorded visit prompt; a session that does not continue a
+            // a prompt that names none works for the visit that turn start stored; a session that does not continue a
             // session has none.
             const pid = nx => `workflow:${workflowSessionId}:${runId}:agent:${nx}`;
             expect(await store.readTurnVisit(agentSession, [pid(second)])).toEqual({ nodeExecutionId: second, open: true, inherited: false });
             expect(await store.readTurnVisit(agentSession, [pid(first)])).toEqual({ nodeExecutionId: first, open: false, inherited: false });
             expect(await store.readTurnVisit(agentSession, [pid(first), pid(second)])).toEqual({ nodeExecutionId: second, open: true, inherited: false });
             expect(await store.readTurnVisit(agentSession, [])).toEqual({ nodeExecutionId: null, open: false, inherited: true });
-            await catalog.recordEvents(agentSession, [{ eventType: "user.message", data: { content: "cycle 2", clientMessageIds: [pid(second)] } }]);
+            await catalog.turnStart(agentSession, 0, [{ eventType: "user.message", data: { content: "cycle 2", clientMessageIds: [pid(second)] } }]);
             await catalog.recordEvents(agentSession, [{ eventType: "user.message", data: { content: "a sub-agent's update" } }]);
             expect(await store.readTurnVisit(agentSession, ["some-other-id"])).toEqual({ nodeExecutionId: second, open: true, inherited: true });
             expect(await store.readTurnVisit(mini, [pid(second)])).toBeNull();

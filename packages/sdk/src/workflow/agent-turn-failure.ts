@@ -13,7 +13,7 @@
  * - The visits a turn worked on: a visit's own session (session: new) works on its one visit. A session that continues across its
  *   state's visits works on the visits its turn's prompts name (their client message ids,
  *   `workflow:<wf>:<run>:agent:<nx>`), which must be this session's; a turn whose prompts name none (a timer, a sub-agent's
- *   update) works on the visit of the session's newest prompt that names one (store.readTurnVisit, as the completion and
+ *   update) works on the visit that turn start stored for the session (store.readTurnVisit, as the completion and
  *   reminder fences read it). A state's visits are sequential (a named branch runs its states one at a time, an outer loop
  *   re-enters the parallel state only after the earlier fork's join or cut decided its visits, and For each bodies refuse
  *   continued sessions), so at most one of them is pending: a turn that carried an earlier visit's late prompt and the next

@@ -1,5 +1,6 @@
 import type { CommandMessage, OrchestrationInput, TurnResult } from "../types.js";
 import { sanitizePromptAttachmentRefs, ATTACHMENTS_MAX_COUNT } from "../types.js";
+import { isProviderWakeSender } from "../provider-budgets.js";
 import { messageSenderKey, normalizeMessageSender, systemSender } from "../message-sender.js";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../turn-control-contract.js";
 import {
@@ -18,6 +19,8 @@ import {
     drainLeadingQueuedScheduleActions,
     flushPendingChildDigestIntoPrompt,
     handleCommand,
+    joinChildDigests,
+    observedChronology,
     promptIdsIntersectCancellation,
     publishStatus,
     queueFollowup,
@@ -39,6 +42,8 @@ import {
     NON_BLOCKING_TIMER_MS,
     PREDISPATCH_CANCEL_SWEEP_MS,
     addCancelledMessageIds,
+    childDigestOf,
+    gateHoldsTurn,
     touchRecentClientMessageIds,
     timerGate,
     type ActiveTimer,
@@ -474,24 +479,14 @@ function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: Car
     }
 }
 
-/** A child digest as a FIFO item carries it (read back from its JSON); null when the item carries none or a malformed one. */
-function carriedChildDigestOf(value: unknown): PendingChildDigest | null {
-    if (!value || typeof value !== "object") return null;
-    const digest = value as PendingChildDigest;
-    return typeof digest.startedAtMs === "number" && Array.isArray(digest.updates) && digest.updates.length > 0
-        && digest.updates.every(entry => entry && typeof entry === "object" && typeof entry.sessionId === "string")
-        ? digest : null;
-}
-
-/**
- * 1.0.83 (formal finding so4b F1a): when a child update was observed
- * (bufferChildUpdate sets observedAtMs on every entry; carriedChildDigestOf
- * does not check it). An entry without a time counts as older than every
- * timed one. On an equal time the pending entry counts as newer
- * (restorePendingChildDigest's >=), as before.
- */
-function observedChronology(entry: PendingChildDigest["updates"][number]): number {
-    return typeof entry?.observedAtMs === "number" && Number.isFinite(entry.observedAtMs) ? entry.observedAtMs : 0;
+/** The child updates that the prompts of one turn carry (markCarriedWork), as one digest; null when they carry none. */
+function childDigestOfPrompts(items: readonly any[]): PendingChildDigest | null {
+    let joined: PendingChildDigest | null = null;
+    for (const item of items) {
+        const digest = childDigestOf(item?.carriedChildDigest);
+        if (digest) joined = joined ? joinChildDigests(joined, digest, observedChronology) : digest;
+    }
+    return joined;
 }
 
 /**
@@ -515,8 +510,8 @@ function giveBackDroppedPromptWork(runtime: DurableSessionRuntime, item: any, wh
     runningNow: readonly any[] = []): void {
     const { ctx, state } = runtime;
     const laterPrompts = later.filter((other) => other?.kind === "prompt");
-    const laterEntries = laterPrompts.flatMap((other) => carriedChildDigestOf(other.carriedChildDigest)?.updates ?? []);
-    const digest = carriedChildDigestOf(item?.carriedChildDigest);
+    const laterEntries = laterPrompts.flatMap((other) => childDigestOf(other.carriedChildDigest)?.updates ?? []);
+    const digest = childDigestOf(item?.carriedChildDigest);
     if (digest) {
         const kept = digest.updates.filter((entry) => !laterEntries.some((next) =>
             next.sessionId === entry.sessionId && childUpdateRank(next.updateType) >= childUpdateRank(entry.updateType)));
@@ -582,7 +577,7 @@ function nextTimerCandidate(
             timer: activeTimer,
         });
     }
-    if (pendingChildDigest && !pendingChildDigest.ready && pendingChildDigest.updates.length > 0) {
+    if (pendingChildDigest && !pendingChildDigest.ready && !pendingChildDigest.parked && pendingChildDigest.updates.length > 0) {
         // ≥1.0.71: if the parent's own wait/cron fires within the coalesce
         // window anyway, the digest waits for that turn and rides into its
         // prompt (processTimer flushes it) instead of waking the parent on
@@ -609,6 +604,12 @@ function nextTimerCandidate(
 }
 
 // ─── drain: greedily move queue events + timer fires into KV FIFO ──
+
+/** Whether the digest window is open: updates wait for it to close. A parked digest waits for a turn that runs, not for a time. */
+function childDigestWindowOpen(runtime: DurableSessionRuntime): boolean {
+    const digest = runtime.state.pendingChildDigest;
+    return Boolean(digest && !digest.ready && !digest.parked);
+}
 
 function hasReadyPendingChildDigest(runtime: DurableSessionRuntime): boolean {
     const digest = runtime.state.pendingChildDigest;
@@ -664,8 +665,10 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
 function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): boolean {
     const { state } = runtime;
     if (state.pendingShutdown) return false;
+    // Issue 584: what is queued behind a refused turn waits for that turn, not for a timer. An arrival asked the gate once.
+    if (gateHoldsTurn(state)) return false;
     const timer = state.activeTimer;
-    const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
+    const digestOpen = childDigestWindowOpen(runtime);
     if (!timer && !digestOpen) return false;
     if (stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime)) return true;
     // 1.0.89: a ready signal wakes immediately unless a budget or workspace gate timer is active.
@@ -763,6 +766,27 @@ function* releaseTimerForOwnedRetry(runtime: DurableSessionRuntime, stash: any[]
     stash.push({ kind: "timer", timer: { ...ownedRetryPoll }, firedAtMs: ownedRetryPollAt });
     runtime.state.activeTimer = null;
     runtime.ctx.traceInfo("[drain] ownedRetry: the owed retry goes first; the agent wait is kept, and its poll runs after it");
+}
+
+/**
+ * The armed timer fired: it becomes a timer item. A gate's timer that holds a refused turn (issue 584) is only cleared: the
+ * turn is due then, as itself, and needs no wake.
+ */
+function* fireActiveTimer(runtime: DurableSessionRuntime, stash: any[], timer: ActiveTimer, firedAtMs: number): Generator<any, void, any> {
+    const { state } = runtime;
+    if (gateHoldsTurn(state)) {
+        // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla GateOpens
+        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla GateWaitEnds
+        if (timer.type === "wait") {
+            yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+                eventType: "session.wait_completed",
+                data: { seconds: Math.round(timer.originalDurationMs / 1000) },
+            }]);
+        }
+    } else {
+        stash.push({ kind: "timer", timer: { ...timer }, firedAtMs });
+    }
+    state.activeTimer = null;
 }
 
 /** Timer items whose only effect is on the hold window; they run no turn. */
@@ -887,7 +911,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (race.index === 1) break;
             msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
 
-        } else if (state.ownedRetry !== null && !state.pendingShutdown) {
+        } else if (state.ownedRetry !== null && !state.pendingShutdown && !gateHoldsTurn(state)) {
             // 1.0.83 (ordinary retry ownership; review Q-W2-7): decide sends
             // the owed retry next, so drain never waits for an armed timer or
             // the digest window: it sweeps the queue once, commands first,
@@ -953,7 +977,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
             msg = typeof intakeRace.value === "string" ? JSON.parse(intakeRace.value) : intakeRace.value;
 
-        } else if (state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready)) {
+        } else if (state.activeTimer || childDigestWindowOpen(runtime)) {
             const now: number = yield ctx.utcNow();
             const candidate = nextTimerCandidate(state.activeTimer, state.pendingChildDigest, now, {
                 batchMs: childUpdateBatchMs(state.subAgents?.length ?? 0),
@@ -978,8 +1002,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                             continue;
                         }
                     } else {
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
-                        state.activeTimer = null;
+                        yield* fireActiveTimer(runtime, stash, candidate.timer, now);
                         continue;
                     }
                 } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
@@ -996,8 +1019,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 if (race.index === 1) {
                     if (candidate.kind === "active" && candidate.timer) {
                         const firedAt: number = yield ctx.utcNow();
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
-                        state.activeTimer = null;
+                        yield* fireActiveTimer(runtime, stash, candidate.timer, firedAt);
                     } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                         state.pendingChildDigest.ready = true;
                         break;
@@ -1182,6 +1204,12 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
         }
 
         if (msg.prompt) {
+            if (gateHoldsTurn(state) && isProviderWakeSender(msg.sender)) {
+                // Issue 584: the provider's budget changed. The refused turn asks the gate again; the wake itself starts none.
+                ctx.traceInfo(`[drain] a provider wake ended the ${timerGate(state.activeTimer)} wait of a refused turn`);
+                state.activeTimer = null;
+                continue;
+            }
             const incomingClientMessageIds: string[] = validClientMessageIds(msg.clientMessageIds);
             if (promptIdsIntersectCancellation(runtime, incomingClientMessageIds)) {
                 ctx.traceInfo(`[drain] dropping incoming prompt cancelled by tombstone (ids=${incomingClientMessageIds.join(",")})`);
@@ -1228,7 +1256,11 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             const priorInterruptedCron = state.interruptedCronTimer;
             const priorWaitingForAgentIds = state.waitingForAgentIds;
 
-            if (state.activeTimer?.type === "wait") {
+            if (gateHoldsTurn(state)) {
+                // Issue 584: the message goes behind the refused turn, as it is. The gate is asked once for its arrival.
+                ctx.traceInfo(`[drain] a prompt arrived behind a refused turn, which asks the ${timerGate(state.activeTimer)} gate again first`);
+                state.activeTimer = null;
+            } else if (state.activeTimer?.type === "wait") {
                 const now: number = yield ctx.utcNow();
                 const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
                 const remainingSec = Math.round(remainingMs / 1000);
@@ -1715,17 +1747,25 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
+    // Issue 584: a refused turn waits for its gate, and nothing starts before it: every other turn would be refused too.
+    if (gateHoldsTurn(state)) return false;
+
     // Priority 2a (1.0.83, ordinary retry ownership; reviews D-W2-1, Q-W2-7):
     // the owed retry of a failed turn goes before any other turn, held by no
     // agent wait (drain keeps the wait and queues its poll), but not during a
     // graceful shutdown. Only this dispatch takes the retry's own prompt
     // contract, its count and thrown-turn key and the intake's retry marker
     // (intakeBeforeAttempt); the pending prompt and its fields stay the
-    // follow-ups', which go after it.
+    // follow-ups', which go after it. A turn that a gate refused is owed the
+    // same way (issue 584), with its words and its note apart.
+    // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla TakeOwed
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla DispatchRetry
     const ownedRetry = state.pendingShutdown ? null : state.ownedRetry;
     if (ownedRetry !== null) {
         state.ownedRetry = null;
         runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey };
+        runtime.turnChildDigest = ownedRetry.childDigest ?? null;
+        if (ownedRetry.refused) runtime.intakeStimulus = "gate_retry";
         yield* processPrompt(
             runtime,
             ownedRetry.prompt,
@@ -1736,6 +1776,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
             ownedRetry.sender ?? undefined,
             ownedRetry.attachments.length > 0 ? ownedRetry.attachments : undefined,
             ownedRetry.promptRecorded === true,
+            ownedRetry.refused ? { note: ownedRetry.note } : undefined,
         );
         return true;
     }
@@ -1887,6 +1928,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                 mergedRequiredTool ??= state.pendingRequiredTool;
                 state.pendingRequiredTool = undefined;
                 runtime.intakeStimulus = "message";
+                runtime.turnChildDigest = childDigestOfPrompts([item, ...merged]);
                 yield* processPrompt(
                     runtime,
                     mergedPrompt,
@@ -2007,6 +2049,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
 
     // 1.0.83 (design 5.5): every path below starts the digest's turn; a child update is a message from a session.
     runtime.intakeStimulus = "message";
+    runtime.turnChildDigest = state.pendingChildDigest;
     if (state.activeTimer?.type === "wait") {
         const now: number = yield ctx.utcNow();
         const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);

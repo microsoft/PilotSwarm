@@ -1,0 +1,533 @@
+/**
+ * Issue 584: the turns of a continued Workflow agent session, over the real session orchestration (the latest version), the
+ * real worker activities (registerActivities: the gates, turn start, the admission of a turn's visit) and the real catalog and
+ * Workflow store on PostgreSQL.
+ *
+ * Doubles: duroxide (this file drives the orchestration's generator with a virtual clock and runs each activity it schedules),
+ * the model session (scripted), the session manager, the workspace provider and the budget's verdict.
+ *
+ * Every case ends the same way: what the model was sent, what the transcript holds, and which visit the session's turns
+ * work for.
+ */
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.mjs";
+import { useSuiteEnv } from "../helpers/local-env.js";
+import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+import { PgSessionCatalog } from "../../src/cms.ts";
+import { systemSender } from "../../src/message-sender.ts";
+import { durableSessionOrchestration_1_0_89 as latest } from "../../src/orchestration/index.ts";
+import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
+import { compileWorkflow } from "../../src/workflow/compiler.ts";
+import { canonicalJson } from "../../src/workflow/json.ts";
+import {
+    WORKFLOW_CONTROLLER_VERSION, workflowAgentChildSessionId, workflowAgentClientMessageId, workflowAgentCyclePrompt, workflowAgentSessionId,
+    workflowLiveControllerInstanceId,
+} from "../../src/workflow/runtime.ts";
+import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+
+const getEnv = useSuiteEnv(import.meta.url);
+const TIMEOUT = 120_000;
+const ACTOR = { kind: "system", name: "workflow-refused-turn-session-test" };
+const SENDER = systemSender("workflow agent");
+const CHILD = "child-1";
+const REPORT = "all 42 tests pass";
+const GATES = ["workspace", "budget"];
+const LOST = "Session not found: the live session is gone";
+
+const yamlOf = (session) => `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: rounds, version: "1.0.0" }
+initial: work
+states:
+  work:
+    type: agent
+    invoke: { prompt: "Do the work of this round." }
+    session: ${session}
+    timeoutSeconds: 3600
+    outcomes: [again, finish]
+    transition: { next: { again: pause, finish: done, timed_out: failed, failure: failed } }
+  pause: { type: wait, seconds: 1, transition: { next: { elapsed: work } } }
+  done: { type: terminal, outcome: succeeded }
+  failed: { type: terminal, outcome: failed }
+`;
+
+let catalog;
+let folder;
+beforeEach(async () => {
+    const env = getEnv();
+    catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
+    await catalog.initialize();
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "ps-refused-turn-"));
+    fs.mkdirSync(path.join(folder, "repo"));
+}, TIMEOUT);
+afterEach(async () => {
+    await catalog?.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+});
+
+/** A live run whose agent state sends its visits to one session (`continue`) or one each (`new`). */
+async function agentRun(session = "continue") {
+    const store = catalog.workflowStore();
+    const yaml = yamlOf(session);
+    const compiled = compileWorkflow(yaml);
+    expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
+    const [parent, workflowSessionId, runId] = [randomUUID(), randomUUID(), randomUUID()];
+    await catalog.createSession(parent, {});
+    await catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner: null, creationConfig: { workflow: { requestSha256: runId } } });
+    await store.createDefinition({
+        workflowSessionId, parentSessionId: parent, notifyParent: false, yaml, compiled, actor: ACTOR, operationId: `create-${runId}`,
+        requestSha256: runId, publish: true, title: "Workflow: rounds",
+        start: { runId, mode: "live", controllerInstanceId: workflowLiveControllerInstanceId(workflowSessionId), inputsText: "{}", kvText: "{}",
+            testAgentMode: null, controllerVersion: WORKFLOW_CONTROLLER_VERSION },
+    });
+    const nx = (ordinal) => nodeExecutionIdFor(runId, "root", "work", ordinal);
+    const sessionId = session === "continue" ? workflowAgentSessionId(runId, "work") : workflowAgentChildSessionId(nx(1));
+    await catalog.createSession(sessionId, { parentSessionId: workflowSessionId });
+    let last = null;
+    /** Admit visit `ordinal`; returns its id, its prompt and the queued message that carries the prompt. */
+    const visit = async (ordinal, task = `The task of cycle ${ordinal}.`) => {
+        const id = nx(ordinal);
+        expect(await store.enterNode({
+            runId, nodeExecutionId: id, scopeId: "root", nodeId: "work", ordinal, nodeType: "agent", predecessorId: last,
+            arrivalRoute: last ? "elapsed" : null, inputText: canonicalJson({ round: ordinal }), kvRevision: 1, waitSeconds: null, immediate: null,
+            agent: { childSessionId: sessionId, controllingSessionId: parent, task: { source: "prompt", prompt: task },
+                outcomes: ["again", "finish"], outputSchema: null, timeoutSeconds: 3600 },
+        })).toMatchObject({ admitted: true });
+        last = id;
+        const prompt = workflowAgentCyclePrompt({
+            workflowSessionId, runId, nodeExecutionId: id, stateId: "work", controllingSessionId: parent, input: { round: ordinal }, inputSchema: null,
+            outcomes: ["again", "finish"], outputSchema: null, schemas: {}, deadlineAt: "2026-12-22T14:32:20.000Z",
+            task: { source: "prompt", prompt: task }, continues: true, cycle: ordinal, variables: {}, changedVariables: [],
+            previous: { outcome: "again", resultKind: "agent", output: null, error: null },
+        });
+        const promptId = workflowAgentClientMessageId(workflowSessionId, runId, id);
+        // Without its "[SYSTEM: ": the text the model gets also when a report behind the prompt makes all of it a note.
+        return { id, prompt, text: prompt.slice("[SYSTEM: ".length), promptId, message: { prompt, clientMessageIds: [promptId], sender: SENDER } };
+    };
+    const end = (id) => store.completeAgentNode({ childSessionId: sessionId, operationId: `op-${id}`, nodeExecutionId: id, call: { outcome: "again", output: null } });
+    return { store, sessionId, workflowSessionId, visit, end };
+}
+
+/**
+ * The session `sessionId` under the real orchestration. `script` answers the model's runs in order: a result, or a function of
+ * the prompt. `quiet` steps run in order, each when the session would wait for a long timer or for a message: a step returns
+ * "fire" to let the timer fire, or puts messages in the queue (`send`); the drive ends when no step is left.
+ */
+function agentSession({ sessionId, parentSessionId, script = [], gate = null, blobEnabled = false, retryScheduleMs, input = {} }) {
+    const workspaceProvider = createFakeWorkspaceProvider({ roots: [{ name: "a", path: folder }] });
+    const runs = [];
+    const answers = [...script];
+    let budgetShut = false;
+    const real = (name) => vi.fn((...args) => catalog[name](...args));
+    const failures = [];
+    const h = makeRunTurnHarness({
+        workspaceProvider,
+        catalogExtras: {
+            workflowStore: () => catalog.workflowStore(),
+            ...Object.fromEntries(["getSession", "recordEvents", "getSessionEventsBefore", "getSessionEvents", "updateSession", "turnStart", "turnEnd",
+                "completeTurnWriteback", "turnLook"].map((name) => [name, real(name)])),
+            providers: { checkTurn: async () => {
+                if (failures.length > 0) throw failures.shift();
+                return budgetShut ? { exempt: false, verdict: "paused", providerName: null, modelQualified: null, pause: { kind: "limit", provider: "acme", resetsAtUtc: null } }
+                    : { exempt: true, verdict: "clear", providerName: null, modelQualified: null };
+            } },
+        },
+        sessionExtras: { runTurn: vi.fn(async (prompt) => {
+            runs.push(prompt);
+            const next = answers.shift() ?? { type: "completed", content: "ok" };
+            return { events: [], ...(typeof next === "function" ? await next(prompt) : next) };
+        }) },
+        managerExtras: { holdWorkspaceFolders: vi.fn(), noteWorkspaceAttached: vi.fn(), releaseWorkspace: vi.fn(async () => ({ released: true })) },
+    });
+    const shut = () => {
+        if (gate === "budget") budgetShut = true;
+        else workspaceProvider.script({ type: "fail", code: "WORKSPACE_ATTACH_TIMEOUT", message: "root \"a\" did not answer" });
+    };
+    const open = () => { budgetShut = false; workspaceProvider.reset(); };
+
+    const kv = new Map();
+    const queue = [];
+    const attempts = [];
+    let now = Date.parse("2026-12-22T11:42:20.000Z");
+    let guid = 0;
+    const send = (...messages) => { for (const message of messages) queue.push(JSON.stringify(message)); };
+    const activity = (name, value) => ({ effect: "activity", name, input: value, withTag() { return this; } });
+    const ctx = {
+        traceInfo() {}, traceWarn() {}, setCustomStatus() {},
+        getValue: (key) => (kv.has(key) ? kv.get(key) : null), setValue: (key, value) => kv.set(key, value), clearValue: (key) => kv.delete(key),
+        utcNow: () => ({ effect: "now" }), newGuid: () => ({ effect: "guid" }),
+        scheduleTimer: (ms) => ({ effect: "timer", ms }), dequeueEvent: () => ({ effect: "dequeue" }),
+        race: (...sides) => ({ effect: "race", sides }),
+        scheduleActivity: activity, scheduleActivityOnSession: activity,
+        continueAsNewVersioned: (next, version) => ({ effect: "continue", input: next, version }),
+    };
+    const actx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false, getClient: () => null };
+    // What the session asks of other sessions and of the knowledge index is not under test.
+    const children = JSON.stringify(input.subAgents ? [{ orchId: `session-${CHILD}`, sessionId: CHILD, title: "tests", status: "running" }] : []);
+    const stubs = { loadKnowledgeIndex: null, summarizeSession: null, getOrchestrationStats: { historySizeBytes: 0 }, listChildSessionsV2: children,
+        getSessionStatusV2: JSON.stringify({ status: "running" }), sendToSession: null };
+    const perform = async ({ name, input: value }) => {
+        const turn = name.startsWith("runTurn");
+        if (Object.hasOwn(stubs, name)) return stubs[name];
+        if (!h.handlers[name]) throw new Error(`no activity ${name}`);
+        // As duroxide does: the input and the result cross as JSON.
+        const wire = JSON.parse(JSON.stringify(value));
+        try {
+            const result = await h.handlers[name](actx, wire);
+            const answered = result === undefined ? undefined : JSON.parse(JSON.stringify(result));
+            if (turn) attempts.push({ input: wire, result: answered });
+            return answered;
+        } catch (error) {
+            if (turn) attempts.push({ input: wire, error: error.message });
+            throw error;
+        }
+    };
+
+    let carried = { sessionId, config: {}, iteration: 0, isSystem: false, blobEnabled, parentSessionId, ...input,
+        ...(gate === "budget" ? {} : { config: { workspace: { schema: 1, root: "a", folder: "repo" } } }),
+        ...(retryScheduleMs ? { workspaceRetryScheduleMs: retryScheduleMs } : {}), sourceOrchestrationVersion: DURABLE_SESSION_LATEST_VERSION };
+    let generator = null;
+    let answer;
+    let thrown = null;
+    /** Drive the session until it waits with no step left. */
+    const drive = async (...quiet) => {
+        const steps = [...quiet];
+        for (let count = 0; count < 4_000; count += 1) {
+            if (!generator) { generator = latest(ctx, carried); answer = undefined; }
+            const next = thrown ? generator.throw(thrown) : generator.next(answer);
+            thrown = null;
+            if (next.done) throw new Error(`the session ended: ${JSON.stringify(next.value)}`);
+            const effect = next.value;
+            const settle = async (one) => {
+                switch (one?.effect) {
+                    case "now": return now;
+                    case "guid": return `00000000-0000-4000-8000-${String(++guid).padStart(12, "0")}`;
+                    case "activity": return await perform(one);
+                    case "timer": now += one.ms; return undefined;
+                    case "dequeue": return queue.shift();
+                    default: throw new Error(`unknown effect ${JSON.stringify(one)}`);
+                }
+            };
+            if (effect.effect === "continue") {
+                carried = JSON.parse(JSON.stringify(effect.input));
+                generator = null;
+                continue;
+            }
+            try {
+                if (effect.effect === "race" && effect.sides.some((side) => side.effect === "activity")) {
+                    const index = effect.sides.findIndex((side) => side.effect === "activity");
+                    answer = { index, value: await settle(effect.sides[index]) };
+                } else if (effect.effect === "race" || effect.effect === "dequeue") {
+                    const sides = effect.effect === "race" ? effect.sides : [effect];
+                    const [dequeue, timer] = ["dequeue", "timer"].map((kind) => sides.findIndex((side) => side.effect === kind));
+                    let fires = timer >= 0 && sides[timer].ms <= 1_000;
+                    while (queue.length === 0 && !fires) {
+                        if (steps.length === 0) { pendingEffect = effect; generator = resume(generator, effect); return; }
+                        fires = (await steps.shift()()) === "fire";
+                        if (fires && timer < 0) throw new Error("no timer is armed");
+                    }
+                    if (queue.length > 0) answer = effect.effect === "race" ? { index: dequeue, value: queue.shift() } : queue.shift();
+                    else { now += sides[timer].ms; answer = { index: timer }; }
+                } else answer = await settle(effect);
+            } catch (error) {
+                if (/^(no activity|no timer|unknown effect)/.test(error.message)) throw error;
+                thrown = error;
+            }
+        }
+        throw new Error("the drive did not settle");
+    };
+    // A drive that stopped at a wait goes on from that wait at the next drive.
+    let pendingEffect = null;
+    const resume = (inner, effect) => {
+        let first = true;
+        return {
+            next(value) { if (first) { first = false; pendingEffect = null; return { done: false, value: effect }; } return inner.next(value); },
+            throw(error) { first = false; return inner.throw(error); },
+        };
+    };
+    const events = async (...types) => (await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 500, types)).map((event) => event.data);
+    return { h, runs, attempts, send, shut, open, drive, events, failures, waiting: () => pendingEffect };
+}
+
+const fire = () => "fire";
+const report = (content = REPORT) => ({ prompt: `[CHILD_UPDATE from=${CHILD} type=completed iter=1 state=idle]\n${content}` });
+const withChild = { subAgents: [{ orchId: `session-${CHILD}`, sessionId: CHILD, task: "run the tests", status: "running" }] };
+const times = (text, part) => text.split(part).length - 1;
+const told = (session, text) => session.runs.filter((prompt) => prompt.includes(text)).length;
+
+describe("a continued Workflow agent session's turns (issue 584)", () => {
+    const start = async (options = {}) => {
+        const run = await agentRun(options.session);
+        const session = agentSession({ sessionId: run.sessionId, parentSessionId: run.workflowSessionId, ...options, input: { ...withChild, ...options.input } });
+        return { run, session };
+    };
+    /** The visit that a turn with no visit id works for now. */
+    const current = (run) => run.store.readTurnVisit(run.sessionId, []);
+
+    it("a sub-agent's report that waits when the next cycle's prompt arrives does not tie that cycle's later turns to the ended one", { timeout: TIMEOUT }, async () => {
+        const { run, session } = await start({ gate: "budget", script: [
+            { type: "completed", content: "cycle 1" },
+            { type: "wait", seconds: 2_400, reason: "sub-agents work" }] });
+        const first = await run.visit(1);
+        session.send(first.message);
+        await session.drive();
+        await run.end(first.id);
+        const second = await run.visit(2);
+        session.send(report("cycle 1's sub-agent is done"), second.message);
+        await session.drive();
+        expect(session.runs).toHaveLength(2);
+        expect(session.runs[1]).toContain(second.text);
+        expect(await current(run)).toEqual({ nodeExecutionId: second.id, open: true, inherited: true });
+        // The report's window closes; then the wait ends.
+        session.send(report());
+        await session.drive(fire, fire);
+        expect(session.runs).toHaveLength(4);
+        expect(session.runs[2]).toContain(REPORT);
+        expect(session.runs[3]).toMatch(/^The 2370 second wait is now complete\./);
+        expect(await session.events("session.turn_stopped")).toEqual([]);
+    });
+
+    for (const order of ["the ended cycle's first", "the pending cycle's first"]) {
+        it(`two cycles' prompts in one turn (${order}): the next turn without an id works for the pending cycle`, { timeout: TIMEOUT }, async () => {
+            const { run, session } = await start({ gate: "budget" });
+            const first = await run.visit(1);
+            session.send(first.message);
+            await session.drive();
+            await run.end(first.id);
+            const second = await run.visit(2);
+            // The first prompt again, past the queue's window of known ids, so another message carries its id.
+            const again = { ...first.message, clientMessageIds: [first.promptId, "m-again"] };
+            const { attempts } = session;
+            const merged = agentSession({ sessionId: run.sessionId, parentSessionId: run.workflowSessionId, gate: "budget", input: { iteration: 1 } });
+            merged.send(...(order.startsWith("the ended") ? [again, second.message] : [second.message, again]));
+            await merged.drive();
+            expect(attempts).toHaveLength(1);
+            expect(merged.attempts).toHaveLength(1);
+            expect(merged.attempts[0].input.clientMessageIds).toHaveLength(3);
+            expect(merged.attempts[0].result.type).toBe("completed");
+            merged.send({ prompt: "[SESSION_MESSAGE] a word", sender: SENDER });
+            await merged.drive();
+            expect(merged.attempts.at(-1).result.type).toBe("completed");
+            expect(await current(run)).toEqual({ nodeExecutionId: second.id, open: true, inherited: true });
+        });
+    }
+
+    it("a cycle's prompt behind a finished wait's text: the visit is stored although no prompt is recorded", { timeout: TIMEOUT }, async () => {
+        const { run, session } = await start({ gate: "budget" });
+        const first = await run.visit(1);
+        const result = await session.h.runTurn(run.sessionId, { turnIndex: 0, prompt: `The 5 second wait is now complete. Continue with your task.\n\n${first.prompt}`,
+            clientMessageIds: [first.promptId] }, "runTurnV7");
+        expect(result.type).toBe("completed");
+        expect(await session.events("user.message", "system.message")).toEqual([]);
+        expect(await current(run)).toEqual({ nodeExecutionId: first.id, open: true, inherited: true });
+    });
+
+    it("an ended cycle's prompt that arrives late is not run, and the open cycle's turns go on", { timeout: TIMEOUT }, async () => {
+        const { run, session } = await start({ gate: "budget" });
+        const first = await run.visit(1);
+        await run.end(first.id);
+        const second = await run.visit(2);
+        session.send(second.message);
+        await session.drive();
+        session.send(first.message);
+        await session.drive();
+        session.send(report());
+        await session.drive(fire);
+        expect(session.attempts.map(({ result }) => [result.type, result.notRun === true])).toEqual([["completed", false], ["stopped", true], ["completed", false]]);
+        expect(session.runs).toHaveLength(2);
+        expect(session.runs[1]).toContain(REPORT);
+        expect(await current(run)).toEqual({ nodeExecutionId: second.id, open: true, inherited: true });
+    });
+
+    for (const gate of GATES) {
+        describe(`the ${gate} gate`, () => {
+            for (const mode of ["continue", "new"]) {
+                it(`session: ${mode}: a refused prompt is recorded and run when the gate opens, under its own id, and its later turns run`, { timeout: TIMEOUT }, async () => {
+                    const { run, session } = await start({ gate, session: mode });
+                    const first = await run.visit(1);
+                    session.shut();
+                    session.send(first.message);
+                    await session.drive(fire);
+                    // Two refusals: the hold wrote nothing, so nothing depends on such a write.
+                    expect(session.attempts.map(({ result }) => [result.type, result.workflowStep])).toEqual([["wait", true], ["wait", true]]);
+                    expect(session.runs).toEqual([]);
+                    expect(await session.events("user.message", "system.message")).toEqual([]);
+                    session.open();
+                    await session.drive(fire);
+                    expect(session.runs).toEqual([first.prompt]);
+                    const recorded = await session.events("user.message", "system.message");
+                    expect(recorded).toEqual([expect.objectContaining({ content: first.prompt, clientMessageIds: [first.promptId], sender: SENDER })]);
+                    expect(recorded[0]).not.toHaveProperty(gate === "workspace" ? "workspaceQueued" : "budgetQueued");
+                    session.send(report());
+                    await session.drive(fire);
+                    expect(session.attempts.at(-1).result.type).toBe("completed");
+                    expect(told(session, REPORT)).toBe(1);
+                });
+            }
+
+            it("an ended cycle's late prompt goes behind the held one: the held task and its id survive", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                await run.end(first.id);
+                const second = await run.visit(2);
+                session.shut();
+                session.send(second.message);
+                await session.drive(() => session.send(first.message), () => session.send(second.message));
+                session.open();
+                await session.drive(fire);
+                expect(session.runs).toEqual([second.prompt]);
+                expect(session.attempts.filter(({ result }) => result.type !== "wait").map(({ input, result }) => [input.clientMessageIds, result.type]))
+                    .toEqual([[[second.promptId], "completed"], [[first.promptId], "stopped"]]);
+                expect(await current(run)).toEqual({ nodeExecutionId: second.id, open: true, inherited: true });
+            });
+
+            it("a cycle that ends while its prompt is held: the next cycle gets its own task, and the held report reaches the model once", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(report(), first.message);
+                await session.drive();
+                expect(session.attempts[0].input.prompt).toContain(REPORT);
+                await run.end(first.id);
+                const second = await run.visit(2);
+                session.open();
+                await session.drive(fire);
+                // Cycle 1 is over: its turn is not run. Its report waits and starts no turn.
+                expect(session.attempts.at(-1).result).toMatchObject({ type: "stopped", notRun: true });
+                expect(session.runs).toEqual([]);
+                session.send(second.message);
+                await session.drive();
+                expect(session.runs).toHaveLength(1);
+                expect(session.runs[0]).toContain(second.text);
+                expect(session.runs[0]).not.toContain("The task of cycle 1.");
+                expect(times(session.runs[0], REPORT)).toBe(1);
+                expect(session.waiting().effect).toBe("dequeue");
+            });
+
+            it("a report in the middle of a merged prompt is kept, once and in its place", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(report(), first.message, { prompt: "[SESSION_MESSAGE] one more thing", clientMessageIds: ["m-1"], sender: SENDER });
+                await session.drive();
+                session.open();
+                await session.drive(fire);
+                expect(session.runs).toHaveLength(1);
+                const [text] = session.runs;
+                expect(text.startsWith(first.prompt)).toBe(true);
+                expect(times(text, REPORT)).toBe(1);
+                expect(text.indexOf("[SESSION_MESSAGE] one more thing")).toBeGreaterThan(text.indexOf(REPORT));
+            });
+
+            it("a try that fails before the model after a refusal: the model gets the task and the report once", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(report(), first.message);
+                await session.drive();
+                session.open();
+                session.failures.push(new Error("the store did not answer"));
+                await session.drive(fire);
+                expect(session.attempts.map(({ result }) => result.type)).toEqual(["wait", "error", "completed"]);
+                expect(session.runs).toHaveLength(1);
+                expect(times(session.runs[0], first.text)).toBe(1);
+                expect(times(session.runs[0], REPORT)).toBe(1);
+                expect(await current(run)).toEqual({ nodeExecutionId: first.id, open: true, inherited: true });
+            });
+
+            it("recovery from a lost live session, a corrupt transcript and a lossy hand-off starts from the held task", { timeout: TIMEOUT }, async () => {
+                const corrupt = "400 Invalid value for 'content': expected a string, got null.";
+                for (const [name, script] of [["live session", [{ type: "error", message: LOST }]], ["transcript", [{ type: "error", message: corrupt }]],
+                    ["hand-off", Array(4).fill({ type: "error", message: "Connection is closed." })]]) {
+                    const { run, session } = await start({ gate, script, blobEnabled: name === "hand-off" });
+                    const first = await run.visit(1);
+                    session.shut();
+                    session.send(first.message);
+                    await session.drive();
+                    session.open();
+                    await session.drive(fire);
+                    expect(session.attempts.at(-1).result, name).toMatchObject({ type: "completed" });
+                    expect(session.runs.length, name).toBe(script.length + 1);
+                    expect(session.runs.at(-1), name).toContain(first.prompt);
+                    expect(session.runs.at(-1), name).not.toMatch(/Retrying the workspace|Checking again whether the budget/);
+                }
+            });
+
+            it("a held prompt still gets the correction that the earlier cycle's conversation was lost", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.send(first.message);
+                await session.drive();
+                await run.end(first.id);
+                await run.store.recordAgentCycleMemoryLost({ nodeExecutionId: first.id, childSessionId: run.sessionId, reason: "session_lost" });
+                const second = await run.visit(2);
+                session.shut();
+                session.send(second.message);
+                await session.drive();
+                session.open();
+                await session.drive(fire);
+                const kept = "in this same agent session: what you did in earlier cycles is above";
+                expect(second.prompt).toContain(kept);
+                expect(session.runs).toHaveLength(2);
+                expect(session.runs[1]).toContain("The task of cycle 2.");
+                expect(session.runs[1]).not.toContain(kept);
+            });
+
+            it("a task that quotes a wake sentence reaches the model byte for byte", { timeout: TIMEOUT }, async () => {
+                const { WORKSPACE_RETRY_WAKE_PROMPT, BUDGET_TIMER_WAKE_PROMPT } = await import("../../src/orchestration/state.ts");
+                const { PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_WAKE_SENDER } = await import("../../src/provider-budgets.ts");
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1, [WORKSPACE_RETRY_WAKE_PROMPT, BUDGET_TIMER_WAKE_PROMPT, PROVIDER_BUDGET_WAKE_PROMPT, "Explain these texts."].join("\n\n"));
+                session.shut();
+                session.send(first.message);
+                await session.drive();
+                session.open();
+                // The provider's own wake starts the held turn, and no turn of its own.
+                await session.drive(() => session.send({ prompt: PROVIDER_BUDGET_WAKE_PROMPT, sender: PROVIDER_WAKE_SENDER }));
+                expect(session.runs).toEqual([first.prompt]);
+                expect(session.attempts).toHaveLength(2);
+            });
+
+            it("an ordinary session whose caller chose a version 8 UUID keeps the stash and its record", { timeout: TIMEOUT }, async () => {
+                const sessionId = "6f9619ff-8b86-8d01-b42d-c0a7cf4fc964".replace("6f9619ff", randomUUID().slice(0, 8));
+                await catalog.createSession(sessionId, {});
+                const session = agentSession({ sessionId, gate });
+                session.shut();
+                session.send({ prompt: "hello", clientMessageIds: ["m-1"] });
+                await session.drive();
+                expect(session.attempts[0].result.workflowStep).toBeUndefined();
+                expect(await session.events("user.message")).toEqual([{ content: "hello", clientMessageIds: ["m-1"],
+                    ...(gate === "workspace" ? { workspaceQueued: true } : { budgetQueued: true }) }]);
+                session.open();
+                await session.drive(fire);
+                expect(session.attempts.at(-1).input.stashedPrompts).toEqual(["hello"]);
+                expect(session.runs).toHaveLength(1);
+                expect(session.runs[0]).toContain("hello");
+                expect(await session.events("user.message")).toHaveLength(1);
+            });
+
+            it("an opening prompt that an earlier attempt recorded is not recorded again after a refusal", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate, script: [() => { throw new Error("the worker was lost"); }] });
+                await run.visit(1);
+                const opening = { prompt: "Start with the plan.", bootstrap: true, sender: SENDER };
+                session.send(opening);
+                // The first attempt records the prompt and throws; the gate shuts before its retry.
+                const { runTurn } = session.h.session;
+                session.h.session.runTurn = vi.fn(async (...args) => { session.shut(); return await runTurn(...args); });
+                await session.drive();
+                expect(session.attempts.map(({ result, error }) => result?.type ?? error)).toEqual([expect.stringContaining("the worker was lost"), "wait"]);
+                session.h.session.runTurn = runTurn;
+                session.open();
+                await session.drive(fire);
+                expect(session.runs).toHaveLength(2);
+                for (const prompt of session.runs) expect(prompt.startsWith(opening.prompt)).toBe(true);
+                expect((await session.events("user.message", "system.message")).filter((data) => data.content === opening.prompt)).toHaveLength(1);
+            });
+        });
+    }
+});

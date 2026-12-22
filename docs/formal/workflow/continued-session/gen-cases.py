@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cases of WfContinuedSession (the continued agent session lifecycle): writes cases.tsv, cases.json and tlc-templates.json.
+"""Cases of WfContinuedSession, WfBranchContinuedSession and WfTurnVisit (the continued agent session): writes cases.tsv, cases.json and tlc-templates.json.
 Usage: gen-cases.py <bound commit>. The .cfg files are generated from these by run-tlc.sh (../../tlc_cases.py)."""
 import json, os, sys
 import sys as _sys, os as _os
@@ -488,6 +488,42 @@ I8_CASES = [
   ["W_ChildWfCancelledOnCut"], [], "safety", True,
   "Issue #570 branch non-vacuity witness: cut branch visit reaches cancelDirectChildWorkflows on a live child Workflow."),
 ]
+# Issue #584: the visit of a turn, and the turn that a gate refuses (WfTurnVisit)
+MV = "WfTurnVisit"
+def tv(v=2, r=1, w=0, f=0, refuse=0, again=0, workers="new", split=True, hold="keep", fault="none"):
+    return dict(MaxVisit=v, MaxReport=r, MaxWait=w, MaxFail=f, MaxRefuse=refuse, MaxAgain=again, Workers=q(workers), Split=b(split),
+                Hold=q(hold), Fault=q(fault))
+TV_SAFE = ["TypeOK", "Inv_LiveCycleTurnRuns", "Inv_TaskNotLost", "Inv_NoTurnBeforeTask", "Inv_NoExpiredTask", "Inv_ReportOnce", "Inv_NoSpin"]
+TV_CASES = [
+ ("tv.fix-safety", "proposal", "proposed-fix", "Spec", tv(v=3, r=2, w=1, f=1, refuse=1), TV_SAFE, ["Prop_StoredForward"], "PASS", False,
+  "Three cycles, two reports, a finished wait, a failed attempt and a refusal, in every order: every promise holds."),
+ ("tv.fix-again", "proposal", "proposed-fix", "Spec", tv(w=1, f=1, refuse=1, again=1), TV_SAFE, ["Prop_StoredForward"], "PASS", False,
+  "A prompt is delivered twice, also after the next cycle's."),
+ ("tv.fix-live", "proposal", "proposed-fix", "LiveSpec", tv(w=1, f=1, refuse=1), TV_SAFE, ["Prop_StoredForward", "Prop_TaskReachesModel"], "PASS", False,
+  "A cycle's task reaches the model, or the cycle is over."),
+ ("tv.old-report-behind-prompt", "comparison", "finding", "Spec", tv(w=1, workers="old"), ["TypeOK", "Inv_LiveCycleTurnRuns"], [], "safety", False,
+  "Before #584: a report behind a cycle's prompt leaves no prompt record, so the cycle's later turns are tied to the previous cycle."),
+ ("tv.old-known-id", "comparison", "finding", "Spec", tv(v=3, w=1, again=1, workers="old", split=False), ["TypeOK", "Inv_LiveCycleTurnRuns"], [], "safety", False,
+  "Before #584: a turn that merges a known id with a new cycle's leaves no prompt record."),
+ ("tv.old-gate-task", "comparison", "finding", "Spec", tv(refuse=1, hold="drop"), ["TypeOK", "Inv_TaskNotLost"], [], "safety", False,
+  "Before #584: a gate that refuses a cycle's prompt loses the cycle's task."),
+ ("tv.old-gate-report", "comparison", "finding", "Spec", tv(refuse=1, hold="drop"), ["TypeOK", "Inv_ReportOnce"], [], "safety", False,
+  "Before #584: a gate that refuses a turn loses the report in its text."),
+ ("tv.limit-older-worker", "proposal", "design-limit", "Spec", tv(w=1, workers="mixed"), ["TypeOK", "Inv_LiveCycleTurnRuns"], [], "safety", False,
+  "Known limit during a roll-out: an older worker still searches the prompt records."),
+ ("tv.fault-store-last", "deliberate", "deliberate", "Spec", tv(v=3, w=1, fault="store-last"), TV_SAFE, [], "safety", False,
+  "Turn start stores the visit that came last instead of the newest: a late prompt moves it back (Inv_LiveCycleTurnRuns)."),
+ ("tv.fault-store-after", "deliberate", "deliberate", "Spec", tv(w=1, fault="store-after"), TV_SAFE, [], "safety", False,
+  "The visit is stored by a write of its own after turn start, which can be lost (Inv_LiveCycleTurnRuns)."),
+ ("tv.fault-join", "deliberate", "deliberate", "Spec", tv(refuse=1, fault="join"), TV_SAFE, [], "safety", False,
+  "A refused turn is joined with what arrives, as the stash of other sessions does (Inv_NoExpiredTask)."),
+ ("tv.fault-drop-reports", "deliberate", "deliberate", "Spec", tv(fault="drop-reports"), TV_SAFE, [], "safety", False,
+  "A turn that is not run does not give its reports back (Inv_ReportOnce)."),
+ ("tv.fault-restart-reports", "deliberate", "deliberate", "Spec", tv(fault="restart-reports"), TV_SAFE, [], "safety", False,
+  "Reports that were given back start a turn of their own (Inv_NoSpin)."),
+ ("tv.wit-hard-paths", "proposal", "witness", "Spec", tv(v=3, r=2, w=1, f=1, refuse=1), ["W_HardPaths"], [], "safety", False,
+  "Witness: a refused prompt and a refused retry, an arrival behind a refused turn, a late prompt, a held cycle that is over, a report given back, a turn between two cycles and a later cycle's turn without an id, in one behaviour."),
+]
 def cfg(cid, spec, consts, invs, props, dl, note, exp):
     l = [f"\\* {cid} (expected {exp}): {note}", f"SPECIFICATION {spec}", "CONSTANTS"] + [f"    {k} = {v}" for k, v in consts.items()]
     if invs: l += ["INVARIANTS"] + [f"    {i}" for i in invs]
@@ -495,7 +531,7 @@ def cfg(cid, spec, consts, invs, props, dl, note, exp):
     l.append(f"CHECK_DEADLOCK {'TRUE' if dl else 'FALSE'}")
     return "\n".join(l) + "\n"
 tsv, out, texts = [], [], []
-for mod, group in ((M, CASES), (MB, I8_CASES)):
+for mod, group in ((M, CASES), (MB, I8_CASES), (MV, TV_CASES)):
     for cid, mode, meaning, spec, consts, invs, props, exp, dl, note in group:
         texts.append(cfg(cid, spec, consts, invs, props, dl, note, exp))
         tsv.append(f"{cid}\t{cid}.cfg\t{mod}")

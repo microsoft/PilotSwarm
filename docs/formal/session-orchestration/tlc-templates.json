@@ -101,7 +101,8 @@
       "Report",
       "AllowLaterSuccess",
       "ExhaustMode",
-      "HasParent"
+      "HasParent",
+      "Gate"
     ],
     "lists": "block",
     "deadlockFirst": false

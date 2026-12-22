@@ -370,6 +370,7 @@ export function markDigestReadyIfAllAgentsSettled(runtime: DurableSessionRuntime
     const { state } = runtime;
     if (state.waitingForAgentIds) return; // wait resolution handles this case
     if (!state.pendingChildDigest || state.pendingChildDigest.updates.length === 0) return;
+    if (state.pendingChildDigest.parked) return; // issue 584: it goes with the next turn and starts none
     if (state.subAgents.length === 0) return;
     if (!state.subAgents.every((agent) => isAgentWaitSettledStatus(agent.status))) return;
     state.pendingChildDigest.ready = true;
