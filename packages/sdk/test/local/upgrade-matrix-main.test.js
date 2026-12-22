@@ -119,6 +119,16 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
         const factResults = [];
         const model = await startScriptedModel({ respond: responder(offers, factResults) });
         try {
+            // The suite's stores start absent, as main creates them (the helper initialized current ones).
+            const { default: pg } = await import("pg");
+            const admin = new pg.Client({ connectionString: env.store });
+            await admin.connect();
+            try {
+                for (const schema of [env.cmsSchema, env.factsSchema, env.duroxideSchema]) await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            } finally {
+                await admin.end();
+            }
+
             // ── Phase 0: PilotSwarm main writes the data (old code, migrations up to 0112).
             const oldHelpers = await moduleAt(OLD, "test/helpers/scripted-workers.js");
             const oldWorkers = await moduleAt(OLD, "test/helpers/local-workers.js");
@@ -153,6 +163,29 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
 
             // ── Phase A: this tree, no identity configuration (nothing registered: the implicit default only).
             resetIdentityRegistryForTests();
+            // Runtime start never migrates; the operator's explicit migration does, with main's workers stopped (live
+            // exclusion on the session catalog, facts and queue: only this test's own role is connected).
+            // Main's workers stopped, but their queue leases stay until they expire (no lease carries a role): the
+            // migration is refused before any change until then, as an operator's drain would see it.
+            const migration = {
+                cms: { connectionString: env.store, schema: env.cmsSchema },
+                facts: { connectionString: env.store, schema: env.factsSchema },
+                queue: { connectionString: env.store, schema: env.duroxideSchema },
+                approvedRoles: [new URL(env.store).username || "postgres"],
+                checks: [sdk.liveExclusionCheck({ sampleGapMs: 100 })],
+            };
+            result.drainRefusals = [];
+            for (const deadline = Date.now() + 600_000; ;) {
+                try {
+                    result.migration = await sdk.migrateStore(migration);
+                    break;
+                } catch (error) {
+                    if (error?.code !== "STORE_EXCLUSION_FAILED" || !/unexpired lease/.test(String(error.message)) || Date.now() > deadline) throw error;
+                    if (result.drainRefusals.length < 3) result.drainRefusals.push(String(error.message).slice(0, 300));
+                    await new Promise((resolve) => setTimeout(resolve, 5_000));
+                }
+            }
+            expect(result.migration).toMatchObject({ state: "done" });
             const currentWorkers = await import("../helpers/local-workers.js");
             const currentHelpers = await import("../helpers/scripted-workers.js");
             const currentFacts = await import("../helpers/fact-store-helpers.js");

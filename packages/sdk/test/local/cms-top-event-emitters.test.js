@@ -3,7 +3,7 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertGreaterOrEqual, assertThrows } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
@@ -22,6 +22,7 @@ function makeEvents(count, eventType) {
 describe("Management top event emitters", () => {
     it("returns bounded top event emitter diagnostics", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         let mgmt = null;
 

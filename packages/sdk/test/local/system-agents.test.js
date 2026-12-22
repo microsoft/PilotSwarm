@@ -380,6 +380,7 @@ describe("System Agent Lifecycle Tests", () => {
     beforeAll(async () => {
         await preflightChecks();
         env = createTestEnv("system-agents");
+        await env.ready();
     });
     afterAll(async () => { await env?.cleanup(); });
 

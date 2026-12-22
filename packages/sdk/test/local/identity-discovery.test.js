@@ -12,6 +12,7 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { admittedUserRootCreates, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
@@ -37,6 +38,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
 
     beforeAll(async () => {
         useRunAsMeRegistry(); // the deployment registers user: Run-as-me sessions can be created
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = admittedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         const { default: pg } = await import("pg");

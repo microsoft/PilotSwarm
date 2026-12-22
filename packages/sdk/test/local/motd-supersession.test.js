@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -27,6 +28,7 @@ describe.skipIf(!url)("fleet-current MoTD supersession in real PostgreSQL", () =
             await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter(entry => entry.version <= through), 0x63_6D_73);
             const store = new MotdStore(pool, schema);
             await run({ pool, schema, store, upgrade: async () => {
+                await ensureTestCatalogSchema(schema, { store: url });
                 catalog = await PgSessionCatalog.create(url, schema);
                 await catalog.initialize();
                 return catalog;

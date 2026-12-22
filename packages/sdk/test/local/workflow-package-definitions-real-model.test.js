@@ -123,6 +123,7 @@ describe("A package's Workflow Definitions (stage 2.3), on a real model", () => 
         const receipt = { test: "workflow-package-definitions-real-model", startedAt: new Date().toISOString(),
             model: { ref: plan.model.ref, effort: plan.effort ?? "the model's default" }, steps: {}, verdict: null };
         const env = createTestEnv("workflow-package-definitions-real-model");
+        await env.ready();
         let mgmt = null;
         try {
             const tag = randomUUID().slice(0, 8);

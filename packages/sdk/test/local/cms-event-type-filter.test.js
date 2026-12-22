@@ -7,7 +7,7 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertGreaterOrEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
@@ -55,6 +55,7 @@ async function seedNoisyStream(env, sessionId, total, stride) {
 describe("CMS session-event type filter", () => {
     it("filters the latest page to the requested event types", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -95,6 +96,7 @@ describe("CMS session-event type filter", () => {
 
     it("filters forward pages after a cursor", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -118,6 +120,7 @@ describe("CMS session-event type filter", () => {
 
     it("filters backward pages and exhausts cleanly", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -153,6 +156,7 @@ describe("CMS session-event type filter", () => {
 
     it("treats empty/missing type lists as unfiltered", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -172,6 +176,7 @@ describe("CMS session-event type filter", () => {
 
     it("creates the composite (session_id, event_type, seq) index", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -193,6 +198,7 @@ describe("CMS session-event type filter", () => {
 
     it("falls back to the unfiltered proc when the DB predates migration 0025", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {

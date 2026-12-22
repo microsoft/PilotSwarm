@@ -12,7 +12,7 @@
  */
 
 import { describe, it, beforeAll } from "vitest";
-import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
+import { createTestEnv, preflightChecks, useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import {
     PgSessionCatalogProvider,
@@ -59,6 +59,7 @@ async function countSummaryRows(env) {
 describe("Suite 1: Migration framework", () => {
     it("Test 1: Fresh database applies all migrations in order", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -136,6 +137,7 @@ describe("Suite 1: Migration framework", () => {
         );
 
         // Now run migrations
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -181,6 +183,7 @@ describe("Suite 1: Migration framework", () => {
 describe("Suite 2: Summary row lifecycle", () => {
     it("Test 5: Session creation seeds a zeroed summary row", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -205,6 +208,7 @@ describe("Suite 2: Summary row lifecycle", () => {
 
     it("Test 6: Session deletion marks summary as deleted but retains it", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -235,6 +239,7 @@ describe("Suite 2: Summary row lifecycle", () => {
 describe("Suite 3: Persistence upserts", () => {
     it("Test 7: Dehydrate updates summary atomically", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -257,6 +262,7 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 8: Hydrate updates summary atomically", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -277,6 +283,7 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 9: Multiple dehydrations increment counter", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -306,6 +313,7 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 10: Lossy handoff updates summary", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -328,6 +336,7 @@ describe("Suite 3: Persistence upserts", () => {
 describe("Suite 4: Token usage upserts", () => {
     it("Test 11: Token usage increments cumulatively", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -353,6 +362,7 @@ describe("Suite 4: Token usage upserts", () => {
 
     it("Test 12: Token usage and persistence are independent", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -385,6 +395,7 @@ describe("Suite 4: Token usage upserts", () => {
 describe("Suite 5: Fleet aggregate reads", () => {
     it("Test 13: Fleet stats aggregate across sessions", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -408,6 +419,7 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 14: Deleted sessions excluded by default, included with flag", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -437,6 +449,7 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 15: Fleet stats with time-window filter", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -471,6 +484,7 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 15b: Empty fleet returns zero totals and null earliest date", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -490,6 +504,7 @@ describe("Suite 5: Fleet aggregate reads", () => {
 describe("Suite 5b: Pruning", () => {
     it("Test 15c: Prune removes deleted summaries older than cutoff", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -523,6 +538,7 @@ describe("Suite 5b: Pruning", () => {
 
     it("Test 15d: Prune does not touch non-deleted rows", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -545,6 +561,7 @@ describe("Suite 5b: Pruning", () => {
 describe("Suite 6: Descendant / tree aggregates", () => {
     it("Test 16: Session tree stats includes children", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -572,6 +589,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 17: Session tree stats includes grandchildren", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -597,6 +615,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 18: Session tree stats includes deleted children", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -620,6 +639,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 19: Session with no children returns tree = self", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -642,6 +662,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 describe("Suite 7: Denormalization correctness", () => {
     it("Test 20: Summary row captures agent_id and model", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -658,6 +679,7 @@ describe("Suite 7: Denormalization correctness", () => {
 
     it("Test 21: Summary row captures parent_session_id", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 

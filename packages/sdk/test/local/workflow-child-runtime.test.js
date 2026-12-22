@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { registerWorkflow, WORKFLOW_CONTROLLER_NAME } from "../../src/workflow/runtime.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
@@ -32,6 +32,7 @@ async function startHarness(env, options = {}) {
     const provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
     const rawClient = new Client(provider);
     const client = options.wrapClient ? options.wrapClient(rawClient) : rawClient;
+    await ensureTestCatalogSchema(cmsSchema, { store: env.store });
     const catalog = await PgSessionCatalog.create(env.store, cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();

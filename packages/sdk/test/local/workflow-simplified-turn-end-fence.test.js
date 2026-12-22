@@ -13,7 +13,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
 
@@ -42,6 +42,7 @@ async function startedTurn(turn = 5) {
 
 beforeAll(async () => {
     env = { store: DATABASE_URL, cmsSchema: `${TEST_SCHEMA_PREFIX}_turn_end_fence_${randomUUID().replaceAll("-", "").slice(0, 12)}` };
+    await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
     catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     pool = new pg.Pool({ connectionString: env.store, max: 4 });

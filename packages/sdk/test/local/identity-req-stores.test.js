@@ -114,6 +114,7 @@ async function outcome(fn, shape = norm) {
 /** Builds the stores, seeds them and runs every operation of the matrix; returns the outcome record. */
 async function runMatrix({ withIdentity = null } = {}) {
     const env = createTestEnv("row14_stores");
+    await env.ready();
     const saved = {};
     const setEnv = (key, value) => { saved[key] = process.env[key]; if (value == null) delete process.env[key]; else process.env[key] = value; };
     for (const [key, value] of Object.entries({

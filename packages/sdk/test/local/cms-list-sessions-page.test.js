@@ -3,7 +3,7 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
@@ -15,6 +15,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("Management session paging", () => {
     it("returns bounded pages with hasMore and cursor metadata", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         let mgmt = null;
 

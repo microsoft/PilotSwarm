@@ -49,6 +49,7 @@ describe("signals and webhooks never target an owner-bound session", () => {
 
     beforeAll(async () => {
         env = createTestEnv("sig_owner_bound");
+        await env.ready();
         for (const [key, value] of Object.entries({
             PILOTSWARM_CMS_SCHEMA: env.cmsSchema, PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema, HORIZON_FACTS_SCHEMA: env.factsSchema,

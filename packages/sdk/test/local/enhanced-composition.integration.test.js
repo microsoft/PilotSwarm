@@ -24,6 +24,7 @@
  */
 
 import { describe, it, beforeAll, afterAll } from "vitest";
+import { ensureTestFactsSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import {
     PgFactStore,
@@ -85,6 +86,7 @@ describe.skipIf(!HAS_HDB)("E3: base PgFactStore + real graph composition (live H
 
     beforeAll(async () => {
         names = uniqueNames("compose");
+        await ensureTestFactsSchema(names.schema, { store: PG_URL });
         factStore = await PgFactStore.create(PG_URL, names.schema);
         await factStore.initialize();
         graphStore = await createGraphStoreForUrl(HDB_URL, names.graph);

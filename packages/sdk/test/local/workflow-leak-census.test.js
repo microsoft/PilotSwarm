@@ -38,7 +38,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { testTime, useSuiteEnv } from "../helpers/local-env.js";
+import { testTime, useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { startScriptedModel } from "../helpers/scripted-model.mjs";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 import { PilotSwarmClient, PilotSwarmWorker } from "../helpers/local-workers.js";
@@ -516,6 +516,7 @@ async function startRuntimeHarness(env, { wrapStore = null, skipParentEndCleanup
     try {
         provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
         const client = new Client(provider);
+        await ensureTestCatalogSchema(cmsSchema, { store: env.store });
         catalog = await PgSessionCatalog.create(env.store, cmsSchema);
         await catalog.initialize();
         const rawStore = catalog.workflowStore();

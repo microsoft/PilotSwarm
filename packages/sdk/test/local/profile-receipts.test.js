@@ -8,7 +8,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
@@ -17,6 +17,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("profile receipts (FU-20)", () => {
     it("an older whole-profile save keeps the newer receipts; other settings are the writer's; a deleted session's entry goes", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -53,6 +54,7 @@ describe("profile receipts (FU-20)", () => {
 
     it("two saves at the same moment: neither loses the other's newer receipt", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {

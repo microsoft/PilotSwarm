@@ -1,5 +1,5 @@
 import { describe, it, beforeAll } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
@@ -36,6 +36,7 @@ describe("CMS turn metrics integration", () => {
 
     it("renames session summaries to session_metrics with compatibility view", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -57,6 +58,7 @@ describe("CMS turn metrics integration", () => {
 
     it("default getSessionTurnMetrics limit is 200", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -96,6 +98,7 @@ describe("CMS turn metrics integration", () => {
 
     it("hourly bucket rows contain only hourly aggregate fields", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -141,6 +144,7 @@ describe("CMS turn metrics integration", () => {
 
     it("attributes tokens per model:effort with turn counts", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -170,6 +174,7 @@ describe("CMS turn metrics integration", () => {
 
     it("completeTurnWriteback updates state totals turn row and completion event", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {

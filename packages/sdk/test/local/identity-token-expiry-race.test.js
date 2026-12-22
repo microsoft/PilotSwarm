@@ -17,6 +17,7 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { createPgIdentityTokenStore } from "../../dist/identity-token-store.js";
 import { createIdentityTokenBroker } from "../../dist/identity-token-broker.js";
@@ -107,6 +108,7 @@ describe.skipIf(!DATABASE_URL)("two calls on one expired grant at once (row 12)"
 
     beforeAll(async () => {
         useRunAsMeRegistry();
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = admittedUserRootCreates(await PgSessionCatalog.create(DATABASE_URL, SCHEMA));
         await catalog.initialize();
         pg = (await import("pg")).default;

@@ -56,6 +56,7 @@ describe.concurrent("Tool name collisions with Copilot SDK built-ins", () => {
         { timeout: TIMEOUT },
         async () => {
             const env = createTestEnv("tool-collision-registry");
+            await env.ready();
             try {
                 await withClient(env, async (_client, worker) => {
                     // Reach into the private registry — this is an internal
@@ -84,6 +85,7 @@ describe.concurrent("Tool name collisions with Copilot SDK built-ins", () => {
         { timeout: TIMEOUT },
         async () => {
             const env = createTestEnv("tool-collision-session");
+            await env.ready();
             try {
                 await withClient(env, async (client, worker) => {
                     const registry = /** @type {Map<string, any>} */ (worker.toolRegistry);

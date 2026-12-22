@@ -57,6 +57,7 @@ describe("a workflow notice that needs no answer, on a real model (owner No resp
         const receipt = { test: "workflow-notice-empty-answer-real-model", startedAt: new Date().toISOString(),
             model: { ref: plan.model.ref, effort: plan.effort ?? "the model's default" }, notices: [], verdict: null };
         const env = createTestEnv("notice-real-model");
+        await env.ready();
         try {
             const worker = { workflowScripts: { enabled: true }, logLevel: "warning" };
             await withClient(env, { worker }, async (client) => {

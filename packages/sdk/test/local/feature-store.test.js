@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, afterAll, describe, it, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -20,6 +21,7 @@ const flag = view => view.flags.find(candidate => candidate.featureKey === key);
 const featureRevision = rows => rows.find(candidate => candidate.featureKey === key);
 
 beforeAll(async () => {
+    await ensureTestCatalogSchema(schema, { store: url });
     catalog = await PgSessionCatalog.create(url, schema); await catalog.initialize(); store = catalog.features;
     for (const viewer of [alice, bob, admin]) await catalog.setUserProfileSettings(viewer.principal, {});
     aliceId = (await store.read(alice, "user")).userId; bobId = (await store.read(bob, "user")).userId;

@@ -27,6 +27,7 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { rootBinding } from "../helpers/identity-root.mjs";
@@ -54,6 +55,7 @@ describe.skipIf(!DATABASE_URL)("agent package privacy at resolution", () => {
     let aliceSession, bobSession, ownerlessSession;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
 

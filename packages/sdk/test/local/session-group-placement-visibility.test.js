@@ -25,6 +25,7 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { rootBinding } from "../helpers/identity-root.mjs";
 
@@ -53,6 +54,7 @@ describe("session group placement visibility parity (0034)", () => {
     const gDave = `g-dave-${Date.now()}`;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
         const { default: pg } = await import("pg");

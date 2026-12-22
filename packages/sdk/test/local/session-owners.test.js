@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PilotSwarmManagementClient, PgSessionCatalogProvider } from "../../src/index.ts";
 import { createInspectTools } from "../../src/index.ts";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
@@ -37,6 +37,7 @@ describe("session owner catalog", () => {
 
     it("registers users once and refreshes display fields on sighting (migration 0030)", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const subject = uniqueId("owner-user");
@@ -101,6 +102,7 @@ describe("session owner catalog", () => {
 
     it("keeps first session owner, inherits to non-system children, and leaves system sessions unowned", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const parentId = uniqueId("owned-parent");
@@ -143,6 +145,7 @@ describe("session owner catalog", () => {
 
     it("surfaces owner metadata through management session listings", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const mgmt = new PilotSwarmManagementClient({
             store: env.store,
@@ -195,6 +198,7 @@ describe("session owner catalog", () => {
 
     it("aggregates user stats by owner and model", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const subject = uniqueId("stats-owner");
@@ -248,6 +252,7 @@ describe("session owner catalog", () => {
 
     it("lets system agents query sessions and owner stats by owner filters", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const ownerSessionId = uniqueId("owner-filter-session");

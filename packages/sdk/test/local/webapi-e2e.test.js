@@ -41,6 +41,7 @@ describe("web api e2e", () => {
     beforeAll(async () => {
         await preflightChecks();
         env = createTestEnv("webapi");
+        await env.ready();
 
         process.env.DATABASE_URL = env.store;
         process.env.PILOTSWARM_DUROXIDE_SCHEMA = env.duroxideSchema;

@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
@@ -59,6 +59,7 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
     async function fixture() {
         const schema = `id9b_${tag()}`;
         schemas.push(schema);
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         const catalog = await PgSessionCatalog.create(getEnv().store, schema);
         catalogs.push(catalog);
         await catalog.initialize();

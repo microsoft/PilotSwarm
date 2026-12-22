@@ -19,7 +19,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import pg from "pg";
 import { randomUUID, createHash } from "node:crypto";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
@@ -57,6 +57,7 @@ describe("row 9: a no-sharing identity hides its grants, shared visibility and p
     });
 
     async function startup(schema) {
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         const catalog = await PgSessionCatalog.create(getEnv().store, schema);
         catalogs.push(catalog);
         await catalog.initialize();

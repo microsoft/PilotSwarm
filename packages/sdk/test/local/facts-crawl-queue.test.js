@@ -11,7 +11,7 @@
  */
 
 import { describe, it, beforeAll } from "vitest";
-import { useSuiteEnv, preflightChecks } from "../helpers/local-env.js";
+import { useSuiteEnv, preflightChecks, ensureTestFactsSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { PgFactStore, isEnhancedFactStore } from "../../src/index.ts";
 
@@ -743,6 +743,7 @@ async function testSetCrawledDoesNotBumpEtag(env) {
 // probe rows do not burden the rest of the suite.
 async function testPrefixIndexUsage(env) {
     const schema = `idxq_${Math.random().toString(36).slice(2, 8)}`;
+    await ensureTestFactsSchema(schema, { store: env.store });
     const factStore = await PgFactStore.create(env.store, schema);
     await factStore.initialize();
     try {

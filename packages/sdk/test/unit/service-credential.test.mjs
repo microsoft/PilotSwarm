@@ -1,5 +1,5 @@
 /**
- * DEFAULT-ID gate 3 seams (plan revision 7): configureServiceCredential(credential) and the runCmsMigrations export.
+ * DEFAULT-ID gate 3 seams (plan revision 7): configureServiceCredential(credential) and the store migration entry points.
  *
  * - The configured TokenCredential is the one the three service sites use: the managed-identity blob store
  *   (createSessionBlobStore), the PostgreSQL pool's AAD password callback (buildPgPoolConfig) and Foundry's bearer
@@ -7,7 +7,8 @@
  * - Startup only: once any of the three sites has obtained its credential, configuring refuses (SERVICE_CREDENTIAL_SEALED).
  * - The user-tree guard runs before each use: inside runInIdentityTree the site refuses with
  *   IDENTITY_STAMP_CREDENTIAL_REFUSED and the credential's getToken is never called.
- * - runCmsMigrations is exported from the SDK and is cms-migrator's function.
+ * - The SDK exports the store lifecycle's operator entry points (initializeNewStore, migrateStore), not the internal
+ *   migrator runCmsMigrations (commit 4, plan rev 7: only the explicit migration changes an existing store).
  *
  * No network: credentials are stubs; DefaultAzureCredential is only constructed, never asked for a token.
  *
@@ -18,6 +19,7 @@ import assert from "node:assert/strict";
 import { DefaultAzureCredential } from "@azure/identity";
 import * as sdk from "../../dist/index.js";
 import * as cmsMigrator from "../../dist/cms-migrator.js";
+import * as storeLifecycle from "../../dist/store-lifecycle.js";
 import { _setPgAadCredentialForTests, buildPgPoolConfig, POSTGRES_AAD_SCOPE } from "../../dist/pg-pool-factory.js";
 const PG_ENTRA_AUDIENCE = "https://ossrdbms-aad.database.windows.net/.default";
 import { _setFoundryAadCredentialForTests, foundryBearerTokenProvider, FOUNDRY_AAD_SCOPE } from "../../dist/foundry-credentials.js";
@@ -152,7 +154,9 @@ test("SC-07 the user-tree guard runs before each use: refused in a Run-as-me tre
     assert.equal(spy.calls[0], PG_ENTRA_AUDIENCE);
 });
 
-test("SC-08 runCmsMigrations is exported from the SDK and is cms-migrator's function", () => {
-    assert.equal(typeof sdk.runCmsMigrations, "function", "runCmsMigrations is exported");
-    assert.equal(sdk.runCmsMigrations, cmsMigrator.runCmsMigrations);
+test("SC-08 the SDK exports the store lifecycle's entry points, not the internal migrator", () => {
+    assert.equal(sdk.initializeNewStore, storeLifecycle.initializeNewStore);
+    assert.equal(sdk.migrateStore, storeLifecycle.migrateStore);
+    assert.equal(typeof cmsMigrator.runCmsMigrations, "function", "the internal migrator exists");
+    assert.equal(sdk.runCmsMigrations, undefined, "the internal migrator is not exported");
 });

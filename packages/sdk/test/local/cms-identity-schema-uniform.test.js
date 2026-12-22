@@ -18,7 +18,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -237,6 +237,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         const schema = newSchema("cat");
         const S = `"${schema}"`;
         expect(process.env[FLAG]).toBeUndefined();
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         const catalog = await PgSessionCatalog.create(getEnv().store, schema);
         try {
             await catalog.initialize();

@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PilotSwarmClient } from "../helpers/local-workers.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -40,6 +40,7 @@ import {
     ambientProvider, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
+import { migrateStore } from "../../src/store-lifecycle.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -72,6 +73,7 @@ async function caught(call) {
 
 /** One worker process: a fresh catalog on the database and a SessionManager whose only fake is the Copilot client. */
 async function workerProcess(env, stateDir, cleanup, schema = env.cmsSchema) {
+    await ensureTestCatalogSchema(schema, { store: env.store });
     const catalog = await PgSessionCatalog.create(env.store, schema);
     await catalog.initialize();
     const manager = new SessionManager(undefined, null, { frameworkBasePrompt: "base", nativeSubagents: "off" }, stateDir);
@@ -338,6 +340,10 @@ describe("Provider pins survive restart", () => {
         await db.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["main-child", "main-root"]);
 
         sealRegistry(AMBIENT("x"));
+        // Runtime start does not upgrade it; the explicit migration does (this suite's facts and queue are current).
+        expect((await caught(() => workerProcess(env, dir, cleanup, schema)))?.code).toBe("STORE_MIGRATION_PENDING");
+        await migrateStore({ cms: { connectionString: env.store, schema }, facts: { connectionString: env.store, schema: env.factsSchema },
+            queue: { connectionString: env.store, schema: env.duroxideSchema }, approvedRoles: ["postgres"], checks: [] });
         const today = await workerProcess(env, dir, cleanup, schema);
         const bound = async () => (await db.query(`SELECT session_id, identity, identity_binding FROM ${S}.sessions ORDER BY 1`)).rows;
         expect(await bound()).toEqual([

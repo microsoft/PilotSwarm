@@ -154,6 +154,7 @@ describe("Token Manager: new sessions", () => {
     beforeAll(async () => {
         await preflightChecks();
         env = createTestEnv("token-manager-new-sessions");
+        await env.ready();
     });
     afterAll(async () => { await env?.cleanup(); });
 

@@ -37,7 +37,7 @@ import { describe, it, expect } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createTestEnv } from "../helpers/local-env.js";
+import { createTestEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PilotSwarmClient, withClient } from "../helpers/local-workers.js";
 import {
     REAL_MODEL_MAX_SAMPLES,
@@ -264,6 +264,7 @@ async function scenario(ctx, plan, receipt) {
 /** The local target: its own schemas, a worker in this process with the test-only option, its own registry package. */
 async function runLocal(plan, receipt) {
     const env = createTestEnv("wf-real-model");
+    await env.ready();
     try {
         const tag = randomUUID().slice(0, 8);
         const reviewer = { package: `real-review-kit-${tag}`, name: `real-reviewer-${tag}` };
@@ -316,6 +317,7 @@ async function runDeployed(plan, receipt) {
         factsSchema: target.factsSchema });
     await client.start();
     // Not initialized: the guard above found every migration there.
+    await ensureTestCatalogSchema(target.cmsSchema, { store: target.store });
     const catalog = await PgSessionCatalog.create(target.store, target.cmsSchema);
     try {
         await scenario({ catalog, store: catalog.workflowStore(), duroxide: client._getDuroxideClient(), reviewer: target.reviewer,

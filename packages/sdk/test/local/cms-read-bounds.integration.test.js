@@ -3,7 +3,7 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertGreaterOrEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
@@ -32,6 +32,7 @@ async function directQuery(env, sql, params = []) {
 describe("CMS read bounds", () => {
     it("pages sessions by updated_at/session_id in bounded slices", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -68,6 +69,7 @@ describe("CMS read bounds", () => {
 
     it("clamps oversized latest-event reads in SQL", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -102,6 +104,7 @@ describe("CMS read bounds", () => {
 
     it("clamps oversized older-event reads in SQL", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -145,6 +148,7 @@ describe("CMS read bounds", () => {
 
     it("returns bounded top event emitter diagnostics", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {

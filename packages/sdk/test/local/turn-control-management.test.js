@@ -506,6 +506,7 @@ describe("turn control against real PostgreSQL", () => {
 
     beforeAll(async () => {
         env = createTestEnv("turn_control_mgmt");
+        await env.ready();
         for (const [key, value] of Object.entries({
             PILOTSWARM_CMS_SCHEMA: env.cmsSchema, PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema, HORIZON_FACTS_SCHEMA: env.factsSchema,

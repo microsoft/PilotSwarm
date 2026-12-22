@@ -23,6 +23,7 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { rootBinding } from "../helpers/identity-root.mjs";
 
@@ -43,6 +44,7 @@ describe.skipIf(!DATABASE_URL)("sign-in role persistence (0042)", () => {
     let catalog;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
     });

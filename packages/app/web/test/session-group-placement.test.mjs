@@ -45,7 +45,19 @@ let server = null;
 let baseUrl = "";
 let stateDir = null;
 
+let storesInitialized = false;
+
 async function bootServer({ enforce }) {
+    // The portal never creates its stores: this test creates a new store once (the store initializer), then boots.
+    if (!storesInitialized) {
+        const { initializeNewStore } = await import("pilotswarm-sdk");
+        await initializeNewStore({
+            cms: { connectionString: DATABASE_URL, schema: CMS_SCHEMA },
+            facts: { connectionString: DATABASE_URL, schema: FACTS_SCHEMA },
+            queue: { connectionString: DATABASE_URL, schema: DUROXIDE_SCHEMA },
+        });
+        storesInitialized = true;
+    }
     process.env.DATABASE_URL = DATABASE_URL;
     process.env.PILOTSWARM_CMS_SCHEMA = CMS_SCHEMA;
     process.env.PILOTSWARM_DUROXIDE_SCHEMA = DUROXIDE_SCHEMA;

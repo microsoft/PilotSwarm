@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { FeatureStore } from "../../src/feature-store.ts";
 
 afterEach(() => vi.useRealTimers());
@@ -31,6 +32,7 @@ it("bounds a real stalled PostgreSQL handshake so catalog shutdown completes", {
     const sockets = new Set();
     const server = createServer(socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); socket.resume(); });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    await ensureTestCatalogSchema("test_features", { store: `postgresql://test:test@127.0.0.1:${server.address().port}/test` });
     const catalog = await PgSessionCatalog.create(`postgresql://test:test@127.0.0.1:${server.address().port}/test`, "test_features");
     let deadline;
     try {

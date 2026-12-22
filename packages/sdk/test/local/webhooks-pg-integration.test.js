@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import crypto from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -41,6 +41,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
     beforeAll(async () => {
         schema = `wh0111_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
         pool = new pg.Pool({ connectionString: getEnv().store, max: 4 });
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         catalog = await PgSessionCatalog.create(getEnv().store, schema);
         await catalog.initialize();
     }, TIMEOUT);

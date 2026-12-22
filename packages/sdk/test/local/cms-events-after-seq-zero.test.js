@@ -9,7 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider, PilotSwarmManagementClient } from "../../src/index.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
@@ -45,6 +45,7 @@ async function seedEvents(store, schema, sessionId, count) {
 describe("CMS migration 0110 — getSessionEvents after_seq = 0 forward paging", () => {
     it("reads a multi-page session from first event to last with forward paging only (unfiltered 3-arg and filtered 4-arg)", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const mgmt = new PilotSwarmManagementClient({
             store: env.store,

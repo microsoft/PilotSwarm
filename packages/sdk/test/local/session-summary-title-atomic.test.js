@@ -63,6 +63,8 @@ describe("atomic CMS summary titles", () => {
         const migration = entries.find(entry => entry.version === "0093");
         try {
             expect(migration?.name).toBe("session_summary_title_guard");
+            // An existing pre-0093 catalog: the suite's schema starts absent here (the suite helper initialized a current one).
+            await db.query(`DROP SCHEMA IF EXISTS "${env.cmsSchema}" CASCADE`);
             await runMigrations(db, env.cmsSchema, entries.filter(entry => entry.version < "0093"), 0x63_6D_73);
             await db.query(`INSERT INTO "${env.cmsSchema}".sessions(session_id, title, title_locked) VALUES ('retained', 'Keep', true)`);
             await runMigrations(db, env.cmsSchema, entries, 0x63_6D_73);

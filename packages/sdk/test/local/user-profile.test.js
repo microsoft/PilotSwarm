@@ -9,7 +9,7 @@
 
 import { beforeAll, describe, it } from "vitest";
 import { PgSessionCatalogProvider, PilotSwarmManagementClient } from "../../src/index.ts";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 
 const TIMEOUT = 60_000;
@@ -23,6 +23,7 @@ describe("user profile + github copilot key", () => {
     beforeAll(async () => {
         // Touch the env so schemas are created before the first it() runs.
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         await catalog.close();
@@ -30,6 +31,7 @@ describe("user profile + github copilot key", () => {
 
     it("returns null for unknown principals without writing a row", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -45,6 +47,7 @@ describe("user profile + github copilot key", () => {
 
     it("creates the user lazily on first profile-settings write", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -74,6 +77,7 @@ describe("user profile + github copilot key", () => {
 
     it("legacy and concurrent preference writes cannot erase multi-dashboard layouts", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -101,6 +105,7 @@ describe("user profile + github copilot key", () => {
 
     it("public profile read never exposes the raw github copilot key", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -133,6 +138,7 @@ describe("user profile + github copilot key", () => {
 
     it("clears the github copilot key when set to null or whitespace", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -157,6 +163,7 @@ describe("user profile + github copilot key", () => {
 
     it("setting a key does not clobber unrelated profile settings", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
@@ -173,6 +180,7 @@ describe("user profile + github copilot key", () => {
 
     it("rejects writes without a usable provider/subject", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {

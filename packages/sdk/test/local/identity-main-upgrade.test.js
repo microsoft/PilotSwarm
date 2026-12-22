@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runCmsMigrations, STORE_READER_FLOOR_TOO_HIGH, STORE_READER_GENERATION } from "../../src/cms-migrator.ts";
+import { initializeNewStore, migrateStore } from "../../src/store-lifecycle.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import {
@@ -214,6 +215,31 @@ async function snapshot(schema, seeded) {
     return out;
 }
 
+/** A new store of this run, from the store initializer (runtime never creates one); returns its schema names. */
+async function freshStore() {
+    const t = tag();
+    const s = { cms: `asme4_${t}`, facts: `asme4_${t}_f`, queue: `asme4_${t}_q` };
+    created.push(s.cms, s.facts, s.queue);
+    const url = getEnv().store;
+    await initializeNewStore({ cms: { connectionString: url, schema: s.cms }, facts: { connectionString: url, schema: s.facts }, queue: { connectionString: url, schema: s.queue } });
+    return s;
+}
+
+/**
+ * The explicit migration of a session catalog schema (runtime start never migrates): migrateStore with this process's
+ * registry, the facts and queue of a companion new store, and the test's own role approved. The live-exclusion checks
+ * are store-lifecycle.test.js's subject; here the identity mapping is.
+ */
+const companions = new Map();
+async function upgrade(schema) {
+    // One companion per schema: a resumed transition must name the same destinations.
+    if (!companions.has(schema)) companions.set(schema, await freshStore());
+    const companion = companions.get(schema);
+    const url = getEnv().store;
+    return migrateStore({ cms: { connectionString: url, schema }, facts: { connectionString: url, schema: companion.facts },
+        queue: { connectionString: url, schema: companion.queue }, approvedRoles: ["postgres"], checks: [] });
+}
+
 async function catalogFor(schema) {
     const catalog = await PgSessionCatalog.create(getEnv().store, schema);
     return catalog;
@@ -283,7 +309,7 @@ describe("CMS 0114-0116: fresh install", () => {
 
     it("F2: with no identity configuration, a fresh catalog starts and its roots store the name and pin the writer names", { timeout: TIMEOUT }, async () => {
         sealImplicit();
-        const schema = await newSchema();
+        const schema = (await freshStore()).cms;
         const catalog = await catalogFor(schema);
         try {
             await catalog.initialize();
@@ -311,6 +337,9 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
 
         const catalog = await catalogFor(schema);
         try {
+            expect((await caught(() => catalog.initialize()))?.code, "runtime start does not upgrade").toBe("STORE_MIGRATION_PENDING");
+            expect(await snapshot(schema, seeded)).toEqual(before);
+            await upgrade(schema);
             await catalog.initialize();
             const after = await snapshot(schema, seeded);
             expect(after).toEqual(before);
@@ -362,9 +391,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         const before = await snapshot(schema, seeded);
 
         sealWith([AS_ME_DEFAULT, CLUSTER]);
-        const first = await catalogFor(schema);
-        const error = await caught(() => first.initialize());
-        await first.close();
+        const error = await caught(() => upgrade(schema));
         expect(String(error?.message)).toMatch(/^IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE: .*as-me is not on the built-in ambient provider/);
         // RF2: the reader floor (0113) committed in its own transaction before 0114 stopped; nothing else changed.
         expect((await history(schema)).at(-1)).toEqual(FLOOR);
@@ -373,6 +400,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         expect(await snapshot(schema, seeded)).toEqual(before);
 
         sealImplicit();
+        await upgrade(schema);
         const second = await catalogFor(schema);
         await second.initialize();
         await second.close();
@@ -384,6 +412,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         const rowsOnce = await boundRows();
         const runsOnce = await boundRuns();
 
+        expect(await upgrade(schema)).toMatchObject({ state: "up-to-date" });
         const third = await catalogFor(schema);
         await third.initialize();
         await third.close();
@@ -399,6 +428,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
+        await upgrade(schema);
         const first = await catalogFor(schema);
         await first.initialize();
         await first.close();
@@ -444,9 +474,7 @@ describe("CMS 0114: refusals before any change", () => {
             const seeded = await seedMain(schema);
             const before = await snapshot(schema, seeded);
             sealWith(entries);
-            const catalog = await catalogFor(schema);
-            const error = await caught(() => catalog.initialize());
-            await catalog.close();
+            const error = await caught(() => upgrade(schema));
             expect(String(error?.message)).toMatch(/^IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE: /);
             expect(String(error?.message)).toMatch(reason);
             expect((await history(schema)).at(-1)).toEqual(FLOOR);
@@ -508,6 +536,7 @@ describe("CMS 0114: refusals before any change", () => {
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
+        await upgrade(schema);
         const catalog = await catalogFor(schema);
         await catalog.initialize();
         await catalog.close();
@@ -812,8 +841,9 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
         await migrateMain(mainSchema);
         const migrated = await seedMain(mainSchema);
         const mainAccess = await accessByRole(mainSchema, migrated);
+        await upgrade(mainSchema);
         const upgraded = await catalogFor(mainSchema);
-        const freshSchema = await newSchema();
+        const freshSchema = (await freshStore()).cms;
         const freshCatalog = await catalogFor(freshSchema);
         try {
             await upgraded.initialize();
@@ -862,6 +892,7 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
+        await upgrade(schema);
         const catalog = await catalogFor(schema);
         try {
             await catalog.initialize();
@@ -891,9 +922,12 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
             await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ($1, $2)`, [version, name]);
         }
         const before = await snapshot(schema, seeded);
+        // Runtime refuses the unknown history; the explicit migration refuses it as an interim build's.
         const catalog = await catalogFor(schema);
-        const error = await caught(() => catalog.initialize());
+        const refused = await caught(() => catalog.initialize());
         await catalog.close();
+        expect(refused?.code).toBe("STORE_HISTORY_INVALID");
+        const error = await caught(() => upgrade(schema));
         expect(error?.code).toBe("IDENTITY_SCHEMA_HISTORY_MIXED");
         expect(await snapshot(schema, seeded)).toEqual(before);
         expect(await readerFloor(schema)).toBeNull();
@@ -967,6 +1001,7 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
             const schema = await newSchema();
             await migrateMain(schema);
             const migrated = await seedMain(schema);
+            await upgrade(schema);
             const catalog = await catalogFor(schema);
             try {
                 await catalog.initialize();
@@ -999,9 +1034,7 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
             await migrateMain(schema);
             const seeded = await seedMain(schema);
             const before = await snapshot(schema, seeded);
-            const catalog = await catalogFor(schema);
-            const error = await caught(() => catalog.initialize());
-            await catalog.close();
+            const error = await caught(() => upgrade(schema));
             expect(String(error?.message)).toMatch(/^IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE: /);
             expect(String(error?.message)).toMatch(label === "a deployment tool" ? WIDER[0][2] : WIDER[1][2]);
             expect((await history(schema)).at(-1)).toEqual(FLOOR);
@@ -1076,9 +1109,10 @@ describe("CMS 0113: the store reader floor", () => {
             set_by TEXT NOT NULL, set_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
         await getPool().query(`INSERT INTO "${main}".store_reader_floor (id, min_reader_generation, set_by) VALUES (1, 3, 'newer')`);
         const before = await snapshot(main, seeded);
-        const upgrade = await catalogFor(main);
-        const stopped = await caught(() => upgrade.initialize());
-        await upgrade.close();
+        const starting = await catalogFor(main);
+        const stopped = await caught(() => starting.initialize());
+        await starting.close();
+        expect((await caught(() => upgrade(main)))?.code, "the explicit migration refuses it too").toBe(STORE_READER_FLOOR_TOO_HIGH);
         expect(stopped?.code).toBe(STORE_READER_FLOOR_TOO_HIGH);
         expect((await history(main)).at(-1)).toEqual(["0112", "webhooks"]);
         expect(await columns(main, "sessions")).not.toContain("identity");

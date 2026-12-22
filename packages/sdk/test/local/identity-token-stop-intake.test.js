@@ -15,7 +15,7 @@
 import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createPgIdentityTokenStore } from "../../src/identity-token-store.ts";
 import { createIdentityTokenBroker } from "../../src/identity-token-broker.ts";
@@ -54,6 +54,7 @@ async function withIntake(run) {
     pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
     const holders = [];
     try {
+        await ensureTestCatalogSchema(schema, { store: url });
         catalog = await PgSessionCatalog.create(url, schema);
         await catalog.initialize();
         const tree = `stop-intake-${randomUUID()}`;

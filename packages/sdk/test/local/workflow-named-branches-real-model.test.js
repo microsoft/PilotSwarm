@@ -117,6 +117,7 @@ describe("named branches on a real model, two branches on two models (local targ
             chosen: { quick: branches.quick.choice, careful: branches.careful.choice }, run: null, children: {}, failures: [] };
         const fail = text => receipt.failures.push(text);
         const env = createTestEnv("wf-named-branches-real");
+        await env.ready();
         try {
             const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
             await catalog.initialize();

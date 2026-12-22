@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -13,6 +14,7 @@ describe.skipIf(!url)("MoTD through the complete CMS migration chain", () => {
         const pool = new pg.Pool({ connectionString: url });
         let catalog;
         try {
+            await ensureTestCatalogSchema(schema, { store: url });
             catalog = await PgSessionCatalog.create(url, schema);
             await catalog.initialize();
             const admin = { principal: { provider: "test", subject: "admin" }, isAdmin: true };
@@ -47,6 +49,7 @@ describe.skipIf(!url)("MoTD through the complete CMS migration chain", () => {
             await expect(store.list(reader)).rejects.toMatchObject({ status: 403 });
             await expect(store.image(reader, message.motdId)).rejects.toMatchObject({ status: 404 });
             const before = (await pool.query(`SELECT * FROM "${schema}".schema_migrations WHERE version = '0084'`)).rows;
+            await ensureTestCatalogSchema(schema, { store: url });
             catalog = await PgSessionCatalog.create(url, schema);
             await catalog.initialize();
             const rows = await catalog.motds.list(reader);

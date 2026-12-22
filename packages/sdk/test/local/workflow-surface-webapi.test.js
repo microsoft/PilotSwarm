@@ -44,6 +44,7 @@ function restoreEnv() {
 describe("Workflow surface scenario: Web API (WebPilotSwarmManagementClient)", () => {
     beforeAll(async () => {
         env = createTestEnv("wf-surface-webapi");
+        await env.ready();
         artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-wf-surface-webapi-artifacts-"));
         model = await startScriptedModel({ respond: () => ({ content: "Ready." }) });
         const modelProvidersPath = await registerScriptedProvider(env, model.baseUrl);

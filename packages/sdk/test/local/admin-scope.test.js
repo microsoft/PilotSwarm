@@ -35,6 +35,7 @@ describe("admin-scope catalog and portal integration", () => {
     const call = (method, params = {}, who = ADMIN, role = "admin") => runtime.call(method, params, auth(who, role));
     beforeAll(async () => {
         env = createTestEnv("admin_scope");
+        await env.ready();
         for (const [key, value] of Object.entries({
             PILOTSWARM_CMS_SCHEMA: env.cmsSchema, PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema, HORIZON_FACTS_SCHEMA: env.factsSchema,

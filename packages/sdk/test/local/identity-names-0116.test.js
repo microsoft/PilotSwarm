@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -61,6 +61,7 @@ describe("migration 0114: identity names on Workflow runs and in group listings"
         };
         configure(true);
         const schema = newSchema();
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         const catalog = await PgSessionCatalog.create(getEnv().store, schema);
         try {
             await catalog.initialize();

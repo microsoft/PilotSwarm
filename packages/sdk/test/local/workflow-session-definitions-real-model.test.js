@@ -76,6 +76,7 @@ describe("Workflow Definitions with revisions (stage 2.1), on a real model", () 
         const receipt = { test: "workflow-session-definitions-real-model", startedAt: new Date().toISOString(),
             model: { ref: plan.model.ref, effort: plan.effort ?? "the model's default" }, steps: {}, verdict: null };
         const env = createTestEnv("workflow-session-definitions-real-model");
+        await env.ready();
         let mgmt = null;
         try {
             const worker = { workflowScripts: { enabled: true }, logLevel: "warning" };

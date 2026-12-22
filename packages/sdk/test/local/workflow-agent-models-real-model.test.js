@@ -95,6 +95,7 @@ describe("OF-S2-7: per-node models on a real model (local target)", () => {
             chosen: node.choice, run: null, child: null, failures: [] };
         const fail = text => receipt.failures.push(text);
         const env = createTestEnv("wf-agent-models-real");
+        await env.ready();
         try {
             const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
             await catalog.initialize();

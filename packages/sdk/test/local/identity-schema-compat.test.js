@@ -119,6 +119,8 @@ describe("identity schema compatibility", () => {
         useHostRunAsMeRegistry(false);
         process.env.PILOTSWARM_CMS_SCHEMA = env.cmsSchema;
         process.env.PILOTSWARM_DUROXIDE_SCHEMA = env.duroxideSchema;
+        // The suite's facts store (initialized by the helper): runtime never creates the default one.
+        process.env.PILOTSWARM_FACTS_SCHEMA = env.factsSchema;
         const transport = new NodeSdkTransport({ store: env.store, mode: "remote" });
         const runtime = new PortalRuntime({ store: env.store, mode: "local" });
         runtime.start = async () => {};

@@ -5,7 +5,7 @@
 
 import { describe, it } from "vitest";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import {
     buildSessionCatalogPgClientConfig,
@@ -22,6 +22,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("Migration 0105 and SessionEventWake", () => {
     it("creates UTC-ms catalog index, 11-arg cms_list_sessions_page updatedAfter filter, and statement-level session_events notify trigger", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
         const probe = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
@@ -660,6 +661,7 @@ describe("Migration 0105 and SessionEventWake", () => {
 
     it("I-B1: cms_record_epoch_committed and cms_record_regenerated uphold sessions->advisory lock order with zero 40P01 deadlock", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const connA = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
         const connB = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));

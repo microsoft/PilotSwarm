@@ -30,7 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { loadModelProviderTypes } from "../../src/model-providers.ts";
 import { resolveRuntimeDecisionProvider, resolveRuntimeDecisionProviderBinding } from "../../src/provider-catalog.ts";
 import { createDecisionProvider } from "../../src/decision-provider.ts";
@@ -122,6 +122,7 @@ async function instanceOf(catalog, name) {
  * nothing but the provider edge's call counters survives it.
  */
 async function startWorker(env, schemas, edge, starts) {
+    await ensureTestCatalogSchema(schemas.cms, { store: env.store });
     const catalog = await PgSessionCatalog.create(env.store, schemas.cms);
     await catalog.initialize();
     const store = catalog.workflowStore();
