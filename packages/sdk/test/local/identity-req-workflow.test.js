@@ -42,6 +42,7 @@ import { completeWorkflowNodeFromTool } from "../../src/workflow/agent-node-serv
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -74,7 +75,7 @@ const ANSWER = { answers: { decision: { type: "choice", choice: "go", probabilit
 
 /** What the test observes across workers: Decision calls per provider, agent-step creates and the prompts actually sent. */
 function edgeOf() {
-    return { calls: { userprov: 0, shared: 0 }, resolved: [], creates: [], sent: [], starts: [], squat: null };
+    return { calls: { userprov: 0, shared: 0 }, resolved: [], creates: [], refusals: [], sent: [], starts: [], squat: null };
 }
 
 /** The agent's session orchestration stand-in: it only receives prompts (no model turn). */
@@ -112,9 +113,14 @@ async function startWorker(env, edge, modelProvidersPath) {
         start: async () => {},
         stop: async () => {},
         createSession: async (config) => {
-            edge.creates.push(config.sessionId);
+            edge.creates.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId });
             if (edge.squat) await edge.squat(config.sessionId, catalog);
-            await sessions.createSession(config);
+            try {
+                await sessions.createSession(config);
+            } catch (error) {
+                edge.refusals.push({ sessionId: config.sessionId, code: error?.code ?? null });
+                throw error;
+            }
             return { send: async (prompt, opts) => {
                 edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId });
                 const instanceId = `session-${config.sessionId}`;
@@ -270,20 +276,37 @@ states:
     transition: { next: { ok: done, failure: failed } }
 ${TERMINALS}`;
 
-/** A pause, then a spawn: the target of the changed-run conflict. */
-const SPAWNER_YAML = `apiVersion: pilotswarm.dev/v1
+/** A pause, then one step of `kind`: the target of the changed-run conflict (the run row is changed during the pause). */
+const STEP_AFTER_PAUSE = {
+    spawn: `  step:
+    type: spawn
+    definition: r13-child
+    transition: { next: { started: done, failure: failed } }`,
+    script: `  step:
+    type: script
+    timeoutSeconds: 60
+    outcomes: [ok]
+    source: |
+      await setResult("ok", { ran: true });
+    transition: { next: { ok: done, failure: failed } }`,
+    decision: decisionState("step", "done").replace("stop: failed, failure: failed", "stop: done, failure: failed"),
+    agent: `  step:
+    type: agent
+    invoke: { prompt: "Check the item." }
+    outcomes: [ok]
+    timeoutSeconds: 300
+    transition: { next: { ok: done, failure: failed } }`,
+};
+const afterPauseYaml = (kind) => `apiVersion: pilotswarm.dev/v1
 kind: Workflow
-metadata: { name: r13-spawner, version: "1.0.0" }
+metadata: { name: r13-after-pause-${kind}, version: "1.0.0" }
 initial: pause
 states:
   pause:
     type: wait
     seconds: 3
-    transition: { next: { elapsed: spawn_child } }
-  spawn_child:
-    type: spawn
-    definition: r13-child
-    transition: { next: { started: done, failure: failed } }
+    transition: { next: { elapsed: step } }
+${STEP_AFTER_PAUSE[kind]}
 ${TERMINALS}`;
 
 async function save(h, root, name, yaml) {
@@ -326,6 +349,37 @@ const tupleOf = (s) => ({ identity: s.identity, binding: s.identity_binding, pro
 const complete = async (h, childSessionId, outcome, operationId) => JSON.parse(await completeWorkflowNodeFromTool({ outcome, operation_id: operationId },
     { callerSessionId: childSessionId, store: h.store, client: h.client }));
 
+/** Save the definitions every case uses under `root`. */
+async function saveAll(h, root) {
+    for (const [name, yaml] of [["r13-child", CHILD_YAML], ["r13-parent", PARENT_YAML], ["r13-agent-only", AGENT_ONLY_YAML],
+        ...Object.keys(STEP_AFTER_PAUSE).map((kind) => [`r13-after-pause-${kind}`, afterPauseYaml(kind)])]) {
+        await save(h, root, name, yaml);
+    }
+}
+
+/** A squatting row's stored state that an agent step's create must leave untouched. */
+async function squatState(h, sessionId) {
+    const [row] = await h.q(`SELECT parent_session_id, identity, identity_binding, identity_provider, identity_subject, root_session_id,
+            creation_config::text AS creation_config, context_tier, model_resolution_source, model
+       FROM SCHEMA.sessions WHERE session_id = $1`, [sessionId]);
+    const [events] = await h.q(`SELECT count(*)::int AS n FROM SCHEMA.session_events WHERE session_id = $1`, [sessionId]);
+    return { row, events: events.n };
+}
+
+/** The visits of one state of a run: outcome and the stored error text. */
+const visitsOf = (h, runId, nodeId) => h.q(`SELECT outcome, error FROM SCHEMA.workflow_node_executions WHERE run_id = $1 AND node_id = $2`, [runId, nodeId]);
+
+/** Change a run row's identity subject with the database's triggers bypassed (the fault a changed run stands for). */
+async function changeRunSubject(h, env, runId) {
+    const db = await h.pool.connect();
+    try {
+        await db.query("BEGIN");
+        await db.query("SET LOCAL session_replication_role = replica");
+        await db.query(`UPDATE "${env.cmsSchema}".workflow_runs SET identity_subject = $2 WHERE run_id = $1`, [runId, `someone-${randomUUID()}`]);
+        await db.query("COMMIT");
+    } finally { db.release(); }
+}
+
 describe("Run as me, requirement row 13: a Workflow run's identity binding", () => {
     it("Every step keeps the run ID binding", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
@@ -333,11 +387,7 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
         try {
             const root = randomUUID();
             await h.catalog.createSession(root, admittedUserRoot(root, { owner: ALICE }));
-            const other = randomUUID();
-            await h.catalog.createSession(other, admittedUserRoot(other, { owner: ALICE }));
-            for (const [name, yaml] of [["r13-child", CHILD_YAML], ["r13-parent", PARENT_YAML], ["r13-agent-only", AGENT_ONLY_YAML], ["r13-spawner", SPAWNER_YAML]]) {
-                await save(h, root, name, yaml);
-            }
+            await saveAll(h, root);
 
             // 1. Agent, script, Decision and spawn steps under one run, with a worker restart between the two agent visits.
             const started = await start(h, root, "r13-parent", "start-parent", { agentModels: { route: { model: USER_MODEL } } });
@@ -368,42 +418,28 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
             expect(Object.fromEntries(visits.map((v) => [v.node_id, v.n]))).toMatchObject({ ask: 2, retry_probe: 2, route: 1, spawn_child: 1 });
             expect(h.edge.calls).toEqual({ userprov: 2, shared: 0 });
             expect(h.edge.sent.map((x) => x.sessionId)).toEqual([first.sessionId, second.sessionId]);
+            expect(h.edge.refusals).toEqual([]);
 
-            // 2(a). An agent step whose session id another tree's row holds is refused before its prompt, on every attempt.
-            let squatted = null;
-            h.edge.squat = async (sessionId, catalog) => {
-                if (squatted && squatted !== sessionId) return;
-                if (!squatted) await catalog.createSession(sessionId, { parentSessionId: other, owner: ALICE });
-                squatted = sessionId;
-            };
-            const sentBefore = h.edge.sent.length;
-            const agentOnly = await start(h, root, "r13-agent-only", "start-agent-only");
-            await until(async () => (squatted && (h.edge.creates.filter((id) => id === squatted).length >= 2
-                || h.edge.sent.some((x) => x.sessionId === squatted)) ? true : null), "a retried attempt at the squatted agent step", 60_000);
-            expect(h.edge.sent.length, "no prompt was sent to the conflicting step").toBe(sentBefore);
-            const squatRow = (await treeOf(h, other)).sessions.find((s) => s.session_id === squatted);
-            expect({ parent: squatRow.parent_session_id, root: squatRow.root }, "the other tree's row is left as it was").toEqual({ parent: other, root: other });
-            expect((await h.store.readRun(agentOnly.runId)).status).toBe("running");
-            h.edge.squat = null;
+            // 2. Positive control: a default-identity Workflow's own steps (agent, script, Decision, spawn) run unchanged.
+            const plainRoot = randomUUID();
+            await h.catalog.createSession(plainRoot, { owner: ALICE, ...rootBinding() });
+            await saveAll(h, plainRoot);
+            const plain = await start(h, plainRoot, "r13-parent", "start-plain", { agentModels: { route: { model: SHARED_MODEL } } });
+            const DEFAULT = { identity: "default", binding: "ambient", provider: null, subject: null };
+            expect(tupleOf(await runRow(h, plain.runId))).toEqual(DEFAULT);
+            for (const [index, outcome] of [[2, "again"], [3, "ok"]]) {
+                const visit = await until(async () => h.edge.sent[index] ?? null, `default Workflow agent visit ${index - 1}`);
+                const bound = await boundOf(h, visit.sessionId);
+                expect({ ...bound, root: undefined, owner: undefined }, "a default Workflow's agent visit").toEqual({ ...DEFAULT, parent: plain.workflowId, root: undefined, owner: undefined });
+                expect((await complete(h, visit.sessionId, outcome, `plain-${index}`)).ok).toBe(true);
+            }
+            const plainEnd = await h.waitRun(plain.runId);
+            expect(plainEnd.status, JSON.stringify(plainEnd.terminalOutput ?? plainEnd.terminalError)).toBe("completed");
+            const plainChild = (await treeOf(h, plainRoot)).sessions.find((s) => s.session_kind === "workflow" && s.parent_session_id === plain.workflowId);
+            expect(tupleOf(plainChild), "the default Workflow's spawned child").toEqual(DEFAULT);
+            expect(h.edge.refusals).toEqual([]);
 
-            // 2(b). A spawn whose stored run is no longer its Workflow's binding (fault: the run row changed with triggers off)
-            //       fails forbidden: no child session, no run, no Duroxide start.
-            const spawner = await start(h, root, "r13-spawner", "start-spawner");
-            const startsBefore = h.edge.starts.length;
-            const db = await h.pool.connect();
-            try {
-                await db.query("BEGIN");
-                await db.query("SET LOCAL session_replication_role = replica");
-                await db.query(`UPDATE "${env.cmsSchema}".workflow_runs SET identity_subject = $2 WHERE run_id = $1`, [spawner.runId, `someone-${randomUUID()}`]);
-                await db.query("COMMIT");
-            } finally { db.release(); }
-            const spawnerEnd = await h.waitRun(spawner.runId);
-            expect(spawnerEnd.status).toBe("failed");
-            expect(JSON.stringify(spawnerEnd.terminalOutput ?? spawnerEnd.terminalError)).toMatch(/forbidden/);
-            expect((await h.q(`SELECT session_id FROM SCHEMA.sessions WHERE parent_session_id = $1`, [spawner.workflowId])).length).toBe(0);
-            expect(h.edge.starts.length, "no Duroxide start for a child").toBe(startsBefore);
-
-            // 2(c). The binding that script and Decision steps read cannot drift: neither the run nor its Workflow can change identity.
+            // 3. The binding that every step reads cannot drift: neither the run nor its Workflow can change identity.
             for (const [sql, id] of [[`UPDATE SCHEMA.workflow_runs SET identity_subject = 'someone-else' WHERE run_id = $1`, started.runId],
                 [`UPDATE SCHEMA.workflow_runs SET identity_binding = 'ambient' WHERE run_id = $1`, started.runId],
                 [`UPDATE SCHEMA.sessions SET identity_subject = 'someone-else' WHERE session_id = $1`, started.workflowId],
@@ -412,6 +448,72 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                 expect(String(refused?.message ?? "accepted: the identity changed"), sql).toMatch(/^IDENTITY_SESSION_IMMUTABLE/);
             }
             expect(tupleOf(await runRow(h, started.runId))).toEqual(BOUND);
+        } finally { await h.stop(); }
+    });
+
+    it("A conflicting step is refused before dispatch", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await harness(env);
+        try {
+            const root = randomUUID();
+            await h.catalog.createSession(root, admittedUserRoot(root, { owner: ALICE }));
+            const other = randomUUID();
+            await h.catalog.createSession(other, admittedUserRoot(other, { owner: ALICE }));
+            const plainRoot = randomUUID();
+            await h.catalog.createSession(plainRoot, { owner: ALICE, ...rootBinding() });
+            for (const r of [root, plainRoot]) await saveAll(h, r);
+
+            // (a) An agent step whose session id another tree's Run-as-me session already holds, in a Run-as-me Workflow and in a
+            //     default-identity Workflow: refused with IDENTITY_STEP_MISMATCH on every attempt, and before anything is written
+            //     to that session (row, creation config, events) or sent to it.
+            for (const [label, owningRoot] of [["Run-as-me Workflow", root], ["default Workflow", plainRoot]]) {
+                let squatted = null;
+                let before = null;
+                h.edge.squat = async (sessionId, catalog) => {
+                    if (squatted && squatted !== sessionId) return;
+                    if (!squatted) {
+                        await catalog.createSession(sessionId, { parentSessionId: other, owner: ALICE, creationConfig: { squat: true } });
+                        squatted = sessionId;
+                        before = await squatState(h, sessionId);
+                    }
+                };
+                const sentBefore = h.edge.sent.length;
+                const run = await start(h, owningRoot, "r13-agent-only", `squat-${label}`);
+                await until(async () => (squatted && (h.edge.refusals.filter((x) => x.sessionId === squatted).length >= 2
+                    || h.edge.sent.some((x) => x.sessionId === squatted)) ? true : null), `${label}: a retried attempt at the squatted agent step`, 60_000);
+                h.edge.squat = null;
+                expect.soft(h.edge.sent.slice(sentBefore), `${label}: no prompt was sent or enqueued to the conflicting step`).toEqual([]);
+                const codes = h.edge.refusals.filter((x) => x.sessionId === squatted).map((x) => x.code);
+                expect.soft({ attempts: codes.length >= 2, codes: [...new Set(codes)] }, `${label}: each attempt refused`)
+                    .toEqual({ attempts: true, codes: ["IDENTITY_STEP_MISMATCH"] });
+                expect.soft(await squatState(h, squatted), `${label}: the other tree's session is left exactly as it was`).toEqual(before);
+                expect.soft((await h.store.readRun(run.runId)).status, `${label}: the run did not advance`).toBe("running");
+            }
+
+            // (b) A run whose stored binding is no longer its Workflow's (the fault: the run row changed with triggers bypassed):
+            //     its next step, of any kind, is refused (forbidden, IDENTITY_STEP_MISMATCH) before its effect: no child session,
+            //     no Duroxide start, no script result, no provider call, no agent session create or prompt.
+            for (const kind of ["spawn", "script", "decision", "agent"]) {
+                const run = await start(h, root, `r13-after-pause-${kind}`, `drift-${kind}`, kind === "decision" ? { agentModels: { step: { model: USER_MODEL } } } : {});
+                const counts = { starts: h.edge.starts.length, calls: { ...h.edge.calls } };
+                await changeRunSubject(h, env, run.runId);
+                // The run ends, or (a step that is not refused) its effect happens: an agent step's prompt waits for an answer.
+                await until(async () => {
+                    const r = await h.store.readRun(run.runId);
+                    return ["completed", "failed", "cancelled"].includes(r?.status) || h.edge.sent.some((x) => x.parentSessionId === run.workflowId) ? true : null;
+                }, `${kind}: the run's end or its step's effect`, 120_000);
+                const end = await h.store.readRun(run.runId);
+                const [visit] = await visitsOf(h, run.runId, "step");
+                // Soft: every step kind is reported in one run.
+                expect.soft({ status: end.status, outcome: visit?.outcome ?? null }, `${kind}: ${visit?.error}`).toEqual({ status: "failed", outcome: "forbidden" });
+                if (kind !== "spawn") expect.soft(String(visit?.error), `${kind}: the refusal names the mismatch`).toMatch(/IDENTITY_STEP_MISMATCH/);
+                expect.soft((await h.q(`SELECT session_id FROM SCHEMA.sessions WHERE parent_session_id = $1`, [run.workflowId])).length, `${kind}: no child session`).toBe(0);
+                // This run's own effects only (the squatted steps of (a) are still being retried in the background).
+                expect.soft({ starts: h.edge.starts.length, calls: h.edge.calls,
+                    creates: h.edge.creates.filter((x) => x.parentSessionId === run.workflowId).length,
+                    sent: h.edge.sent.filter((x) => x.parentSessionId === run.workflowId).length }, `${kind}: no effect`)
+                    .toEqual({ ...counts, creates: 0, sent: 0 });
+            }
         } finally { await h.stop(); }
     });
 });
