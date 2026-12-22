@@ -137,9 +137,8 @@ import {
 import { useControllerSelector } from "./use-controller-state.js";
 import { canvasKvBridgeLocalAnswer, isCanvasCommentKey } from "./canvas-comment-bridge.js";
 import {
-    CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface,
-    loadCanvasCommentScript, useCanvasCommentFrameBridge, useCanvasCommentsUi,
-} from "./canvas-comments-layer.js";
+    CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface, loadCanvasCommentScript, useCanvasCommentsPane,
+} from "./canvas-comments-shell.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 
 // Phones, in either orientation (PHONE_MEDIA_QUERY, use-media-query.js): the one-line composer (no "you" label, the
@@ -9842,7 +9841,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
     }, []);
     const canvasDownloadRef = React.useRef(false);
     const commentInject = Boolean(comments?.inject);
-    useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible });
+    // The comment half of the frame bridge comes with the comment layer (comments.Bridge), as a child that renders nothing.
+    const CommentBridge = comments?.Bridge || null;
     // canvas-artifact: the page windows that watch the session's artifacts, each while it is the live canvas document.
     const artifactWatches = React.useMemo(() => createCanvasArtifactWatches({
         controller,
@@ -10481,7 +10481,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                     className: "ps-artifact-pane-btn",
                     onClick: () => { autoRetryRef.current = { rev: 0, used: false }; setLoadError(null); setRetryTick((t) => t + 1); },
                 }, "Retry"))
-            : null);
+            : null,
+        CommentBridge ? React.createElement(CommentBridge, { comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible }) : null);
 }
 
 /**
@@ -10582,8 +10583,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
     }, [controller, view.sessionId, visible]);
 
     const zenOn = useControllerSelector(controller, (s) => s?.ui?.canvasZen === true);
-    // Canvas comments: the header toggle, the box, the list (canvas-comments-layer.js).
-    const commentsUi = useCanvasCommentsUi({ controller, view, mobile, visible: visible && onCanvas });
+    // Canvas comments: the header toggle, the box, the list (canvas-comments-layer.js, loaded on first use).
+    const { ui: commentsUi, host: commentsHost } = useCanvasCommentsPane({ controller, view, mobile, visible: visible && onCanvas });
     // A cleared canvas keeps its threads reachable through the list.
     const showComments = onCanvas && (view.exists || commentsUi.comments.threads.length > 0);
     const [shareOpen, setShareOpen] = React.useState(false);
@@ -10820,7 +10821,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                 slot: view.slot,
                 onClose: () => setShareOpen(false),
             })
-            : null);
+            : null,
+        commentsHost);
 }
 
 // On a phone, Activity is a tab of the diagnostics view rather than a stop of

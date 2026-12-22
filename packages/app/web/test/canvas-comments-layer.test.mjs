@@ -11,6 +11,8 @@ import {
     commentKeyAction, commentResolutionNote, commentWhere, createCommentRateLimiter, mapCommentRect, placeCommentBox,
     validateCommentFrameMessage, commentSendOutcomeText, commentSendSavedText, submitCommentDraft,
 } from "../../ui/react/src/canvas-comments-layer.js";
+import * as layer from "../../ui/react/src/canvas-comments-layer.js";
+import * as shell from "../../ui/react/src/canvas-comments-shell.js";
 import { CommentList } from "../../ui/react/src/canvas-comments-list.js";
 import { createInitialState } from "../../ui/core/src/state.js";
 import { appReducer } from "../../ui/core/src/reducer.js";
@@ -142,7 +144,7 @@ function commentsFor(threads, { canComment = true, on = true, available = true, 
 
 function fakeUi(comments, over = {}) {
     const header = commentHeaderModel(comments, over);
-    return { comments, header, writer: comments.rights.canComment && !over.refused, refused: false, listOpen: false, results: {}, view: { exists: true },
+    return { comments, header, layer, writer: comments.rights.canComment && !over.refused, refused: false, listOpen: false, results: {}, view: { exists: true },
         mobile: false, sessionId: "s1", slot: 1, available: comments.available, draft: null, focusTid: null, toast: null, frameRef: { current: { gen: 1 } },
         toggleMode() {}, openList() {}, setListOpen() {}, editItem() {}, deleteItem() {}, replyTo() {}, resolve() {}, newWholeCanvas() {}, sendSaved() {}, sendBatchAgain() {},
         ...over };
@@ -241,6 +243,13 @@ test("the surface keeps one element tree, so the frame never remounts when comme
     assert.match(on, /^<div class="ps-cmt-surface"><div class="ps-cmt-frame-area"><i><\/i>/);
     assert.match(off, /^<div class="ps-cmt-surface"><div class="ps-cmt-frame-area"><i><\/i>/);
     assert.equal(shape(off), "<div class=\"ps-cmt-surface\"><div class=\"ps-cmt-frame-area\"><i></i></div></div>");
+    assert.match(on, /<div class="ps-cmt-overlay">/, "the loaded layer draws the overlay");
+    // Before the layer loads, the pane's stand-in draws the same tree with no overlay and no controls.
+    const standIn = { available: false, header: null, layer: null, listOpen: false, draft: null, frame: { inject: true } };
+    assert.equal(render(React.createElement(shell.CanvasCommentsSurface, { ui: standIn }, React.createElement("i", null))), shape(off));
+    assert.equal(render(React.createElement(shell.CanvasCommentsHeaderControl, { ui: standIn })), "");
+    assert.equal(render(React.createElement(shell.CanvasCommentsSendChip, { ui: standIn })), "");
+    assert.equal(shell.CanvasCommentsSurface, layer.CanvasCommentsSurface, "one surface for the pane and the layer");
 });
 
 test("web-app adds the comment script only on the canvas path, and wires all three headers", () => {
@@ -252,7 +261,11 @@ test("web-app adds the comment script only on the canvas path, and wires all thr
     assert.match(withComments[0], /panelKeys, true, false, commentInject\)/);
     assert.equal((APP.match(/CanvasCommentsHeaderControl, \{ ui: commentsUi, variant: "(bar|strip|toolbar)" \}/g) || []).length, 3);
     assert.match(APP, /comments: commentsUi\.frame/);
-    assert.match(APP, /useCanvasCommentFrameBridge\(\{ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible \}\)/);
+    // The layer loads on first use: the pane gets its state from useCanvasCommentsPane, and the frame bridge is a child of CanvasFrame.
+    assert.match(APP, /from "\.\/canvas-comments-shell\.js";/);
+    assert.doesNotMatch(APP, /canvas-comments-layer\.js";/, "web-app never imports the layer itself");
+    assert.match(APP, /const \{ ui: commentsUi, host: commentsHost \} = useCanvasCommentsPane\(/);
+    assert.match(APP, /React\.createElement\(CommentBridge, \{ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible \}\)/);
 });
 
 // ── integrated code review fixes ───────────────────────────────────────────

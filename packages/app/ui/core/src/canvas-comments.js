@@ -9,16 +9,24 @@
  *   - id generation (thread, reply and batch ids are made by the client)
  *   - the reducer slice `state.canvasComments.bySlotKey[canvasKey(sid, slot)]`
  *   - derived views: thread views, my saved items, open count, rights
- *   - the chat line text `[canvas-comments] {json}` and its parser
+ *   - the chat line text `[canvas-comments] {json}` and its parser, the store
+ *     key test and the plain selectors (canvas-comments-basics.js, which the
+ *     portal loads at start; this module re-exports them)
  *   - the page-channel state (anchors and counts only, never text)
+ *
+ * The portal loads this module on first use (canvas-comments-model.js).
  *
  * Every merge keeps the newer row revision (`krev`). A removed thread keeps
  * its deletion revision, so an older snapshot cannot revive it.
  */
 import { canvasKey, isCanvasSlot } from "./state.js";
+import {
+    createCanvasCommentsState, isCanvasCommentBatchOpen, isCanvasCommentKey, selectCanvasCommentSlot,
+    selectCanvasCommentsAvailable,
+} from "./canvas-comments-basics.js";
 
-export const CANVAS_COMMENTS_PREFIX = "[canvas-comments] ";
-export const CANVAS_COMMENT_KEY_PREFIX = "cm/";
+export * from "./canvas-comments-basics.js";
+
 const THREAD_KEY_PREFIX = "cm/t/";
 const BATCH_KEY_PREFIX = "cm/b/";
 const MODE_KEY = "cm/mode";
@@ -58,11 +66,6 @@ export function canvasCommentTidOfKey(key) {
     return match ? match[0] : null;
 }
 
-/** Whether a canvas store key belongs to comments (never forwarded to a page). */
-export function isCanvasCommentKey(key) {
-    return typeof key === "string" && key.startsWith(CANVAS_COMMENT_KEY_PREFIX);
-}
-
 /** What a live `cm/` key invalidates: a thread, the mode row or a batch row. */
 export function canvasCommentKeyKind(key) {
     if (!isCanvasCommentKey(key)) return null;
@@ -73,61 +76,7 @@ export function canvasCommentKeyKind(key) {
     return { kind: "other" };
 }
 
-// ── chat line ───────────────────────────────────────────────────────────────
-
-export function isCanvasCommentsContent(content) {
-    return typeof content === "string" && content.startsWith(CANVAS_COMMENTS_PREFIX);
-}
-
-/**
- * Parse `[canvas-comments] {json}`. The JSON is one object with a numeric
- * `count`. `items` is the item list; a send over 32 KB carries item keys only.
- * Returns `{ slot, batch, count, items }` or null when malformed.
- */
-export function parseCanvasCommentsContent(content) {
-    if (!isCanvasCommentsContent(content)) return null;
-    let parsed;
-    try {
-        parsed = JSON.parse(content.slice(CANVAS_COMMENTS_PREFIX.length));
-    } catch {
-        return null;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const items = Array.isArray(parsed.items) ? parsed.items : [];
-    const count = Number.isSafeInteger(parsed.count) && parsed.count >= 0 ? parsed.count : null;
-    if (count === null) return null;
-    return {
-        slot: isCanvasSlot(parsed.slot) ? parsed.slot : null,
-        batch: typeof parsed.batch === "string" ? parsed.batch : null,
-        count,
-        items,
-    };
-}
-
-/** "1 comment sent", "2 comments sent". */
-export function formatCanvasCommentsSent(count) {
-    const n = Number(count) || 0;
-    return `${n} ${n === 1 ? "comment" : "comments"} sent`;
-}
-
-/** The readable body of the collapsed notice: one block per item. */
-export function formatCanvasCommentsItems(items) {
-    if (!Array.isArray(items)) return "";
-    return items.map((item) => {
-        if (typeof item === "string") return item;
-        if (!item || typeof item !== "object") return "";
-        const head = [item.author, item.where].filter((v) => typeof v === "string" && v).join(" · ");
-        const quote = typeof item.quote === "string" && item.quote ? `"${item.quote}"` : "";
-        const text = typeof item.text === "string" ? item.text : "";
-        return [head, quote, text].filter(Boolean).join("\n");
-    }).filter(Boolean).join("\n\n");
-}
-
 // ── reducer slice ───────────────────────────────────────────────────────────
-
-export function createCanvasCommentsState() {
-    return { available: false, bySlotKey: {} };
-}
 
 /** One slot's comment state. `removed` maps a deleted tid to its deletion krev. */
 export function emptyCanvasCommentSlot() {
@@ -436,11 +385,6 @@ export function canvasCommentBatchEdited(batch) {
     return Array.isArray(batch?.edited) ? batch.edited.filter((key) => typeof key === "string" && key) : [];
 }
 
-/** Whether a batch can still be changed by a queue event (reconcile targets). */
-export function isCanvasCommentBatchOpen(batch) {
-    return batch?.status === "claimed" || batch?.status === "queued";
-}
-
 /** A batch item key: "<tid>" for a thread's root comment, "<tid>/<rid>" for a reply. */
 export function canvasCommentItemKey(tid, rid = null) {
     return rid ? `${tid}/${rid}` : tid;
@@ -538,17 +482,6 @@ export function canvasCommentPageState(entry, { gen = 0, docRev = 0, clearedRev 
         clearedRev: Number(clearedRev) || 0,
         threads,
     };
-}
-
-/** Whether the server advertised canvas comments. Fails closed. */
-export function selectCanvasCommentsAvailable(state) {
-    return state?.canvasComments?.available === true;
-}
-
-/** The raw slot entry, or null. */
-export function selectCanvasCommentSlot(state, sessionId, slot) {
-    if (!sessionId || !isCanvasSlot(Number(slot))) return null;
-    return state?.canvasComments?.bySlotKey?.[canvasKey(sessionId, Number(slot))] || null;
 }
 
 const selectCache = new WeakMap();

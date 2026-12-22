@@ -1,4 +1,4 @@
-import { formatCanvasCommentsItems, formatCanvasCommentsSent } from "./canvas-comments.js";
+import { formatCanvasCommentsItems, formatCanvasCommentsSent } from "./canvas-comments-basics.js";
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
 import { canReadMotd } from "./motd.js";
 import { selectSessionSignalWait } from "./session-signals.js";

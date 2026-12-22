@@ -10,7 +10,7 @@ import { buildSessionTree, isManuallyOrderableSession } from "./session-tree.js"
 import { TERMINAL_SESSION_STATUSES, isTerminalSession, isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import { FOCUS_REGIONS } from "./commands.js";
 import { DEFAULT_HISTORY_EVENT_LIMIT, dedupeChatMessages } from "./history.js";
-import { reduceCanvasComments } from "./canvas-comments.js";
+import { canvasCommentsModel } from "./canvas-comments-model.js";
 import { getPromptInputRows } from "./layout.js";
 import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows } from "./selectors.js";
 import { systemSessionSortOrder } from "./system-titles.js";
@@ -5356,14 +5356,36 @@ function baseReducer(state, action) {
             return { ...state, canvas: { ...state.canvas, bySessionId: next } };
         }
 
-        case "canvasComments/available":
+        case "canvasComments/available": {
+            const available = action.available === true;
+            const slice = state.canvasComments || { available: false, bySlotKey: {} };
+            return slice.available === available ? state : { ...state, canvasComments: { ...slice, available } };
+        }
+
         case "canvasComments/loaded":
         case "canvasComments/threadUpdated":
         case "canvasComments/threadRemoved":
         case "canvasComments/modeUpdated":
         case "canvasComments/batchUpdated": {
-            const slice = reduceCanvasComments(state.canvasComments, action);
+            // The portal loads the comment model on first use. An action that comes before it is held in `pending`
+            // and applied in order when it loads (canvasComments/modelReady), so no comment change is lost.
+            const model = canvasCommentsModel();
+            if (!model) {
+                const pending = [...(state.canvasComments?.pending || []), action];
+                return { ...state, canvasComments: { ...state.canvasComments, pending } };
+            }
+            const slice = model.reduceCanvasComments(state.canvasComments, action);
             return slice === state.canvasComments ? state : { ...state, canvasComments: slice };
+        }
+
+        case "canvasComments/modelReady": {
+            const model = canvasCommentsModel();
+            const pending = state.canvasComments?.pending;
+            if (!model || !pending?.length) return state;
+            const { pending: _applied, ...held } = state.canvasComments;
+            let slice = held;
+            for (const queued of pending) slice = model.reduceCanvasComments(slice, queued);
+            return { ...state, canvasComments: slice };
         }
 
         case "canvas/updated": {

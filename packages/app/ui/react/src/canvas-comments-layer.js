@@ -13,6 +13,9 @@ import {
 import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
+// The pane surface lives in the shell, which the portal loads at start.
+export { CanvasCommentsSurface, COMMENT_LIST_SIDE_MIN_PANE, loadCanvasCommentScript } from "./canvas-comments-shell.js";
+
 /**
  * A store read that follows its selector at once. useControllerSelector
  * re-reads only on the next store change, so after a slot switch it would
@@ -32,19 +35,10 @@ function useFreshSelector(controller, selector) {
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
-/**
- * The comment script for the session canvas frame, loaded on first use: it
- * is large, and most portal starts never draw a canvas with comments.
- */
-export function loadCanvasCommentScript() {
-    return import("./canvas-comment-script.js").then((m) => m.CANVAS_COMMENT_SCRIPT);
-}
-
 export const COMMENT_MAX_ANCHOR_BYTES = 8192;
 export const COMMENT_MAX_QUOTE = 1000;
 export const COMMENT_MAX_TEXT = 4000;
 export const COMMENT_MESSAGES_PER_SECOND = 20;
-export const COMMENT_LIST_SIDE_MIN_PANE = 700;
 export const COMMENT_UNDO_MS = 6000;
 export const COMMENT_TOAST_MS = 3500;
 const MAX_RESULTS = 500;
@@ -717,44 +711,33 @@ function CommentToast({ ui }) {
             : null);
 }
 
-function useWidth(ref) {
-    const [width, setWidth] = React.useState(0);
-    React.useEffect(() => {
-        const el = ref.current;
-        if (!el || typeof ResizeObserver === "undefined") return undefined;
-        const observer = new ResizeObserver(() => setWidth(el.getBoundingClientRect().width));
-        observer.observe(el);
-        setWidth(el.getBoundingClientRect().width);
-        return () => observer.disconnect();
-    }, [ref]);
-    return width;
+/** The overlay's content: the box (on its own chunk) and the toast. The shell's surface draws the overlay. */
+export function CanvasCommentsOverlayContent({ ui, overlayRef }) {
+    return React.createElement(React.Fragment, null,
+        ui.draft ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentBox, { ui, overlayRef })) : null,
+        React.createElement(CommentToast, { ui }));
 }
 
+/** The thread list (on its own chunk), beside the frame or over it. */
+export function CanvasCommentsListPanel({ ui, overlay }) {
+    return React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentList, { ui, overlay }));
+}
+
+// ── the pane's state host and the frame bridge (see canvas-comments-shell.js) ──
+
 /**
- * Wraps the canvas frame (or the blank canvas): the frame area with the box
- * and the toast over it, and the thread list beside it — a 250-pixel side
- * panel, or an overlay when the pane is narrower than 700 pixels. The element
- * tree is the same with comments on, off or unavailable, so the frame is never
- * remounted by a change here.
+ * Runs the comment state of one canvas pane and hands it to the pane after
+ * each change. It renders nothing. It is memoized, so the pane's own render
+ * after a hand-over does not run it again.
  */
-export function CanvasCommentsSurface({ ui, children }) {
-    const rootRef = React.useRef(null);
-    const overlayRef = React.useRef(null);
-    const width = useWidth(rootRef);
-    const active = Boolean(ui?.available);
-    const overlayList = width > 0 && width < COMMENT_LIST_SIDE_MIN_PANE;
-    const listShown = active && ui.listOpen;
-    return React.createElement("div", {
-        ref: rootRef,
-        className: `ps-cmt-surface${listShown && !overlayList ? " has-side-list" : ""}`,
-    },
-    React.createElement("div", { className: "ps-cmt-frame-area" },
-        children,
-        active
-            ? React.createElement("div", { ref: overlayRef, className: "ps-cmt-overlay" },
-                ui.draft ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentBox, { ui, overlayRef })) : null,
-                React.createElement(CommentToast, { ui }))
-            : null,
-        listShown && overlayList ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentList, { ui, overlay: true })) : null),
-    listShown && !overlayList ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentList, { ui, overlay: false })) : null);
+export const CanvasCommentsUiHost = React.memo(function CanvasCommentsUiHost({ onUi, controller, view, mobile, visible }) {
+    const ui = useCanvasCommentsUi({ controller, view, mobile, visible });
+    React.useLayoutEffect(() => { onUi(ui); });
+    return null;
+});
+
+/** The comment half of the canvas frame bridge, as an element inside CanvasFrame. It renders nothing. */
+export function CanvasCommentFrameBridge(props) {
+    useCanvasCommentFrameBridge(props);
+    return null;
 }

@@ -30,10 +30,8 @@ import {
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
-import {
-    canvasCommentBatchAction, canvasCommentBatchEdited, canvasCommentBatchItems, canvasCommentItemKey, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
-    CANVAS_COMMENT_SEND_MAX, myCanvasCommentSavedItems, myCanvasCommentSendOrder, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
-} from "./canvas-comments.js";
+import { isCanvasCommentBatchOpen, isCanvasCommentKey, selectCanvasCommentSlot } from "./canvas-comments-basics.js";
+import { canvasCommentsModel, loadCanvasCommentsModel } from "./canvas-comments-model.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import { formatFifoOverflowItemNotice, normalizeFifoOverflowData } from "./fifo-overflow.js";
 import {
@@ -8481,6 +8479,18 @@ export class PilotSwarmUiController {
     }
 
     /**
+     * The comment model (canvas-comments.js). The portal loads it on first
+     * use; every comment operation waits for it before it changes state. A
+     * comment action dispatched earlier waits in the store and is applied
+     * when the model loads.
+     */
+    async ensureCanvasCommentsModel() {
+        const model = canvasCommentsModel() || await loadCanvasCommentsModel();
+        if (this.getState().canvasComments?.pending?.length) this.dispatch({ type: "canvasComments/modelReady" });
+        return model;
+    }
+
+    /**
      * One comment request. Answers the server's CommentResult. Client-side
      * failures use code "UNAVAILABLE" (no advert or no route) or "NETWORK"
      * (the request failed without a structured answer).
@@ -8493,6 +8503,7 @@ export class PilotSwarmUiController {
             return { ok: false, code: "UNAVAILABLE", error: "This server does not support canvas comments." };
         }
         try {
+            if (!canvasCommentsModel()) await this.ensureCanvasCommentsModel();
             const result = await this.transport.canvasComments(sessionId, request);
             if (result && typeof result === "object" && typeof result.ok === "boolean") return result;
             return { ok: false, code: "NETWORK", error: "The server gave no comment answer." };
@@ -8550,6 +8561,13 @@ export class PilotSwarmUiController {
         if (this.getState().canvasComments?.available !== true) {
             return { ok: false, code: "UNAVAILABLE", error: "This server does not support canvas comments." };
         }
+        if (!canvasCommentsModel()) {
+            try {
+                await this.ensureCanvasCommentsModel();
+            } catch (error) {
+                return { ok: false, code: "NETWORK", error: error?.message || String(error) };
+            }
+        }
         const sinceSeq = selectCanvasCommentSlot(this.getState(), sessionId, slot)?.seq || 0;
         this.dispatch({ type: "canvasComments/loaded", sessionId, slot, status: "loading" });
         const threads = [];
@@ -8593,8 +8611,9 @@ export class PilotSwarmUiController {
      * `send: true` saves and sends it at once with a new batch id.
      */
     async createCanvasComment(sessionId, slot, { tid = null, anchor, quote, rev, text, send = false } = {}) {
-        const id = typeof tid === "string" && tid ? tid : newCanvasCommentId();
-        const batch = send ? newCanvasCommentBatchId() : null;
+        const model = canvasCommentsModel() || await this.ensureCanvasCommentsModel();
+        const id = typeof tid === "string" && tid ? tid : model.newCanvasCommentId();
+        const batch = send ? model.newCanvasCommentBatchId() : null;
         const result = await this._canvasCommentRequest(sessionId, {
             op: "create", slot, tid: id, anchor, quote, rev, text, ...(batch ? { send: { batch } } : {}),
         });
@@ -8604,8 +8623,9 @@ export class PilotSwarmUiController {
 
     /** A reply. `rid` is made here unless a retry passes the earlier one. */
     async replyCanvasComment(sessionId, slot, { tid, rid = null, rev, text, send = false } = {}) {
-        const id = typeof rid === "string" && rid ? rid : newCanvasCommentId();
-        const batch = send ? newCanvasCommentBatchId() : null;
+        const model = canvasCommentsModel() || await this.ensureCanvasCommentsModel();
+        const id = typeof rid === "string" && rid ? rid : model.newCanvasCommentId();
+        const batch = send ? model.newCanvasCommentBatchId() : null;
         const result = await this._canvasCommentRequest(sessionId, {
             op: "reply", slot, tid, rid: id, rev, text, ...(batch ? { send: { batch } } : {}),
         });
@@ -8679,6 +8699,10 @@ export class PilotSwarmUiController {
      * for the next send.
      */
     async sendCanvasComments(sessionId, slot, { items = null, batch = null } = {}) {
+        const {
+            CANVAS_COMMENT_SEND_MAX, canvasCommentBatchAction, canvasCommentBatchEdited, canvasCommentBatchItems, canvasCommentItemKey,
+            myCanvasCommentSavedItems, myCanvasCommentSendOrder, newCanvasCommentBatchId,
+        } = canvasCommentsModel() || await this.ensureCanvasCommentsModel();
         let batchId = null;
         let sendItems = Array.isArray(items) ? items : null;
         if (batch) {
@@ -8785,8 +8809,10 @@ export class PilotSwarmUiController {
         const slot = canvasSlotOf(data?.slot);
         if (!sessionId || slot === null) return;
         const entry = selectCanvasCommentSlot(this.getState(), sessionId, slot);
-        if (!entry) return;
-        const target = canvasCommentKeyKind(data?.key);
+        // A slot with comment state has the model: only the model fills it.
+        const model = canvasCommentsModel();
+        if (!entry || !model) return;
+        const target = model.canvasCommentKeyKind(data?.key);
         const rev = Number(data?.rev) || 0;
         if (target?.kind === "thread") {
             // A deletion is read too: the server answers NOT_FOUND with the

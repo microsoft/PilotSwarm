@@ -1,6 +1,6 @@
 import { formatHumanDurationSeconds, formatTimestamp, shortModelName, shortSessionId, stripTerminalMarkupTags, summarizeJson } from "./formatting.js";
 import { CANVAS_ACTION_PREFIX, isCanvasActionContent, parseCanvasActionContent } from "./canvas-actions.js";
-import { CANVAS_COMMENTS_PREFIX, parseCanvasCommentsContent } from "./canvas-comments.js";
+import { CANVAS_COMMENTS_PREFIX, parseCanvasCommentsContent } from "./canvas-comments-basics.js";
 import { formatCompactionActivityRuns } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
 import { matchesSessionError } from "./session-warning.js";
