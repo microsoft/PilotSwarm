@@ -44,6 +44,7 @@ async function testTokenManagerNewSessions(env) {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: "test-token-manager",
         disableManagementAgents: false,
@@ -52,6 +53,7 @@ async function testTokenManagerNewSessions(env) {
         store: env.store,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
     });
     const sql = new pg.Client({ connectionString: env.store });
 

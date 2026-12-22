@@ -132,6 +132,7 @@ async function testOrchRejectsGeneric(env) {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: "test-orch-reject",
         disableManagementAgents: true,
@@ -143,6 +144,7 @@ async function testOrchRejectsGeneric(env) {
         store: env.store,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
     });
     await rogueClient.start();
 

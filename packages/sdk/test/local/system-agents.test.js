@@ -58,6 +58,7 @@ function createWorkerWithSystemAgents(env, nodeId = "test-sysagent") {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: nodeId,
         disableManagementAgents: false,

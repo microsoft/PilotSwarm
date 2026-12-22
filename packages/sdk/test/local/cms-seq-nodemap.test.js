@@ -155,6 +155,7 @@ async function testMgmtGetSessionEvents(env) {
         const mgmt = new PilotSwarmManagementClient({
             store: env.store,
             cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema,
             duroxideSchema: env.duroxideSchema,
         });
         await mgmt.start();

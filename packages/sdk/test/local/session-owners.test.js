@@ -151,6 +151,7 @@ describe("session owner catalog", () => {
             store: env.store,
             duroxideSchema: env.duroxideSchema,
             cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema,
             modelProvidersPath: path.join(env.baseDir, "model-providers.owner-test.json"),
         });
         const sessionId = uniqueId("managed-owned");
