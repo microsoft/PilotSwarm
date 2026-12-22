@@ -1,14 +1,16 @@
 /**
- * The portal reads PILOTSWARM_USER_SESSION_CANVAS_KV, _CANVAS_APPS and _FACTS for Run-as-me sessions: canvas KV and the
- * fact store of a Run-as-me session follow the settings (on by default, as for regular sessions; off keeps the refusal
- * codes they always had); canvas files and page actions stay off. Reachability does not change: another person, admins included, gets NOT_FOUND.
+ * The portal follows each Run-as-me session's identity: canvas KV and the fact store of a Run-as-me session follow the
+ * features its identity declares (registerIdentity policy.features canvasKv and facts; on by default, as for regular
+ * sessions; off keeps the refusal codes they always had); canvas files and page actions stay off. The retired
+ * PILOTSWARM_USER_SESSION_* settings stop the portal at start. Reachability does not change: another person, admins
+ * included, gets NOT_FOUND.
  *
  * Run: node --test web/test/identity-user-session-settings.test.mjs
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { identityRegistryFor } from "../../../sdk/test/helpers/identity-registry.mjs";
-import { parseUserSessionSettings } from "pilotswarm-sdk";
+import { sessionIdentityFeatures } from "pilotswarm-sdk";
 import { PortalRuntime } from "../runtime.js";
 
 const ALICE = { provider: "dev", subject: "alice" };
@@ -25,7 +27,9 @@ const same = (a, b) => Boolean(a && b && a.provider === b.provider && a.subject 
 const identityOf = (id) => {
     const s = SESSIONS[id];
     if (!s) return null;
-    return s.identity ? { mode: "user", ...s.identity, rootSessionId: s.root } : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
+    // Each row names its identity and provider pin (user: the owner-token broker; default: ambient).
+    return s.identity ? { mode: "user", ...s.identity, rootSessionId: s.root, identity: "user", binding: "owner-token-broker" }
+        : { mode: "default", provider: null, subject: null, rootSessionId: s.root, identity: "default", binding: "ambient" };
 };
 const FACTS = [{ key: "fa", value: 1, sessionId: "ida", shared: false, scopeKey: "session:ida:fa", tags: [] }];
 
@@ -44,12 +48,15 @@ function withEnv(t, values) {
     });
 }
 
-/** A portal runtime over a stand-in transport. `settings`: the PILOTSWARM_USER_SESSION_* values it runs with. */
-function fixture(settings = {}) {
+/**
+ * A portal runtime over a stand-in transport, with the Run-as-me "user" identity declaring `features` (policy.features;
+ * none: nothing declared). The transport resolves a session's features as the SDK transport does.
+ */
+function fixture(t, features) {
+    identityRegistryFor(t, true, features ? { userFeatures: features } : {});
     const calls = [];
     const hit = (name) => async (...a) => { calls.push(name); return name === "readFacts" ? { count: FACTS.length, facts: FACTS.map((f) => ({ ...f })) } : { ok: true }; };
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
-    runtime.userSessions = parseUserSessionSettings(settings);
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
     const identities = async (ids) => new Map((ids || []).filter((id) => SESSIONS[id]).map((id) => [id, identityOf(id)]));
@@ -66,6 +73,7 @@ function fixture(settings = {}) {
         },
         getSessionIdentity: async (id) => identityOf(id),
         getSessionIdentities: identities,
+        getSessionIdentityFeatures: async (id) => sessionIdentityFeatures(identityOf(id)),
         recordAuthzAudit: async () => {},
         readCanvasKv: hit("readCanvasKv"),
         writeCanvasKv: hit("writeCanvasKv"),
@@ -98,37 +106,33 @@ const FACT_OPS = [
     ["deleteFact", { input: { key: "k", sessionId: "ida" } }],
 ];
 
-test("PS-01 the portal parses the three settings at start: defaults on, values from env, a bad value stops it", (t) => {
+test("PS-01 the portal refuses every retired PILOTSWARM_USER_SESSION_* setting at start, by name, with or without Run-as-me", (t) => {
     identityRegistryFor(t, true);
     withEnv(t, { PILOTSWARM_USER_SESSION_CANVAS_KV: undefined, PILOTSWARM_USER_SESSION_CANVAS_APPS: undefined,
         PILOTSWARM_USER_SESSION_FACTS: undefined });
     const plain = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
-    assert.deepEqual([plain.userSessions.canvasKv, plain.userSessions.canvasApps, plain.userSessions.facts], [true, true, "on"]);
-    process.env.PILOTSWARM_USER_SESSION_CANVAS_KV = "false";
-    process.env.PILOTSWARM_USER_SESSION_CANVAS_APPS = "false";
-    process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
-    const off = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
-    assert.deepEqual([off.userSessions.canvasKv, off.userSessions.canvasApps, off.userSessions.facts], [false, false, "off"]);
-    process.env.PILOTSWARM_USER_SESSION_FACTS = "true";
-    assert.throws(() => new PortalRuntime({ store: "sqlite::memory:", mode: "local" }), /USER_SESSION_SETTINGS_INVALID/);
-    // A registry without Run-as-me: the settings are not read (as for the other five); the defaults apply.
-    process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
-    identityRegistryFor(t, false);
-    const unread = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
-    assert.deepEqual([unread.userSessions.canvasKv, unread.userSessions.canvasApps, unread.userSessions.facts], [true, true, "on"]);
+    assert.equal(plain.userSessions, undefined, "no process-wide Run-as-me settings");
+    for (const runAsMe of [true, false]) {
+        identityRegistryFor(t, runAsMe);
+        for (const [name, value] of [["PILOTSWARM_USER_SESSION_CANVAS_KV", "false"], ["PILOTSWARM_USER_SESSION_CANVAS_APPS", ""],
+            ["PILOTSWARM_USER_SESSION_FACTS", "value-not-printed"]]) {
+            process.env[name] = value;
+            assert.throws(() => new PortalRuntime({ store: "sqlite::memory:", mode: "local" }), (e) => e.code === "USER_SESSION_SETTINGS_RETIRED"
+                && e.message.includes(name) && !e.message.includes("value-not-printed"), `${name} (Run-as-me ${runAsMe})`);
+            delete process.env[name];
+        }
+    }
 });
 
-test("PS-02 bootstrap userSessions carries the three settings next to canvasScripts", async (t) => {
-    identityRegistryFor(t, true);
-    const { runtime } = fixture();
-    assert.deepEqual((await runtime.getBootstrap()).userSessions, { canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" });
-    runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false",
-        PILOTSWARM_USER_SESSION_FACTS: "off", PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "false" });
-    assert.deepEqual((await runtime.getBootstrap()).userSessions, { canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off" });
+test("PS-02 bootstrap userSessions names the identities whose canvas pages run scripts (an explicit canvasScripts: true)", async (t) => {
+    const { runtime } = fixture(t);
+    assert.deepEqual((await runtime.getBootstrap()).userSessions, { canvasScriptIdentities: [] }, "nothing declared: no scripts");
+    const on = fixture(t, { canvasScripts: true, canvasKv: false, facts: "off" });
+    assert.deepEqual((await on.runtime.getBootstrap()).userSessions, { canvasScriptIdentities: ["user"] });
 });
 
-test("PS-03 canvas KV off: the owner gets IDENTITY_TOOL_NOT_SUPPORTED, others NOT_FOUND; nothing reaches the transport", async () => {
-    const { runtime, calls } = fixture({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false" });
+test("PS-03 canvas KV off: the owner gets IDENTITY_TOOL_NOT_SUPPORTED, others NOT_FOUND; nothing reaches the transport", async (t) => {
+    const { runtime, calls } = fixture(t, { canvasKv: false });
     for (const [method, params] of [...KV_OPS, ...FILE_AND_ACTION_OPS]) {
         await assert.rejects(runtime.call(method, params, alice), (err) => coded("IDENTITY_TOOL_NOT_SUPPORTED", 403)(err)
             && /canvas KV, canvas files and page actions are off/.test(err.message), `alice ${method}`);
@@ -137,8 +141,8 @@ test("PS-03 canvas KV off: the owner gets IDENTITY_TOOL_NOT_SUPPORTED, others NO
     assert.deepEqual(calls, []);
 });
 
-test("PS-04 canvas KV on (the default): the owner reads and writes the KV; canvas files and page actions stay off; others still NOT_FOUND", async () => {
-    const { runtime, calls } = fixture();
+test("PS-04 canvas KV on (the default): the owner reads and writes the KV; canvas files and page actions stay off; others still NOT_FOUND", async (t) => {
+    const { runtime, calls } = fixture(t);
     for (const [method, params] of KV_OPS) {
         await runtime.call(method, params, alice);
         await assert.rejects(runtime.call(method, params, bob), notFound, `bob ${method}`);
@@ -152,18 +156,28 @@ test("PS-04 canvas KV on (the default): the owner reads and writes the KV; canva
     assert.deepEqual(calls, ["readCanvasKv", "writeCanvasKv"], "files and page actions reached nothing");
 });
 
-test("PS-05 facts off: the owner gets IDENTITY_FACTS_DISABLED, others NOT_FOUND; facts on (the default): the owner reaches the fact store", async () => {
-    const off = fixture({ PILOTSWARM_USER_SESSION_CANVAS_KV: "true", PILOTSWARM_USER_SESSION_CANVAS_APPS: "true", PILOTSWARM_USER_SESSION_FACTS: "off" });
+test("PS-05 facts off: the owner gets IDENTITY_FACTS_DISABLED, others NOT_FOUND; facts on (the default): the owner reaches the fact store", async (t) => {
+    const off = fixture(t, { canvasKv: true, canvasApps: true, facts: "off" });
     for (const [method, params] of FACT_OPS) {
         await assert.rejects(off.runtime.call(method, params, alice), coded("IDENTITY_FACTS_DISABLED", 403), `alice ${method}`);
         await assert.rejects(off.runtime.call(method, params, bob), notFound, `bob ${method}`);
     }
     assert.deepEqual(off.calls, []);
-    const on = fixture();
+    const on = fixture(t);
     for (const [method, params] of FACT_OPS) {
         await on.runtime.call(method, params, alice);
         await assert.rejects(on.runtime.call(method, params, bob), notFound, `bob ${method}`);
         await assert.rejects(on.runtime.call(method, params, admin), notFound, `admin ${method}`);
     }
     assert.deepEqual(on.calls, ["readFacts", "storeFact", "deleteFact"]);
+});
+
+test("PS-06 an identity that does not resolve gets nothing: facts and canvas KV refuse for its owner", async (t) => {
+    const { runtime, calls } = fixture(t);
+    runtime.transport.getSessionIdentityFeatures = async (id) => sessionIdentityFeatures({ ...identityOf(id), binding: "legacy:owner-token-broker" });
+    await assert.rejects(runtime.call("readFacts", { sessionId: "ida" }, alice), coded("IDENTITY_FACTS_DISABLED", 403));
+    await assert.rejects(runtime.call("readCanvasKv", { sessionId: "ida", slot: 1 }, alice), coded("IDENTITY_TOOL_NOT_SUPPORTED", 403));
+    delete runtime.transport.getSessionIdentityFeatures;
+    await assert.rejects(runtime.call("readFacts", { sessionId: "ida" }, alice), coded("IDENTITY_FACTS_DISABLED", 403), "a transport that cannot tell");
+    assert.deepEqual(calls, []);
 });

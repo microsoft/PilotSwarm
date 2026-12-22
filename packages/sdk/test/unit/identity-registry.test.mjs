@@ -15,7 +15,6 @@ import {
 import { filterIdentityVisibleSessions, SESSION_IDENTITY_ROW } from "../../dist/identity-sessions.js";
 import { decideTypedInputAuthority } from "../../dist/workflow/authority.js";
 import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const OTHER = Object.freeze({ provider: "entra:tenant-a", subject: "someone-else" });
@@ -361,11 +360,11 @@ test("deny-all is observable at every kind; allow-all still refuses F2 and F3; p
 });
 
 test("equivalence: a registered rule over sessionInteractionPermits keeps today's results, minus the insecure drive", (t) => {
-    t.after(() => { resetUserSessionSettingsForTests(); fresh(); });
+    t.after(() => { fresh(); });
     for (const setting of ["isolated", "open"]) {
         fresh();
-        configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: setting }));
-        registerRunAsMeIdentities(); const reg = sealIdentityRegistry({ env: {} });
+        // The helper's rule with this interaction (the retired process setting it read before).
+        registerRunAsMeIdentities({ interaction: setting }); const reg = sealIdentityRegistry({ env: {} });
         const managed = party("default", "m1", null);
         const otherManaged = party("default", "m2", null);
         const userTree = party("user", "u1", ANDREW);

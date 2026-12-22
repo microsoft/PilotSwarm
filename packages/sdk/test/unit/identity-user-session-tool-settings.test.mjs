@@ -1,9 +1,9 @@
 /**
- * Canvas KV, canvas apps and facts in Run-as-me sessions are deployment settings (PILOTSWARM_USER_SESSION_CANVAS_KV,
- * _CANVAS_APPS and _FACTS), on by default as for regular sessions. Off (set explicitly): each tool refuses with the code it
- * always had (IDENTITY_TOOL_NOT_SUPPORTED for the canvas tools, IDENTITY_FACTS_DISABLED for facts, graph and skill search).
- * On: its normal handler runs. A flag a caller leaves out is the configured setting. A Workflow script step never runs one
- * (it has no session). The agent-package tools stay denied whatever the settings.
+ * Canvas KV, canvas apps and facts in Run-as-me sessions are the identity's declared features (registerIdentity
+ * policy.features canvasKv, canvasApps and facts), on by default as for regular sessions. Off (declared): each tool refuses
+ * with the code it always had (IDENTITY_TOOL_NOT_SUPPORTED for the canvas tools, IDENTITY_FACTS_DISABLED for facts, graph
+ * and skill search). On: its normal handler runs. A flag a caller leaves out is off. A Workflow script step never runs one
+ * (it has no session). The agent-package tools stay denied whatever the features.
  *
  * Run: node --test test/unit/identity-user-session-tool-settings.test.mjs
  */
@@ -14,16 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as policy from "../../dist/identity-tool-policy.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
-import {
-    DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTINGS_INVALID, configureUserSessionSettings, parseUserSessionSettings,
-    resetUserSessionSettingsForTests, userSessionSettings,
-} from "../../dist/user-session-settings.js";
+import { DEFAULT_IDENTITY_FEATURES, registerIdentity, ownerTokenBrokerProvider, resetIdentityRegistryForTests } from "../../dist/identity-registry.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { runAsMeEligibility } from "../../dist/identity-eligibility.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { identityRegistry } from "../../dist/identity-registry.js";
 
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
 const FACTS_OFF = "IDENTITY_FACTS_DISABLED";
@@ -38,14 +36,17 @@ const SESSION_CONTEXTS = ["root", "sub-agent", "workflow-agent-step"];
 const BASE = { canvas: true, workflows: true, delegatedApp: true };
 const ALL_OFF = { ...BASE, facts: false, canvasKv: false, canvasApps: false };
 const ALL_ON = { ...BASE, facts: true, canvasKv: true, canvasApps: true };
-const ALL_ON_ENV = { PILOTSWARM_USER_SESSION_CANVAS_KV: "true", PILOTSWARM_USER_SESSION_CANVAS_APPS: "true", PILOTSWARM_USER_SESSION_FACTS: "on" };
-const ALL_OFF_ENV = { PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" };
+const ALL_ON_ENV = { canvasKv: true, canvasApps: true, facts: "on" };
+const ALL_OFF_ENV = { canvasKv: false, canvasApps: false, facts: "off" };
 const text = (value) => JSON.stringify(value ?? null);
 
-/** Run fn with this process's settings, then go back to unconfigured. */
-async function withSettings(env, fn) {
-    configureUserSessionSettings(parseUserSessionSettings(env));
-    try { return await fn(); } finally { resetUserSessionSettingsForTests(); }
+/**
+ * Run fn with the Run-as-me "user" identity declaring `features` (policy.features; {} declares nothing), then go back to
+ * a "user" identity that declares nothing.
+ */
+async function withSettings(features, fn) {
+    useRunAsMeRegistry(true, Object.keys(features).length ? { userFeatures: features } : {});
+    try { return await fn(); } finally { useRunAsMeRegistry(true, {}); }
 }
 
 function withFlag(t, value) {
@@ -54,66 +55,63 @@ function withFlag(t, value) {
 
 // ── Settings ─────────────────────────────────────────────────
 
-test("SET-01 the three settings default to true, true and on, as for regular sessions", () => {
-    const s = parseUserSessionSettings({});
-    assert.equal(s.canvasKv, true);
-    assert.equal(s.canvasApps, true);
-    assert.equal(s.facts, "on");
-    assert.equal(DEFAULT_USER_SESSION_SETTINGS.canvasKv, true);
-    assert.equal(DEFAULT_USER_SESSION_SETTINGS.canvasApps, true);
-    assert.equal(DEFAULT_USER_SESSION_SETTINGS.facts, "on");
+test("SET-01 the three features default to true, true and on, as for regular sessions", () => {
+    assert.equal(DEFAULT_IDENTITY_FEATURES.canvasKv, true);
+    assert.equal(DEFAULT_IDENTITY_FEATURES.canvasApps, true);
+    assert.equal(DEFAULT_IDENTITY_FEATURES.facts, "on");
+    useRunAsMeRegistry(true, {});
+    const user = identityRegistry().get("user").features;
+    assert.deepEqual([user.canvasKv, user.canvasApps, user.facts], [true, true, "on"], "an identity that declares nothing");
 });
 
-test("SET-02 valid values from env and options; an option wins over env", () => {
-    const on = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "TRUE", PILOTSWARM_USER_SESSION_CANVAS_APPS: " true ",
-        PILOTSWARM_USER_SESSION_FACTS: " On " });
-    assert.deepEqual([on.canvasKv, on.canvasApps, on.facts], [true, true, "on"]);
-    const off = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "False",
-        PILOTSWARM_USER_SESSION_FACTS: "OFF" });
-    assert.deepEqual([off.canvasKv, off.canvasApps, off.facts], [false, false, "off"]);
-    const opt = parseUserSessionSettings(ALL_ON_ENV, { canvasKv: false, canvasApps: "false", facts: "off" });
-    assert.deepEqual([opt.canvasKv, opt.canvasApps, opt.facts], [false, false, "off"]);
-    const opt2 = parseUserSessionSettings({}, { canvasKv: true, canvasApps: true, facts: "on" });
-    assert.deepEqual([opt2.canvasKv, opt2.canvasApps, opt2.facts], [true, true, "on"]);
-});
-
-test("SET-03 a bad value gives USER_SESSION_SETTINGS_INVALID", () => {
-    const bad = [
-        [{ PILOTSWARM_USER_SESSION_CANVAS_KV: "1" }], [{ PILOTSWARM_USER_SESSION_CANVAS_KV: "on" }], [{ PILOTSWARM_USER_SESSION_CANVAS_KV: "" }],
-        [{ PILOTSWARM_USER_SESSION_CANVAS_APPS: "yes" }], [{ PILOTSWARM_USER_SESSION_CANVAS_APPS: "" }],
-        [{ PILOTSWARM_USER_SESSION_FACTS: "true" }], [{ PILOTSWARM_USER_SESSION_FACTS: "tree" }], [{ PILOTSWARM_USER_SESSION_FACTS: "" }],
-        [{}, { facts: true }], [{}, { facts: "yes" }], [{}, { canvasKv: "maybe" }], [{}, { canvasApps: 1 }],
-    ];
-    for (const [env, options] of bad) {
-        assert.throws(() => parseUserSessionSettings(env, options), (e) => e.code === USER_SESSION_SETTINGS_INVALID
-            && e.message.startsWith(`${USER_SESSION_SETTINGS_INVALID}:`), text([env, options]));
+test("SET-02 valid declarations: each feature takes its declared value; the others keep their default", () => {
+    for (const [features, expected] of [
+        [ALL_ON_ENV, [true, true, "on"]], [ALL_OFF_ENV, [false, false, "off"]],
+        [{ canvasKv: false }, [false, true, "on"]], [{ facts: "off" }, [true, true, "off"]], [{ canvasApps: false, facts: "on" }, [true, false, "on"]],
+    ]) {
+        useRunAsMeRegistry(true, { userFeatures: features });
+        const user = identityRegistry().get("user").features;
+        assert.deepEqual([user.canvasKv, user.canvasApps, user.facts], expected, text(features));
     }
+    useRunAsMeRegistry(true, {});
 });
 
-test("SET-04 the settings are read only when identity sessions are on, like the other five", () => {
+test("SET-03 a bad declaration gives IDENTITY_REGISTRY_INVALID", () => {
+    const bad = [
+        { canvasKv: "1" }, { canvasKv: "on" }, { canvasKv: "" }, { canvasApps: "yes" }, { canvasApps: "" },
+        { facts: "true" }, { facts: "tree" }, { facts: "" }, { facts: true }, { canvasApps: 1 },
+    ];
+    for (const features of bad) {
+        resetIdentityRegistryForTests();
+        assert.throws(() => registerIdentity({ id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(),
+            policy: { ownerBound: true, sharing: "private", features } }), (e) => e.code === "IDENTITY_REGISTRY_INVALID"
+            && e.message.startsWith("IDENTITY_REGISTRY_INVALID:"), text(features));
+    }
+    useRunAsMeRegistry(true, {});
+});
+
+test("SET-04 the retired settings are never read: any of them stops startup, with identity sessions off or on", () => {
     const saved = { ...process.env };
     try {
         for (const k of Object.keys(process.env)) if (k.startsWith("PILOTSWARM_USER_SESSION_")) delete process.env[k];
-        useRunAsMeRegistry(false);
-        process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
-        process.env.PILOTSWARM_USER_SESSION_CANVAS_KV = "false";
-        resetUserSessionSettingsForTests();
-        assert.equal(userSessionSettings().facts, "on", "identity sessions off: the env is not read (the defaults)");
-        assert.equal(userSessionSettings().canvasKv, true);
-        useRunAsMeRegistry(true);
-        resetUserSessionSettingsForTests();
-        assert.equal(userSessionSettings().facts, "off");
-        assert.equal(userSessionSettings().canvasKv, false);
-        process.env.PILOTSWARM_USER_SESSION_FACTS = "maybe";
-        resetUserSessionSettingsForTests();
-        assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
-        useRunAsMeRegistry(false);
-        resetUserSessionSettingsForTests();
-        assert.equal(userSessionSettings().facts, "on", "identity sessions off: a bad value is ignored too");
+        for (const runAsMe of [false, true]) {
+            // Registered first (a registration itself refuses while a setting is present), sealed at the first read.
+            useRunAsMeRegistry(runAsMe, {});
+            process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
+            process.env.PILOTSWARM_USER_SESSION_CANVAS_KV = "false";
+            assert.throws(() => identityRegistry(), (e) => e.code === "USER_SESSION_SETTINGS_RETIRED"
+                && e.message.includes("PILOTSWARM_USER_SESSION_FACTS") && e.message.includes("PILOTSWARM_USER_SESSION_CANVAS_KV"), `Run-as-me ${runAsMe}`);
+            if (runAsMe) {
+                assert.throws(() => useRunAsMeRegistry(true, {}), { code: "USER_SESSION_SETTINGS_RETIRED" }, "a registration refuses too");
+            }
+            process.env.PILOTSWARM_USER_SESSION_FACTS = "maybe";
+            assert.throws(() => identityRegistry(), { code: "USER_SESSION_SETTINGS_RETIRED" }, "a bad value is refused too");
+            for (const k of Object.keys(process.env)) if (k.startsWith("PILOTSWARM_USER_SESSION_")) delete process.env[k];
+        }
     } finally {
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
         Object.assign(process.env, saved);
-        resetUserSessionSettingsForTests();
+        useRunAsMeRegistry(true, {});
     }
 });
 
@@ -172,25 +170,21 @@ test("POL-02 each flag off refuses with its unchanged code; on runs, in every se
     for (const name of FACTS_GROUP) assert.equal(policy.identityRouteRefusal(name, "refuse-flag-facts").code, FACTS_OFF, name);
 });
 
-test("POL-05 a setting flag a caller leaves out is the configured setting, never a fixed value; an explicit flag wins", async () => {
+test("POL-05 a feature flag a caller leaves out is off, never a process setting; only an explicit true runs", async () => {
     const routes = (flags) => ["canvas_kv", "find_canvas_app", "read_facts"].map((name) => policy.identityToolRoute(name, "root", flags));
-    await withSettings({}, async () => {
-        assert.deepEqual(routes(BASE), ["run", "run", "run"], "the defaults are on");
-        assert.deepEqual(routes(ALL_OFF), ["refuse-flag-canvas-kv", "refuse-flag-canvas-apps", "refuse-flag-facts"], "explicit off refuses");
-        assert.deepEqual([policy.identitySettingFlag({}, "facts"), policy.identitySettingFlag(null, "canvasKv"), policy.identitySettingFlag({ canvasApps: "yes" }, "canvasApps")], [true, true, true]);
-    });
-    await withSettings(ALL_OFF_ENV, async () => {
-        assert.deepEqual(routes(BASE), ["refuse-flag-canvas-kv", "refuse-flag-canvas-apps", "refuse-flag-facts"], "configured off");
-        assert.deepEqual(routes(ALL_ON), ["run", "run", "run"], "explicit on wins");
-        assert.deepEqual([policy.identitySettingFlag({}, "facts"), policy.identitySettingFlag({}, "canvasKv"), policy.identitySettingFlag({}, "canvasApps")], [false, false, false]);
-        // The guard and a session config follow the same rule.
-        assert.deepEqual(identitySessions.identityTreeSettingFlags({}), { facts: false, canvasKv: false, canvasApps: false });
-        assert.deepEqual(identitySessions.identityTreeSettingFlags({ identityTreeFacts: true }), { facts: true, canvasKv: false, canvasApps: false });
-    });
-    await withSettings({}, async () => {
-        assert.deepEqual(identitySessions.identityTreeSettingFlags(undefined), { facts: true, canvasKv: true, canvasApps: true });
-        assert.deepEqual(identitySessions.identityTreeSettingFlags({ identityTreeCanvasKv: false }), { facts: true, canvasKv: false, canvasApps: true });
-    });
+    for (const features of [{}, ALL_ON_ENV, ALL_OFF_ENV]) {
+        await withSettings(features, async () => {
+            assert.deepEqual(routes(BASE), ["refuse-flag-canvas-kv", "refuse-flag-canvas-apps", "refuse-flag-facts"], `left out: off (${text(features)})`);
+            assert.deepEqual(routes(ALL_OFF), ["refuse-flag-canvas-kv", "refuse-flag-canvas-apps", "refuse-flag-facts"], "explicit off refuses");
+            assert.deepEqual(routes(ALL_ON), ["run", "run", "run"], "explicit on runs");
+            assert.deepEqual([policy.identitySettingFlag({}, "facts"), policy.identitySettingFlag(null, "canvasKv"), policy.identitySettingFlag({ canvasApps: "yes" }, "canvasApps")], [false, false, false]);
+            // The guard and a session config follow the same rule.
+            assert.deepEqual(identitySessions.identityTreeSettingFlags({}), { facts: false, canvasKv: false, canvasApps: false });
+            assert.deepEqual(identitySessions.identityTreeSettingFlags(undefined), { facts: false, canvasKv: false, canvasApps: false });
+            assert.deepEqual(identitySessions.identityTreeSettingFlags({ identityTreeFacts: true }), { facts: true, canvasKv: false, canvasApps: false });
+            assert.deepEqual(identitySessions.identityTreeSettingFlags({ identityTreeCanvasKv: false }), { facts: false, canvasKv: false, canvasApps: false });
+        });
+    }
 });
 
 test("POL-03 script steps: off keeps the setting's code; on is still refused (a script has no session)", () => {
@@ -256,7 +250,7 @@ test("GUARD-02 one flag on runs only its own tools", async () => {
     }
 });
 
-test("GUARD-03 options left out follow the configured settings: the defaults run every setting tool; configured off refuses", async () => {
+test("GUARD-03 options left out are off: every feature tool refuses with its code, whatever the identity declares", async () => {
     const names = [...CANVAS_KV, ...CANVAS_APPS, ...FACTS_GROUP];
     const run = async () => {
         const ran = [];
@@ -266,12 +260,13 @@ test("GUARD-03 options left out follow the configured settings: the defaults run
         for (const tool of guarded) { const result = await tool.handler({}, {}); if (result !== "ran") codes.push(result?.code); }
         return { ran, codes };
     };
-    await withSettings({}, async () => assert.deepEqual(await run(), { ran: names, codes: [] }, "defaults: on"));
-    await withSettings(ALL_OFF_ENV, async () => {
-        const { ran, codes } = await run();
-        assert.deepEqual(ran, [], "configured off: nothing ran");
-        assert.deepEqual(codes, names.map((name) => (FACTS_GROUP.includes(name) ? FACTS_OFF : NOT_SUPPORTED)));
-    });
+    for (const features of [{}, ALL_ON_ENV, ALL_OFF_ENV]) {
+        await withSettings(features, async () => {
+            const { ran, codes } = await run();
+            assert.deepEqual(ran, [], `left out: nothing ran (${text(features)})`);
+            assert.deepEqual(codes, names.map((name) => (FACTS_GROUP.includes(name) ? FACTS_OFF : NOT_SUPPORTED)));
+        });
+    }
 });
 
 // ── Script steps ─────────────────────────────────────────────
@@ -309,6 +304,7 @@ test("SCRIPT-01 a script's canvas KV, canvas app and facts calls: off keeps the 
 
 // ── Handlers ─────────────────────────────────────────────────
 
+// Each row names its identity and provider pin (user: the owner-token broker; default: ambient).
 const IDENTITIES = {
     "ida-root": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root", identity: "user", binding: "owner-token-broker" },
     "ida-x": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root", identity: "user", binding: "owner-token-broker" },
@@ -339,7 +335,7 @@ function canvasWorld(writer) {
 }
 
 test("HANDLER-01 canvas_kv in a Run-as-me session: off refuses before any store call; on goes past the identity check", async () => {
-    await withSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false" }, async () => {
+    await withSettings({ canvasKv: false }, async () => {
         const world = canvasWorld("ida-root");
         const result = await world.ops.canvasKv({ op: "list" });
         assert.equal(result?.code, NOT_SUPPORTED, text(result));
@@ -362,13 +358,13 @@ test("HANDLER-01 canvas_kv in a Run-as-me session: off refuses before any store 
 
 test("HANDLER-02 publish_canvas_app in a Run-as-me session: off refuses; on publishes only a canvas of its own tree", async () => {
     const APP = { name: "release-board", description: "Use when several approvers sign off a release train together." };
-    await withSettings({ PILOTSWARM_USER_SESSION_CANVAS_APPS: "false" }, async () => {
+    await withSettings({ canvasApps: false }, async () => {
         const world = canvasWorld("ida-root");
         const result = await world.ops.publishCanvasApp({ ...APP });
         assert.equal(result?.code, NOT_SUPPORTED, text(result));
         assert.deepEqual(world.calls, []);
     });
-    await withSettings({ PILOTSWARM_USER_SESSION_CANVAS_APPS: "true" }, async () => {
+    await withSettings({ canvasApps: true }, async () => {
         const world = canvasWorld("ida-root");
         const result = await world.ops.publishCanvasApp({ ...APP });
         assert.notEqual(result?.code, NOT_SUPPORTED, text(result));
@@ -395,7 +391,7 @@ test("HANDLER-03 facts_search from a Run-as-me session: refused while facts are 
         getSessionIdentities: async (ids) => new Map(ids.filter((id) => IDENTITIES[id]).map((id) => [id, IDENTITIES[id]])),
     };
     const search = () => createFactTools({ factStore: store, enhancedFactStore: store, catalog, agentIdentity: "x" }).find((t) => t.name === "facts_search");
-    await withSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" }, async () => {
+    await withSettings({ facts: "off" }, async () => {
         const result = await search().handler({ query: "k", mode: "lexical" }, { sessionId: "ida-root" });
         assert.equal(result?.code, "IDENTITY_SESSION_DENIED", text(result));
     });
@@ -408,7 +404,7 @@ test("HANDLER-03 facts_search from a Run-as-me session: refused while facts are 
     });
 });
 
-test("ELIG-01 eligibility follows the settings", () => {
+test("ELIG-01 eligibility follows the features", () => {
     const opts = (flags) => ({ catalog: {}, flags: { ...flags, relay: true } });
     const agent = { name: "a", tools: ["canvas_kv", "find_canvas_app", "read_facts", "publish_agent_package"] };
     assert.deepEqual(runAsMeEligibility(agent, opts(ALL_OFF)).blockers.map((b) => [b.name, b.reason]), [
@@ -472,7 +468,7 @@ function managerFixture(t) {
 }
 const toolOf = (config, name) => (config.tools ?? []).find((tool) => tool.name === name);
 
-test("SM-01 settings off: canvas KV, canvas apps and facts are offered but refuse with their codes; the store is never called", async (t) => {
+test("SM-01 features off: canvas KV, canvas apps and facts are offered but refuse with their codes; the store is never called", async (t) => {
     withFlag(t, "1");
     await withSettings(ALL_OFF_ENV, async () => {
         const { manager, configs, storeCalls } = managerFixture(t);
@@ -495,7 +491,7 @@ test("SM-01 settings off: canvas KV, canvas apps and facts are offered but refus
     });
 });
 
-test("SM-02 settings on (the defaults): the tools run their handlers; a permission request for an offered one goes to its handler", async (t) => {
+test("SM-02 features on (the defaults): the tools run their handlers; a permission request for an offered one goes to its handler", async (t) => {
     withFlag(t, "1");
     await withSettings({}, async () => {
         const { manager, configs, storeCalls } = managerFixture(t);

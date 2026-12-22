@@ -204,32 +204,33 @@ Operators control the posture with these environment variables:
 | `AUTHZ_ENFORCE_OWNERSHIP` | `true` / `false` | Enforce the rules above. `false` = legacy everyone-sees-everything, but still records would-be denials for a safe dark-launch. |
 | `SESSIONS_DEFAULT_VISIBILITY` | `private` / `shared_read` / `shared_write` | Visibility for newly created sessions. `shared_write` reproduces the old trusted-team behavior. |
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
-| `PILOTSWARM_USER_SESSION_INTERACTION` | `isolated` / `open` | Whether sessions with different identity bindings (a regular session and a Run-as-me session, or two people's Run-as-me sessions) may message, control, inspect or read each other. Default `open`, as for regular sessions; `isolated` keeps them apart. |
-| `PILOTSWARM_USER_SESSION_WORKFLOWS`, `_STEP_KINDS`, `_CANVAS`, `_CANVAS_SCRIPTS` | see [Configuration](../developer/reference/configuration.md) | What Run-as-me sessions may use: Workflows, step kinds (`script`, `agent`), canvases, canvas page scripts. All are on by default, as for regular sessions. |
-| `PILOTSWARM_USER_SESSION_CANVAS_KV`, `_CANVAS_APPS`, `_FACTS` | see [Configuration](../developer/reference/configuration.md) | Whether Run-as-me sessions may use canvas KV, canvas apps (find and publish), and facts, graph and skill search. All are on by default, as for regular sessions. Each reaches data shared beyond the session tree; see the warnings below. |
+| `PILOTSWARM_USER_SESSION_*` | retired | Any such variable stops startup (`USER_SESSION_SETTINGS_RETIRED`, by name). What a session may use is declared by its identity's registration. |
 
-With the defaults, a Run-as-me tree can use the deployment-wide fact store,
-graph and skill search and the shared canvas KV, and can find and publish
-canvas apps. Facts are not user-scoped yet: the fact store, graph and skill
-search are deployment-wide.
+What a Run-as-me session may use (Workflows, canvases, canvas page scripts,
+canvas KV, canvas apps, and facts, graph and skill search) is declared per
+identity in its registration, `policy.features`; see
+[Identity feature policy](../developer/reference/configuration.md#identity-feature-policy).
+Undeclared, each is on as for regular sessions, except canvas page scripts,
+which need an explicit `canvasScripts: true`. A session whose identity does not
+resolve gets none of them. Whether sessions with different identity bindings
+may message, control, inspect or read each other is the deployment's
+registered interaction rule.
 
-Warnings:
+Facts are not user-scoped yet: the fact store, graph and skill search are
+deployment-wide. Warnings:
 
-- `PILOTSWARM_USER_SESSION_FACTS=on` is unsafe until the server scopes fact
-  reads, writes and searches to the signed-in user's session tree.
-- `PILOTSWARM_USER_SESSION_CANVAS_KV=true` is safe only with per-caller
-  permission checks. Every viewer of a canvas can change its KV.
-- `PILOTSWARM_USER_SESSION_CANVAS_APPS=true`: finding app templates is safe,
-  but publishing a live canvas is not. The one setting turns on both.
+- `facts: "on"` is unsafe until the server scopes fact reads, writes and
+  searches to the signed-in user's session tree.
+- `canvasKv: true` is safe only with per-caller permission checks. Every
+  viewer of a canvas can change its KV.
+- `canvasApps: true`: finding app templates is safe, but publishing a live
+  canvas is not. The one feature turns on both.
 
-To keep Run-as-me sessions isolated, set these on the workers, the portal and
-the MCP server:
+To keep Run-as-me sessions isolated, register an interaction rule that refuses
+other trees, and declare on the owner-bound identity:
 
-```bash
-PILOTSWARM_USER_SESSION_INTERACTION=isolated
-PILOTSWARM_USER_SESSION_CANVAS_KV=false
-PILOTSWARM_USER_SESSION_CANVAS_APPS=false
-PILOTSWARM_USER_SESSION_FACTS=off
+```js
+policy: { ownerBound: true, sharing: "private", features: { canvasKv: false, canvasApps: false, facts: "off" } }
 ```
 
 `SESSIONS_DEFAULT_VISIBILITY` affects only sessions created after the setting
@@ -344,7 +345,7 @@ declares one of:
 |---|---|
 | `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
 | `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
-| none | Treated as stamp (fail closed), unless it is a tree-local platform tool or a platform tool that a `PILOTSWARM_USER_SESSION_*` setting turns on. |
+| none | Treated as stamp (fail closed), unless it is a tree-local platform tool or a platform tool that the identity's `policy.features` turn on. |
 
 Regular sessions are unchanged. A tool cannot claim `"user"` through its
 description, and a platform or stamp tool never becomes a user tool.
@@ -358,8 +359,8 @@ or writes anything (a failed identity lookup refuses too). No setting changes
 this. The portal's package operations are your own signed-in calls, not a
 session's. Use a regular session or the portal to publish.
 
-**Canvas apps.** `publish_canvas_app` and `find_canvas_app` follow
-`PILOTSWARM_USER_SESSION_CANVAS_APPS` (default `true`). Off, each refuses with
+**Canvas apps.** `publish_canvas_app` and `find_canvas_app` follow the
+identity's `policy.features.canvasApps` (default `true`). Off, each refuses with
 `IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything. On, a
 Run-as-me session may find app templates and publish a canvas of its own tree.
 A published app is visible to the whole deployment.

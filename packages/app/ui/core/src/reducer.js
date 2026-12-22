@@ -4786,10 +4786,15 @@ function baseReducer(state, action) {
             return state.ui.workflowTestMode === on ? state : { ...state, ui: { ...state.ui, workflowTestMode: on } };
         }
 
-        // The server's word on Run as me canvas scripts (bootstrap userSessions.canvasScripts); anything but true is off.
-        case "ui/userSessionCanvasScripts": {
-            const on = action.on === true;
-            return state.ui.userSessionCanvasScripts === on ? state : { ...state, ui: { ...state.ui, userSessionCanvasScripts: on } };
+        // The server's word on which identities run Run as me canvas scripts (bootstrap userSessions.canvasScriptIdentities):
+        // only non-empty string ids count; anything else is none.
+        case "ui/canvasScriptIdentities": {
+            const ids = Array.isArray(action.ids)
+                ? [...new Set(action.ids.filter((id) => typeof id === "string" && id !== ""))].sort()
+                : [];
+            const current = Array.isArray(state.ui.canvasScriptIdentities) ? state.ui.canvasScriptIdentities : [];
+            return current.length === ids.length && current.every((id, i) => id === ids[i])
+                ? state : { ...state, ui: { ...state.ui, canvasScriptIdentities: ids } };
         }
 
         case "ui/workflowDecision": {

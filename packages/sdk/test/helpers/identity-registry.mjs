@@ -14,21 +14,32 @@ import {
 } from "../../dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../dist/identity-base.js";
 import { legacyIdentityPins } from "../../dist/identity-sessions.js";
-import { sessionInteractionPermits, userSessionSettings } from "../../dist/user-session-settings.js";
+import { sessionInteractionPermits } from "../../dist/user-session-settings.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 
 /**
  * The { default, user } registry as an ordinary deployment registers it: the ambient default, an owner-bound "user" on
  * the owner-token broker (bindable by a signed-in person when the platform keeps tokens apart), and an interaction rule
  * equal to the old built-in one (two default sessions, or one owner's own tree, always; anything else only when
- * PILOTSWARM_USER_SESSION_INTERACTION is open).
+ * `interaction` is open, the default). `userFeatures` is the "user" identity's declared policy.features (absent: none).
  */
-export function registerRunAsMeIdentities({ defaultLabel = "Default" } = {}) {
+let interactionOverride = null;
+
+/**
+ * Test only: the interaction the registered rule uses from now on, whatever the registration said (null: the
+ * registration's). It replaces the retired process-wide interaction setting a test could switch between decisions.
+ */
+export function setRunAsMeInteraction(value) {
+    interactionOverride = value ?? null;
+}
+
+export function registerRunAsMeIdentities({ defaultLabel = "Default", userFeatures, interaction = "open" } = {}) {
     registerIdentity({ id: "default", label: defaultLabel, provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
     registerIdentity({
         id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(),
         policy: {
             ownerBound: true, sharing: "private",
+            ...(userFeatures ? { features: userFeatures } : {}),
             canBind: (principal) => identityPlatformRefusal(process.env) === null
                 && typeof principal?.provider === "string" && principal.provider.trim() !== ""
                 && typeof principal?.subject === "string" && principal.subject.trim() !== "",
@@ -38,46 +49,49 @@ export function registerRunAsMeIdentities({ defaultLabel = "Default" } = {}) {
         ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
         : { identityMode: "default" };
     registerInteractionPolicy(
-        (caller, target) => (sessionInteractionPermits(asParty(caller), asParty(target), userSessionSettings())
+        (caller, target) => (sessionInteractionPermits(asParty(caller), asParty(target), { interaction: interactionOverride ?? interaction })
             ? "allow" : { refuse: "IDENTITY_INTERACTION_REFUSED" }),
         { refusalCodes: ["IDENTITY_INTERACTION_REFUSED"], version: "test-run-as-me-v1" },
     );
 }
 
 let runAsMe = false;
+let runAsMeOptions = {};
 
-function install(on) {
+function install(on, options = {}) {
     resetIdentityRegistryForTests();
-    if (on) registerRunAsMeIdentities();
+    if (on) registerRunAsMeIdentities(options);
 }
 
 /**
  * From now on this process's registry is { default, user } (`on`, the default) or { default }; it is sealed lazily, at
- * its first read, as in production.
+ * its first read, as in production. `options` are registerRunAsMeIdentities()'s (the user identity's features, the rule's
+ * interaction); left out, the file's current options stay (a file sets them once, at the top).
  */
-export function useRunAsMeRegistry(on = true) {
+export function useRunAsMeRegistry(on = true, options = runAsMeOptions) {
     runAsMe = on;
-    install(on);
+    runAsMeOptions = options;
+    install(on, options);
 }
 
 /** The registry { default, user } (`on`) or { default } for the rest of test `t`, sealed now; restored after it. */
-export function identityRegistryFor(t, on) {
-    const before = runAsMe;
-    install(on);
+export function identityRegistryFor(t, on, options = runAsMeOptions) {
+    const before = [runAsMe, runAsMeOptions];
+    install(on, options);
     const sealed = sealIdentityRegistry();
-    t.after(() => install(before));
+    t.after(() => install(...before));
     return sealed;
 }
 
 /** Runs `fn` under the registry { default, user } (`on`) or { default }, then restores this process's registry. */
-export function withIdentityRegistry(on, fn) {
-    const before = runAsMe;
-    install(on);
+export function withIdentityRegistry(on, fn, options = runAsMeOptions) {
+    const before = [runAsMe, runAsMeOptions];
+    install(on, options);
     sealIdentityRegistry();
     let result;
-    try { result = fn(); } catch (error) { install(before); throw error; }
-    if (result && typeof result.then === "function") return result.finally(() => install(before));
-    install(before);
+    try { result = fn(); } catch (error) { install(...before); throw error; }
+    if (result && typeof result.then === "function") return result.finally(() => install(...before));
+    install(...before);
     return result;
 }
 

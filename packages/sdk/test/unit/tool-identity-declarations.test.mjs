@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as registry from "../../dist/identity-registry.js";
 import * as sdk from "../../dist/index.js";
-import { resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const { registerIdentity, ambientProvider, ownerTokenBrokerProvider, declareNoInteractionPolicy, sealIdentityRegistry,
@@ -89,7 +88,6 @@ const ALL_IDS = ["default", "reader", "writer", "owner"];
 
 test.after(() => {
     resetIdentityRegistryForTests();
-    resetUserSessionSettingsForTests();
     useRunAsMeRegistry(false);
     assert.equal(tokenRequests, 0, "no validation acquired a token");
 });
@@ -355,7 +353,7 @@ test("the worker validates toolScopeOverrides right after sealing: a bad value s
         registerBase();
         return new sdk.PilotSwarmWorker({ store: "sqlite::memory:", disableManagementAgents: true, sessionStateDir: join(root, "sessions"), toolScopeOverrides });
     };
-    t.after(() => { resetIdentityRegistryForTests(); resetUserSessionSettingsForTests(); });
+    t.after(() => { resetIdentityRegistryForTests(); });
     for (const overrides of [{ bash: "default" }, { bash: null }, { bash: undefined }, { bash: { runAs: "writer" } }, { bash: ["ghost"] },
         { not_a_builtin: [] }, { "tool:example_tool": ["default"] }]) {
         const error = failure(() => make(overrides));

@@ -809,7 +809,7 @@ Operators can change these:
 |---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS=0` (also `false`, `no`, `off`), or the worker option `workflowScripts.enabled: false` | Turns off script steps. Saving, starting or running a definition with scripts is refused (`WORKFLOW_SCRIPTS_DISABLED`). |
 | `PILOTSWARM_WORKFLOW_STEP_KINDS`, for example `default=agent,script,decision,spawn` | Limits the step kinds every session may run, whatever its identity. Unset: all kinds. A forbidden kind is refused at save, test and Start, and before the step runs (`WORKFLOW_STEP_KIND_NOT_ALLOWED`). |
-| `PILOTSWARM_USER_SESSION_WORKFLOWS` | Whether Run-as-me sessions may use Workflows (default `true`). |
+| The identity's `policy.features.workflows` | Whether that identity's Run-as-me sessions may use Workflows (default `true`). |
 | `PILOTSWARM_WORKER_CONCURRENCY` | A worker's slots. Each running script holds one, so it limits how many scripts run at once. |
 | The worker option `agentPackages` | Installs agent packages. Package Workflows need it; it is off unless the host sets it. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | Extra test controls for developers. Leave it unset. |
@@ -1140,8 +1140,8 @@ there is never a fallback to the deployment's managed identity. When the
 deployment turns on `PILOTSWARM_IDENTITY_TOOL_AUDIT`, each such call is recorded
 in `identity_tool_calls` with the run and step, like every other call made as
 you; see [Audit of calls made as you](security-and-sharing.md#audit-of-calls-made-as-you-run-as-me).
-The deployment can turn Workflows off for Run-as-me sessions with
-`PILOTSWARM_USER_SESSION_WORKFLOWS=false`. Step kinds are limited for every
+The deployment can turn Workflows off for a Run-as-me identity with
+`policy.features.workflows: false` in its registration. Step kinds are limited for every
 identity alike (`PILOTSWARM_WORKFLOW_STEP_KINDS`); a child Workflow you spawn
 runs as you too. A Decision state uses the same Decision models as any other
 Workflow: your identity does not change which models or providers it can use.

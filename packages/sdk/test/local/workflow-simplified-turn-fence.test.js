@@ -20,7 +20,6 @@ import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { savedTurnVisitFence } from "../../src/session-lifecycle.ts";
 import { parseWorkflowStepKindPolicy, workflowStepKindPolicyFromEnv } from "../../src/workflow/step-kind-policy.ts";
-import { parseUserSessionSettings } from "../../src/user-session-settings.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 
@@ -492,16 +491,19 @@ describe("the turn-to-visit fence of a session that continues", () => {
         }
 
         it("an As Me tree's agent step under Workflows off as you is refused, with no model run; a default tree's runs", async () => {
-            const off = workflowStepKindPolicyFromEnv({}, parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" }));
+            // The As Me ("user") identity declares no Workflows (policy.features.workflows false).
+            resetIdentityRegistryForTests(); registerRunAsMeIdentities({ userFeatures: { workflows: false } });
+            const off = workflowStepKindPolicyFromEnv({});
             const asMeTree = restarted({ policy: off, identity: asMe });
             const refused = await asMeTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
             expect(refused).toMatchObject({ type: "error", retryable: false });
             expect(refused.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
-            expect(refused.message).toMatch(/PILOTSWARM_USER_SESSION_WORKFLOWS/);
+            expect(refused.message).toMatch(/policy\.features\.workflows/);
             expect(asMeTree.h.session.runTurn).not.toHaveBeenCalled();
             const defaultTree = restarted({ policy: off, identity: regular });
             expect((await defaultTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).type).toBe("completed");
             expect(defaultTree.h.session.runTurn).toHaveBeenCalledTimes(1);
+            resetIdentityRegistryForTests(); registerRunAsMeIdentities();
         });
 
         it("a sub-agent the agent step started is refused the same way", async () => {
@@ -515,7 +517,7 @@ describe("the turn-to-visit fence of a session that continues", () => {
             it(`${label} tree's agent step runs with the step kinds unset: the worker's own policy from an empty environment, and no policy`, async () => {
                 // PILOTSWARM_WORKFLOW_STEP_KINDS unset: the policy a worker reads (no list, Workflows on as you), checked with the identity.
                 const fromEnv = workflowStepKindPolicyFromEnv({});
-                expect(fromEnv).toEqual({ kinds: null, userSessionWorkflows: true });
+                expect(fromEnv).toEqual({ kinds: null });
                 for (const policy of [fromEnv, null]) {
                     const allowed = restarted({ policy, identity });
                     const result = await allowed.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");

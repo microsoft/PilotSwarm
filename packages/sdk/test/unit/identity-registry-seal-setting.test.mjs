@@ -16,11 +16,12 @@ import {
     registerIdentity, registerInteractionPolicy, declareNoInteractionPolicy, sealIdentityRegistry, identityRegistry,
     resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider,
 } from "../../dist/identity-registry.js";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const party = (identity, root, principal) => ({ identity, rootSessionId: root, principal });
-const liveSetting = (value) => configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: value }));
+// The retired setting appearing in the environment after the seal (before the seal it stops startup: USER_SESSION_SETTINGS_RETIRED).
+const liveSetting = (value) => { process.env.PILOTSWARM_USER_SESSION_INTERACTION = value; };
+const clearSetting = () => { delete process.env.PILOTSWARM_USER_SESSION_INTERACTION; };
 const code = (fn) => { try { fn(); } catch (error) { return error.code; } return null; };
 
 /** Every decision the old test made, plus a refused pair and a cross-tree message, as one comparable value. */
@@ -39,12 +40,12 @@ function decisions(reg) {
 }
 
 test("IDR-SEAL-2 after the seal, a live interaction setting that departs from startup changes no decision, mode or fingerprint", (t) => {
-    t.after(() => { resetUserSessionSettingsForTests(); resetIdentityRegistryForTests(); });
+    t.after(() => { clearSetting(); resetIdentityRegistryForTests(); });
 
     // A deployment that registers a rule: the old scenario's pair (a managed session looking at a Run-as-me tree).
     // The rule reads no setting; it refuses default -> owner-bound "see" and allows everything else.
     resetIdentityRegistryForTests();
-    liveSetting("open");
+    clearSetting();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
     registerIdentity({ id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
     registerInteractionPolicy(
@@ -72,9 +73,9 @@ test("IDR-SEAL-2 after the seal, a live interaction setting that departs from st
 });
 
 test("IDR-SEAL-2 the implicit { default } has no pair rule to drift: a departed live setting decides nothing new", (t) => {
-    t.after(() => { resetUserSessionSettingsForTests(); resetIdentityRegistryForTests(); });
+    t.after(() => { clearSetting(); resetIdentityRegistryForTests(); });
     resetIdentityRegistryForTests();
-    liveSetting("isolated");
+    clearSetting();
     const reg = sealIdentityRegistry({ env: {} });
     const sealed = decisions(reg);
     assert.equal(reg.implicit, true);

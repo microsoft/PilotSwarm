@@ -1,16 +1,20 @@
-// Session HTML renders in the scripted sandbox for a managed session, and for a user session only when the deployment
-// allows its canvas scripts. Anything else (that setting absent, false or malformed, a session that is not loaded or
-// has an unknown identity mode) fails closed to the page source as text.
+// Session HTML renders in the scripted sandbox for a managed session, and for a user session only when its own identity
+// declares canvas scripts (state.ui.canvasScriptIdentities lists its identityId). Anything else (the list absent, empty or
+// malformed, another identity listed, a session with no identity id, a session that is not loaded or has an unknown
+// identity mode) fails closed to the page source as text.
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as identityCanvas from "../src/identity-canvas.js";
 
 const { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE, HTML_SOURCE_NO_FRAME_NOTICE } = identityCanvas;
 
-test("managed sessions, and Run as me sessions with canvas scripts on, get the same scripted policy", () => {
+const AS_ME = { sessionId: "s1", identityMode: "user", identityId: "as-me" };
+
+test("managed sessions, and Run as me sessions whose identity declares canvas scripts, get the same scripted policy", () => {
     const managed = canvasFramePolicy({ sessionId: "s2", identityMode: "default" });
-    const user = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, { userSessionCanvasScripts: true });
+    const user = canvasFramePolicy(AS_ME, { canvasScriptIdentities: ["as-me"] });
     assert.equal(user, managed);
+    assert.equal(canvasFramePolicy(AS_ME, { canvasScriptIdentities: ["helper", "as-me"] }), managed);
     assert.equal(managed.restricted, false);
     assert.equal(managed.rendered, true);
     assert.match(managed.sandbox, /allow-scripts/);
@@ -21,17 +25,20 @@ test("managed sessions, and Run as me sessions with canvas scripts on, get the s
 });
 
 const SOURCE_ONLY_UI = [
-    ["setting false", { userSessionCanvasScripts: false }],
-    ["setting missing", {}],
+    ["list empty", { canvasScriptIdentities: [] }],
+    ["list missing", {}],
     ["ui not loaded", undefined],
     ["ui null", null],
-    ["setting the string true", { userSessionCanvasScripts: "true" }],
-    ["setting 1", { userSessionCanvasScripts: 1 }],
+    ["another identity listed", { canvasScriptIdentities: ["helper"] }],
+    ["list a string", { canvasScriptIdentities: "as-me" }],
+    ["list true", { canvasScriptIdentities: true }],
+    ["the retired boolean true", { userSessionCanvasScripts: true }],
+    ["list of a non-string", { canvasScriptIdentities: [1, null, { id: "as-me" }] }],
 ];
 
 for (const [label, ui] of SOURCE_ONLY_UI) {
-    test(`a user session's HTML is source text, never a frame, unless canvas scripts are exactly true: ${label}`, () => {
-        const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, ui);
+    test(`a user session's HTML is source text, never a frame, unless its own identity declares canvas scripts: ${label}`, () => {
+        const policy = canvasFramePolicy(AS_ME, ui);
         assert.equal(policy.restricted, true);
         assert.equal(policy.rendered, false);
         assert.equal(policy.sandbox, undefined);
@@ -42,9 +49,19 @@ for (const [label, ui] of SOURCE_ONLY_UI) {
     });
 }
 
+for (const [label, session] of [["no identity id", { sessionId: "s1", identityMode: "user" }], ["empty identity id", { ...AS_ME, identityId: "" }],
+    ["non-string identity id", { ...AS_ME, identityId: ["as-me"] }]]) {
+    test(`a user session without a usable identity id is source text even when some identity declares canvas scripts: ${label}`, () => {
+        const policy = canvasFramePolicy(session, { canvasScriptIdentities: ["as-me", ""] });
+        assert.equal(policy.rendered, false);
+        assert.equal(policy.bridges, false);
+        assert.equal(policy.notice, HTML_SOURCE_NO_FRAME_NOTICE);
+    });
+}
+
 test("every rendered policy is the scripted sandbox; no policy frames a page in an empty sandbox", () => {
-    const sessions = [null, { identityMode: "default" }, { identityMode: "user" }, { identityMode: "service" }];
-    const uis = [undefined, null, {}, { userSessionCanvasScripts: false }, { userSessionCanvasScripts: true }];
+    const sessions = [null, { identityMode: "default" }, { identityMode: "user" }, AS_ME, { identityMode: "service" }];
+    const uis = [undefined, null, {}, { canvasScriptIdentities: [] }, { canvasScriptIdentities: ["as-me"] }, { userSessionCanvasScripts: true }];
     for (const session of sessions) {
         for (const ui of uis) {
             const policy = canvasFramePolicy(session, ui);

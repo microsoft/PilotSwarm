@@ -9,14 +9,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decideRequestAuthority, decideTypedInputAuthority, typedInputAuthority } from "../../dist/workflow/authority.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 // The deployment registers user: these pairs are Run-as-me sessions.
-useRunAsMeRegistry();
-
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover an interaction rule that isolates trees (the helper's rule with interaction "isolated"; its default is open).
+useRunAsMeRegistry(true, { interaction: "isolated" });
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };

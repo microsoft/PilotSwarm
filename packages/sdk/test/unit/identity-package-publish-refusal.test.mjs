@@ -1,6 +1,6 @@
 /**
  * M5-04: no agent package is published, imported or changed from a Run-as-me session, and no canvas app while
- * PILOTSWARM_USER_SESSION_CANVAS_APPS is off (set off here; it is on by default).
+ * the identity declares features.canvasApps false (declared off here; it is on by default).
  *
  * The turn's identity guard (guardIdentitySessionToolHandlers) refuses every IDENTITY_DENIED_TOOLS entry before its
  * handler runs. This suite checks the layer under it: each publish path's own handler, called directly with a Run-as-me
@@ -27,11 +27,10 @@ import { guardIdentitySessionToolHandlers } from "../../dist/identity-sessions.j
 import * as policy from "../../dist/identity-tool-policy.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "../../dist/reserved-tool-names.js";
 import { NATIVE_SUBAGENT_TOOLS } from "../../dist/native-subagents.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
-// The canvas-app case covers PILOTSWARM_USER_SESSION_CANVAS_APPS=false; the unconfigured default is true.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_APPS: "false" }));
+// The canvas-app case covers an identity that declares features.canvasApps false; undeclared, it is true.
+useRunAsMeRegistry(false, { userFeatures: { canvasApps: false } });
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
@@ -157,7 +156,7 @@ function canvasWorld(writer) {
 const APP = { name: "release-board", description: "Use when several approvers sign off a release train together." };
 
 test(`M5-04 publish_canvas_app: its handler refuses a Run-as-me session with ${NOT_SUPPORTED} and touches no store`, async () => {
-    assert.equal(policy.isIdentityDeniedTool("publish_canvas_app"), false, "a setting (PILOTSWARM_USER_SESSION_CANVAS_APPS), not the deny list");
+    assert.equal(policy.isIdentityDeniedTool("publish_canvas_app"), false, "an identity feature (canvasApps), not the deny list");
     const world = canvasWorld(ME);
     assertDenyListRefusal("publish_canvas_app", await world.ops.publishCanvasApp({ ...APP }), "refuse-flag-canvas-apps");
     assert.deepEqual(world.calls, [], "no catalog, artifact or fact store call");

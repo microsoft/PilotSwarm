@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PortalRuntime } from "../runtime.js";
-import { parseUserSessionSettings } from "pilotswarm-sdk";
+import { sessionIdentityFeatures } from "pilotswarm-sdk";
 import { stampTrustedInteractiveClient } from "../auth/client-restriction.js";
 import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
 
@@ -38,6 +38,7 @@ const same = (a, b) => Boolean(a && b && a.provider === b.provider && a.subject 
 const identityOf = (id) => {
     const s = SESSIONS[id];
     if (!s) return null;
+    // Each row names its identity and provider pin (user: the owner-token broker; default: ambient).
     return s.identity
         ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root, identity: "user", binding: "owner-token-broker" }
         : { mode: "default", provider: null, subject: null, rootSessionId: s.root, identity: "default", binding: "ambient" };
@@ -81,6 +82,8 @@ function fixture() {
         },
         getSessionIdentity: async (id) => identityOf(id),
         getSessionIdentities: identities,
+        // As the SDK transport resolves it: the stored identity under its pin, in this process's registry.
+        getSessionIdentityFeatures: async (id) => sessionIdentityFeatures(identityOf(id)),
         recordAuthzAudit: async () => {},
         sendMessage: async (...a) => { hit("sendMessage", ...a); return { ok: true }; },
         getSessionEvents: async (...a) => { hit("getSessionEvents", ...a); return []; },
@@ -486,10 +489,11 @@ test("P20 paging past hidden identity rows still reaches every visible row exact
     assert.deepEqual(page.nextCursor, { updatedAt: rows[7].updatedAt, sessionId: "m4-07" });
 });
 
-// ── The fact store is OFF in identity sessions with PILOTSWARM_USER_SESSION_FACTS=off (the default is on) ──
-test("P21: facts REST naming an identity session refuses IDENTITY_FACTS_DISABLED (owner included); others get NOT_FOUND; no store call", async () => {
+// ── The fact store is OFF in identity sessions whose identity declares features.facts "off" (the default is on) ──
+test("P21: facts REST naming an identity session refuses IDENTITY_FACTS_DISABLED (owner included); others get NOT_FOUND; no store call", async (t) => {
     const { runtime, calls } = fixture();
-    runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" });
+    useRunAsMeRegistry(true, { userFeatures: { facts: "off" } });
+    t.after(() => useRunAsMeRegistry(true, {}));
     runtime.transport.storeFact = async (...a) => { calls.push(["storeFact", ...a]); return { stored: true }; };
     runtime.transport.deleteFactRecord = async (...a) => { calls.push(["deleteFact", ...a]); return { deleted: true }; };
     const factsOff = (err) => {
@@ -611,7 +615,7 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
 
-test("P25w: a Workflow create as you binds the signed-in owner on the writer's own path; a denied one reaches no transport", async () => {
+test("P25w: a Workflow create as you binds the signed-in owner on the writer's own path; a denied one reaches no transport", async (t) => {
     const { runtime, called } = eligibilityFixture();
     const workflowCalls = () => called("createSessionForWorkflow");
     for (const selector of [{ identityId: "user" }]) {
@@ -634,12 +638,12 @@ test("P25w: a Workflow create as you binds the signed-in owner on the writer's o
     runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker cannot check Run as me.", blockingWorkers: ["w1"] });
     await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/A worker cannot check Run as me/));
     runtime.transport.runAsMeWorkerFence = FENCE_OK;
-    const settings = runtime.userSessions;
-    runtime.userSessions = parseUserSessionSettings({}, { workflows: false });
+    // The owner-bound identity declares no Workflows.
+    useRunAsMeRegistry(true, { userFeatures: { workflows: false } });
     try {
         await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/does not run Workflows as you/));
     } finally {
-        runtime.userSessions = settings;
+        useRunAsMeRegistry(true, {});
     }
     assert.equal(workflowCalls().length, 1, "no denied create reached the transport");
 
@@ -658,13 +662,12 @@ test("P25x: each creatable Workflow row says whether it can run as you; the serv
     runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker cannot check Run as me.", blockingWorkers: ["w1"] });
     assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe, { eligible: false, reason: "A worker cannot check Run as me." });
     runtime.transport.runAsMeWorkerFence = FENCE_OK;
-    const settings = runtime.userSessions;
-    runtime.userSessions = parseUserSessionSettings({}, { workflows: false });
+    useRunAsMeRegistry(true, { userFeatures: { workflows: false } });
     try {
         assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe,
             { eligible: false, reason: "This deployment does not run Workflows as you." });
     } finally {
-        runtime.userSessions = settings;
+        useRunAsMeRegistry(true, {});
     }
     await withIdentityRegistry(false, async () => {
         assert.equal((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe, undefined, "no field when identity sessions are off");
@@ -735,10 +738,11 @@ test("P26: the HTTP agent and Workflow create routes carry identityMode to the s
     }
 });
 
-// ── Run-as-me canvases are display-only in the portal too (canvas KV with PILOTSWARM_USER_SESSION_CANVAS_KV=false; the default is true) ──
-test("P-C1: canvas KV, canvas files and page actions on an identity session refuse IDENTITY_TOOL_NOT_SUPPORTED for the owner, NOT_FOUND for others; no transport call", async () => {
+// ── Run-as-me canvases are display-only in the portal too (canvas KV declared off: features.canvasKv false; the default is true) ──
+test("P-C1: canvas KV, canvas files and page actions on an identity session refuse IDENTITY_TOOL_NOT_SUPPORTED for the owner, NOT_FOUND for others; no transport call", async (t) => {
     const { runtime, calls } = fixture();
-    runtime.userSessions = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false" });
+    useRunAsMeRegistry(true, { userFeatures: { canvasKv: false } });
+    t.after(() => useRunAsMeRegistry(true, {}));
     for (const name of ["readCanvasKv", "writeCanvasKv", "canvasWorkspace", "canvasKvSubscribe"]) {
         runtime.transport[name] = async (...a) => { calls.push([name, ...a]); return { ok: true }; };
     }

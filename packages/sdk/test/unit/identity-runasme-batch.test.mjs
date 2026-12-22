@@ -24,11 +24,11 @@ import { createGraphTools } from "../../dist/graph-tools.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { createCanvasOperations, canvasTickKeyCount } from "../../dist/canvas-operations.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
-// These cases cover the isolating settings; the unconfigured defaults are open and on.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
+// These cases cover an isolating rule and an identity that declares canvas KV, canvas apps and facts off; the defaults are
+// open and on.
+useRunAsMeRegistry(false, { interaction: "isolated", userFeatures: { canvasKv: false, canvasApps: false, facts: "off" } });
 
 const OFF = "IDENTITY_FACTS_DISABLED";
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";

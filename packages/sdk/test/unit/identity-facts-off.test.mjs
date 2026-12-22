@@ -1,5 +1,5 @@
 /**
- * The fact store is OFF in identity sessions with PILOTSWARM_USER_SESSION_FACTS=off (on by default; this suite sets it off).
+ * The fact store is OFF in identity sessions whose identity declares features.facts "off" (on by default; this suite declares it off).
  *
  * In an identity session tree every fact, graph and skill-search tool refuses with
  * IDENTITY_FACTS_DISABLED and never touches the fact or graph store. The refusal is
@@ -22,11 +22,10 @@ import { createToolFactsAccessor } from "../../dist/tool-facts-accessor.js";
 import { capabilityRef } from "../../dist/capability-catalog.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { registerActivities } from "../../dist/session-proxy.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
-// These cases cover facts off; the unconfigured default is on.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_FACTS: "off" }));
+// These cases cover facts off: the Run-as-me identity declares features.facts "off" (undeclared, it is on).
+useRunAsMeRegistry(false, { userFeatures: { facts: "off" } });
 
 const CODE = "IDENTITY_FACTS_DISABLED";
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";

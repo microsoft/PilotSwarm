@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
 import { readCreateInput } from "./identity-create-input.js";
@@ -430,9 +430,9 @@ function shareCallNarrows(method, params) {
 export class PortalRuntime {
     constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands, identityCredentialProviders } = {}) {
         this.identityCredentialProviders = identityCredentialProviders ?? null;
-        // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*). A bad value or an unknown setting stops the portal here.
-        const identityEnabled = identitySessionsEnabled(process.env);
-        this.userSessions = configureUserSessionSettings(parseUserSessionSettings(identityEnabled ? process.env : {}));
+        // What a session may use is declared per identity (policy.features); the retired PILOTSWARM_USER_SESSION_* settings
+        // stop the portal here, by name.
+        assertNoUserSessionSettings(process.env);
         // The identity registry is sealed here, before the transport, plugins or any request: a later registration throws.
         sealIdentityRegistry();
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
@@ -790,12 +790,26 @@ export class PortalRuntime {
      * null when the transport cannot report identities (legacy: no identity
      * column to filter on). A lookup that throws propagates (fail closed).
      */
+    /**
+     * What a session's bound identity declares it may use (policy.features), from the transport; the most restrictive policy
+     * when the transport cannot tell, the identity does not resolve, or the read fails.
+     */
+    async _sessionIdentityFeatures(sessionId) {
+        if (typeof this.transport.getSessionIdentityFeatures !== "function") return RESTRICTIVE_IDENTITY_FEATURES;
+        try {
+            return (await this.transport.getSessionIdentityFeatures(String(sessionId).trim())) ?? RESTRICTIVE_IDENTITY_FEATURES;
+        } catch {
+            return RESTRICTIVE_IDENTITY_FEATURES;
+        }
+    }
+
     async _refuseIdentityFacts(sessionId, owner) {
-        // The fact store follows PILOTSWARM_USER_SESSION_FACTS in identity sessions. Reachability first (another principal,
-        // admins included, gets NOT_FOUND), then, while facts are off, the owner gets IDENTITY_FACTS_DISABLED. No transport call.
+        // The fact store follows the identity's declared facts in identity sessions. Reachability first (another principal,
+        // admins included, gets NOT_FOUND), then, while facts are off, the owner gets IDENTITY_FACTS_DISABLED. No other
+        // transport call.
         if (sessionId == null || String(sessionId).trim() === "") return;
         const snapshot = await this._assertIdentityReachable(sessionId, owner);
-        if (snapshot?.identityMode === "user" && this.userSessions.facts !== "on") {
+        if (snapshot?.identityMode === "user" && (await this._sessionIdentityFeatures(sessionId)).facts !== "on") {
             throw new IdentitySessionError(
                 `${IDENTITY_FACTS_DISABLED}: the fact store is off in identity sessions.`, IDENTITY_FACTS_DISABLED, 403);
         }
@@ -1567,7 +1581,7 @@ export class PortalRuntime {
         if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
         const fence = await this._runAsMeWorkerFence();
         const runAsMe = !fence.ok ? { eligible: false, reason: fence.reason }
-            : this.userSessions?.workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU }
+            : ownerBoundIdentitiesFeatures().workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU }
                 : { eligible: true, reason: null };
         return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe } : row));
     }
@@ -1777,12 +1791,9 @@ export class PortalRuntime {
                 : null,
             ...(identitySessionsEnabled(process.env) ? {
                 identitySessions: "available",
-                userSessions: {
-                    canvasScripts: this.userSessions.canvasScripts === true,
-                    canvasKv: this.userSessions.canvasKv === true,
-                    canvasApps: this.userSessions.canvasApps === true,
-                    facts: this.userSessions.facts === "on" ? "on" : "off",
-                },
+                // The identities whose canvas pages and HTML previews run scripts (an explicit canvasScripts: true); the
+                // client shows every other Run-as-me session's HTML as source text.
+                userSessions: { canvasScriptIdentities: canvasScriptIdentityIds() },
             } : {}),
             signals: {
                 wait: true,
@@ -1878,11 +1889,11 @@ export class PortalRuntime {
         }
         if (IDENTITY_CANVAS_PORTAL_UNSUPPORTED.has(method)
             || (method === "sendMessage" && typeof safeParams.prompt === "string" && safeParams.prompt.startsWith("[canvas-action] "))) {
-            // Run-as-me canvases are display-only: no session files, no page actions, and no shared KV unless
-            // PILOTSWARM_USER_SESSION_CANVAS_KV is true. Another principal (admins included) gets NOT_FOUND first; the
-            // owner gets a clear refusal. No transport call.
+            // Run-as-me canvases are display-only: no session files, no page actions, and no shared KV unless the
+            // session's identity declares canvasKv. Another principal (admins included) gets NOT_FOUND first; the owner
+            // gets a clear refusal.
             const snapshot = await this._assertIdentityReachable(safeParams.sessionId, owner);
-            const kvOn = this.userSessions.canvasKv === true;
+            const kvOn = snapshot?.identityMode === "user" && (await this._sessionIdentityFeatures(safeParams.sessionId)).canvasKv === true;
             if (snapshot?.identityMode === "user" && !(kvOn && IDENTITY_CANVAS_KV_METHODS.has(method))) {
                 throw new IdentitySessionError(
                     `${IDENTITY_TOOL_NOT_SUPPORTED}: Run-as-me canvases are display-only; ${kvOn ? "canvas files and page actions are" : "canvas KV, canvas files and page actions are"} off. Nothing was changed.`,
@@ -2360,7 +2371,7 @@ export class PortalRuntime {
                 // restricted calling client reaches no owner-bound identity (the unknown-identity 403), and an owner-bound
                 // one needs a signed-in owner, the worker fence and Workflows on as you. The writer checks again.
                 const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "workflow", ...restriction });
-                if (prepared.mode === "user" && this.userSessions?.workflows !== true) {
+                if (prepared.mode === "user" && registeredIdentityFeatures(prepared.id).workflows !== true) {
                     throw Object.assign(new Error(WORKFLOWS_NOT_AS_YOU), { code: "IDENTITY_SESSION_DENIED", status: 400 });
                 }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });

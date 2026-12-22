@@ -3,12 +3,13 @@
  * (owner decision STEP-KINDS-IDENTITY: no per-identity step-kind seam). Unset, every kind runs. Set, a definition with a
  * kind the list does not name is refused at save, test and Start (WORKFLOW_STEP_KIND_NOT_ALLOWED, naming the kind and
  * the setting), and each step is checked again before it starts, so an older definition cannot bypass it. A malformed
- * value, or a retired mode name (managed, user), stops startup (WORKFLOW_STEP_KINDS_INVALID). Whether Run-as-me trees
- * run Workflows at all stays PILOTSWARM_USER_SESSION_WORKFLOWS: off, no governed step of such a tree runs, whatever its kind.
+ * value, or a retired mode name (managed, user), stops startup (WORKFLOW_STEP_KINDS_INVALID). Whether a Run-as-me tree
+ * runs Workflows at all is its identity's declared policy.features.workflows: off, no governed step of such a tree runs,
+ * whatever its kind.
  *
  * Run: node --test test/unit/workflow-step-kind-policy.test.mjs
  */
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as sdk from "../../dist/index.js";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
@@ -18,11 +19,12 @@ import { validateWorkflowYaml } from "../../dist/workflow/validation.js";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 import { resolveWorkflowStepKindPolicy } from "../../dist/worker.js";
 import { workflowStepKindAllowed } from "../../dist/workflow/step-kind-policy.js";
-import { parseUserSessionSettings } from "../../dist/user-session-settings.js";
+import { identityRegistry } from "../../dist/identity-registry.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
-// These suites run Run-as-me (mode user) sessions: the deployment registers user.
-useRunAsMeRegistry();
+// These suites run Run-as-me (mode user) sessions: the deployment registers user (declaring no features).
+useRunAsMeRegistry(true, {});
+afterEach(() => useRunAsMeRegistry(true, {}));
 
 const CODE = "WORKFLOW_STEP_KIND_NOT_ALLOWED";
 const SETTING = "PILOTSWARM_WORKFLOW_STEP_KINDS";
@@ -89,10 +91,15 @@ async function refusal(promise) {
 }
 const parse = text => sdk.parseWorkflowStepKindPolicy(text);
 
-const USER_OFF = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
-const USER_ON = parseUserSessionSettings({});
-/** The deployment's policy for `text` with Run-as-me Workflows on (the default). */
-const policyOf = (text, settings = USER_ON) => sdk.workflowStepKindsOptionFromEnv(text === undefined ? {} : { [SETTING]: text }, settings).workflowStepKinds;
+// What the Run-as-me "user" identity declares: no Workflows, or nothing (Workflows on, the default).
+const USER_OFF = Object.freeze({ workflows: false });
+const USER_ON = Object.freeze({});
+const FEATURE_SETTING = "the identity's policy.features.workflows";
+/** The deployment's policy for `text`, with the "user" identity registered declaring `features` (from now on). */
+const policyOf = (text, features = USER_ON) => {
+    useRunAsMeRegistry(true, Object.keys(features).length ? { userFeatures: features } : {});
+    return sdk.workflowStepKindsOptionFromEnv(text === undefined ? {} : { [SETTING]: text }).workflowStepKinds;
+};
 
 test("parse: unset is no policy; default= is one list for every identity; the SDK exports the setting", () => {
     assert.equal(sdk.WORKFLOW_STEP_KINDS_VARIABLE, SETTING);
@@ -109,7 +116,7 @@ test("parse: a malformed value or a retired mode name is refused with WORKFLOW_S
     for (const bad of ["user", "user=script", "user=", "managed=agent", "default=script;user=script", "default=script;default=agent",
         "robot=script", "default=script,teleport", "=agent", "default=agent;;default=agent"]) {
         assert.throws(() => parse(bad), error => error.code === "WORKFLOW_STEP_KINDS_INVALID" && error.message.includes(SETTING), bad);
-        assert.throws(() => sdk.workflowStepKindsOptionFromEnv({ [SETTING]: bad }, USER_ON), error => error.code === "WORKFLOW_STEP_KINDS_INVALID", bad);
+        assert.throws(() => sdk.workflowStepKindsOptionFromEnv({ [SETTING]: bad }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID", bad);
         // The worker resolves it at start: a malformed value stops it.
         assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { [SETTING]: bad }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID", bad);
     }
@@ -151,7 +158,7 @@ test("create: with no list, a Run-as-me session saves decision and spawn steps; 
         const off = { ...on, stepKinds: policyOf(undefined, USER_OFF) };
         const refused = await refusal(createWorkflow(off, { workflowSessionId: "w1", parentSessionId: "me", yaml, actor: ACTOR, operationId: `op-${kind}` }));
         assert.equal(refused?.code, CODE, kind);
-        assert.equal(refused.details.setting, "PILOTSWARM_USER_SESSION_WORKFLOWS");
+        assert.equal(refused.details.setting, FEATURE_SETTING);
         const regular = { ...off, catalog: identityCatalog("default") };
         assert.notEqual((await refusal(createWorkflow(regular, { workflowSessionId: "w1", parentSessionId: "p", yaml, actor: ACTOR, operationId: `op-${kind}` })))?.code, CODE,
             `${kind}: Workflows off as you does not touch regular sessions`);
@@ -276,9 +283,11 @@ test("parse: a blank or whitespace value is refused (WORKFLOW_STEP_KINDS_INVALID
 
 test("parse: an unset variable runs every kind for every identity; Workflows off as you is the only identity-specific switch", () => {
     for (const env of [{}, { OTHER: "x" }]) {
-        for (const [settings, workflows] of [[USER_OFF, false], [USER_ON, true]]) {
-            const policy = sdk.workflowStepKindsOptionFromEnv(env, settings).workflowStepKinds;
-            assert.equal(policy.userSessionWorkflows, workflows);
+        for (const [features, workflows] of [[USER_OFF, false], [USER_ON, true]]) {
+            useRunAsMeRegistry(true, Object.keys(features).length ? { userFeatures: features } : {});
+            const policy = sdk.workflowStepKindsOptionFromEnv(env).workflowStepKinds;
+            assert.equal("userSessionWorkflows" in policy, false, "no deployment-wide Workflows switch in the policy");
+            assert.equal(identityRegistry().get("user").features.workflows, workflows, "the identity's declaration decides");
             for (const kind of ["agent", "script", "decision", "spawn"]) assert.equal(workflowStepKindAllowed(policy, kind), true, kind);
         }
     }
@@ -374,7 +383,7 @@ test("Run-as-me decision and spawn steps reach their effect with no list (owner 
         }
         const off = await runAdmittedEffect(yaml, activity, "user", policyOf(undefined, USER_OFF));
         assert.deepEqual(off.reached, [], `${activity}: Workflows off as you reached ${off.reached.join(", ")}`);
-        assert.equal(refusalEnvelope(off.value.result)?.details.setting, "PILOTSWARM_USER_SESSION_WORKFLOWS");
+        assert.equal(refusalEnvelope(off.value.result)?.details.setting, FEATURE_SETTING);
         const regular = await runAdmittedEffect(yaml, activity, "default", policyOf(undefined, USER_OFF));
         assert.ok(regular.reached.length > 0, `${activity}: Workflows off as you does not touch regular sessions`);
     }

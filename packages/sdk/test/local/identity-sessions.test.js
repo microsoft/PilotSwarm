@@ -19,12 +19,11 @@ import {
     IdentitySessionError,
     checkSessionInteraction,
 } from "../../dist/identity-sessions.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { admittedUserRootCreates, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+import { admittedUserRootCreates, setRunAsMeInteraction, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 import { rootBinding } from "../helpers/identity-root.mjs";
 
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover an interaction rule that isolates trees (the helper's rule with interaction "isolated"; its default is open).
+setRunAsMeInteraction("isolated");
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tids_${Date.now().toString(36)}`;

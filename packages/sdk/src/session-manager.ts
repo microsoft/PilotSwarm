@@ -111,7 +111,8 @@ import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, write
 import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin, PARENT_READ_TIMEOUT_MS } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
-import { userSessionSettings } from "./user-session-settings.js";
+import { catalogSessionFeatures } from "./identity-features.js";
+import { RESTRICTIVE_IDENTITY_FEATURES } from "./identity-registry.js";
 import { identityDiscoverySources, identityRouteRefusal, identityToolOffered, identityToolPolicy, identityToolRoute, identityToolRunnable, identityUsePackageRefusal, identityVisibleSelections, isIdentityFactsOffTool, isShellTool, type IdentityCapabilityToolDecision, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -4119,10 +4120,13 @@ export class SessionManager {
                 ? await this._workflowStepIdentityRestricted(sessionId, options.workflowAgentTools.workflowSessionId)
                 : await this._identityRestrictedSession(sessionId)
             : false;
-        // A Run-as-me tree runs its own Workflows when the deployment allows it (PILOTSWARM_USER_SESSION_WORKFLOWS), the
-        // catalog reports identities (each Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps
-        // inherit Run-as-me; its script steps run sandboxed with no credentials.
-        const identityTreeWorkflows = identityRestricted && userSessionSettings().workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
+        // What the session's bound identity declares it may use (policy.features); an identity that does not resolve gets
+        // nothing. Only a restricted (Run-as-me) tree is gated by it.
+        const identityFeatures = identityRestricted ? await catalogSessionFeatures(this.sessionCatalog as any, sessionId) : RESTRICTIVE_IDENTITY_FEATURES;
+        // A Run-as-me tree runs its own Workflows when its identity declares them, the catalog reports identities (each
+        // Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps inherit Run-as-me; its script steps
+        // run sandboxed with no credentials.
+        const identityTreeWorkflows = identityRestricted && identityFeatures.workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
             && typeof (this.sessionCatalog as any)?.workflowStore === "function";
         const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
         // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
@@ -4684,16 +4688,15 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
-        // In a user session tree the facts, graph and skill-search tools follow PILOTSWARM_USER_SESSION_FACTS (default on):
-        // off, they refuse with IDENTITY_FACTS_DISABLED. Canvas KV and canvas apps follow their settings the same way.
-        // Display-only canvases inside the tree, when the deployment allows them (PILOTSWARM_USER_SESSION_CANVAS), need the
-        // catalog's identity lookup, which the canvas handlers enforce with.
-        const treeSettings = userSessionSettings();
-        config.identityTreeCanvas = identityRestricted && treeSettings.canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        // In a user session tree the facts, graph and skill-search tools follow the identity's declared facts: off, they
+        // refuse with IDENTITY_FACTS_DISABLED. Canvas KV and canvas apps follow its declaration the same way. Display-only
+        // canvases inside the tree, when the identity declares them, need the catalog's identity lookup, which the canvas
+        // handlers enforce with.
+        config.identityTreeCanvas = identityRestricted && identityFeatures.canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         config.identityTreeWorkflows = identityTreeWorkflows;
-        config.identityTreeFacts = identityRestricted && treeSettings.facts === "on";
-        config.identityTreeCanvasKv = identityRestricted && treeSettings.canvasKv === true;
-        config.identityTreeCanvasApps = identityRestricted && treeSettings.canvasApps === true;
+        config.identityTreeFacts = identityRestricted && identityFeatures.facts === "on";
+        config.identityTreeCanvasKv = identityRestricted && identityFeatures.canvasKv === true;
+        config.identityTreeCanvasApps = identityRestricted && identityFeatures.canvasApps === true;
         const identityFactsOff = identityRestricted && !identityTreeSettingFlags(config).facts;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
@@ -4884,7 +4887,7 @@ export class SessionManager {
         // offered. The hooks check every call again (withToolIdentityDeny).
         const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
-        // A setting flag left unset on the config is the configured setting (identityTreeSettingFlags), never off.
+        // A feature flag left unset on the config is off (identityTreeSettingFlags).
         const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
         // ASME-ATTACH: a capability tool (deployment or package) is decided for a Run-as-me session by the same manifest
@@ -6353,10 +6356,12 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
-                                    // Fail closed when the identity mode cannot be read. A user tree's facts follow PILOTSWARM_USER_SESSION_FACTS.
+                                    // Fail closed when the identity mode cannot be read. A user tree's facts follow its bound
+                                    // identity's declared facts (unresolved: off).
                                     factsDisabled: (config.identityRestricted === true || await this._identityModeOf(sessionId)
                                         .then(mode => mode === null ? !!this.sessionCatalog : mode !== DEFAULT_IDENTITY_MODE, () => true))
-                                        && !(userSessionSettings().facts === "on" && await this._identityModeOf(sessionId).then(mode => mode === "user", () => false)),
+                                        && !(await this._identityModeOf(sessionId).then(mode => mode === "user", () => false)
+                                            && (await catalogSessionFeatures(this.sessionCatalog as any, sessionId)).facts === "on"),
                                 }));
                             }
                             if (resumeTimedOut) {
@@ -7666,7 +7671,7 @@ export class SessionManager {
      */
     async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
         if (!this.sessionCatalog || !this.artifactStore) return { error: `${name} is unavailable: this worker has no canvas store.` };
-        if (!userSessionSettings().canvas) {
+        if (!(await catalogSessionFeatures(this.sessionCatalog as any, workflowSessionId)).canvas) {
             const refused = identityRouteRefusal(name, "refuse-flag-canvas")!;
             return { error: refused.message, code: refused.code };
         }
@@ -8363,8 +8368,7 @@ export class SessionManager {
     private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
         config?: { identityRestricted?: boolean; identityTreeFacts?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
-        // The fact store follows PILOTSWARM_USER_SESSION_FACTS in identity sessions (default on); off, their prompt names
-        // no knowledge tool.
+        // The fact store follows the identity's declared facts in identity sessions; off, their prompt names no knowledge tool.
         if (config?.identityRestricted === true && !identityTreeSettingFlags(config).facts) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three

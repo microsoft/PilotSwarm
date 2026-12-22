@@ -1,12 +1,13 @@
 import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
-import { declaredToolIdentities, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeConfigured, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
+import { declaredToolIdentities, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
-import { configureUserSessionSettings, parseUserSessionSettings, userSessionSettings } from "./user-session-settings.js";
+import { assertNoUserSessionSettings } from "./user-session-settings.js";
+import { ownerBoundIdentitiesFeatures } from "./identity-features.js";
 import { buildRunAsMeEligibilitySnapshot, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
@@ -500,13 +501,9 @@ export class PilotSwarmWorker {
     private _registryReporting = false;
 
     constructor(options: PilotSwarmWorkerOptions) {
-        // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*, the userSessionSettings option wins); a bad value or an
-        // unknown setting stops the worker here. The settings are per process, and read only when the deployment registers
-        // Run-as-me (the registry sealed below decides; no setting turns it on).
-        configureUserSessionSettings(parseUserSessionSettings(
-            runAsMeConfigured() ? process.env : {},
-            options.userSessionSettings,
-        ));
+        // What a session may use is declared per identity (policy.features). The retired PILOTSWARM_USER_SESSION_* settings
+        // and userSessionSettings option stop the worker here, by name, before anything is sealed or served.
+        assertNoUserSessionSettings(process.env, options as { userSessionSettings?: unknown });
         // The identity registry is sealed here, before plugins, MCP servers or tools load and before any request is
         // served; a registration after this throws. An invalid registration stops the worker here.
         sealIdentityRegistry();
@@ -2245,10 +2242,11 @@ export class PilotSwarmWorker {
                 ...(this._defaultMcpServerNames.includes(name) ? { default: true } : {}),
             };
         }
-        const settings = userSessionSettings();
+        // Run-as-me eligibility is judged against what every owner-bound identity declares (the most restrictive value).
+        const features = ownerBoundIdentitiesFeatures();
         const delegated = this._identityUserDelegation != null;
-        return { catalog, flags: { canvas: settings.canvas === true, workflows: settings.workflows === true, facts: settings.facts === "on",
-            canvasKv: settings.canvasKv === true, canvasApps: settings.canvasApps === true, delegatedApp: delegated, relay: delegated } };
+        return { catalog, flags: { canvas: features.canvas === true, workflows: features.workflows === true, facts: features.facts === "on",
+            canvasKv: features.canvasKv === true, canvasApps: features.canvasApps === true, delegatedApp: delegated, relay: delegated } };
     }
 
     /** The named agents a person can start, with what they declare (system, base and pinned copies excluded). */

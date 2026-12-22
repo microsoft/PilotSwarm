@@ -429,12 +429,19 @@ export {
 } from "./service-credential.js";
 // Migrate-only runbook step: apply pending CMS (session catalog) migrations to a schema without starting a worker.
 export { runCmsMigrations } from "./cms-migrator.js";
-// What Run-as-me (user-mode) sessions may use: the PILOTSWARM_USER_SESSION_* settings.
+// The retired PILOTSWARM_USER_SESSION_* settings (refused at startup) and the session-interaction helper.
 export {
-    DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTING_VARIABLES, USER_SESSION_SETTINGS_INVALID,
-    USER_SESSION_FACTS_VALUES, configureUserSessionSettings, parseUserSessionSettings, sessionInteractionPermits, userSessionSettings, WORKFLOWS_NOT_AS_YOU,
-    type InteractionParty, type UserSessionFacts, type UserSessionInteraction, type UserSessionSettings, type UserSessionSettingsOptions,
+    USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTINGS_RETIRED, assertNoUserSessionSettings, sessionInteractionPermits, WORKFLOWS_NOT_AS_YOU,
+    type InteractionParty, type UserSessionInteraction, type UserSessionSettings,
 } from "./user-session-settings.js";
+// What a session may use: the feature policy its bound identity declares (registerIdentity policy.features).
+export {
+    DEFAULT_IDENTITY_FEATURES, RESTRICTIVE_IDENTITY_FEATURES, type IdentityFeaturePolicy, type IdentityFeatures,
+} from "./identity-registry.js";
+export {
+    sessionIdentityFeatures, registeredIdentityFeatures, catalogSessionFeatures, ownerBoundIdentitiesFeatures, canvasScriptIdentityIds,
+    type StoredIdentityRef,
+} from "./identity-features.js";
 export {
     IDENTITY_TOOL_CONTEXTS,
     IDENTITY_DENIED_TOOLS,

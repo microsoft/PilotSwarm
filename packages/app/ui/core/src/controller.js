@@ -3159,7 +3159,7 @@ export class PilotSwarmUiController {
             userSessions = typeof this.transport.getUserSessionCapabilities === "function"
                 ? await this.transport.getUserSessionCapabilities() : null;
         } catch {}
-        this.dispatch({ type: "ui/userSessionCanvasScripts", on: userSessions?.canvasScripts === true });
+        this.dispatch({ type: "ui/canvasScriptIdentities", ids: userSessions?.canvasScriptIdentities });
         this.dispatch({
             type: "connection/ready",
             workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,

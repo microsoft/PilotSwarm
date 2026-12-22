@@ -36,7 +36,6 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -52,12 +51,11 @@ const USER = (root = ROOT, who = ALICE) => ({ mode: "user", provider: who.provid
 const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "managed-root", identity: "default", binding: "ambient" };
 const IR = "ir-sha-1";
 
-useRunAsMeRegistry();
+// The refusal cases below run with an identity that declares canvas KV, canvas apps and facts off; undeclared, they are on.
+useRunAsMeRegistry(true, { userFeatures: { canvasKv: false, canvasApps: false, facts: "off" } });
 // The deployment row of the brokered tool: visible to default and user, run as the caller.
 const declareUserTool = () => declareRunAsMeToolAccess({ tools: [USER_TOOL] });
 declareUserTool();
-// The refusal cases below run with canvas KV, canvas apps and facts set off; the unconfigured defaults are on.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
 
 const ENV = Object.freeze({ ...fixtureKeyProviderEnv(), [FLAG]: "1" });
 

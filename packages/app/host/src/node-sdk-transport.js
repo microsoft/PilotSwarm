@@ -30,7 +30,7 @@ import {
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
     checkSessionInteraction,
-    userSessionSettings,
+    canvasScriptIdentityIds,
     DEFAULT_IDENTITY_MODE,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
@@ -1507,15 +1507,17 @@ export class NodeSdkTransport {
         return this.mgmt.getWorkflowCapabilities();
     }
 
-    /** What Run-as-me sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions. */
+    /**
+     * What Run-as-me sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions (the
+     * identities whose canvas pages and HTML previews run scripts).
+     */
     getUserSessionCapabilities() {
-        const settings = userSessionSettings();
-        return {
-            canvasScripts: settings.canvasScripts === true,
-            canvasKv: settings.canvasKv === true,
-            canvasApps: settings.canvasApps === true,
-            facts: settings.facts === "on" ? "on" : "off",
-        };
+        return { canvasScriptIdentities: canvasScriptIdentityIds() };
+    }
+
+    /** What a session's bound identity declares it may use (policy.features); restrictive when it does not resolve. */
+    async getSessionIdentityFeatures(sessionId) {
+        return this.mgmt.getSessionIdentityFeatures(sessionId);
     }
 
     async setSessionWorkspace(sessionId, input = {}, options = {}) {

@@ -18,13 +18,12 @@ import { intakeEnvelopeSha256 } from "../../src/workflow/intake.ts";
 import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts";
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_INBOX_LIMITS, WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
 
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover an interaction rule that isolates trees (registerRunAsMeIdentities with interaction "isolated").
+const ISOLATED = { interaction: "isolated" };
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -50,7 +49,7 @@ states:
 
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
 // helper in ../helpers/identity-registry.mjs drives dist's): { default, user } when on, { default } otherwise.
-function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(); }
+function useRunAsMeRegistry(on = true) { resetIdentityRegistryForTests(); if (on) registerRunAsMeIdentities(ISOLATED); }
 beforeAll(() => useRunAsMeRegistry());
 afterAll(() => useRunAsMeRegistry(false));
 

@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as registry from "../../dist/identity-registry.js";
 import * as sdk from "../../dist/index.js";
-import { resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { SessionManager } from "../../dist/session-manager.js";
 
 const { registerIdentity, ambientProvider, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
@@ -160,7 +159,7 @@ const OVERRIDDEN = ["write_artifact", "read_artifact", "list_artifacts", "show_a
 
 test("the worker knows every built-in at construction: overrides of start()-time and per-session built-ins are accepted", (t) => {
     const root = mkdtempSync(join(tmpdir(), "ps-tool-identity-check-"));
-    t.after(() => { resetIdentityRegistryForTests(); resetUserSessionSettingsForTests(); fs.rmSync(root, { recursive: true, force: true }); });
+    t.after(() => { resetIdentityRegistryForTests(); fs.rmSync(root, { recursive: true, force: true }); });
     resetIdentityRegistryForTests();
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });

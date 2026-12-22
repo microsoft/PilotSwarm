@@ -16,7 +16,7 @@
  */
 import { createHash } from "node:crypto";
 import { DEFAULT_IDENTITY_MODE, IdentitySessionError, LEGACY_PRIVATE_SHARING_REASON, identityPlatformRefusal, type IdentityPlatformStorage, type SessionIdentityMode } from "./identity-base.js";
-import { setUserSessionSettingsRunAsMeProbe, userSessionSettingsForSeal } from "./user-session-settings.js";
+import { assertNoUserSessionSettings, IMPLICIT_SESSION_INTERACTION } from "./user-session-settings.js";
 
 export const IDENTITY_REGISTRY_INVALID = "IDENTITY_REGISTRY_INVALID";
 export const IDENTITY_REGISTRY_SEALED = "IDENTITY_REGISTRY_SEALED";
@@ -254,6 +254,48 @@ export function rootBindRecord(ctx: Pick<IdentityBindContext, "surface" | "perso
 
 export type IdentityBindPrerequisiteResult = { ok: true } | { ok: false; code: typeof BIND_SETUP_REQUIRED };
 
+/**
+ * What sessions bound to an identity may use, declared in its registration (`policy.features`). A key left out takes the
+ * regular-session behaviour, except canvasScripts: canvas pages and HTML previews run their own scripts only when the
+ * registration says `canvasScripts: true`; otherwise they are shown as source text.
+ */
+export interface IdentityFeaturePolicy {
+    /** Whether the tree runs its own Workflows. Default true. */
+    workflows?: boolean;
+    /** Whether the tree gets display-only canvases. Default true. */
+    canvas?: boolean;
+    /** Whether the tree's canvas pages and HTML previews run their own scripts. Default false: needs an explicit true. */
+    canvasScripts?: boolean;
+    /** Whether the tree may use canvas KV (canvas_kv and the portal's canvas KV reads and writes). Default true. */
+    canvasKv?: boolean;
+    /** Whether the tree may publish and find canvas apps. Default true. */
+    canvasApps?: boolean;
+    /** Whether the tree reaches the fact store, the graph and skill search. Default "on". */
+    facts?: "on" | "off";
+}
+
+/** An identity's effective feature policy: every key decided. */
+export type IdentityFeatures = Readonly<Required<IdentityFeaturePolicy>>;
+
+/** The policy of a registered identity that declares no features. */
+export const DEFAULT_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({
+    workflows: true, canvas: true, canvasScripts: false, canvasKv: true, canvasApps: true, facts: "on",
+});
+
+/** The policy of a session whose identity does not resolve (or cannot be read): nothing. */
+export const RESTRICTIVE_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({
+    workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
+});
+
+/** The implicit { default } (nothing registered): PilotSwarm's own registration, with today's regular sessions' behaviour. */
+const IMPLICIT_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, canvasScripts: true });
+
+const FEATURE_KEYS = Object.keys(DEFAULT_IDENTITY_FEATURES) as (keyof IdentityFeatures)[];
+/** The value of each feature that restricts nothing. */
+const PERMISSIVE_FEATURE: Readonly<Record<keyof IdentityFeatures, boolean | string>> = Object.freeze({
+    workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on",
+});
+
 export interface IdentityPolicy {
     /** New roots record the creating principal as owner; only that principal reaches the tree. */
     ownerBound?: boolean;
@@ -264,6 +306,8 @@ export interface IdentityPolicy {
      * characters, no control characters or interpolation markers). Omitted: the legacy private reason. Display only.
      */
     sharingDisabledReason?: string;
+    /** What this identity's sessions may use (IdentityFeaturePolicy). Absent: DEFAULT_IDENTITY_FEATURES. */
+    features?: IdentityFeaturePolicy;
     /** Who may bind a new root to this identity. Absent: anyone ordinary authorization admits. Must return a boolean. */
     canBind?: (principal: IdentityBindPrincipal | null, ctx: IdentityBindContext) => boolean;
     /** A trusted local check of a prerequisite without which the binding cannot be stored. Never reads tokens or grants. */
@@ -294,6 +338,8 @@ export interface RegisteredIdentity {
     readonly sharing: "allowed" | "private";
     /** The reason a viewer sees when sharing is refused: set only for a private identity (configured or legacy). */
     readonly sharingReason: string | null;
+    /** The effective feature policy: the registration's policy.features over DEFAULT_IDENTITY_FEATURES. */
+    readonly features: IdentityFeatures;
     readonly policy: Readonly<IdentityPolicy>;
 }
 
@@ -462,9 +508,23 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
         throw invalid(`identity ${reg.id}: policy.sharing must be "allowed" or "private".`);
     }
     if (policy?.sharingDisabledReason !== undefined) checkSharingDisabledReason(reg.id, policy);
+    if (policy?.features !== undefined) checkFeaturePolicy(reg.id, policy.features);
     if (policy?.canBind !== undefined && typeof policy.canBind !== "function") throw invalid(`identity ${reg.id}: policy.canBind must be a function.`);
     if (policy?.bindPrerequisite !== undefined && typeof policy.bindPrerequisite !== "function") {
         throw invalid(`identity ${reg.id}: policy.bindPrerequisite must be a function.`);
+    }
+}
+
+function checkFeaturePolicy(id: string, features: unknown): void {
+    if (features === null || typeof features !== "object" || Array.isArray(features)) throw invalid(`identity ${id}: policy.features must be an object.`);
+    for (const key of Object.keys(features)) {
+        if (!(FEATURE_KEYS as string[]).includes(key)) {
+            throw invalid(`identity ${id}: policy.features.${key} is not a feature. Known features: ${FEATURE_KEYS.join(", ")}.`);
+        }
+        const value = (features as Record<string, unknown>)[key];
+        if (key === "facts" ? value !== "on" && value !== "off" : typeof value !== "boolean") {
+            throw invalid(`identity ${id}: policy.features.${key} must be ${key === "facts" ? '"on" or "off"' : "a boolean"}.`);
+        }
     }
 }
 
@@ -486,6 +546,7 @@ function checkSharingDisabledReason(id: string, policy: IdentityPolicy): void {
 /** Register one identity. Trusted startup code only; throws once the registry is sealed. */
 export function registerIdentity(reg: IdentityRegistration): void {
     if (sealed) throw sealedError();
+    assertNoUserSessionSettings(process.env);
     latched(() => {
         checkRegistrationShape(reg);
         if (pending.identities.some((existing) => existing.id === reg.id)) throw invalid(`identity ${reg.id} is registered twice.`);
@@ -566,8 +627,10 @@ function signedIn(principal: IdentityBindPrincipal | null | undefined): boolean 
         && typeof principal?.subject === "string" && principal.subject.trim() !== "";
 }
 
-function freezeIdentity(reg: IdentityRegistration): RegisteredIdentity {
-    const policy = Object.freeze({ ...(reg.policy ?? {}) });
+function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFeatures): RegisteredIdentity {
+    const declared = reg.policy?.features;
+    const policy = Object.freeze({ ...(reg.policy ?? {}), ...(declared ? { features: Object.freeze({ ...declared }) } : {}) });
+    const features: IdentityFeatures = implicitFeatures ?? Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, ...(declared ?? {}) });
     return Object.freeze({
         id: reg.id,
         label: reg.label,
@@ -580,6 +643,7 @@ function freezeIdentity(reg: IdentityRegistration): RegisteredIdentity {
         sharingReason: policy.sharing === "private"
             ? (typeof policy.sharingDisabledReason === "string" ? policy.sharingDisabledReason.trim() : LEGACY_PRIVATE_SHARING_REASON)
             : null,
+        features,
         policy,
     });
 }
@@ -694,7 +758,7 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
         }
         interaction = state.interaction;
     }
-    const identities = registrations.map(freezeIdentity);
+    const identities = registrations.map((reg) => freezeIdentity(reg, implicit ? IMPLICIT_IDENTITY_FEATURES : undefined));
     const defaults = identities.filter((identity) => identity.default);
     if (defaults.length !== 1) throw invalid(`exactly one identity must be the default; ${defaults.length} are.`);
     for (const identity of identities) {
@@ -707,10 +771,17 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
         if (identity.providerKind === "owner-token-broker" && !identity.ownerBound) {
             throw invalid(`identity ${identity.id} uses the owner-token broker and must be owner-bound.`);
         }
+        // Only owner-bound trees pass the restricted-session gate today, so a restriction declared on any other identity
+        // would not be enforced: refuse it rather than ignore it.
+        const declared = identity.policy.features ?? {};
+        const restricted = FEATURE_KEYS.filter((key) => key in declared && (declared as Record<string, unknown>)[key] !== PERMISSIVE_FEATURE[key]);
+        if (!identity.ownerBound && restricted.length) {
+            throw invalid(`identity ${identity.id} is not owner-bound: policy.features cannot restrict ${restricted.join(", ")} for it.`);
+        }
     }
     const byId = new Map(identities.map((identity) => [identity.id, identity] as const));
     const defaultIdentity = defaults[0];
-    const interactionSetting = interaction === "implicit" ? userSessionSettingsForSeal(false).interaction : null;
+    const interactionSetting = interaction === "implicit" ? IMPLICIT_SESSION_INTERACTION : null;
     const fingerprint = fingerprintOf(identities, interaction, interactionSetting);
     const interactionMode: SealedIdentityRegistry["interactionMode"] = interaction === "implicit" ? "none" : interaction.kind;
 
@@ -892,6 +963,8 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
  */
 export function sealIdentityRegistry(opts: SealIdentityRegistryOptions = {}): SealedIdentityRegistry {
     if (sealed) return sealed;
+    // The retired PILOTSWARM_USER_SESSION_* settings stop every reader (worker, portal, MCP server, SDK client) here.
+    assertNoUserSessionSettings(process.env);
     if (registrationFailure) throw invalid(`a registration failed before startup sealed the registry: ${registrationFailure}`);
     const state = pending;
     // Tool identity declarations are checked after the seal (validateToolIdentityDeclarations), against what the
@@ -978,8 +1051,6 @@ export function identityRegistrySealed(): boolean {
 export function runAsMeRegistered(registry: SealedIdentityRegistry = identityRegistry()): boolean {
     return registry.ids().some((id) => registry.get(id)?.providerKind === "owner-token-broker");
 }
-// The Run-as-me settings (PILOTSWARM_USER_SESSION_*) are read only for a registry that lists Run-as-me.
-setUserSessionSettingsRunAsMeProbe(() => runAsMeRegistered());
 
 /**
  * @internal Startup only (worker, portal, telemetry, redaction): whether this process's registry lists Run-as-me, read

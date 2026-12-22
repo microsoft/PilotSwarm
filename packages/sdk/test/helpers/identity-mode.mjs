@@ -2,7 +2,7 @@
 //   PILOTSWARM_TEST_IDENTITY_MODE=1 node --import ./test/helpers/identity-mode.mjs --test <suite>
 // When the suite's catalog has no identity lookup, every session its SessionManager builds is a Run-as-me session of
 // one principal in one tree (identityFixture does the same for a fixture catalog); the suite's own rows still decide
-// parentage. A suite that declares its own lookup is already an identity suite, and its answers stand. A difference from the normal run must be explained by an IDENTITY_DENIED_TOOLS entry or a PILOTSWARM_USER_SESSION_* setting that is set off, or by the
+// parentage. A suite that declares its own lookup is already an identity suite, and its answers stand. A difference from the normal run must be explained by an IDENTITY_DENIED_TOOLS entry or a feature the "user" identity declares off, or by the
 // identity runtime failing closed: a fixture catalog with no tree rows or no Workflow store, or an MCP server or
 // CLI-native tool (stamp: no user-token path).
 import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
@@ -43,16 +43,16 @@ export function identityFixture(catalog) {
 class IdentityDeniedReached extends Error {}
 
 /**
- * A suite's operation that runs a tool on IDENTITY_DENIED_TOOLS, or a tool whose setting is set off (canvas_kv with
- * PILOTSWARM_USER_SESSION_CANVAS_KV=false). In identity mode every call must return the classifier's refusal for that route, unchanged; the test then ends there as passed (see identityTest).
- * A tool whose setting is on (the default) runs as in the normal run. The normal run is unchanged.
+ * A suite's operation that runs a tool on IDENTITY_DENIED_TOOLS, or a tool whose feature the "user" identity declares off
+ * (canvas_kv with policy.features.canvasKv false). In identity mode every call must return the classifier's refusal for that route, unchanged; the test then ends there as passed (see identityTest).
+ * A tool whose feature is on (the default) runs as in the normal run. The normal run is unchanged.
  */
 export function expectIdentityDenied(tool, operation) {
     if (!IDENTITY_MODE) return operation;
     return async (...args) => {
         const { identityRouteRefusal, identityToolRoute } = await import("../../dist/identity-tool-policy.js");
-        const { userSessionSettings } = await import("../../dist/user-session-settings.js");
-        const settings = userSessionSettings();
+        const { registeredIdentityFeatures } = await import("../../dist/identity-features.js");
+        const settings = registeredIdentityFeatures("user");
         const route = identityToolRoute(tool, "root", { canvas: true, facts: settings.facts === "on", canvasKv: settings.canvasKv, canvasApps: settings.canvasApps, workflows: true, delegatedApp: true });
         if (route === "run") return operation(...args);
         const expected = identityRouteRefusal(tool, route);

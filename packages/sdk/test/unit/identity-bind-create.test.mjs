@@ -11,7 +11,6 @@ import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
     ambientProvider, ownerTokenBrokerProvider, identityRegistry,
 } from "../../dist/identity-registry.js";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
@@ -22,13 +21,13 @@ function withFlag(t) {
 }
 
 /** A two-identity deployment whose bind rules the test can flip between list and create. */
-function deployment(t, { userCanBind = () => true, clusterCanBind = () => true } = {}) {
+function deployment(t, { userCanBind = () => true, clusterCanBind = () => true, userFeatures } = {}) {
     resetIdentityRegistryForTests();
     t.after(resetIdentityRegistryForTests);
     registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true,
         policy: { sharing: "allowed", canBind: (p, ctx) => clusterCanBind(p, ctx) } });
     registerIdentity({ id: "user", label: "As Me", provider: ownerTokenBrokerProvider(),
-        policy: { ownerBound: true, sharing: "private", canBind: (p, ctx) => userCanBind(p, ctx) } });
+        policy: { ownerBound: true, sharing: "private", canBind: (p, ctx) => userCanBind(p, ctx), ...(userFeatures ? { features: userFeatures } : {}) } });
     declareNoInteractionPolicy();
     return sealIdentityRegistry({ env: process.env });
 }
@@ -170,12 +169,12 @@ test("W3: a Workflow root as an owner-bound identity is refused with no signed-i
     assert.equal((await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user", identityBindContext: route }))).code,
         "IDENTITY_NOT_BINDABLE", "bind rule");
     userAllowed = true;
-    configureUserSessionSettings(parseUserSessionSettings({}, { workflows: false }));
-    t.after(resetUserSessionSettingsForTests);
+    // The owner-bound identity declares no Workflows (policy.features.workflows false).
+    deployment(t, { userCanBind: () => userAllowed, userFeatures: { workflows: false } });
     const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user", identityBindContext: route }));
     assert.equal(off?.code, "IDENTITY_SESSION_DENIED", "Workflows off as you");
     assert.match(off.message, /does not run Workflows as you/);
-    // The same owner still creates a Generic root as an owner-bound identity: the setting governs Workflows only.
+    // The same owner still creates a Generic root as an owner-bound identity: the feature governs Workflows only.
     await client(catalog).createSession({ sessionId: "generic-ok", owner: ANDREW, identityId: "user",
         identityBindContext: { surface: "portal", route: "generic" } });
     assert.deepEqual(catalog.writes.map((w) => w.id), ["generic-ok"], "no refused Workflow create wrote a row");

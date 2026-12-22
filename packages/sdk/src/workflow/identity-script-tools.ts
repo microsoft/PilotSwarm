@@ -24,7 +24,7 @@
  *      sees the result, or fixed coded text.
  * Run, step and session come from the host, never from the script's arguments.
  */
-import { userSessionSettings } from "../user-session-settings.js";
+import { catalogSessionFeatures } from "../identity-features.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
@@ -133,9 +133,10 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         return runInIdentityTree(ctx.workflowSessionId, () => callOwnerToolInTree(name, args));
     };
     async function callOwnerToolInTree(name: string, args: unknown): Promise<unknown> {
-        // The settings decide only the refusal code of a setting tool here: off, its setting's code (facts:
-        // IDENTITY_FACTS_DISABLED); on, the script-step rule (a script has no session to run it in: IDENTITY_TOOL_DENIED).
-        const settings = userSessionSettings();
+        // The Workflow's bound identity's declared features decide only the refusal code of a feature tool here: off, its
+        // feature's code (facts: IDENTITY_FACTS_DISABLED); on, the script-step rule (a script has no session to run it in:
+        // IDENTITY_TOOL_DENIED). An identity that does not resolve declares nothing.
+        const settings = await catalogSessionFeatures(ctx.catalog as any, ctx.workflowSessionId);
         if (settings.facts !== "on" && isIdentityFactsOffTool(name)) throw scriptToolError(identityFactsDisabledError(name).message);
         const route = identityToolRoute(name, "script-step", {
             canvas: settings.canvas && typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",

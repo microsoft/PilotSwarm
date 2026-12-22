@@ -173,7 +173,7 @@ export declare class HttpApiTransport {
      */
     getWorkflowCapabilities(): Promise<Record<string, unknown> | null>;
     /** What Run-as-me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
-    getUserSessionCapabilities(): { canvasScripts?: boolean } | null;
+    getUserSessionCapabilities(): { canvasScriptIdentities?: string[] } | null;
     [method: string]: any;
 }
 

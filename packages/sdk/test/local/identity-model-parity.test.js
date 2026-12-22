@@ -34,7 +34,6 @@ import {
     ambientProvider, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
-import { resetUserSessionSettingsForTests } from "../../src/user-session-settings.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
@@ -62,11 +61,9 @@ beforeAll(() => {
     registerRunAsMeIdentities();
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
     sealIdentityRegistry();
-    resetUserSessionSettingsForTests();
 });
 afterAll(() => {
     if (previousFlag === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = previousFlag;
-    resetUserSessionSettingsForTests();
     resetIdentityRegistryForTests();
     fs.rmSync(root, { recursive: true, force: true });
 });

@@ -16,9 +16,8 @@ import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
-import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, setRunAsMeInteraction, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
 
@@ -41,11 +40,13 @@ const identityOf = (id) => (ROWS[id]
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
     ...(ROWS[id].parent ? { parentSessionId: ROWS[id].parent } : {}) } : null);
 
-/** The deployment lets Run-as-me sessions run Workflows, with script and agent steps, in isolated trees. */
-function withUserWorkflows(t, env = {}) {
-    configureUserSessionSettings(parseUserSessionSettings({
-        PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_WORKFLOWS: "true", ...env }));
-    t.after(resetUserSessionSettingsForTests);
+/**
+ * The deployment lets Run-as-me sessions run Workflows (the "user" identity declares nothing: Workflows on), with script
+ * and agent steps, in isolated trees.
+ */
+function withUserWorkflows(t) {
+    setRunAsMeInteraction("isolated");
+    t.after(() => setRunAsMeInteraction(null));
 }
 
 function withEnv(t, values) {
@@ -272,13 +273,13 @@ test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fail
     const tree = (root) => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: root, identity: "user", binding: "owner-token-broker" });
     const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "default", rootSessionId: "m", identity: "default", binding: "ambient" } };
     const catalog = { getSessionIdentity: async (id) => { if (id === "boom") throw new Error("db down"); return ids[id] ?? null; } };
-    const isolated = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
-    const open = parseUserSessionSettings({});
-    // The registered rule reads the process setting (the per-call settings override went with the transitional rule).
+    const isolated = "isolated";
+    const open = "open";
+    // The registered rule's interaction (the per-call settings override went with the transitional rule).
     const check = async (caller, target, cat = catalog, settings = isolated) => {
-        configureUserSessionSettings(settings);
+        setRunAsMeInteraction(settings);
         try { return await identitySessions.checkSessionInteraction(cat, caller, target, { action: "Workflow access", workflow: true }); }
-        finally { resetUserSessionSettingsForTests(); }
+        finally { setRunAsMeInteraction(null); }
     };
     await check("a", "a-wf");
     await check("a", "a");

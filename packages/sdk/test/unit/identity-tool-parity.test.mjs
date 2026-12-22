@@ -24,7 +24,6 @@ import * as userFetch from "../../dist/identity-user-fetch.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { declaredToolIdentities, identityRegistry, toolIdentityDeclaration } from "../../dist/identity-registry.js";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 
 useRunAsMeRegistry();
@@ -212,13 +211,13 @@ function flagSets() {
 }
 const label = (flags) => Object.entries(flags).map(([k, v]) => `${k}=${v ? "on" : "off"}`).join(",");
 /**
- * The facts bit sets the three shared-data settings together (on by default): PILOTSWARM_USER_SESSION_FACTS,
- * _CANVAS_KV and _CANVAS_APPS. The flags passed to the policy leave canvasKv and canvasApps out, so they follow these.
+ * The facts bit sets the three shared-data features of the "user" identity together (on by default): facts, canvasKv and
+ * canvasApps (policy.features). The expected route states canvasKv and canvasApps from the same bit.
  */
 const sharedDataSettings = (flags) => ({
-    PILOTSWARM_USER_SESSION_FACTS: flags.facts ? "on" : "off",
-    PILOTSWARM_USER_SESSION_CANVAS_KV: String(flags.facts),
-    PILOTSWARM_USER_SESSION_CANVAS_APPS: String(flags.facts),
+    facts: flags.facts ? "on" : "off",
+    canvasKv: flags.facts,
+    canvasApps: flags.facts,
 });
 
 /**
@@ -235,10 +234,9 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
         test(`PARITY ${context} ${label(flags)}: Run-as-me tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
             withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
-            // workflows=on: the deployment lets Run-as-me sessions run Workflows, with agent steps. facts: the shared-data settings.
-            configureUserSessionSettings(parseUserSessionSettings({ ...sharedDataSettings(flags), ...(flags.workflows
-                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true" } : {}) }));
-            t.after(resetUserSessionSettingsForTests);
+            // workflows=on: the "user" identity runs Workflows (its default), with agent steps. facts: the shared-data features.
+            useRunAsMeRegistry(true, { userFeatures: { ...sharedDataSettings(flags), ...(flags.workflows ? { workflows: true } : {}) } });
+            t.after(() => useRunAsMeRegistry(true, {}));
             const regular = managerFixture(t, "default", flags);
             const identity = managerFixture(t, "user", flags);
             const open = async (fx) => {
@@ -285,7 +283,8 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
             for (const name of asMe) {
                 const call = byTool.get(name);
                 assert.ok(call?.offered, `${name} has a handler in the turn`);
-                const route = policy.identityToolRoute(name, context, flags);
+                // The session's identity declares canvasKv and canvasApps with facts (sharedDataSettings); a flag left out is off.
+                const route = policy.identityToolRoute(name, context, { ...flags, canvasKv: flags.facts, canvasApps: flags.facts });
                 const cls = policy.toolCredentialClass(name);
                 if (policy.isIdentityFactsOffTool(name) && !flags.facts) {
                     assert.equal(call.result?.code, "IDENTITY_FACTS_DISABLED", name);
@@ -368,8 +367,8 @@ const DISPLAY_CANVAS = /^(draw|update|read|show)_canvas$/;
 for (const flags of flagSets()) {
     test(`PARITY script-step ${label(flags)}: each tool follows its class through the real script caller`, async (t) => {
         withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
-        configureUserSessionSettings(parseUserSessionSettings(sharedDataSettings(flags)));
-        t.after(resetUserSessionSettingsForTests);
+        useRunAsMeRegistry(true, { userFeatures: sharedDataSettings(flags) });
+        t.after(() => useRunAsMeRegistry(true, {}));
         const universe = await regularToolUniverse(t);
         const identity = { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" };
         const hostCanvas = []; const ownerRuns = []; const ownerAsked = [];

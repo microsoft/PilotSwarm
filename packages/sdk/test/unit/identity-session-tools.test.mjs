@@ -27,13 +27,10 @@ import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createInspectTools } from "../../dist/inspect-tools.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 import { useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
 
-useRunAsMeRegistry();
-
-// These cases cover the isolated interaction setting; the unconfigured default is open.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
+// These cases cover an interaction rule that isolates trees (the helper's rule with interaction "isolated"; its default is open).
+useRunAsMeRegistry(true, { interaction: "isolated" });
 
 // Trees: alice's identity tree (ida-root > ida-child), bob's identity root,
 // a managed tree (m-root > m-child), an unrelated managed root, and alice's

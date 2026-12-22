@@ -55,7 +55,8 @@ import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDE
 import { isTransientCmsError } from "./cms-retry.js";
 import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_BINDING_REQUIRED, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, rootIdentityBinding, systemRootBinding, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
-import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
+import { WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
+import { registeredIdentityFeatures } from "./identity-features.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
@@ -338,8 +339,8 @@ export class PilotSwarmClient {
                 // MCP asserts no signed-in person: an owner-bound identity is not bindable there.
                 if (ctx.surface === "mcp") throw identityBindError(IDENTITY_NOT_BINDABLE);
                 // A Workflow's coordinating root binds like any root (owner, privacy, admission below), unless the
-                // deployment does not run Workflows as you.
-                if (ctx.route === "workflow" && !userSessionSettings().workflows) {
+                // bound identity does not declare Workflows.
+                if (ctx.route === "workflow" && !registeredIdentityFeatures(bound.id).workflows) {
                     throw new IdentitySessionError(WORKFLOWS_NOT_AS_YOU, IDENTITY_SESSION_DENIED, 400);
                 }
                 assertOwnerBoundRoot();

@@ -13,7 +13,7 @@
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
+import { type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
     identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, runAsMeRegistered,
     type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins,
@@ -710,11 +710,11 @@ export interface IdentitySessionOfferedTools {
     canvas?: boolean;
     /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials (declared owner tools run host-side, with the session's Allow prompt), agents run as the user. */
     workflows?: boolean;
-    /** Facts, graph and skill search (PILOTSWARM_USER_SESSION_FACTS=on). */
+    /** Facts, graph and skill search (the identity declares facts "on"). */
     facts?: boolean;
-    /** canvas_kv (PILOTSWARM_USER_SESSION_CANVAS_KV=true). */
+    /** canvas_kv (the identity declares canvasKv). */
     canvasKv?: boolean;
-    /** publish_canvas_app and find_canvas_app (PILOTSWARM_USER_SESSION_CANVAS_APPS=true). */
+    /** publish_canvas_app and find_canvas_app (the identity declares canvasApps). */
     canvasApps?: boolean;
 }
 
@@ -746,7 +746,7 @@ ${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not
         parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE.replace("TOOLS_ACTING_AS_USER", names.length ? names.join(", ") : "none on this worker"));
     }
     if (offered?.canvas) {
-        // What the deployment's canvas settings leave off (PILOTSWARM_USER_SESSION_CANVAS_KV and _CANVAS_APPS).
+        // What the identity's declared canvas features leave off (canvasKv and canvasApps).
         const off = offered.canvasKv
             ? (offered.canvasApps ? "Interactive canvases (responseContract) are" : "Interactive canvases (responseContract), publishing and the app catalog are")
             : (offered.canvasApps ? "Interactive canvases (responseContract) and canvas_kv are" : "Interactive canvases (responseContract), canvas_kv, publishing and the app catalog are");
@@ -949,7 +949,7 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
 
 /**
  * A Run-as-me session config's three setting flags (identityTreeFacts, identityTreeCanvasKv, identityTreeCanvasApps). An
- * explicit boolean wins; a missing one is this process's configured setting (identitySettingFlag; on by default).
+ * explicit true allows; a missing one is off (identitySettingFlag).
  */
 export function identityTreeSettingFlags(config?: { identityTreeFacts?: boolean; identityTreeCanvasKv?: boolean; identityTreeCanvasApps?: boolean } | null):
     { facts: boolean; canvasKv: boolean; canvasApps: boolean } {
@@ -967,7 +967,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
     tools: readonly T[],
     opts?: {
         durableSessionId?: string; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean;
-        /** The deployment's settings (PILOTSWARM_USER_SESSION_FACTS, _CANVAS_KV, _CANVAS_APPS). Absent: the configured setting. */
+        /** The identity's declared features (facts, canvasKv, canvasApps). Absent: off. */
         treeFactsEnabled?: boolean; treeCanvasKvEnabled?: boolean; treeCanvasAppsEnabled?: boolean;
     },
     context: Exclude<IdentityToolPolicyContext, "script-step"> = "root",

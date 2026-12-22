@@ -273,7 +273,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import type { IdentityTokenStore } from "./identity-token-store.js";
 import type { IdentityTokenStopState } from "./identity-token-stop.js";
-import { userSessionSettings } from "./user-session-settings.js";
+import { catalogSessionFeatures, sessionIdentityFeatures } from "./identity-features.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
@@ -1619,6 +1619,14 @@ export class PilotSwarmManagementClient {
     // ─── Session sharing / access (security model) ────────────
 
     /** Access snapshot for the enforcement predicate (null = missing/deleted session). */
+    /**
+     * What a session's bound identity declares it may use (policy.features), resolved by its stored name and provider pin;
+     * the most restrictive policy when it does not resolve, the catalog cannot report it, or the read fails.
+     */
+    async getSessionIdentityFeatures(sessionId: string): Promise<import("./identity-registry.js").IdentityFeatures> {
+        return catalogSessionFeatures(this._catalog as any, sessionId);
+    }
+
     async getSessionAccess(sessionId: string, viewer: { provider: string; subject: string }): Promise<SessionAccessSnapshot | null> {
         this._ensureStarted();
         return this._catalog!.getSessionAccess(sessionId, viewer);
@@ -5765,7 +5773,7 @@ export class PilotSwarmManagementClient {
 
     /**
      * Refuse a fact read, write or delete that targets a Run-as-me session while facts are off in its tree
-     * (PILOTSWARM_USER_SESSION_FACTS, default on). Every target must be a session the catalog knows (deleted sessions
+     * (its bound identity's declared policy.features.facts). Every target must be a session the catalog knows (deleted sessions
      * included), and managed unless facts are on; an unknown target, a catalog without identity lookup or a failed
      * lookup refuses.
      */
@@ -5778,7 +5786,7 @@ export class PilotSwarmManagementClient {
             throw err;
         };
         if (!catalogHasIdentityLookup(this._catalog as any)) refuse(IDENTITY_LOOKUP_UNAVAILABLE, "the session catalog cannot report session identities.");
-        let identities: Map<string, { mode: string }>;
+        let identities: Map<string, { mode: string; identity?: string | null; binding?: string | null }>;
         try {
             identities = await lookupSessionIdentities(this._catalog as any, ids);
         } catch {
@@ -5787,7 +5795,8 @@ export class PilotSwarmManagementClient {
         for (const sid of ids) {
             const mode = identities.get(sid)?.mode;
             if (!mode) refuse("IDENTITY_TARGET_UNKNOWN", "the target session is unknown.");
-            if (mode !== "default" && !(mode === "user" && userSessionSettings().facts === "on")) {
+            // An identity session's facts follow its bound identity's declared policy (unresolved: off).
+            if (mode !== "default" && sessionIdentityFeatures(identities.get(sid)).facts !== "on") {
                 refuse("IDENTITY_FACTS_DISABLED", "facts are disabled for the target session.");
             }
         }

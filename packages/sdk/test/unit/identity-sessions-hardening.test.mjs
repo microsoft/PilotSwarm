@@ -21,13 +21,13 @@ import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
-import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
-import { declareRunAsMeToolAccess, identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareRunAsMeToolAccess, identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { declareToolIdentity, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 
-// These cases cover the isolating settings; the unconfigured defaults are open and on.
-configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_CANVAS_KV: "false", PILOTSWARM_USER_SESSION_CANVAS_APPS: "false", PILOTSWARM_USER_SESSION_FACTS: "off" }));
+// These cases cover an isolating rule and an identity that declares canvas KV, canvas apps and facts off; the defaults are
+// open and on.
+useRunAsMeRegistry(false, { interaction: "isolated", userFeatures: { canvasKv: false, canvasApps: false, facts: "off" } });
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };

@@ -76,7 +76,7 @@ async function harness() {
 // source as one text node in <pre><code> (React's text child), replaced on each update.
 async function show(page, html, { mode, ui }) {
     await page.evaluate(({ html, mode, ui }) => new Promise((resolve) => {
-        const policy = canvasFramePolicy(mode === undefined ? { sessionId: "unknown" } : { identityMode: mode }, ui);
+        const policy = canvasFramePolicy(mode === undefined ? { sessionId: "unknown" } : { identityMode: mode, identityId: "as-me" }, ui);
         document.body.replaceChildren();
         if (policy.rendered) {
             const frame = document.createElement("iframe");
@@ -101,8 +101,8 @@ async function settle(page) { await page.waitForTimeout(600); }
 
 const SCRIPTED_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox";
 
-// A user session renders scripted only when the deployment allows canvas scripts (state.ui.userSessionCanvasScripts).
-for (const { mode, ui } of [{ mode: "default" }, { mode: "user", ui: { userSessionCanvasScripts: true } }]) {
+// A user session renders scripted only when its own identity declares canvas scripts (state.ui.canvasScriptIdentities).
+for (const { mode, ui } of [{ mode: "default" }, { mode: "user", ui: { canvasScriptIdentities: ["as-me"] } }]) {
     test(`control: a ${mode} session's document renders in the scripted sandbox and does reach the network`, { skip }, async () => {
         const { context, page, requests } = await harness();
         try {
@@ -115,11 +115,11 @@ for (const { mode, ui } of [{ mode: "default" }, { mode: "user", ui: { userSessi
     });
 }
 
-// Without that setting (absent or false) a user session's page is source text, as for an unknown session: no frame, no
-// element from the page and no request, on the first display and on a live update. The notice says the preview is off
-// for this session, not that the session is still loading.
-for (const [label, ui] of [["absent", undefined], ["false", { userSessionCanvasScripts: false }]]) {
-    test(`a user session with the canvas-scripts setting ${label} shows source text: no frame, no element, no request (first and live update)`, { skip }, async () => {
+// Without that declaration (no list, an empty list, or only another identity listed) a user session's page is source text,
+// as for an unknown session: no frame, no element from the page and no request, on the first display and on a live
+// update. The notice says the preview is off for this session, not that the session is still loading.
+for (const [label, ui] of [["absent", undefined], ["empty", { canvasScriptIdentities: [] }], ["declared only by another identity", { canvasScriptIdentities: ["helper"] }]]) {
+    test(`a user session with the canvas-scripts permission ${label} shows source text: no frame, no element, no request (first and live update)`, { skip }, async () => {
         const { context, page, requests } = await harness();
         try {
             await show(page, HOSTILE, { mode: "user", ui });

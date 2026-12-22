@@ -27,15 +27,14 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
 } from "../../src/identity-registry.ts";
-import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../src/user-session-settings.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
 const ALICE = Object.freeze({ provider: "test", subject: `alice-${randomUUID()}` });
 const BOB = Object.freeze({ provider: "test", subject: `bob-${randomUUID()}` });
 
-/** { default, user }: the ordinary Run-as-me deployment. */
-function runAsMeRegistry() { resetIdentityRegistryForTests(); registerRunAsMeIdentities(); }
+/** { default, user }: the ordinary Run-as-me deployment (`userFeatures`: what user declares; none by default). */
+function runAsMeRegistry(userFeatures) { resetIdentityRegistryForTests(); registerRunAsMeIdentities(userFeatures ? { userFeatures } : {}); }
 /** The owner-bound identity is the default, so an omitted selector resolves to it. */
 function ownerBoundDefaultRegistry() {
     resetIdentityRegistryForTests();
@@ -47,8 +46,8 @@ function ownerBoundDefaultRegistry() {
 /** A later process that no longer registers user. */
 function defaultOnlyRegistry() { resetIdentityRegistryForTests(); }
 
-beforeAll(runAsMeRegistry);
-afterAll(() => { resetIdentityRegistryForTests(); resetUserSessionSettingsForTests(); });
+beforeAll(() => runAsMeRegistry());
+afterAll(() => { resetIdentityRegistryForTests(); });
 
 async function caught(call) {
     try { await call(); return null; } catch (error) { return error; }
@@ -134,7 +133,8 @@ describe("W3: a Workflow's coordinating root runs as its signed-in owner", () =>
                     expect(await h.counts(), `${label}: nothing was created, attached or queued`).toEqual(before);
                 }
 
-                configureUserSessionSettings(parseUserSessionSettings({}, { workflows: false }));
+                // The owner-bound identity declares no Workflows (policy.features.workflows false).
+                runAsMeRegistry({ workflows: false });
                 try {
                     const before = await h.counts();
                     const error = await caught(() => h.mgmt.createSessionForWorkflow(h.ref, { client: h.client, owner: ALICE, identityId: "user" }));
@@ -142,7 +142,7 @@ describe("W3: a Workflow's coordinating root runs as its signed-in owner", () =>
                     expect(error?.message).toMatch(/does not run Workflows as you/);
                     expect(await h.counts(), "Workflows off as you: nothing was created, attached or queued").toEqual(before);
                 } finally {
-                    resetUserSessionSettingsForTests();
+                    runAsMeRegistry();
                 }
 
                 ownerBoundDefaultRegistry();

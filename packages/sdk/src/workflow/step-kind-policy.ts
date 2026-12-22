@@ -11,8 +11,9 @@
  * (WORKFLOW_STEP_KINDS_INVALID): a malformed policy never falls back to allowing everything. The retired mode names
  * managed and user are such values: they are refused, never read as `default`.
  *
- * Whether owner-bound (Run-as-me) trees run Workflows at all is PILOTSWARM_USER_SESSION_WORKFLOWS (user-session-settings.ts):
- * when it is false, no governed step of such a tree runs, whatever its kind. It is the same for every kind.
+ * Whether an owner-bound (Run-as-me) tree runs Workflows at all is its bound identity's declared policy.features.workflows
+ * (identity-registry.ts; an identity that does not resolve declares nothing): when it is false, no governed step of such a
+ * tree runs, whatever its kind. It is the same for every kind.
  *
  * Before any governed effect (workflowStepKindRefusal), a session bound to an identity the sealed registry does not list
  * is refused, with or without a policy: it backs up the startup store check.
@@ -20,7 +21,7 @@
 import { DEFAULT_IDENTITY_MODE, resolveSessionIdentityId, storedIdentityBinding, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
-import { USER_SESSION_SETTING_VARIABLES, userSessionSettings, type UserSessionSettings } from "../user-session-settings.js";
+import { sessionIdentityFeatures } from "../identity-features.js";
 
 export const WORKFLOW_STEP_KINDS_VARIABLE = "PILOTSWARM_WORKFLOW_STEP_KINDS";
 export const WORKFLOW_STEP_KIND_NOT_ALLOWED = "WORKFLOW_STEP_KIND_NOT_ALLOWED";
@@ -33,11 +34,13 @@ export const WORKFLOW_STEP_KIND_MODES: readonly SessionIdentityMode[] = [DEFAULT
 // The earlier mode name for regular sessions is refused as an unknown mode, as before.
 const RETIRED_MODES = ["user"];
 
-/** The deployment's step kinds: one list for every identity (null: every kind), and whether owner-bound trees run Workflows. */
+/** The deployment's step kinds: one list for every identity (null: every kind). */
 export interface WorkflowStepKindPolicy {
     readonly kinds: ReadonlySet<WorkflowStepKind> | null;
-    readonly userSessionWorkflows: boolean;
 }
+
+/** The setting a refusal names when an owner-bound tree's identity does not declare Workflows. */
+export const IDENTITY_WORKFLOWS_FEATURE_SETTING = "the identity's policy.features.workflows";
 
 function invalid(detail: string): Error {
     const error = new Error(`${WORKFLOW_STEP_KINDS_VARIABLE} is malformed: ${detail} Expected default=<kind>[,<kind>...] `
@@ -75,28 +78,25 @@ export function parseWorkflowStepKindPolicy(raw: string | null | undefined): Wor
         }
     }
     if (!kinds) throw invalid("it names no list.");
-    return { kinds, userSessionWorkflows: true };
+    return { kinds };
 }
 
 /**
- * The deployment's policy: `raw` (PILOTSWARM_WORKFLOW_STEP_KINDS) for every identity, and whether owner-bound trees run
- * Workflows (PILOTSWARM_USER_SESSION_WORKFLOWS). Throws WORKFLOW_STEP_KINDS_INVALID when `raw` is malformed.
+ * The deployment's policy: `raw` (PILOTSWARM_WORKFLOW_STEP_KINDS) for every identity. Throws WORKFLOW_STEP_KINDS_INVALID when
+ * `raw` is malformed. Whether an owner-bound tree runs Workflows is its identity's declared policy, checked per session.
  */
-export function deploymentStepKindPolicy(raw: string | null | undefined,
-    settings: Pick<UserSessionSettings, "workflows"> = userSessionSettings()): WorkflowStepKindPolicy {
-    return { kinds: parseWorkflowStepKindPolicy(raw)?.kinds ?? null, userSessionWorkflows: settings.workflows };
+export function deploymentStepKindPolicy(raw: string | null | undefined): WorkflowStepKindPolicy {
+    return { kinds: parseWorkflowStepKindPolicy(raw)?.kinds ?? null };
 }
 
 /** The deployment's policy from `env` (deploymentStepKindPolicy). The worker, portal and MCP server read it here. */
-export function workflowStepKindPolicyFromEnv(env: Record<string, string | undefined> = process.env,
-    settings?: Pick<UserSessionSettings, "workflows">): WorkflowStepKindPolicy {
-    return deploymentStepKindPolicy(env[WORKFLOW_STEP_KINDS_VARIABLE], settings);
+export function workflowStepKindPolicyFromEnv(env: Record<string, string | undefined> = process.env): WorkflowStepKindPolicy {
+    return deploymentStepKindPolicy(env[WORKFLOW_STEP_KINDS_VARIABLE]);
 }
 
 /** A management client's `workflowStepKinds` option from this process's settings (throws when malformed). */
-export function workflowStepKindsOptionFromEnv(env: Record<string, string | undefined> = process.env,
-    settings?: Pick<UserSessionSettings, "workflows">): { workflowStepKinds: WorkflowStepKindPolicy } {
-    return { workflowStepKinds: workflowStepKindPolicyFromEnv(env, settings) };
+export function workflowStepKindsOptionFromEnv(env: Record<string, string | undefined> = process.env): { workflowStepKinds: WorkflowStepKindPolicy } {
+    return { workflowStepKinds: workflowStepKindPolicyFromEnv(env) };
 }
 
 /** A node's governed step kind, or null for a control state. */
@@ -120,10 +120,10 @@ export function workflowStepKindRefusalText(kind: WorkflowStepKind, nodes: reado
         + `(state${nodes.length === 1 ? "" : "s"} ${stateList(nodes)}).`;
 }
 
-/** The refusal's words when owner-bound trees do not run Workflows. */
+/** The refusal's words when an owner-bound tree's identity does not declare Workflows. */
 export function userSessionWorkflowsOffText(kind: WorkflowStepKind, nodes: readonly string[]): string {
-    return `${kind} steps are not allowed in this session: the deployment's ${USER_SESSION_SETTING_VARIABLES.workflows} is false, `
-        + `so its Run-as-me trees run no Workflow steps (state${nodes.length === 1 ? "" : "s"} ${stateList(nodes)}).`;
+    return `${kind} steps are not allowed in this session: its identity does not declare Workflows (policy.features.workflows), `
+        + `so its Run-as-me tree runs no Workflow steps (state${nodes.length === 1 ? "" : "s"} ${stateList(nodes)}).`;
 }
 
 /** The first kind of `ir` the deployment's list does not run, with its states; null when every governed state is allowed. */
@@ -155,14 +155,16 @@ function firstGoverned(ir: Pick<WorkflowIR, "nodes"> | null | undefined): { kind
 type IdentityReader = { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined;
 
 /**
- * Whether `sessionId` is an owner-bound (Run-as-me) session, for PILOTSWARM_USER_SESSION_WORKFLOWS: a catalog without
- * identity bindings, or a Workflow created with no parent (null), has none. An unknown or unreadable mode is null.
+ * Whether `sessionId` is an owner-bound (Run-as-me) session whose identity does not declare Workflows: a catalog without
+ * identity bindings, or a Workflow created with no parent (null), has none. An unknown or unreadable mode, or an identity
+ * that does not resolve, declares nothing.
  */
-async function ownerBoundOf(catalog: IdentityReader, sessionId: string | null): Promise<boolean | null> {
+async function ownerBoundWorkflowsOff(catalog: IdentityReader, sessionId: string | null): Promise<boolean> {
     if (typeof catalog?.getSessionIdentity !== "function" || sessionId === null) return false;
-    if (!sessionId) return null;
-    const mode = knownMode(await catalog.getSessionIdentity(sessionId));
-    return mode === null ? null : mode === "user";
+    if (!sessionId) return true;
+    const identity = await catalog.getSessionIdentity(sessionId);
+    if (knownMode(identity) === DEFAULT_IDENTITY_MODE) return false;
+    return !sessionIdentityFeatures(identity).workflows;
 }
 
 function knownMode(identity: unknown): SessionIdentityMode | null {
@@ -201,11 +203,9 @@ export async function workflowStepKindRefusal(policy: WorkflowStepKindPolicy | n
         }
     }
     if (!policy) return null;
-    if (policy.userSessionWorkflows === false) {
-        const mode = lookup ? knownMode(identity) : DEFAULT_IDENTITY_MODE;
-        if (mode !== DEFAULT_IDENTITY_MODE) {
-            return { setting: USER_SESSION_SETTING_VARIABLES.workflows, text: userSessionWorkflowsOffText(kind, nodes) };
-        }
+    const mode = lookup ? knownMode(identity) : DEFAULT_IDENTITY_MODE;
+    if (mode !== DEFAULT_IDENTITY_MODE && !sessionIdentityFeatures(identity).workflows) {
+        return { setting: IDENTITY_WORKFLOWS_FEATURE_SETTING, text: userSessionWorkflowsOffText(kind, nodes) };
     }
     if (workflowStepKindAllowed(policy, kind)) return null;
     return { setting: WORKFLOW_STEP_KINDS_VARIABLE, text: workflowStepKindRefusalText(kind, nodes) };
@@ -220,12 +220,10 @@ export async function requireWorkflowStepKinds(host: { stepKinds?: WorkflowStepK
     ir: Pick<WorkflowIR, "nodes"> | null | undefined, sessionId: string | null, when: "save" | "start" | "test" | "validate"): Promise<void> {
     if (!host.stepKinds) return;
     const tail = when === "save" ? " Nothing was saved." : when === "test" ? " Nothing was tested." : when === "start" ? " Nothing was started." : "";
-    if (host.stepKinds.userSessionWorkflows === false) {
-        const governed = firstGoverned(ir);
-        if (governed && (await ownerBoundOf(host.catalog, sessionId)) !== false) {
-            throw new WorkflowStoreError(WORKFLOW_STEP_KIND_NOT_ALLOWED, userSessionWorkflowsOffText(governed.kind, governed.nodes) + tail,
-                { kind: governed.kind, states: governed.nodes, setting: USER_SESSION_SETTING_VARIABLES.workflows });
-        }
+    const governed = firstGoverned(ir);
+    if (governed && await ownerBoundWorkflowsOff(host.catalog, sessionId)) {
+        throw new WorkflowStoreError(WORKFLOW_STEP_KIND_NOT_ALLOWED, userSessionWorkflowsOffText(governed.kind, governed.nodes) + tail,
+            { kind: governed.kind, states: governed.nodes, setting: IDENTITY_WORKFLOWS_FEATURE_SETTING });
     }
     const violation = workflowStepKindViolation(host.stepKinds, ir);
     if (!violation) return;

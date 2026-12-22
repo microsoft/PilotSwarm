@@ -42,7 +42,6 @@ import { createWorkflow } from "../../src/workflow/service.ts";
 import { workflowStepKindPolicyFromEnv } from "../../src/workflow/step-kind-policy.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { ambientProvider, registerIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
-import { resetUserSessionSettingsForTests } from "../../src/user-session-settings.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
 
@@ -58,10 +57,8 @@ beforeAll(async () => {
     registerRunAsMeIdentities();
     // A third registered identity: no model rows, nothing per identity but its id.
     registerIdentity({ id: "reader", label: "Reader", provider: ambientProvider() });
-    resetUserSessionSettingsForTests();
 });
 afterAll(async () => {
-    resetUserSessionSettingsForTests();
     resetIdentityRegistryForTests();
 });
 

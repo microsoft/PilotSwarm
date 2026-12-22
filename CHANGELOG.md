@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### What a session may use is declared by its identity (`policy.features`); `PILOTSWARM_USER_SESSION_*` is retired
+
+`registerIdentity()` takes `policy.features: { workflows, canvas, canvasScripts, canvasKv, canvasApps, facts }`. A key
+left out takes the regular-session behaviour, except `canvasScripts`: canvas pages and HTML previews run their scripts
+only with an explicit `true`, and are shown as source text otherwise. A session's features come from the identity its
+stored exact name binds under its stored provider pin; a session whose identity does not resolve gets every feature off.
+The features apply where the Run-as-me settings did (owner-bound trees); a restriction declared on another identity stops
+startup (`IDENTITY_REGISTRY_INVALID`). With nothing registered, the implicit default keeps today's behaviour and its
+configuration fingerprint. The portal bootstrap's `userSessions` now carries `canvasScriptIdentities` (the identity ids
+whose pages run scripts) instead of the old flags. **Breaking:** every `PILOTSWARM_USER_SESSION_*` variable (any value,
+empty included) and the `userSessionSettings` worker option stop startup (`USER_SESSION_SETTINGS_RETIRED`, naming the keys,
+never their values); `parseUserSessionSettings`, `configureUserSessionSettings`, `userSessionSettings` and
+`DEFAULT_USER_SESSION_SETTINGS` are no longer exported, and `WorkflowStepKindPolicy` has no `userSessionWorkflows`. Move
+each setting to the owner-bound identity's `policy.features` (for example `features: { canvasKv: false, canvasApps:
+false, facts: "off" }`); interaction across trees is the registered interaction rule.
+
 ### A session tree is pinned to its identity's credential provider
 
 A new root stores the provider binding of its identity (CMS migration 0121): a non-secret key, `ambient`,

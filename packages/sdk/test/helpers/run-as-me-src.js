@@ -5,14 +5,15 @@ import {
 } from "../../src/identity-registry.ts";
 import { legacyIdentityPins } from "../../src/identity-sessions.ts";
 import { identityPlatformRefusal } from "../../src/identity-base.ts";
-import { sessionInteractionPermits, userSessionSettings } from "../../src/user-session-settings.ts";
+import { sessionInteractionPermits } from "../../src/user-session-settings.ts";
 
-export function registerRunAsMeIdentities() {
+export function registerRunAsMeIdentities({ userFeatures, interaction = "open" } = {}) {
     registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
     registerIdentity({
         id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(),
         policy: {
             ownerBound: true, sharing: "private",
+            ...(userFeatures ? { features: userFeatures } : {}),
             canBind: (principal) => identityPlatformRefusal(process.env) === null
                 && typeof principal?.provider === "string" && principal.provider.trim() !== ""
                 && typeof principal?.subject === "string" && principal.subject.trim() !== "",
@@ -22,7 +23,7 @@ export function registerRunAsMeIdentities() {
         ? { identityMode: "user", identity: party.principal ?? null, rootSessionId: party.rootSessionId }
         : { identityMode: "default" };
     registerInteractionPolicy(
-        (caller, target) => (sessionInteractionPermits(asParty(caller), asParty(target), userSessionSettings())
+        (caller, target) => (sessionInteractionPermits(asParty(caller), asParty(target), { interaction })
             ? "allow" : { refuse: "IDENTITY_INTERACTION_REFUSED" }),
         { refusalCodes: ["IDENTITY_INTERACTION_REFUSED"], version: "test-run-as-me-v1" },
     );

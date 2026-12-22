@@ -1344,6 +1344,10 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("listSessionsVisible", "listSessions is already viewer-scoped by the server in web mode");
     }
 
+    getSessionIdentityFeatures(): never {
+        throw webModeUnsupported("getSessionIdentityFeatures", "the portal resolves a session's identity policy server-side");
+    }
+
     recordAuthzAudit(): never {
         throw webModeUnsupported("recordAuthzAudit", "the portal records authz audit server-side");
     }

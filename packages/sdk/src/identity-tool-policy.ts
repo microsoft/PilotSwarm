@@ -6,8 +6,8 @@
  *   1. the credential: toolCredentialClass(tool) says how a call runs —
  *        delegated:  through the token broker, as the signed-in user;
  *        tree-local: its normal handler (it holds no stamp credential and stays inside the session tree);
- *        setting:    its normal handler, only when the deployment's PILOTSWARM_USER_SESSION_* setting for it is on
- *                    (CANVAS_KV, CANVAS_APPS, FACTS; see SETTING_TOOL_FLAG; all on by default). Off: refused with
+ *        setting:    its normal handler, only when the session's identity declares the feature for it
+ *                    (canvasKv, canvasApps, facts in policy.features; see SETTING_TOOL_FLAG). Off: refused with
  *                    IDENTITY_TOOL_NOT_SUPPORTED (canvas) or IDENTITY_FACTS_DISABLED (facts). It holds no stamp credential,
  *                    but its data is shared beyond the tree, so the deployment decides. A script step never runs one (it has
  *                    no session);
@@ -24,7 +24,6 @@
  */
 import { parseCapabilityRef, type CapabilitySource } from "./capability-catalog.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
-import { userSessionSettings } from "./user-session-settings.js";
 
 export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "shell" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
@@ -32,18 +31,18 @@ export const IDENTITY_TOOL_CONTEXTS: readonly IdentityToolPolicyContext[] = Obje
 
 /**
  * The tree settings of one Run-as-me session. A flag never changes which tools are offered; it changes only how a call runs.
- * facts, canvasKv and canvasApps are the deployment's settings (IdentitySettingFlag). They are required, so every typed
- * caller states them; a caller that leaves one out anyway (untyped code) gets this process's configured setting
- * (identitySettingFlag), never a fixed on or off.
+ * facts, canvasKv and canvasApps come from the session's bound identity's declared policy (IdentitySettingFlag). They are
+ * required, so every typed caller states them; a caller that leaves one out anyway (untyped code) gets off
+ * (identitySettingFlag).
  */
 export interface IdentityToolFlags {
     /** The tree's display-only canvases are available (the catalog reports identities). */
     canvas: boolean;
-    /** The facts group (isIdentityFactsOffTool: facts, graph and skill search) runs: PILOTSWARM_USER_SESSION_FACTS is on. */
+    /** The facts group (isIdentityFactsOffTool: facts, graph and skill search) runs: the identity declares facts "on". */
     facts: boolean;
-    /** canvas_kv runs: PILOTSWARM_USER_SESSION_CANVAS_KV is true. */
+    /** canvas_kv runs: the identity declares canvasKv. */
     canvasKv: boolean;
-    /** publish_canvas_app and find_canvas_app run: PILOTSWARM_USER_SESSION_CANVAS_APPS is true. */
+    /** publish_canvas_app and find_canvas_app run: the identity declares canvasApps. */
     canvasApps: boolean;
     /** The tree's own Workflows are available. */
     workflows: boolean;
@@ -51,19 +50,15 @@ export interface IdentityToolFlags {
     delegatedApp: boolean;
 }
 
-/** The flags that are PILOTSWARM_USER_SESSION_* settings (FACTS, CANVAS_KV, CANVAS_APPS). */
+/** The flags that are declared identity features (policy.features facts, canvasKv, canvasApps). */
 export type IdentitySettingFlag = "facts" | "canvasKv" | "canvasApps";
 
 /**
- * One setting flag's value. An explicit boolean wins (an explicit false refuses). Anything else (missing or not a boolean)
- * is this process's configured setting (userSessionSettings(); on by default), so a caller that forgets the flag behaves
- * exactly as the deployment is configured.
+ * One feature flag's value. Only an explicit true allows; anything else (false, missing or not a boolean) refuses, so a
+ * caller that forgets the flag gets the most restrictive policy.
  */
 export function identitySettingFlag(flags: Partial<Record<IdentitySettingFlag, unknown>> | null | undefined, key: IdentitySettingFlag): boolean {
-    const value = flags?.[key];
-    if (typeof value === "boolean") return value;
-    const settings = userSessionSettings();
-    return key === "facts" ? settings.facts === "on" : settings[key] === true;
+    return flags?.[key] === true;
 }
 
 /** Refusal codes. Same values as in identity-sessions, the user-fetch module and the script sandbox; kept here so this module imports none of them. */
@@ -348,7 +343,7 @@ export function identityToolRoute(name: unknown, context: IdentityToolPolicyCont
     const tool = bareName(name);
     if (isIdentityDeniedTool(tool)) return "refuse-denied";
     // A setting that is off refuses with its own code in every context, before the class: the facts group by name or prefix.
-    // A missing setting flag is the configured setting (identitySettingFlag).
+    // A missing feature flag is off (identitySettingFlag).
     if (isIdentityFactsOffTool(tool) && !identitySettingFlag(flags, "facts")) return "refuse-flag-facts";
     if ((CANVAS_KV_TOOLS as readonly string[]).includes(tool) && !identitySettingFlag(flags, "canvasKv")) return "refuse-flag-canvas-kv";
     if ((CANVAS_APP_TOOLS as readonly string[]).includes(tool) && !identitySettingFlag(flags, "canvasApps")) return "refuse-flag-canvas-apps";

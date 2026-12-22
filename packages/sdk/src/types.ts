@@ -987,11 +987,11 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityTreeCanvas?: boolean;
     /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
     identityTreeWorkflows?: boolean;
-    /** @internal Run-as-me tree whose facts, graph and skill-search tools run (PILOTSWARM_USER_SESSION_FACTS=on). Unset: the configured setting (identityTreeSettingFlags). */
+    /** @internal Run-as-me tree whose facts, graph and skill-search tools run (the identity's policy.features.facts). Unset: off (identityTreeSettingFlags). */
     identityTreeFacts?: boolean;
-    /** @internal Run-as-me tree whose canvas_kv runs (PILOTSWARM_USER_SESSION_CANVAS_KV=true). Unset: the configured setting. */
+    /** @internal Run-as-me tree whose canvas_kv runs (the identity's policy.features.canvasKv). Unset: off. */
     identityTreeCanvasKv?: boolean;
-    /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (PILOTSWARM_USER_SESSION_CANVAS_APPS=true). Unset: the configured setting. */
+    /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (the identity's policy.features.canvasApps). Unset: off. */
     identityTreeCanvasApps?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
@@ -1752,7 +1752,7 @@ export interface PilotSwarmWorkerOptions {
      * Which Workflow step kinds every session may run, whatever its identity,
      * in the PILOTSWARM_WORKFLOW_STEP_KINDS format (`default=agent,script`;
      * step-kind-policy.ts). Overrides that variable; null is no limit. Whether
-     * Run-as-me trees run Workflows at all follows userSessionSettings.workflows.
+     * Run-as-me trees run Workflows at all follows the identity's policy.features.workflows.
      * A malformed value (or a retired mode name) stops the worker at start.
      */
     workflowStepKinds?: string | null;
@@ -1763,12 +1763,10 @@ export interface PilotSwarmWorkerOptions {
      */
     identityToolAudit?: string | null;
     /**
-     * What Run-as-me (user-mode) sessions may use: interaction across trees, Workflows and their step kinds, canvases and
-     * canvas scripts (user-session-settings.ts). Each key overrides its PILOTSWARM_USER_SESSION_* variable. An unknown key,
-     * an unknown PILOTSWARM_USER_SESSION_* variable or a bad value stops the worker at construction. Regular sessions are
-     * not affected.
+     * @deprecated Retired: what a session may use is declared per identity (registerIdentity policy.features). Any value
+     * stops the worker at construction (USER_SESSION_SETTINGS_RETIRED).
      */
-    userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
+    userSessionSettings?: never;
     /**
      * The visibleTo list of each built-in tool (PilotSwarm's own tools and the Copilot CLI built-ins in
      * COPILOT_CLI_BUILTIN_TOOL_NAMES), by built-in name. A built-in always runs as the default identity; a present key

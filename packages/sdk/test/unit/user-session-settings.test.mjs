@@ -1,26 +1,23 @@
 /**
- * The deployment settings for what Run-as-me (user-mode) sessions may use (PILOTSWARM_USER_SESSION_*), and the one
- * interaction check that reads them.
+ * The retired deployment settings for what Run-as-me (user-mode) sessions may use (PILOTSWARM_USER_SESSION_*: now refused
+ * at startup, ASME-DELEAK Q5), and the one interaction check an interaction rule passes its setting to.
  *
  * Run: node --test test/unit/user-session-settings.test.mjs
  */
 
-import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { setRunAsMeInteraction, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as sdk from "../../dist/index.js";
 import {
-    DEFAULT_USER_SESSION_SETTINGS,
     IDENTITY_SESSION_DENIED,
     PilotSwarmWorker,
-    USER_SESSION_SETTINGS_INVALID,
-    USER_SESSION_SETTING_VARIABLES,
+    USER_SESSION_SETTINGS_RETIRED,
+    assertNoUserSessionSettings,
     checkSessionInteraction,
     filterIdentityVisibleSessions,
-    parseUserSessionSettings,
     sessionInteractionPermits,
-    userSessionSettings,
 } from "../../dist/index.js";
-import { configureUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { sendInternalSessionMessage, replyInternalSessionMessage, resetSessionMessageRateLimitsForTests } from "../../dist/session-messages.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { createFactTools } from "../../dist/facts-tools.js";
@@ -92,15 +89,14 @@ const refusedText = (o) => {
 const isRefused = (o) => /IDENTITY_SESSION|identity session/i.test(refusedText(o));
 const byName = (tools) => Object.fromEntries(tools.map((t) => [t.name, t]));
 
-const ISOLATED = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
-const OPEN = parseUserSessionSettings({});
+const ISOLATED = Object.freeze({ interaction: "isolated" });
+const OPEN = Object.freeze({ interaction: "open" });
 
-/** Run fn with this process's settings set to `settings`, then go back to unconfigured. */
+/** Run fn with the registered rule's interaction set to `settings` (the helper's rule), then back to the registration's. */
 async function withSettings(settings, fn) {
-    // The identity registry seals the interaction setting; a test that changes it seals again (startup order).
     useRunAsMeRegistry();
-    configureUserSessionSettings(settings);
-    try { return await fn(); } finally { resetUserSessionSettingsForTests(); useRunAsMeRegistry(); }
+    setRunAsMeInteraction(settings.interaction);
+    try { return await fn(); } finally { setRunAsMeInteraction(null); useRunAsMeRegistry(); }
 }
 
 // The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.
@@ -110,34 +106,31 @@ const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-r
 // lets it send, reply, message, control or write there; reading ("see") still follows the setting.
 const drivesOwnerBound = (to) => ROWS[to].mode === "user";
 
-test("U01 defaults match regular sessions: open, Workflows, canvas on, canvas scripts on, canvas KV on, canvas apps on, facts on; no per-identity step kinds", () => {
-    const s = parseUserSessionSettings({});
-    const literal = { interaction: "open", workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" };
-    assert.deepEqual({ ...s }, literal);
-    assert.deepEqual({ ...DEFAULT_USER_SESSION_SETTINGS }, literal);
+const RETIRED_NAMES = ["PILOTSWARM_USER_SESSION_INTERACTION", "PILOTSWARM_USER_SESSION_WORKFLOWS", "PILOTSWARM_USER_SESSION_CANVAS",
+    "PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS", "PILOTSWARM_USER_SESSION_CANVAS_KV", "PILOTSWARM_USER_SESSION_CANVAS_APPS",
+    "PILOTSWARM_USER_SESSION_FACTS", "PILOTSWARM_USER_SESSION_STEP_KINDS", "PILOTSWARM_USER_SESSION_INTERACTIONS"];
+const retired = (name) => (e) => e.code === USER_SESSION_SETTINGS_RETIRED && e.message.startsWith(`${USER_SESSION_SETTINGS_RETIRED}:`)
+    && e.message.includes(name);
+
+test("U01 the settings and their parser are gone: no defaults, no parser, no process-wide settings", () => {
+    for (const name of ["DEFAULT_USER_SESSION_SETTINGS", "USER_SESSION_SETTING_VARIABLES", "parseUserSessionSettings",
+        "configureUserSessionSettings", "userSessionSettings", "USER_SESSION_SETTINGS_INVALID"]) {
+        assert.equal(sdk[name], undefined, name);
+    }
 });
 
-test("U02 each setting takes its non-default value from env, and an option wins over env", () => {
-    const s = parseUserSessionSettings({
-        PILOTSWARM_USER_SESSION_INTERACTION: "isolated",
-        PILOTSWARM_USER_SESSION_WORKFLOWS: "false",
-        PILOTSWARM_USER_SESSION_CANVAS: "false",
-        PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "FALSE",
-    });
-    assert.equal(s.interaction, "isolated");
-    assert.equal(s.workflows, false);
-    assert.equal(s.canvas, false);
-    assert.equal(s.canvasScripts, false);
-    const o = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false", PILOTSWARM_USER_SESSION_INTERACTION: "isolated" },
-        { workflows: true, interaction: "open", canvas: false, canvasScripts: false });
-    assert.equal(o.workflows, true);
-    assert.equal(o.interaction, "open");
-    assert.equal(o.canvas, false);
-    assert.equal(o.canvasScripts, false);
-    assert.ok(Object.isFrozen(s));
+test("U02 every former setting and its option are refused, by name, whatever the value; another prefix is not", () => {
+    for (const name of RETIRED_NAMES) {
+        for (const value of ["isolated", "false", "FALSE", "on", "", "shared"]) {
+            assert.throws(() => assertNoUserSessionSettings({ [name]: value }), retired(name), `${name}=${value}`);
+        }
+    }
+    for (const option of [{ workflows: true }, { interaction: "open" }, { facts: true }, { stepKinds: ["script"] }, {}]) {
+        assert.throws(() => assertNoUserSessionSettings({}, { userSessionSettings: option }), retired("userSessionSettings"), JSON.stringify(option));
+    }
 });
 
-test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unknown option key fails", () => {
+test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unknown option key still fails (now as retired)", () => {
     const bad = [
         [{ PILOTSWARM_USER_SESSION_INTERACTION: "shared" }],
         [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "yes" }],
@@ -152,33 +145,32 @@ test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unkno
         [{}, { stepKinds: ["script", "agent"] }],
     ];
     for (const [env, options] of bad) {
-        assert.throws(() => parseUserSessionSettings(env, options), (e) => e.code === USER_SESSION_SETTINGS_INVALID
-            && e.message.startsWith(`${USER_SESSION_SETTINGS_INVALID}:`), JSON.stringify([env, options]));
+        assert.throws(() => assertNoUserSessionSettings(env, options ? { userSessionSettings: options } : undefined),
+            (e) => e.code === USER_SESSION_SETTINGS_RETIRED && e.message.startsWith(`${USER_SESSION_SETTINGS_RETIRED}:`), JSON.stringify([env, options]));
     }
     // Other prefixes are not this module's business.
-    parseUserSessionSettings({ PILOTSWARM_USER_SESSIONS: "x", PILOTSWARM_IDENTITY_SESSIONS: "1" });
+    assertNoUserSessionSettings({ PILOTSWARM_USER_SESSIONS: "x", PILOTSWARM_IDENTITY_SESSIONS: "1" });
 });
 
-test("U04 with no setting the process is open; a malformed env fails the first read and the worker constructor", () => {
+test("U04 with no setting the process starts; any setting fails the seal and the worker constructor, with or without Run-as-me", () => {
     const saved = { ...process.env };
     try {
         for (const k of Object.keys(process.env)) if (k.startsWith("PILOTSWARM_USER_SESSION_")) delete process.env[k];
-        resetUserSessionSettingsForTests();
-        assert.equal(userSessionSettings().interaction, "open");
-        process.env.PILOTSWARM_USER_SESSION_INTERACTION = "sometimes";
-        resetUserSessionSettingsForTests();
-        assert.equal(userSessionSettings().interaction, "open", "identity-off apps ignore identity-only settings");
-        useRunAsMeRegistry();
-        resetUserSessionSettingsForTests();
-        assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
-        assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
-        delete process.env.PILOTSWARM_USER_SESSION_INTERACTION;
+        useRunAsMeRegistry(false);
+        assert.deepEqual(sdk.identityRegistry().ids(), ["default"]);
+        for (const runAsMe of [false, true]) {
+            useRunAsMeRegistry(runAsMe);
+            process.env.PILOTSWARM_USER_SESSION_INTERACTION = "sometimes";
+            assert.throws(() => sdk.identityRegistry(), retired("PILOTSWARM_USER_SESSION_INTERACTION"), `seal, Run-as-me ${runAsMe}`);
+            assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }),
+                (e) => /USER_SESSION_SETTINGS_RETIRED/.test(String(e?.message)) && !String(e?.message).includes("sometimes"));
+            delete process.env.PILOTSWARM_USER_SESSION_INTERACTION;
+        }
         assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none", userSessionSettings: { canvas: "maybe" } }),
-            (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
+            (e) => /USER_SESSION_SETTINGS_RETIRED/.test(String(e?.message)) && !String(e?.message).includes("maybe"));
     } finally {
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
         Object.assign(process.env, saved);
-        resetUserSessionSettingsForTests();
         useRunAsMeRegistry(false);
     }
 });

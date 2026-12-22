@@ -198,8 +198,15 @@ test("REQ-REG-04 PilotSwarm exports no transitional user registration; the impli
     assert.equal("TRANSITIONAL_USER_IDENTITY_ID" in registryModule, false);
     const saved = process.env.PILOTSWARM_USER_SESSION_INTERACTION;
     t.after(() => { if (saved === undefined) delete process.env.PILOTSWARM_USER_SESSION_INTERACTION; else process.env.PILOTSWARM_USER_SESSION_INTERACTION = saved; });
+    // The retired interaction setting no longer exists: any value stops the seal by name (ASME-DELEAK Q5).
     for (const setting of ["open", "isolated"]) {
         process.env.PILOTSWARM_USER_SESSION_INTERACTION = setting;
+        resetIdentityRegistryForTests();
+        assert.throws(() => sealIdentityRegistry(), (e) => e.code === "USER_SESSION_SETTINGS_RETIRED"
+            && e.message.includes("PILOTSWARM_USER_SESSION_INTERACTION") && !e.message.includes(`=${setting}`), setting);
+    }
+    delete process.env.PILOTSWARM_USER_SESSION_INTERACTION;
+    for (const setting of ["unset"]) {
         resetIdentityRegistryForTests();
         const reg = sealIdentityRegistry();
         assert.deepEqual(reg.ids(), ["default"], setting);
