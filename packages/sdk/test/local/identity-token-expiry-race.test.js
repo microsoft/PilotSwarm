@@ -97,7 +97,7 @@ describe.skipIf(!DATABASE_URL)("two calls on one expired grant at once (row 12)"
         });
         const userFetch = createIdentityUserFetch({
             broker, env, log: () => {},
-            resolveIdentity: async (sessionId) => ({ mode: "user", rootSessionId: tree, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+            resolveIdentity: async (sessionId) => ({ mode: "user", rootSessionId: tree, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
             fetch: async (url, init) => {
                 sends.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
                 return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
