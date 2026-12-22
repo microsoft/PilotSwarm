@@ -12,8 +12,13 @@
  *   before the next turn (turn.ts processPrompt), until it is made.
  * - A turn that succeeds drops an owed report (turn.ts handleTurnResult): the session recovered, so its visit goes on.
  * - A session without an agent session's id owes nothing and makes no report: its history is unchanged.
+ *
+ * Issue 584 (1.0.89): a prompt that the session took from its message queue and could not keep (its own queue is full, or
+ * the prompt is too large) is a visit's task that no turn will ever run. It owes the same report, for the visits that the
+ * lost prompts name (state.workflowPromptLoss), apart from a failed turn's: a later turn's success does not bring the
+ * prompt back, so it does not drop this one.
  */
-import { isWorkflowAgentSessionIdShape } from "../workflow/agent-ids.js";
+import { isWorkflowAgentSessionIdShape, workflowVisitOfPromptId } from "../workflow/agent-ids.js";
 import type { DurableSessionRuntime } from "./state.js";
 
 /** The owed report: the failed turns' prompt ids and the last failure's words. */
@@ -49,19 +54,36 @@ export function* oweWorkflowTurnFailure(runtime: DurableSessionRuntime, clientMe
     yield* settleWorkflowTurnFailure(runtime);
 }
 
-/** Make the owed report, if any. Made: no longer owed. Its activity failed: still owed, and made again later. */
+/**
+ * Issue 584: prompts of this session with these ids were taken from its message queue and lost. The visits that they name fail
+ * now. Only those ids are sent: a worker before 0113 takes a report without them for a failed turn of the current visit.
+ */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Arrive, ReportLoss
+export function* oweWorkflowPromptLoss(runtime: DurableSessionRuntime, clientMessageIds: string[], cause: string): Generator<any, void, any> {
+    const named = clientMessageIds.filter((id) => workflowVisitOfPromptId(id) !== null);
+    if (named.length === 0 || !isWorkflowAgentSessionIdShape(runtime.input.sessionId)) return;
+    const { state } = runtime;
+    const ids = [...new Set([...(state.workflowPromptLoss?.clientMessageIds ?? []), ...named])].slice(-MAX_IDS);
+    state.workflowPromptLoss = { clientMessageIds: ids, cause: cause.slice(0, MAX_CAUSE) };
+    yield* settleWorkflowTurnFailure(runtime);
+}
+
+/** Make the owed reports, if any. Made: no longer owed. Its activity failed: still owed, and made again later. */
 export function* settleWorkflowTurnFailure(runtime: DurableSessionRuntime): Generator<any, void, any> {
     const { state } = runtime;
-    const owed = state.workflowTurnFailure;
-    if (!owed) return;
-    try {
-        const result: any = yield runtime.manager.reportWorkflowAgentTurnFailure({
-            sessionId: runtime.input.sessionId, clientMessageIds: owed.clientMessageIds, cause: owed.cause,
-        });
-        state.workflowTurnFailure = null;
-        runtime.ctx.traceInfo(`[orch] workflow agent turn failure reported: ${String(result?.reason ?? "done")}`);
-    } catch (err: any) {
-        runtime.ctx.traceInfo(`[orch] workflow agent turn failure report failed; it stays owed: ${String(err?.message ?? err)}`);
+    for (const key of ["workflowTurnFailure", "workflowPromptLoss"] as const) {
+        const owed = state[key];
+        if (!owed) continue;
+        try {
+            const result: any = yield runtime.manager.reportWorkflowAgentTurnFailure({
+                sessionId: runtime.input.sessionId, clientMessageIds: owed.clientMessageIds, cause: owed.cause,
+                ...(key === "workflowPromptLoss" ? { undelivered: true as const } : {}),
+            });
+            state[key] = null;
+            runtime.ctx.traceInfo(`[orch] workflow agent turn failure reported: ${String(result?.reason ?? "done")}`);
+        } catch (err: any) {
+            runtime.ctx.traceInfo(`[orch] workflow agent turn failure report failed; it stays owed: ${String(err?.message ?? err)}`);
+        }
     }
 }
 

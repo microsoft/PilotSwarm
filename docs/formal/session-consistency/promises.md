@@ -30,6 +30,7 @@ The names in the last column are the names in that module.
 | P7 | If a reply reached the user but its memory was not saved, the session has a record of that. | The reply is delivered, the snapshot is not published, and no record exists. | `Inv_UnsavedReplyRecorded` |
 | P8 | A deleted session leaves no open Stop or Steer. | A control stays open after the delete. | `Inv_DeleteClosesControls`, `Inv_DeletedRowQuiet` |
 | P9 | A turn that failed for good stays shown as failed until the next prompt. | The database shows `idle` with no error after the retries ran out. | `Inv_FailureStaysVisible` |
+| P10 | A later turn with no Workflow visit of its own works for the newest visit that a turn was started for. The stored visit never moves back. (Added on 2026-12-22 for issue #584.) | A stale, repeated or late turn start changes the stored visit, or a start stores none. | `Inv_StoredVisitIsNewestStarted`, `Prop_StoredVisitForward` |
 
 P1 to P6 are the six promises of issue 507. P7 to P9 came from reading the code paths that write the same rows.
 

@@ -12366,7 +12366,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -12383,6 +12387,9 @@
     "MaxFail": "1",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12395,7 +12402,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -12418,7 +12429,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -12435,6 +12450,9 @@
     "MaxFail": "1",
     "MaxRefuse": "1",
     "MaxAgain": "1",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12447,7 +12465,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -12470,7 +12492,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [
    "Prop_StoredForward",
@@ -12488,6 +12514,9 @@
     "MaxFail": "1",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12500,7 +12529,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [
     "Prop_StoredForward",
@@ -12534,6 +12567,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"old\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12572,6 +12608,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "1",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"old\"",
     "Split": "FALSE",
     "Hold": "\"keep\"",
@@ -12610,6 +12649,9 @@
     "MaxFail": "0",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"drop\"",
@@ -12648,6 +12690,9 @@
     "MaxFail": "0",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"drop\"",
@@ -12686,6 +12731,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"mixed\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12714,7 +12762,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [],
   "deadlock": false,
@@ -12729,6 +12781,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12741,7 +12796,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [],
    "deadlock": false
@@ -12762,7 +12821,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [],
   "deadlock": false,
@@ -12777,6 +12840,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12789,7 +12855,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [],
    "deadlock": false
@@ -12810,7 +12880,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [],
   "deadlock": false,
@@ -12825,6 +12899,9 @@
     "MaxFail": "0",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12837,7 +12914,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [],
    "deadlock": false
@@ -12858,7 +12939,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [],
   "deadlock": false,
@@ -12873,6 +12958,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12885,7 +12973,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [],
    "deadlock": false
@@ -12906,7 +12998,11 @@
    "Inv_NoTurnBeforeTask",
    "Inv_NoExpiredTask",
    "Inv_ReportOnce",
-   "Inv_NoSpin"
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
   ],
   "properties": [],
   "deadlock": false,
@@ -12921,6 +13017,9 @@
     "MaxFail": "0",
     "MaxRefuse": "0",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12933,7 +13032,11 @@
     "Inv_NoTurnBeforeTask",
     "Inv_NoExpiredTask",
     "Inv_ReportOnce",
-    "Inv_NoSpin"
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
    ],
    "properties": [],
    "deadlock": false
@@ -12963,6 +13066,9 @@
     "MaxFail": "1",
     "MaxRefuse": "1",
     "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
@@ -12970,6 +13076,609 @@
    },
    "invariants": [
     "W_HardPaths"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-schedule",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-schedule.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [
+   "Prop_StoredForward"
+  ],
+  "deadlock": false,
+  "note": "A cycle's turn sets a schedule. A late prompt of an earlier cycle leaves it; the end of its own cycle removes it.",
+  "tlc": {
+   "comment": "tv.fix-schedule (expected PASS): A cycle's turn sets a schedule. A late prompt of an earlier cycle leaves it; the end of its own cycle removes it.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "TRUE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [
+    "Prop_StoredForward"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-full-queue",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-full-queue.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [
+   "Prop_StoredForward",
+   "Prop_TaskReachesModel"
+  ],
+  "deadlock": false,
+  "note": "The session's queue holds one prompt. A cycle whose prompt it cannot take fails at once; a second copy of a prompt that waits or has run fails nothing.",
+  "tlc": {
+   "comment": "tv.fix-full-queue (expected PASS): The session's queue holds one prompt. A cycle whose prompt it cannot take fails at once; a second copy of a prompt that waits or has run fails nothing.",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "QueueCap": "1",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [
+    "Prop_StoredForward",
+    "Prop_TaskReachesModel"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-regeneration",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-regeneration.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [
+   "Prop_StoredForward"
+  ],
+  "deadlock": false,
+  "note": "The conversation is regenerated while a turn is owed. The first turn that runs brings the resume package.",
+  "tlc": {
+   "comment": "tv.fix-regeneration (expected PASS): The conversation is regenerated while a turn is owed. The first turn that runs brings the resume package.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "1",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [
+    "Prop_StoredForward"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-queued-leaves-parked",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-queued-leaves-parked.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports).",
+  "tlc": {
+   "comment": "tv.fault-queued-leaves-parked (expected safety): A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"queued-leaves-parked\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-late-ends-schedule",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-late-ends-schedule.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A late prompt of an ended cycle removes the live cycle's schedule (Inv_LiveScheduleKept).",
+  "tlc": {
+   "comment": "tv.fault-late-ends-schedule (expected safety): A late prompt of an ended cycle removes the live cycle's schedule (Inv_LiveScheduleKept).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "TRUE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"late-ends-schedule\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-silent-loss",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-silent-loss.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A prompt that the full queue cannot take is only traced (Inv_TaskNotLost).",
+  "tlc": {
+   "comment": "tv.fault-silent-loss (expected safety): A prompt that the full queue cannot take is only traced (Inv_TaskNotLost).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "0",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"silent-loss\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-copy-of-waiting",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-copy-of-waiting.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A second copy of a prompt that still waits is queued (Inv_OneCopyWaits).",
+  "tlc": {
+   "comment": "tv.fault-copy-of-waiting (expected safety): A second copy of a prompt that still waits is queued (Inv_OneCopyWaits).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"copy-of-waiting\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-package-in-turn",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-package-in-turn.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The resume package is part of the owed turn, which is not run (Inv_PackageDelivered).",
+  "tlc": {
+   "comment": "tv.fault-package-in-turn (expected safety): The resume package is part of the owed turn, which is not run (Inv_PackageDelivered).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "1",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"package-in-turn\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.limit-older-worker-after",
+  "module": "WfTurnVisit",
+  "config": "tv.limit-older-worker-after.cfg",
+  "mode": "proposal",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NewWorkerDrops"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Known limit: an older worker started the cycle and stored no visit. A new worker drops the cycle's later turn, also when the roll-out is over.",
+  "tlc": {
+   "comment": "tv.limit-older-worker-after (expected safety): Known limit: an older worker started the cycle and stored no visit. A new worker drops the cycle's later turn, also when the roll-out is over.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "1",
+    "MaxFail": "0",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"mixed\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NewWorkerDrops"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.wit-hard-paths-2",
+  "module": "WfTurnVisit",
+  "config": "tv.wit-hard-paths-2.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_HardPaths2"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Witness: a queued prompt takes reports given back after it was queued, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
+  "tlc": {
+   "comment": "tv.wit-hard-paths-2 (expected safety): Witness: a queued prompt takes reports given back after it was queued, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "QueueCap": "4",
+    "Schedules": "TRUE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_HardPaths2"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.wit-hard-paths-3",
+  "module": "WfTurnVisit",
+  "config": "tv.wit-hard-paths-3.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_HardPaths3"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Witness: a full queue, and a resume package that outlives a held turn whose cycle is over, in one behaviour.",
+  "tlc": {
+   "comment": "tv.wit-hard-paths-3 (expected safety): Witness: a full queue, and a resume package that outlives a held turn whose cycle is over, in one behaviour.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "1",
+    "Schedules": "FALSE",
+    "MaxRegen": "1",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_HardPaths3"
    ],
    "properties": [],
    "deadlock": false

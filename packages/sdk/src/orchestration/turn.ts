@@ -36,6 +36,7 @@ import {
     releaseAffinity,
     restorePendingChildDigest,
     takeChildDigestForTurn,
+    takeParkedChildDigest,
     versionedContinueAsNew,
     wrapWithResumeContext,
     writeCommandResponse,
@@ -454,7 +455,7 @@ export function* processPrompt(
     refused?: { note?: string },
 ): Generator<any, void, any> {
     const { ctx, state } = runtime;
-    const childDigest = runtime.turnChildDigest?.updates.length ? runtime.turnChildDigest : null;
+    let childDigest = runtime.turnChildDigest?.updates.length ? runtime.turnChildDigest : null;
     runtime.turnChildDigest = null;
     // PR 270: a failed turn's report still owed is made before the next turn (no yield when none is owed).
     yield* settleWorkflowTurnFailure(runtime);
@@ -520,6 +521,12 @@ export function* processPrompt(
         turnSystemPrompt = mergePrompt(turnSystemPrompt, extractedPrompt.systemPrompt);
         if (carriedOnlyTurn) turnSystemPrompt = mergePrompt(mergePrompt(turnSystemPrompt, splitPrompt.note), carriedResumeNote);
     }
+    if (!ownedRetryMayAdopt) {
+        // Issue 584: the updates that a turn that was not run gave back go with this one.
+        const parked = takeParkedChildDigest(runtime, childDigest);
+        turnSystemPrompt = mergePrompt(turnSystemPrompt, parked.note);
+        childDigest = parked.digest;
+    }
     if (prompt && state.runtimeModelNotice && !ownedRetryMayAdopt) {
         turnSystemPrompt = mergePrompt(turnSystemPrompt, state.runtimeModelNotice);
         state.runtimeModelNotice = undefined;
@@ -542,13 +549,17 @@ export function* processPrompt(
     // changes every wake-up in the system message rewrote the request prefix
     // and cost the whole provider cache behind it (chk: 12% hit vs 93–99%).
     // See prompt-system-context.ts.
-    state.config.turnSystemPrompt = turnSystemPrompt;
+    // Issue 584: the resume package of an unproven epoch comes first. It belongs to the conversation, not to this turn, so
+    // neither a kept turn nor a retry holds it.
+    const sentSystemPrompt = mergePrompt(state.epochBootstrap, turnSystemPrompt);
+    state.config.turnSystemPrompt = sentSystemPrompt;
     state.config.systemContextInPrompt = true;
     // Issue 584: what this attempt starts with, before the note goes into the prompt.
     runtime.turnAttempt = {
         prompt, note: turnSystemPrompt, bootstrap: promptIsBootstrap, requiredTool, cycleOrigin, clientMessageIds, sender, attachments,
         retryCount: state.retryCount, promptRecorded, childDigest,
     };
+    const sentPrompt = appendSystemContextBlock(prompt, sentSystemPrompt);
     prompt = appendSystemContextBlock(prompt, turnSystemPrompt);
 
     ctx.traceInfo(`[turn ${state.iteration}] session=${runtime.input.sessionId} prompt="${prompt.slice(0, 80)}"`);
@@ -647,7 +658,7 @@ export function* processPrompt(
         state.thrownTurnKey = null;
         const heldAttachments = sanitizePromptAttachmentRefs(
             (state.budgetStash ?? []).flatMap((entry) => entry.attachments ?? []));
-        const turnTask = runtime.session.runTurn(prompt, promptIsBootstrap, state.iteration, {
+        const turnTask = runtime.session.runTurn(sentPrompt, promptIsBootstrap, state.iteration, {
             ...(runtime.options.parentSessionId ? { parentSessionId: runtime.options.parentSessionId } : {}),
             nestingLevel: runtime.options.nestingLevel,
             // Session regeneration: scope the worker's store access to the
@@ -710,10 +721,12 @@ export function* processPrompt(
             const snapVersion = Number((turnResult as any)?.snapshotVersion);
             const proven = Number.isFinite(snapVersion) && snapVersion >= 1
                 ? true
-                : (!state.blobEnabled && resultType !== "error" && resultType !== "stopped");
+                // Issue 584: nor does a gate's refusal prove it: no turn ran.
+                : (!state.blobEnabled && resultType !== "error" && resultType !== "stopped" && !timerGate(turnResult));
             if (proven) {
                 const commit = state.pendingEpochCommit;
                 state.epochStartPending = false;
+                state.epochBootstrap = undefined;
                 state.pendingEpochCommit = null;
                 const nowMs: number = yield ctx.utcNow();
                 yield runtime.manager.recordRegenerated(runtime.input.sessionId, {
@@ -1336,6 +1349,7 @@ function heldPromptRecorded(result: TurnResult, isBootstrap: boolean | undefined
  */
 // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Refuse
 // TLA+: docs/formal/session-orchestration/OwnedRetry.tla GateRefuses
+// TLA+: docs/formal/session-orchestration/OpeningPrompt.tla KeepRefused
 function keepRefusedTurn(runtime: DurableSessionRuntime, result: TurnResult): boolean {
     const turn = runtime.turnAttempt;
     if ((result as any).workflowStep !== true || !turn) return false;
@@ -1644,7 +1658,8 @@ export function* handleTurnResult(
             // that the wait goes on after it (as holdForWorkspace).
             const kept = budgetRefusal && keepRefusedTurn(runtime, result);
             if (!kept || timerGate(state.interruptedWaitTimer)) state.interruptedWaitTimer = null;
-            ensureTaskContext(runtime, sourcePrompt);
+            // Issue 584: a kept turn has told the model nothing yet, and may never run: its prompt is not the session's task.
+            if (!kept) ensureTaskContext(runtime, sourcePrompt);
 
             // ── a gate refusal must not destroy the prompt that asked ──
             //
@@ -1819,6 +1834,8 @@ export function* handleTurnResult(
             // Issue 584: a turn that was not run gives back the sub-agents' updates that its text held. They go with the next
             // turn; they start none, or a session between two visits would start turns that are not run, one after another.
             // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla NotRun
+            // TLA+: docs/formal/session-orchestration/DigestWindow.tla SkipPrompt, SkipDigestTurn
+            // TLA+: docs/formal/session-orchestration/ChildDelivery.tla SkipPrompt, SkipDigest
             if (result.notRun === true && runtime.turnAttempt?.childDigest) {
                 const { startedAtMs, updates } = runtime.turnAttempt.childDigest;
                 restorePendingChildDigest(runtime, { startedAtMs, updates, parked: true }, observedChronology);

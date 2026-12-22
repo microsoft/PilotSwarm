@@ -54,6 +54,7 @@ import {
 import { handleTurnResult, processPrompt, processTimer } from "./turn.js";
 import { validClientMessageIds , noteMessageSender, applySenderAttribution, maybeQueueSharedPreamble } from "./utils.js";
 import { intakeDueAtMs } from "./intake-machine.js";
+import { oweWorkflowPromptLoss } from "./workflow-turn-failure.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
 import {
     hasReadySignal,
@@ -364,6 +365,9 @@ function* reportUnstoredItems(runtime: DurableSessionRuntime, lostItems: any[], 
             maxItemBytes: MAX_FIFO_ITEM_BYTES,
         },
     }]);
+    // Issue 584: a Workflow visit whose prompt is lost would wait for its deadline. It fails now.
+    yield* oweWorkflowPromptLoss(runtime, lostIds,
+        `The step's prompt was not delivered: ${tooLarge > 0 ? "it is too large for the session's queue" : "the session's queue is full"}.`);
 }
 
 /**
@@ -441,6 +445,7 @@ function giveBackCarriedWork(
             .map((other) => carriedByItem.get(other))
             .filter((work): work is CarriedWork => work !== undefined);
         carriedByItem.delete(item);
+        takeQueuedChildDigest(runtime, item);
         if (carried.digest) {
             const laterEntries = laterWork.flatMap((work) => work.digest?.updates ?? []);
             const kept = carried.digest.updates.filter((entry) => !laterEntries.some((next) =>
@@ -464,14 +469,22 @@ function giveBackCarriedWork(
  * at dispatch, after the pass that queued it, still gives it back. The
  * markers only add to the item's size: when they would make it too large to
  * store, the digest's marker goes first, then the notice's, and the prompt is
- * queued as before (only that late give-back is lost).
+ * queued as before (only the notice's late give-back is lost).
+ *
+ * Issue 584: the digest is never dropped, because a turn that is not run gives
+ * it back too. Without room on the item it stays in the session's state, and
+ * the item names its key.
  */
 function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: CarriedWork): void {
     if (carried.rehydrationMessage !== undefined) item.carriedRehydrationMessage = carried.rehydrationMessage;
     if (carried.digest) item.carriedChildDigest = carried.digest;
     if (item.carriedChildDigest && isFifoItemTooLarge(item)) {
         delete item.carriedChildDigest;
-        runtime.ctx.traceInfo(`[drain] the queued prompt is too large to also carry its child digest for a late cancel; queued it without`);
+        const { queuedChildDigests } = runtime.state;
+        const key = String(Math.max(0, ...Object.keys(queuedChildDigests).map(Number)) + 1);
+        queuedChildDigests[key] = carried.digest!;
+        item.carriedChildDigestKey = key;
+        runtime.ctx.traceInfo(`[drain] the queued prompt is too large to also carry its child digest; the session keeps the digest`);
     }
     if (item.carriedRehydrationMessage !== undefined && isFifoItemTooLarge(item)) {
         delete item.carriedRehydrationMessage;
@@ -479,11 +492,26 @@ function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: Car
     }
 }
 
-/** The child updates that the prompts of one turn carry (markCarriedWork), as one digest; null when they carry none. */
-function childDigestOfPrompts(items: readonly any[]): PendingChildDigest | null {
+/** Room for a digest's key on a queued prompt (markCarriedWork): there are never more keys than queued prompts. */
+const CHILD_DIGEST_KEY_ROOM = { carriedChildDigestKey: "000000" };
+
+/** The child updates that a queued prompt carries (markCarriedWork), on its item or in the session's state; null when none. */
+function queuedChildDigestOf(runtime: DurableSessionRuntime, item: any): PendingChildDigest | null {
+    return childDigestOf(item?.carriedChildDigest) ?? runtime.state.queuedChildDigests[item?.carriedChildDigestKey] ?? null;
+}
+
+/** The same for a prompt that leaves the queue: the session's state no longer keeps them. */
+function takeQueuedChildDigest(runtime: DurableSessionRuntime, item: any): PendingChildDigest | null {
+    const digest = queuedChildDigestOf(runtime, item);
+    delete runtime.state.queuedChildDigests[item?.carriedChildDigestKey];
+    return digest;
+}
+
+/** The child updates that the prompts of one turn carry, as one digest; null when they carry none. */
+function takeChildDigestOfPrompts(runtime: DurableSessionRuntime, items: readonly any[]): PendingChildDigest | null {
     let joined: PendingChildDigest | null = null;
     for (const item of items) {
-        const digest = childDigestOf(item?.carriedChildDigest);
+        const digest = takeQueuedChildDigest(runtime, item);
         if (digest) joined = joined ? joinChildDigests(joined, digest, observedChronology) : digest;
     }
     return joined;
@@ -510,8 +538,8 @@ function giveBackDroppedPromptWork(runtime: DurableSessionRuntime, item: any, wh
     runningNow: readonly any[] = []): void {
     const { ctx, state } = runtime;
     const laterPrompts = later.filter((other) => other?.kind === "prompt");
-    const laterEntries = laterPrompts.flatMap((other) => childDigestOf(other.carriedChildDigest)?.updates ?? []);
-    const digest = childDigestOf(item?.carriedChildDigest);
+    const laterEntries = laterPrompts.flatMap((other) => queuedChildDigestOf(runtime, other)?.updates ?? []);
+    const digest = takeQueuedChildDigest(runtime, item);
     if (digest) {
         const kept = digest.updates.filter((entry) => !laterEntries.some((next) =>
             next.sessionId === entry.sessionId && childUpdateRank(next.updateType) >= childUpdateRank(entry.updateType)));
@@ -535,7 +563,11 @@ function duplicateClientMessageIds(
 ): string[] {
     if (ids.length === 0) return [];
     const recent = new Set(runtime.state.recentClientMessageIds);
-    return ids.filter((id) => recent.has(id) || pendingIds.has(id));
+    // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla SendAgain
+    // Issue 584: a prompt that still waits is known, however many ids came after it. A gate can hold a turn for hours.
+    const waiting = new Set([...(runtime.state.ownedRetry?.clientMessageIds ?? []),
+        ...queuedFifoItems(runtime).flatMap((item) => validClientMessageIds(item?.clientMessageIds))]);
+    return ids.filter((id) => recent.has(id) || pendingIds.has(id) || waiting.has(id));
 }
 
 function* recordDuplicatePrompt(
@@ -1204,10 +1236,11 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
         }
 
         if (msg.prompt) {
-            if (gateHoldsTurn(state) && isProviderWakeSender(msg.sender)) {
-                // Issue 584: the provider's budget changed. The refused turn asks the gate again; the wake itself starts none.
-                ctx.traceInfo(`[drain] a provider wake ended the ${timerGate(state.activeTimer)} wait of a refused turn`);
-                state.activeTimer = null;
+            if (state.ownedRetry?.refused && isProviderWakeSender(msg.sender)) {
+                // Issue 584: the provider's budget changed. The refused turn asks the gate again; the wake itself starts none,
+                // also when the gate's wait has ended already and that turn is next.
+                ctx.traceInfo(`[drain] a provider wake for a refused turn that is owed`);
+                if (gateHoldsTurn(state)) state.activeTimer = null;
                 continue;
             }
             const incomingClientMessageIds: string[] = validClientMessageIds(msg.clientMessageIds);
@@ -1376,7 +1409,8 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
 
             let carriedDigest: PendingChildDigest | undefined;
-            if (state.pendingChildDigest?.updates.length) {
+            // Issue 584: parked updates go with the next turn that starts (processPrompt), not with the next prompt that arrives.
+            if (state.pendingChildDigest?.updates.length && !state.pendingChildDigest.parked) {
                 const digestBefore = state.pendingChildDigest;
                 let withDigest: string;
                 if (msg.carriedSteersWake === true) {
@@ -1391,7 +1425,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 } else {
                     withDigest = flushPendingChildDigestIntoPrompt(runtime, userPrompt) ?? userPrompt;
                 }
-                if (isFifoItemTooLarge({ ...baseItem, prompt: withDigest })) {
+                if (isFifoItemTooLarge({ ...baseItem, ...CHILD_DIGEST_KEY_ROOM, prompt: withDigest })) {
                     // 1.0.82 (defect E): the digest stays buffered for a later
                     // turn rather than making this prompt too large to queue.
                     ctx.traceInfo(`[drain] the child digest would make the prompt too large to queue; kept the digest buffered`);
@@ -1792,6 +1826,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         const pendingAttachments = state.pendingAttachments;
         const pendingClientMessageIds = state.pendingClientMessageIds;
         const pendingSender = state.pendingSender;
+        runtime.turnChildDigest = state.promptChildDigest;
+        state.promptChildDigest = null;
         state.pendingPrompt = undefined;
         state.bootstrapPrompt = false;
         state.pendingRequiredTool = undefined;
@@ -1928,7 +1964,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                 mergedRequiredTool ??= state.pendingRequiredTool;
                 state.pendingRequiredTool = undefined;
                 runtime.intakeStimulus = "message";
-                runtime.turnChildDigest = childDigestOfPrompts([item, ...merged]);
+                runtime.turnChildDigest = takeChildDigestOfPrompts(runtime, [item, ...merged]);
                 yield* processPrompt(
                     runtime,
                     mergedPrompt,

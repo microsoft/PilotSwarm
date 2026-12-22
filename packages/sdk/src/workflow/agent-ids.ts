@@ -58,3 +58,11 @@ const CONTINUED_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-
 export function workflowAgentSessionContinues(invocation: { nodeExecutionId: string; childSessionId: string }): boolean {
     return CONTINUED_SESSION_ID.test(invocation.childSessionId) && invocation.childSessionId !== workflowAgentChildSessionId(invocation.nodeExecutionId);
 }
+
+/** The node execution a workflow agent visit's prompt id names (`workflow:<wf>:<run>:agent:<nx>`), or null. Pure. */
+export function workflowVisitOfPromptId(clientMessageId: unknown): string | null {
+    if (typeof clientMessageId !== "string" || !clientMessageId.startsWith("workflow:")) return null;
+    const at = clientMessageId.lastIndexOf(":agent:");
+    const id = at > 0 ? clientMessageId.slice(at + ":agent:".length) : "";
+    return /^nx-[0-9a-f]{1,64}$/.test(id) ? id : null;
+}

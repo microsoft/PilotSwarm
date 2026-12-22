@@ -34,7 +34,7 @@ two (the mark, the command), so that other steps can run between them; `CheckAll
 header). `Inv_OneLive` does not count an agent session whose end command is on its way.
 `RecheckSeesEnding` says whether the spawn's check sees an agent session whose end was asked while one of its turns
 runs (the code: no, its orchestration reads Running until the turn ends). `cases.tsv`, `cases.json` and
-`tlc-templates.json` (173 cases: 140 `WfContinuedSession` [89 before tf1 and i1] + 19 `WfBranchContinuedSession` + 14 `WfTurnVisit`) are written by
+`tlc-templates.json` (184 cases: 140 `WfContinuedSession` [89 before tf1 and i1] + 19 `WfBranchContinuedSession` + 25 `WfTurnVisit`) are written by
 
     I1_AFIX_HEAD=1e0ea856 I1_MERGE_HEAD=58e4d056 \
     G1B_HEAD=7024ef6f DRR1_HEAD=69d07073 DRR2_HEAD=5451a22e DRR1B_HEAD=7bd79a46 \
@@ -337,7 +337,11 @@ As in `../../session-orchestration/README.md`: `TLA_TOOLS=<dir with tla2tools.ja
 | `Inv_NoExpiredTask` | A task held until its cycle was over never runs in a later cycle's turn. |
 | `Inv_ReportOnce` | A sub-agent's report is in one place until the model has read it. |
 | `Inv_NoSpin` | A session between two cycles does not start dropped turns one after another. |
+| `Inv_RunningTurnTakesReports` | When a turn runs, it has every report that a turn which was not run gave back. |
+| `Inv_LiveScheduleKept` | No turn of another cycle removes the schedule of a cycle that is not over. |
+| `Inv_OneCopyWaits` | A cycle's prompt waits in one place only, whatever is delivered again. |
+| `Inv_PackageDelivered` | The first turn that runs in a regenerated conversation brings the resume package. |
 | `Prop_StoredForward` | The stored visit never moves back. |
 | `Prop_TaskReachesModel` | A cycle's task reaches the model, or the cycle is over. |
 
-See `CORRESPONDENCE-issue584.md` for the map to the code and the results (14 of 14 as expected).
+See `CORRESPONDENCE-issue584.md` for the map to the code and the results (25 of 25 as expected).

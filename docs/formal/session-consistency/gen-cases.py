@@ -21,13 +21,13 @@ import tlc_cases  # noqa: E402
 ORDER = ["MaxTurn", "MaxTry", "Head0", "Warm0", "DiskLoss",
          "BStore", "BLost", "BStale", "BCms", "BLock", "BCrash", "BRt", "BRefuse", "BSweep", "BStop", "BErr", "BDel",
          "BRead",
-         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Fault", "Fix"]
+         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Visit", "Fault", "Fix"]
 # Shipped code at the bound head: PR 505 is in (317 items 1 and 2, 386, 175) and issue 520 (F520, the guard); 317 item 3 and 466 are not.
 MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Warm0=False, DiskLoss=False,
             BStore=0, BLost=0, BStale=0, BCms=0, BLock=0, BCrash=0, BRt=0, BRefuse=0, BSweep=0, BStop=0, BErr=0, BDel=0,
             BRead=0,
             F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False, F520=True,
-            OldB=[], Fault="none", Fix=[])
+            OldB=[], Visit="off", Fault="none", Fix=[])
 
 P1 = ["Inv_SavedTurnKept", "Inv_TurnOnce", "Inv_TurnNotRunOnItself", "Inv_RunSeesSavedTurns"]
 P2 = ["Prop_HeadKeepsTurns", "Prop_VersionGrows", "Prop_NoLegacyOverVersioned"]
@@ -38,6 +38,7 @@ P6 = ["Inv_WarmOnlyOnHead", "Inv_MemoryIsDir"]
 P7 = ["Inv_UnsavedReplyRecorded"]
 P8 = ["Inv_DeleteClosesControls", "Inv_DeletedRowQuiet"]
 P9 = ["Inv_FailureStaysVisible"]
+P10 = ["Inv_StoredVisitIsNewestStarted", "Prop_StoredVisitForward"]     # issue 584; only where prompts name visits
 PROG = ["Inv_OrchWriteLands"]     # the safety form of "every prompt ends" (finding F12)
 ALL = ["TypeOK"] + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + PROG
 FENCES = ["fence-start", "fence-end", "fence-run"]
@@ -592,6 +593,28 @@ witness("wit.giveup-index-lossy-replay", "W_NoLossyReplay",
 witness("wit.fresh-by-design", "W_NoFreshByDesign",
         "A later turn of a session that never saved a turn creates a fresh session and leaves the store alone.",
         Head0="none", BStop=1)
+
+
+# ── Issue 584 (migration 0113): turn start stores the visit that its prompt names ───────────────────────────────
+for order, words in (("in-order", "prompts in the visits' order"), ("late-first", "a later visit's prompt first")):
+    case(f"visit.{order}", "promise", "PASS", ["TypeOK"] + P10,
+         f"Issue 584: {words}. Two CMS calls fail (applied or not), a lock is lost and a worker crashes: overlapping, "
+         "stale and repeated turn starts. The stored visit is the newest that a turn was started for.",
+         Visit=order, BCms=2, BLock=1, BCrash=1)
+case("visit.mixed", "promise", "PASS", ["TypeOK"] + P10,
+     "Issue 584: worker b runs a build without the 0109 client, so its cancelled attempts still start their turn.",
+     Visit="late-first", BCms=1, BLock=1, OldB=["b"])
+case("fault.visit-last", "fault", "safety", ["Inv_StoredVisitIsNewestStarted"],
+     "Issue 584: the last start wins. A late prompt moves the stored visit back.", Visit="late-first", Fault="visit-last")
+case("fault.visit-stale", "fault", "safety", ["Inv_StoredVisitIsNewestStarted"],
+     "Issue 584: a refused stale start writes its visit all the same, over the newer one.", Visit="in-order", BLock=1, BCms=2, BCrash=1,
+     Fault="visit-stale")
+case("fault.visit-apart", "fault", "safety", ["Inv_StoredVisitIsNewestStarted"],
+     "Issue 584: the visit is stored by a write of its own after the turn start, which can be lost.",
+     Visit="in-order", Fault="visit-apart")
+witness("wit.visit-hard-starts", "W_NoHardVisitStarts",
+        "Issue 584: one behaviour with a refused stale start, a start whose answer was lost and a start made again.",
+        Visit="in-order", BCms=2, BLock=1, BCrash=1)
 
 
 def tla(value):

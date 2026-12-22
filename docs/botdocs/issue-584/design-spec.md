@@ -58,6 +58,8 @@ There are two separate defects.
 
 **Rule 2.** A gate that refuses a turn of an agent step's session keeps that turn as data: words, note, ids, sender, images and required tool. When the gate's wait ends, the turn starts again as itself, before anything else.
 
+**Rule 3.** What belongs to the session does not end with a turn that is not run. That holds for sub-agents' reports, the resume package of a new conversation, and the current cycle's schedule.
+
 The same scenario with the fix. Steps that differ are bold.
 
 | Step | What happens | Stored visit |
@@ -79,7 +81,7 @@ The second path, a gate that refuses step 1's turn:
 | **4** | The gate's timer ends and the folder is attached. **The kept turn starts, with the same text and id. Turn start records the prompt and stores cycle 5.** | none |
 | 5 | The session message runs as the next turn, in cycle 5. | none |
 
-If cycle 5 is over at step 4, its kept turn is not run. The sub-agents' reports that it held are given back and go with the next turn. They never go into another visit's task text, and another visit's prompt never replaces the kept one.
+If cycle 5 is over at step 4, its kept turn is not run. The reports that it held are given back, and the next turn that starts takes them. That is also true when cycle 6's prompt was queued before. Another visit's prompt never replaces the kept one.
 
 ### Contracts
 
@@ -92,6 +94,11 @@ If cycle 5 is over at step 4, its kept turn is not run. The sub-agents' reports 
 | Gate refusal | Has `workflowStep: true` when the Workflow store names the session as an agent step's. A failed read fails the attempt, which is retried. |
 | Turn that is not run | Has `notRun: true`, so the session gives its reports back. |
 | `ownedRetry.refused` | The kept turn, in the slot that already holds a failed turn's retry. It is due when no gate's timer is armed. |
+| A report's data | A turn's text holds reports as text. The same reports stay as data until the turn has run. The queued prompt carries them, or the session's state when the prompt has no room. An agent wait's result is kept the same way. |
+| A given-back report | It starts no turn. Every turn that starts takes it. A newer report of the same sub-agent in that turn's text replaces it. |
+| Schedule (`cron`, `cron_at`) | It belongs to the newest visit that a turn was started for. A late turn of an earlier visit leaves it. |
+| Duplicate prompt | A prompt whose id is owed or queued is known, however many ids came later. |
+| Prompt that the session's queue cannot take | The visit that it names fails at once with `execution_failed`. The report is owed until it is made. A visit that a turn has started for is left alone. A lost message that names no visit makes no report. |
 
 The slot of the failed turn's retry already gives what a refused turn needs: it goes before every other turn, and every continue-as-new carries it. What arrives meanwhile stays in the session's own queue.
 
@@ -100,10 +107,10 @@ What ends the wait of a kept turn:
 | Event | Effect |
 |---|---|
 | The gate's timer fires; "retry now"; a workspace set or clear | The kept turn starts. No wake text is sent. |
-| The provider's wake message, known by its stamped sender | The kept turn starts. The wake starts no turn. |
+| The provider's wake message, known by its stamped sender | The kept turn starts. The wake starts no turn, nor does a second one before the kept turn runs. |
 | Another prompt arrives | It is queued as it is. The gate is asked once for each arrival. |
 | A model switch | The kept turn starts on the new model. |
-| A context regeneration | The kept turn is the first of the new conversation. Its note starts with the resume package. |
+| A context regeneration | The kept turn is the first of the new conversation. The resume package is sent with every turn until one has run. |
 
 ### What this adds
 
@@ -111,25 +118,34 @@ What ends the wait of a kept turn:
 |---|---|
 | Column | `sessions.workflow_turn_visit` |
 | SQL functions | `cms_workflow_newest_visit`; `cms_turn_start` with a sixth argument |
+| Migration | `0113_workflow_turn_visit`, exported as `workflowTurnVisitMigration` |
 | Optional argument | `SessionCatalog.turnStart(…, promptIds?)` |
+| Store method | `WorkflowStore.readStoredTurnVisit` |
+| Database reads | Turn start that names a visit: one call of `cms_workflow_newest_visit`. A gate's refusal, in every session of a deployment with a Workflow store: one `readWorkflowLineage`. A turn that names an ended visit: one more `readTurnVisit`. |
 | Optional result fields | `workflowStep` on a gate's wait; `notRun` on a stopped turn |
-| Optional orchestration input fields | `ownedRetry.refused`, `ownedRetry.note`, `ownedRetry.childDigest`, `pendingChildDigest.parked` |
-| Module exports, internal | `PROVIDER_WAKE_SENDER`, `isProviderWakeSender` in `provider-budgets.ts` |
-| Events, flags, settings | None |
+| Optional activity input field | `undelivered` of `reportWorkflowAgentTurnFailure` |
+| Optional orchestration input fields | `ownedRetry.refused`, `ownedRetry.note`, `ownedRetry.childDigest`, `pendingChildDigest.parked`, `promptChildDigest`, `queuedChildDigests`, `epochBootstrap`, `workflowPromptLoss` |
+| Optional field of a queued prompt | `carriedChildDigestKey` |
+| Session state, in memory | `promptChildDigest`, `queuedChildDigests`, `epochBootstrap`, `workflowPromptLoss`; for one turn: `runtime.turnAttempt`, `runtime.turnChildDigest`, `RetryContext.childDigest` |
+| Exports of `provider-budgets.ts` | `PROVIDER_WAKE_SENDER`, `isProviderWakeSender` |
+| Exports of `orchestration/state.ts` | `TurnAttempt`, `gateHoldsTurn`, `childDigestOf` (moved from `queue.ts`) |
+| Exports of `orchestration/lifecycle.ts` | `joinChildDigests`, `takeChildDigestForTurn`, `takeParkedChildDigest`, `observedChronology` (moved from `queue.ts`) |
+| Export of `orchestration/workflow-turn-failure.ts` | `oweWorkflowPromptLoss` |
+| Public package exports, events, flags, settings | None |
 
 ## (f) What the fix does not cover
 
 | Case | Example | Why |
 |---|---|---|
 | A step that is already stalled at the upgrade | Cycle 5's prompt was never recorded. The backfill finds only cycle 4. The step still waits for its deadline. | The database does not hold the missing fact. |
-| An older worker in a mixed fleet | An old worker runs a wait's turn after a new worker started cycle 5. The old worker still searches the records. | Only its writes are corrected. The case ends with the roll-out. |
+| An older worker reads, in a mixed fleet | An old worker runs a wait's turn after a new worker started cycle 5. The old worker still searches the records. | The case ends with the roll-out. |
+| An older worker starts a cycle, in a mixed fleet | An old worker starts cycle 5 from the prompt of the repro. It records a note without ids, so nothing is stored. A new worker then drops cycle 5's later turns, also after the last old worker is gone. | The old worker passes no id. The case ends with that cycle. The next cycle that a new worker starts is stored. |
 | A session on orchestration 1.0.88 or older | A gate refuses a cycle's prompt before the session moves to 1.0.89. | A frozen version does not change. |
 | A message of a turn that is not run | Cycle 5 is over and cycle 6 has not started. Another session's message starts a turn. The turn is not run, and its message is in the transcript only. | A turn between two cycles has no live cycle. Child updates are given back; other messages are not. |
-| A child update in a prompt near the size limit | A 60 KB prompt carries a report. The queue drops the report's data copy to fit. If the turn is not run, the report is not given back. | An existing size rule of the queue. |
 | The transcript of a prompt with a report behind it | Cycle 5's prompt is recorded as a system note, not as a prompt. | It no longer decides anything. The model gets the same text. |
 | "Original user request" in a resume note | In cycle 5 the note quotes the session's first task. | The session keeps one task text for its whole life. It is a separate change. |
 
-**Item 4 of the issue (fail loudly) is left out.** The proposed check is "a turn was refused for a decided visit while a newer visit is pending". That is also true in the normal gap between the opening of a visit and the arrival of its prompt. A sub-agent's report in that gap would fail a healthy step. The final design also removes the states that the check was for:
+**Item 4 of the issue (fail loudly) is done for a lost prompt, and left out as a general check.** A prompt that the session's queue cannot take is a known loss with exact ids, so its cycle fails at once. The proposed general check is "a turn was refused for a decided visit while a newer visit is pending". That is also true in the normal gap between the opening of a visit and the arrival of its prompt. A sub-agent's report in that gap would fail a healthy step. The final design also removes the states that the check was for:
 
 - A turn cannot run for a visit without storing it: both happen after the same transaction.
 - If turn start fails, the turn fails. It is retried, and when the retries are spent the existing failure report decides the visit at once.
@@ -154,13 +170,13 @@ The change is additive: no export, route, tool, argument, event or setting is re
 |---|---|
 | Older workers | Migration 0113 keeps the five-argument function. An older worker still starts turns, and its call stores the visit that its records name. |
 | Rollback | An older build ignores the column. |
-| Backfill | It runs once, for the sessions of runs that have not ended, from the prompt ids that the records hold now. A session keeps the visit that it would have used before the upgrade. |
-| Lock | The migration adds a nullable column (`lock_timeout` 5 s) and updates only the sessions of live runs. |
+| Backfill | It runs once, for the sessions of runs that have not ended, from the prompt ids that the records hold now. It takes the newest visit in the store's order. That is the visit that the session used before the upgrade, or a newer one when a late prompt was recorded last. |
+| Lock | The migration is one transaction, so `ALTER TABLE` locks `sessions` for all reads and writes until the backfill ends. Measured: 0.64 s for 50 live sessions with 20 visits and 40,000 events each. `lock_timeout` (5 s) limits only the wait for the lock. The backfill stays in the transaction, because a turn that starts between the two would be missed. |
 | Orchestration version | `git tag --contains 770919024` (the commit that opened 1.0.89) lists no tag, and `v0.8.27` has 1.0.88 as its latest version. So 1.0.89 is edited in place. Frozen versions are not touched. |
-| Ordinary sessions | Without `workflowStep` the gates keep their stash, their records and their wake texts. |
+| Ordinary sessions | Without `workflowStep` the gates keep their stash, their records and their wake texts. Two rules apply to every session. A prompt whose id is still queued is a duplicate. A gate's refusal no longer counts as the first turn of a regenerated conversation in a session without a session store. |
 | Reset of the column | Not needed. An agent step's session id is derived from its run and is never used again. `readTurnVisit` accepts only visits of that session. |
 
-The model `docs/formal/workflow/continued-session/WfTurnVisit.tla` covers both rules. `OwnedRetry.tla` covers the slot.
+Models: `WfTurnVisit.tla` (new) covers the three rules. `TurnConsistency.tla` covers the write in turn start. `OwnedRetry.tla`, `OpeningPrompt.tla`, `DigestWindow.tla` and `ChildDelivery.tla` cover the parts of the orchestration that change.
 
 ## (i) Rules relaxed for this change
 

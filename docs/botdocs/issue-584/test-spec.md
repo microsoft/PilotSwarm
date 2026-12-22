@@ -19,7 +19,8 @@ $VITEST test/local/workflow-branch-session-continue-store.test.js test/local/wor
 node --test test/unit/*.test.mjs
 # The models (TLA_TOOLS holds tla2tools.jar 1.7.4)
 docs/formal/workflow/continued-session/run-tlc.sh   # cases tv.*
-docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry
+docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry, OpeningPrompt, DigestWindow, ChildDelivery
+docs/formal/session-consistency/run-tlc.sh          # cases visit.*, fault.visit-*, wit.visit-*
 ```
 
 ## New tests
@@ -52,6 +53,22 @@ docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry
 | 13 | An opening prompt that was recorded is not recorded again. | R, O | Same on main (R) |
 | 14 | A real worker: a later cycle, a durable sub-agent, a `wait` that is armed, the sub-agent's result, and the cycle completes. | W | The cycle's turns are dropped |
 
+Cases added after the first review. They fail on the first version of this change, with three exceptions. Case 16 and case 20 at the workspace gate also passed there. Case 25 failed there only because it uses the new `readStoredTurnVisit`.
+
+| # | Case | Tests |
+|---|---|---|
+| 15 | The next visit's prompt is queued before the ended visit's held turn gives its report back. No message follows. The next visit's turn brings the report. | R, O |
+| 16 | The queued prompt holds a newer report of the same sub-agent. Only the newer one is told. | O |
+| 17 | A report behind a prompt near the queue's size limit is given back, on both sides of the limit. | O |
+| 18 | An agent wait's result is refused, and its visit ends. The next visit gets the result. | O |
+| 19 | A late prompt of an ended visit leaves the open visit's `cron` and `cron_at` schedule. The schedule ends with its own visit. | R |
+| 20 | A held task that never ran is in no later turn's configuration, and not in the session's task context. | R, O |
+| 21 | Two provider wakes, and a message and then a wake, in one pass. The wakes start no turn. | O |
+| 22 | A regenerated conversation whose first turn is not run. The next turn brings the resume package, once, with and without a session store. | O |
+| 23 | The queue is full. The visit whose prompt is lost fails at once, also when the first report fails. The held visit is not touched. | R, S |
+| 24 | A second copy of a held or a queued prompt after 21 other ids. It starts no turn. | O |
+| 25 | Stale, overlapping and repeated turn starts. Only a start that is not stale moves the stored visit, and only forward. | S |
+
 `O` has more cases:
 
 - what ends a gate's wait: the provider's wake, "retry now", a workspace change, a model switch and a context regeneration;
@@ -62,8 +79,8 @@ docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry
 
 | Case | Test |
 |---|---|
-| The migration runs on a database with a live continued session, a live one without records, and an ordinary session. The first gets its newest visit, the others stay `NULL`. A second run changes nothing. | S |
-| An older worker's five-argument call stores the visit that its own prompt record names. | S |
+| The migration runs on a database with a live continued session, a live one without records, and an ordinary session. The first gets its newest visit, the others stay `NULL`. A second run keeps a stored value, also when the records name a later visit by then. | S |
+| An older worker's five-argument call with a known id and a new one. The record is not written, and the visit is stored all the same. | S |
 | An older worker's four-argument call still resolves. | `turn-control-cms.test.js` (existing) |
 
 ## Existing tests that changed

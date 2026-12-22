@@ -25,7 +25,8 @@
       "ProtectRank",
       "PreserveFirst",
       "AttachToPrompt",
-      "RestoreQueuedDigest"
+      "RestoreQueuedDigest",
+      "NotRun"
     ],
     "lists": "block",
     "deadlockFirst": true
@@ -47,6 +48,7 @@
       "B",
       "T",
       "MaxPrompts",
+      "MaxSkip",
       "Fault"
     ],
     "lists": "block",
@@ -287,7 +289,9 @@
       "ReadCanFail",
       "ForeignHandoff",
       "EarlyError",
-      "Gates"
+      "Gates",
+      "Keep",
+      "MaxKeep"
     ],
     "lists": "block",
     "deadlockFirst": true

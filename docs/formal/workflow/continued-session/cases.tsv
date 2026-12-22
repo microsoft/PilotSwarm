@@ -171,3 +171,14 @@ tv.fault-join	tv.fault-join.cfg	WfTurnVisit
 tv.fault-drop-reports	tv.fault-drop-reports.cfg	WfTurnVisit
 tv.fault-restart-reports	tv.fault-restart-reports.cfg	WfTurnVisit
 tv.wit-hard-paths	tv.wit-hard-paths.cfg	WfTurnVisit
+tv.fix-schedule	tv.fix-schedule.cfg	WfTurnVisit
+tv.fix-full-queue	tv.fix-full-queue.cfg	WfTurnVisit
+tv.fix-regeneration	tv.fix-regeneration.cfg	WfTurnVisit
+tv.fault-queued-leaves-parked	tv.fault-queued-leaves-parked.cfg	WfTurnVisit
+tv.fault-late-ends-schedule	tv.fault-late-ends-schedule.cfg	WfTurnVisit
+tv.fault-silent-loss	tv.fault-silent-loss.cfg	WfTurnVisit
+tv.fault-copy-of-waiting	tv.fault-copy-of-waiting.cfg	WfTurnVisit
+tv.fault-package-in-turn	tv.fault-package-in-turn.cfg	WfTurnVisit
+tv.limit-older-worker-after	tv.limit-older-worker-after.cfg	WfTurnVisit
+tv.wit-hard-paths-2	tv.wit-hard-paths-2.cfg	WfTurnVisit
+tv.wit-hard-paths-3	tv.wit-hard-paths-3.cfg	WfTurnVisit

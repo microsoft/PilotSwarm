@@ -8,6 +8,7 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { reportWorkflowAgentTurnFailure } from "../../src/workflow/agent-turn-failure.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowAgentSessionId, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
@@ -129,14 +130,20 @@ describe("issue 584: the stored turn visit", () => {
 
     it("a worker older than the migration (five arguments, no prompt ids) stores the visit its own prompt record names", { timeout: TIMEOUT }, () => withCatalog(async ({ catalog, pool, schema }) => {
         const run = await continuedRun(catalog);
+        const stored = async () => (await pool.query(`SELECT workflow_turn_visit AS v FROM "${schema}".sessions WHERE session_id = $1`, [run.session])).rows[0].v;
         const a = await run.visit(1);
         const start = (turn, records) => pool.query(`SELECT "${schema}".cms_turn_start($1, $2, $3::jsonb, $4::text, $5::text) AS r`,
             [run.session, turn, JSON.stringify(records), "old", `old-${turn}`]);
         await start(0, [record("A", [run.pid(a)])]);
+        expect(await stored()).toBe(a);
         await run.end(a);
         const b = await run.visit(2);
-        await start(1, [record("B", [run.pid(b)])]);
+        // One turn with both prompts: the record is not written again, because A's id is known. The transcript never names B.
+        await start(1, [record("A and B", [run.pid(a), run.pid(b)])]);
+        expect((await catalog.getSessionEventsBefore(run.session, Number.MAX_SAFE_INTEGER, 50, ["user.message"])).map((event) => event.data.content)).toEqual(["A"]);
+        expect(await stored()).toBe(b);
         await start(2, [record("a sub-agent's update")]);
+        expect(await stored()).toBe(b);
         expect(await run.store.readTurnVisit(run.session, [])).toEqual({ nodeExecutionId: b, open: true, inherited: true });
     }));
 
@@ -154,10 +161,48 @@ describe("issue 584: the stored turn visit", () => {
         const stored = async id => (await pool.query(`SELECT workflow_turn_visit AS v FROM "${schema}".sessions WHERE session_id = $1`, [id])).rows[0].v;
         await pool.query(sql);
         expect([await stored(run.session), await stored(untouched.session), await stored(plain)]).toEqual([b, null, null]);
+        // A second run keeps a stored value: the transcript now names a later visit, and the value stays.
+        await run.end(b);
+        const c = await run.visit(3);
+        await catalog.recordEvents(run.session, [record("C", [run.pid(c)])]);
         await pool.query(sql);
         expect(await stored(run.session)).toBe(b);
-        // The sessions keep working: the next turn without ids works for B.
+        await pool.query(`UPDATE "${schema}".sessions SET workflow_turn_visit = NULL WHERE session_id = $1`, [run.session]);
+        await pool.query(sql);
+        expect(await stored(run.session)).toBe(c);
+        // The sessions keep working: the next turn without ids works for C.
         await catalog.turnStart(run.session, 5, [], "w", "t5", []);
-        expect(await run.store.readTurnVisit(run.session, [])).toEqual({ nodeExecutionId: b, open: true, inherited: true });
+        expect(await run.store.readTurnVisit(run.session, [])).toEqual({ nodeExecutionId: c, open: true, inherited: true });
+    }));
+
+    it("a stale, an overlapping and a repeated turn start: only the turn that is not stale moves the stored visit, and only forward", { timeout: TIMEOUT }, () => withCatalog(async ({ catalog }) => {
+        const run = await continuedRun(catalog);
+        const a = await run.visit(1);
+        await run.end(a);
+        const b = await run.visit(2);
+        const start = (turn, attempt, visit) => catalog.turnStart(run.session, turn, [record(visit, [run.pid(visit)])], "w", attempt, [run.pid(visit)]);
+        await start(3, "t3", a);
+        // Turn 2 is stale: it names a later visit, and stores nothing.
+        expect(await start(2, "t2", b)).toHaveProperty("stale");
+        expect(await run.store.readStoredTurnVisit(run.session)).toBe(a);
+        // The commit's answer is lost, so the attempt starts its turn again, beside another attempt of the same turn.
+        await Promise.all([start(4, "t4", b), start(4, "t4", b), start(4, "t4-again", b)]);
+        expect(await run.store.readStoredTurnVisit(run.session)).toBe(b);
+        await start(5, "t5", a);
+        expect(await run.store.readStoredTurnVisit(run.session)).toBe(b);
+    }));
+
+    it("the report of a lost prompt fails the visit that the prompt names, and none that a turn has started for", { timeout: TIMEOUT }, () => withCatalog(async ({ catalog }) => {
+        const [run, other] = [await continuedRun(catalog), await continuedRun(catalog)];
+        const report = (...clientMessageIds) => reportWorkflowAgentTurnFailure({ store: run.store, client: null },
+            { sessionId: run.session, clientMessageIds, cause: "The step's prompt was not delivered.", undelivered: true });
+        const a = await run.visit(1);
+        await catalog.turnStart(run.session, 0, [], "w", "t0", [run.pid(a)]);
+        // A second copy of a running visit's prompt, a message, and another session's visit: nothing was lost for this session's visits.
+        expect(await report(run.pid(a), "m-1", other.pid(await other.visit(1)))).toEqual({ decided: [], reason: "no_visit" });
+        await run.end(a);
+        const b = await run.visit(2);
+        expect(await report("m-2", run.pid(b))).toEqual({ decided: [b], reason: "decided" });
+        expect(await report(run.pid(b))).toEqual({ decided: [], reason: "already_decided" });
     }));
 });

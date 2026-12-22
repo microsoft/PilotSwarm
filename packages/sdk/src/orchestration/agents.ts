@@ -8,6 +8,8 @@ import type {
 } from "../types.js";
 import {
     clearPendingChildDigest,
+    joinChildDigests,
+    observedChronology,
     publishStatus,
     queueFollowup,
     writeCommandResponse,
@@ -741,6 +743,26 @@ export function* finalizePendingShutdown(runtime: DurableSessionRuntime): Genera
     yield* cancelSession(runtime, shutdown.reason, shutdown.commandId, shutdown.mode === "delete", shutdown.requestedBy);
 }
 
+/**
+ * Issue 584: the follow-up of an agent wait holds the sub-agents' results as text. Keep them as data too, so that its turn can
+ * give them back when it is not run: each buffered update, and for a target with none, the result that the follow-up tells.
+ */
+function keepAgentWaitResults(runtime: DurableSessionRuntime, targetIds: readonly string[]): void {
+    const { state } = runtime;
+    const buffered = state.pendingChildDigest?.updates ?? [];
+    const told = state.subAgents
+        .filter((agent) => targetIds.includes(agent.orchId) && !buffered.some((entry) => entry.sessionId === agent.sessionId))
+        .map((agent) => ({
+            sessionId: agent.sessionId,
+            updateType: agent.status === "failed" || agent.status === "cancelled" ? agent.status : "completed",
+            ...(agent.result ? { content: agent.result } : {}),
+            observedAtMs: 0,
+        }));
+    if (buffered.length + told.length === 0) return;
+    const digest: PendingChildDigest = { startedAtMs: 0, updates: [...told, ...buffered], parked: true };
+    state.promptChildDigest = state.promptChildDigest ? joinChildDigests(state.promptChildDigest, digest, observedChronology) : digest;
+}
+
 export function* maybeResolveAgentWaitCompletion(runtime: DurableSessionRuntime): Generator<any, boolean, any> {
     const { state } = runtime;
     const allSettled = state.waitingForAgentIds?.every((targetId) => {
@@ -757,6 +779,7 @@ export function* maybeResolveAgentWaitCompletion(runtime: DurableSessionRuntime)
     }
 
     queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, state.waitingForAgentIds));
+    keepAgentWaitResults(runtime, state.waitingForAgentIds);
     state.waitingForAgentIds = null;
     clearPendingChildDigest(runtime);
     state.activeTimer = null;
@@ -1227,6 +1250,7 @@ export function* handleSubAgentAction(
 
             if (stillRunning.length === 0) {
                 queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, targetIds));
+                keepAgentWaitResults(runtime, targetIds);
                 return true;
             }
 

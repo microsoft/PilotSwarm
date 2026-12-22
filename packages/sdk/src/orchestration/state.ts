@@ -196,6 +196,10 @@ export interface DurableSessionState {
     /** Test only: the retry schedule in milliseconds, replacing WORKSPACE_RETRY_SCHEDULE_SECONDS. */
     workspaceRetryScheduleMs?: number[];
     pendingChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates that `pendingPrompt`'s text holds (an agent wait's result), as data. */
+    promptChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates of queued prompts too large to carry them (queue.ts markCarriedWork), by the item's key. */
+    queuedChildDigests: Record<string, PendingChildDigest>;
     /** 1.0.82: child status lookups put off behind queued user work (see OrchestrationInput). */
     deferredChildProbes: DeferredChildProbe[];
     pendingShutdown: PendingShutdownState | null;
@@ -239,6 +243,8 @@ export interface DurableSessionState {
      * turn's result is recorded.
      */
     epochStartPending: boolean;
+    /** Issue 584: the resume package of an epoch that starts with a refused turn, sent until that epoch is proven. */
+    epochBootstrap?: string;
     /** In-flight regeneration pipeline (cleared at the flip and on abort). */
     regen: RegenState | null;
     /** iteration at the current epoch's start (min-age gate baseline). */
@@ -293,6 +299,8 @@ export interface DurableSessionState {
      * (workflow-turn-failure.ts): null when none is owed. Carried by every continue-as-new while owed.
      */
     workflowTurnFailure: WorkflowTurnFailureReport | null;
+    /** Issue 584: the owed report of prompts that the session could not queue (workflow-turn-failure.ts). A later turn's success does not drop it. */
+    workflowPromptLoss: WorkflowTurnFailureReport | null;
 
     // ── Durable signals (1.0.89) ─────────────────────────────────
     /** Active `wait_for_signal` or `wait_for_any` park. */
@@ -858,6 +866,11 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? [...input.workspaceRetryScheduleMs]
             : undefined,
         pendingChildDigest: clonePendingChildDigest(input.pendingChildDigest),
+        promptChildDigest: childDigestOf(input.promptChildDigest),
+        queuedChildDigests: Object.fromEntries(Object.entries(input.queuedChildDigests ?? {}).flatMap(([key, value]) => {
+            const digest = childDigestOf(value);
+            return digest ? [[key, digest]] : [];
+        })),
         deferredChildProbes: Array.isArray(input.deferredChildProbes)
             ? input.deferredChildProbes
                 .filter((entry) => entry && typeof entry.sessionId === "string" && typeof entry.updateType === "string")
@@ -891,6 +904,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? input.transcriptEpoch
             : 0,
         epochStartPending: input.epochStartPending === true,
+        epochBootstrap: typeof input.epochBootstrap === "string" && input.epochBootstrap ? input.epochBootstrap : undefined,
         regen: input.regen ? { ...input.regen } : null,
         epochStartIteration: typeof input.epochStartIteration === "number" ? input.epochStartIteration : 0,
         lastRegenAtMs: typeof input.lastRegenAtMs === "number" ? input.lastRegenAtMs : 0,
@@ -901,6 +915,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         ownedRetry,
         intakeArrivalPending: restoreIntakeArrivalPending((input as IntakeCarryingInput).intakeArrivalPending),
         workflowTurnFailure: restoreWorkflowTurnFailure((input as { workflowTurnFailure?: unknown }).workflowTurnFailure),
+        workflowPromptLoss: restoreWorkflowTurnFailure((input as { workflowPromptLoss?: unknown }).workflowPromptLoss),
 
         pendingSignalWait: input.pendingSignalWait
             ? { ...input.pendingSignalWait, names: [...input.pendingSignalWait.names] }

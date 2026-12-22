@@ -27,7 +27,9 @@ v_visit := COALESCE(cms_workflow_newest_visit(p_session, array_append(v_named, v
 | 3 | `src/orchestration/state.ts` | `OwnedRetry` gets the optional fields `refused`, `note` and `childDigest`, checked on restore. `gateHoldsTurn(state)`. `TurnAttempt`, what an attempt starts with. |
 | 4 | `src/orchestration/turn.ts` | `processPrompt` records the attempt in `runtime.turnAttempt`, and takes `refused` (words and note apart, nothing parsed). `keepRefusedTurn` puts the refused attempt in `ownedRetry`. Both gates use it when `workflowStep` is set. |
 | 5 | `src/orchestration/queue.ts` | While `gateHoldsTurn`: `decide` starts nothing, queued work does not release the timer, and an arriving prompt or provider wake ends the wait. `fireActiveTimer` clears a gate's timer without a wake item. |
-| 6 | `src/orchestration/lifecycle.ts` | "Retry now", a workspace change and a model switch end the wait with no wake text. A context regeneration puts its package at the start of the refused turn's note. |
+| 6 | `src/orchestration/lifecycle.ts` | "Retry now", a workspace change and a model switch end the wait with no wake text. A context regeneration with a refused turn owed puts its package in `state.epochBootstrap`. |
+| 6a | `src/orchestration/turn.ts` | The package goes before the turn's own note until the epoch is proven. The kept turn and a retry do not hold it. A gate's refusal proves no epoch. A kept turn does not set the session's task context. |
+| 6b | `src/orchestration/queue.ts` | A provider wake starts no turn while a refused turn is owed. `duplicateClientMessageIds` also knows the ids of the owed turn and of every queued prompt. |
 | 7 | `src/provider-budgets.ts`, `src/provider-wake.ts` | `PROVIDER_WAKE_SENDER` and `isProviderWakeSender`. |
 
 ```ts
@@ -37,18 +39,24 @@ export function gateHoldsTurn(state: DurableSessionState): boolean {
 }
 ```
 
-## Part 3: child updates of a turn that is not run
+## Part 3: what outlives a turn that is not run
 
 | Step | File | Change |
 |---|---|---|
 | 1 | `src/orchestration/lifecycle.ts` | `takeChildDigestForTurn` puts the buffered updates into a turn's text and keeps them as data. `joinChildDigests` is the existing join, as a function. |
 | 2 | `src/orchestration/turn.ts` | On `notRun`, the attempt's updates go back to `pendingChildDigest` with `parked: true`. A failed turn's retry carries them too. |
-| 3 | `src/orchestration/queue.ts`, `agents.ts` | A parked digest opens no window and starts no turn, also when a late status shows that all sub-agents are settled. The next prompt, timer or new update takes it. |
+| 3 | `src/orchestration/queue.ts`, `agents.ts` | A parked digest opens no window and starts no turn, also when a late status shows that all sub-agents are settled. A prompt that arrives leaves it. |
+| 4 | `src/orchestration/lifecycle.ts`, `turn.ts` | `takeParkedChildDigest`: `processPrompt` takes a parked digest for every turn that starts, and leaves out what the turn's text holds as new or newer. |
+| 5 | `src/orchestration/queue.ts` | `markCarriedWork`: when a queued prompt has no room for the updates' data, they go to `state.queuedChildDigests` under a key that the item names. `takeQueuedChildDigest` takes them when the prompt leaves the queue. |
+| 6 | `src/orchestration/agents.ts` | `keepAgentWaitResults`: the results that end an agent wait stay as data in `state.promptChildDigest`, beside the follow-up's text. |
+| 7 | `src/session-proxy.ts` | `readLaterVisitStarted`: a turn that names an ended visit leaves the schedule of a later one. |
+| 8 | `src/orchestration/workflow-turn-failure.ts`, `queue.ts`, `src/workflow/agent-turn-failure.ts`, `src/workflow/store.ts` | `oweWorkflowPromptLoss`: `reportUnstoredItems` owes a report for lost prompts. The activity, with `undelivered`, fails the visits that they name and that no turn has started for (`readStoredTurnVisit`). |
 
 ## Part 4: models and documents
 
 | Step | File | Change |
 |---|---|---|
-| 1 | `docs/formal/workflow/continued-session/WfTurnVisit.tla` | New module and 14 cases (`gen-cases.py`), `CORRESPONDENCE-issue584.md`, the README and `SHA256SUMS`. |
-| 2 | `docs/formal/session-orchestration/OwnedRetry.tla` | `GateRefuses`, `GateWaitEnds`, 6 cases, `CORRESPONDENCE-issue584-gr1.md`. |
-| 3 | `docs/developer/building/workflow-sessions.md`, `docs/architecture/orchestration/design.md`, `docs/proposals/session-workspaces.md` | The rule of the turn's visit, and the kept turn. |
+| 1 | `docs/formal/workflow/continued-session/WfTurnVisit.tla` | New module and 25 cases (`gen-cases.py`), `CORRESPONDENCE-issue584.md`, the README and `SHA256SUMS`. |
+| 2 | `docs/formal/session-orchestration/` | `OwnedRetry.tla` (6 cases), `OpeningPrompt.tla` (5), `DigestWindow.tla` (4), `ChildDelivery.tla` (5), `CORRESPONDENCE-issue584-gr1.md`. |
+| 3 | `docs/formal/session-consistency/TurnConsistency.tla` | `TStart` stores the visit. 7 cases (`gen-cases.py`), promise P10. |
+| 4 | `docs/developer/building/workflow-sessions.md`, `docs/architecture/orchestration/design.md`, `docs/proposals/session-workspaces.md` | The rule of the turn's visit, and the kept turn. |

@@ -1820,7 +1820,7 @@ export function createSessionManagerProxy(
          * still pending fail execution_failed and their Workflow is woken (workflow/agent-turn-failure.ts). Routed with
          * the workflow-request tag, which every worker that runs 1.0.83 declares.
          */
-        reportWorkflowAgentTurnFailure(input: { sessionId: string; clientMessageIds: string[]; cause: string }) {
+        reportWorkflowAgentTurnFailure(input: { sessionId: string; clientMessageIds: string[]; cause: string; undelivered?: true }) {
             return routeWorkflowRequestActivity(ctx.scheduleActivity(WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY, input));
         },
         /** Persist this session's model metadata in CMS. */
@@ -3177,8 +3177,11 @@ export function registerActivities(
         }
 
         let workflowTurnVisit: WorkflowTurnVisit | null = null;
-        // A named visit starts a new schedule scope; a fenced late turn ends the old one.
-        const resetsWorkflowSchedule = () => Boolean(workflowTurnVisit?.nodeExecutionId
+        // Issue 584: this turn's visit is over, and a later visit has started in the session.
+        let laterVisitStarted = false;
+        // A named visit starts a new schedule scope; a fenced late turn ends the old one. The schedule is the newest started
+        // visit's, so a turn of an earlier one leaves it.
+        const resetsWorkflowSchedule = () => Boolean(workflowTurnVisit?.nodeExecutionId && !laterVisitStarted
             && (!workflowTurnVisit.open || !workflowTurnVisit.inherited));
         // Review S4/S5 (#376): set when this attempt's body exits (runBody); the control-tool bridge checks it.
         let controlBridgeClosed = false;
@@ -5633,6 +5636,14 @@ export function registerActivities(
             };
             const decidedTurnVisit = (): string | null =>
                 workflowTurnVisit?.nodeExecutionId && !workflowTurnVisit.open ? workflowTurnVisit.nodeExecutionId : null;
+            // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla LateTurn
+            // Issue 584: whether a later visit than this turn's has started in the session (its turn start stored it).
+            const readLaterVisitStarted = async (): Promise<boolean> => {
+                if (!workflowFenceStore || !workflowTurnVisit?.nodeExecutionId || workflowTurnVisit.inherited) return false;
+                const stored = await cmsRetryCritical(`runTurn.storedVisit session=${input.sessionId}`,
+                    () => workflowFenceStore.readTurnVisit(input.sessionId, []), (msg) => activityCtx.traceInfo(msg));
+                return Boolean(stored?.nodeExecutionId) && stored!.nodeExecutionId !== workflowTurnVisit.nodeExecutionId;
+            };
             // Issue I1 (reviews R3-2, R4-1): the turn's fixed visit (a continued session's turn visit, or a session: new step's
             // own visit, which readTurnVisit does not give) is read again ordered after any decision in flight: readTurnVisit's
             // plain read can see an open visit while a decision of it commits (a retry whose earlier attempt's completion was
@@ -5677,6 +5688,7 @@ export function registerActivities(
                 tc.visitFence = workflowTurnVisit ? { visit: workflowTurnVisit.nodeExecutionId } : null;
                 // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Bind, NotRun
                 const decided = await decidedAtAdmission();
+                if (decided) laterVisitStarted = await readLaterVisitStarted();
                 let start = 0;
                 if (lifecycle && (started.stopped || started.controls.length > 0)) {
                     // The saved cursor is read only when needed. A session

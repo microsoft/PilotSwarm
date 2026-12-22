@@ -1390,6 +1390,11 @@ export interface OrchestrationInput {
     transcriptEpoch?: number;
     /** One-shot: the next turn is the first of a fresh epoch (dispatches as runTurn2). */
     epochStartPending?: boolean;
+    /**
+     * 1.0.89 (issue 584): the resume package of a conversation that starts with a turn a gate had refused. Every turn is sent it
+     * until the first turn of the epoch is proven.
+     */
+    epochBootstrap?: string;
     /** In-flight regeneration pipeline state, carried across non-flip CANs. */
     regen?: RegenState;
     /** Post-flip boundary record; consumed by the new execution's first drain. */
@@ -1569,6 +1574,16 @@ export interface OrchestrationInput {
             observedAtMs: number;
         }>;
     };
+    /**
+     * 1.0.89 (issue 584): the child updates that the text of `prompt` holds, as data (the result of an agent wait). A turn
+     * that is not run gives them back.
+     */
+    promptChildDigest?: NonNullable<OrchestrationInput["pendingChildDigest"]>;
+    /**
+     * 1.0.89 (issue 584): the child updates that a queued prompt's text holds, for each prompt too large to carry them on its
+     * own queue item. The item names its key (`carriedChildDigestKey`).
+     */
+    queuedChildDigests?: Record<string, NonNullable<OrchestrationInput["pendingChildDigest"]>>;
     /**
      * 1.0.82: child updates whose status lookup was put off because user work
      * was queued (the lookup would have delayed it). Settled from the listing

@@ -47,6 +47,8 @@ export interface WorkflowAgentTurnFailureInput {
     sessionId: string;
     clientMessageIds: string[];
     cause: string;
+    /** Issue 584: no turn failed. The prompts with these ids were lost before a turn could start with them. */
+    undelivered?: true;
 }
 
 /** The report's answer: the visits it decided now (possibly none), and why none when it decided none. */
@@ -64,17 +66,26 @@ export interface WorkflowAgentTurnFailureWakeClient {
 export function parseWorkflowAgentTurnFailureInput(raw: unknown): WorkflowAgentTurnFailureInput {
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("A turn failure report is { sessionId, clientMessageIds, cause }.");
-    const { sessionId, clientMessageIds, cause } = value as Record<string, unknown>;
+    const { sessionId, clientMessageIds, cause, undelivered } = value as Record<string, unknown>;
     if (typeof sessionId !== "string" || !sessionId) throw new Error("A turn failure report needs the session's sessionId.");
     const ids = Array.isArray(clientMessageIds) ? clientMessageIds.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
-    return { sessionId, clientMessageIds: ids, cause: typeof cause === "string" && cause ? cause : "The turn failed." };
+    return { sessionId, clientMessageIds: ids, cause: typeof cause === "string" && cause ? cause : "The turn failed.",
+        ...(undelivered === true ? { undelivered: true as const } : {}) };
 }
 
 /** The visits the failed turn of session `sessionId` worked on (see the module comment); [] when it is no agent state's session. */
-export async function workflowAgentTurnVisits(store: Pick<WorkflowStore, "readAgentInvocationByChild" | "readAgentInvocation" | "readTurnVisit">,
+export async function workflowAgentTurnVisits(store: Pick<WorkflowStore, "readAgentInvocationByChild" | "readAgentInvocation" | "readTurnVisit"> & Partial<Pick<WorkflowStore, "readStoredTurnVisit">>,
     input: WorkflowAgentTurnFailureInput): Promise<{ visits: string[]; reason: "not_a_step" | "no_visit" | null }> {
     const newest = await store.readAgentInvocationByChild(input.sessionId);
     if (!newest) return { visits: [], reason: "not_a_step" };
+    if (input.undelivered) {
+        // A visit that a turn has started for has its prompt: what was lost is a second copy.
+        const started = await store.readStoredTurnVisit!(input.sessionId);
+        const lost = [...new Set(input.clientMessageIds.map(workflowVisitOfPromptId))].filter((id): id is string => id !== null && id !== started);
+        const visits: string[] = [];
+        for (const id of lost) if ((await store.readAgentInvocation(id))?.childSessionId === input.sessionId) visits.push(id);
+        return visits.length > 0 ? { visits, reason: null } : { visits, reason: "no_visit" };
+    }
     if (!workflowAgentSessionContinues(newest)) return { visits: [newest.nodeExecutionId], reason: null };
     const named = [...new Set(input.clientMessageIds.map(workflowVisitOfPromptId).filter((id): id is string => id !== null))];
     const own: string[] = [];
@@ -116,7 +127,8 @@ export async function decideWorkflowAgentTurnFailure(store: Pick<WorkflowStore, 
 
 /** The whole report: the turn's visits, each decided while pending, then the controller of each decided visit woken. */
 export async function reportWorkflowAgentTurnFailure(deps: {
-    store: Pick<WorkflowStore, "readAgentInvocationByChild" | "readAgentInvocation" | "readTurnVisit" | "readNodeExecution" | "completeNode" | "readRun">;
+    store: Pick<WorkflowStore, "readAgentInvocationByChild" | "readAgentInvocation" | "readTurnVisit" | "readNodeExecution" | "completeNode" | "readRun">
+        & Partial<Pick<WorkflowStore, "readStoredTurnVisit">>;
     client: WorkflowAgentTurnFailureWakeClient | null;
 }, rawInput: unknown): Promise<WorkflowAgentTurnFailureResult> {
     const input = parseWorkflowAgentTurnFailureInput(rawInput);

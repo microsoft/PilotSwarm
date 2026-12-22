@@ -517,8 +517,10 @@ export function joinChildDigests(
         const [older, newer] = chronology(entry) >= chronology(held) ? [held, entry] : [entry, held];
         byChild.set(entry.sessionId, childUpdateRank(newer.updateType) >= childUpdateRank(older.updateType) ? newer : older);
     }
+    // Issue 584: a parked digest has no window, so it does not date one.
+    const dated = [digest, current].filter((one) => !one.parked);
     return {
-        startedAtMs: Math.min(digest.startedAtMs, current.startedAtMs),
+        startedAtMs: Math.min(...(dated.length > 0 ? dated : [digest, current]).map((one) => one.startedAtMs)),
         ...(digest.ready || current.ready ? { ready: true } : {}),
         // Issue 584: a parked digest starts no turn; one that a live digest joins goes with it.
         ...(digest.parked && current.parked ? { parked: true } : {}),
@@ -549,8 +551,10 @@ export function clearPendingChildDigest(runtime: DurableSessionRuntime): void {
     runtime.state.pendingChildDigest = null;
 }
 
-export function buildPendingChildDigestSystemPrompt(runtime: DurableSessionRuntime): string | undefined {
-    const digest = runtime.state.pendingChildDigest;
+export function buildPendingChildDigestSystemPrompt(
+    runtime: DurableSessionRuntime,
+    digest: PendingChildDigest | null = runtime.state.pendingChildDigest,
+): string | undefined {
     if (!digest || digest.updates.length === 0) return undefined;
 
     const lines = digest.updates.map((update) => {
@@ -584,8 +588,26 @@ export function flushPendingChildDigestIntoPrompt(
 
 /** The buffered child updates go into the text of the turn about to start, which keeps them as data too (issue 584). */
 export function takeChildDigestForTurn(runtime: DurableSessionRuntime, prompt: string): string {
+    if (runtime.state.pendingChildDigest?.parked) return prompt; // processPrompt takes it (takeParkedChildDigest)
     runtime.turnChildDigest = runtime.state.pendingChildDigest;
     return flushPendingChildDigestIntoPrompt(runtime, prompt) ?? prompt;
+}
+
+/**
+ * Issue 584: every turn that starts takes the parked updates, whatever started it, also when they were given back after its
+ * prompt was queued. `carried` is what the turn's text holds already: an entry that it holds as new or newer for the same
+ * child is not told again. `note` is the text of the rest, and `digest` both as one, for the turn to give back.
+ */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla TakeOwed, TakeQueued
+// TLA+: docs/formal/session-orchestration/DigestWindow.tla Dispatch, OtherTurn
+// TLA+: docs/formal/session-orchestration/ChildDelivery.tla NextTurn
+export function takeParkedChildDigest(runtime: DurableSessionRuntime, carried: PendingChildDigest | null): { note?: string; digest: PendingChildDigest | null } {
+    const parked = runtime.state.pendingChildDigest;
+    if (!parked?.parked) return { digest: carried };
+    clearPendingChildDigest(runtime);
+    const digest = carried ? joinChildDigests(parked, carried, observedChronology) : parked;
+    const untold = parked.updates.filter((entry) => digest.updates.includes(entry));
+    return { note: buildPendingChildDigestSystemPrompt(runtime, { ...parked, updates: untold }), digest };
 }
 
 /**
@@ -681,6 +703,7 @@ export function buildContinueInput(
         // EVERY continue-as-new (forced CANs included) or they silently drop.
         transcriptEpoch: state.transcriptEpoch,
         ...(state.epochStartPending ? { epochStartPending: true } : {}),
+        ...(state.epochBootstrap ? { epochBootstrap: state.epochBootstrap } : {}),
         ...(state.regen ? { regen: state.regen } : {}),
         ...(state.pendingEpochCommit ? { pendingEpochCommit: state.pendingEpochCommit } : {}),
         ...(state.epochStartIteration ? { epochStartIteration: state.epochStartIteration } : {}),
@@ -710,6 +733,8 @@ export function buildContinueInput(
         ...(state.workspaceRetryScheduleMs?.length ? { workspaceRetryScheduleMs: [...state.workspaceRetryScheduleMs] } : {}),
         ...(state.interruptedCronTimer ? { interruptedCronTimer: state.interruptedCronTimer } : {}),
         ...(state.pendingChildDigest ? { pendingChildDigest: state.pendingChildDigest } : {}),
+        ...(state.promptChildDigest ? { promptChildDigest: state.promptChildDigest } : {}),
+        ...(Object.keys(state.queuedChildDigests).length > 0 ? { queuedChildDigests: { ...state.queuedChildDigests } } : {}),
         ...(state.deferredChildProbes?.length
             ? { deferredChildProbes: state.deferredChildProbes.map((entry) => ({ ...entry })) } : {}),
         ...(state.pendingShutdown ? { pendingShutdown: state.pendingShutdown } : {}),
@@ -789,12 +814,10 @@ export function* versionedContinueAsNew(
     if (state.intakeArrivalPending) (canInput as IntakeCarryingInput).intakeArrivalPending = true;
     else delete (canInput as IntakeCarryingInput).intakeArrivalPending;
     // PR 270 (in place): an owed report of a Workflow agent session's failed turn rides every continue-as-new while owed.
-    if (state.workflowTurnFailure) {
-        (canInput as { workflowTurnFailure?: unknown }).workflowTurnFailure = {
-            clientMessageIds: [...state.workflowTurnFailure.clientMessageIds], cause: state.workflowTurnFailure.cause,
-        };
-    } else {
-        delete (canInput as { workflowTurnFailure?: unknown }).workflowTurnFailure;
+    for (const key of ["workflowTurnFailure", "workflowPromptLoss"] as const) {
+        const owed = state[key];
+        if (owed) (canInput as any)[key] = { clientMessageIds: [...owed.clientMessageIds], cause: owed.cause };
+        else delete (canInput as any)[key];
     }
     if (state.activeTimer && state.activeTimer.type !== "signal-timeout") {
         const now: number = yield runtime.ctx.utcNow();
@@ -1503,12 +1526,11 @@ export function* advanceRegenPipeline(
         // Drop runtime notices that describe the dead transcript before the
         // carry-list is built.
         state.runtimeModelNotice = undefined;
-        // Issue 584: a refused turn that is owed is the first turn of the new conversation, so its note starts with what the
-        // model must know first.
-        const refused = state.ownedRetry?.refused ? state.ownedRetry : null;
-        if (refused) refused.note = mergePrompt(regen.bootstrap, refused.note);
         const canInput: OrchestrationInput = {
-            ...(refused ? continueInput(runtime) : continueInputWithPrompt(runtime, regen.bootstrap ?? "", { bootstrapPrompt: true })),
+            // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Regenerate
+            // Issue 584: a refused turn that is owed starts the new conversation. The package stays apart from it: if that turn is
+            // not run, the next one brings the package.
+            ...(state.ownedRetry?.refused ? continueInput(runtime, { epochBootstrap: regen.bootstrap }) : continueInputWithPrompt(runtime, regen.bootstrap ?? "", { bootstrapPrompt: true })),
             // Grounding is prompt-level in M1 (FIRST ACTIONS in the rendered
             // bootstrap): a hard requiredTool would fail the grounding turn on
             // deployments without fact tools. Enforce once fact tools are

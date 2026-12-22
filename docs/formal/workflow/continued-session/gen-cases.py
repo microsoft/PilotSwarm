@@ -490,10 +490,11 @@ I8_CASES = [
 ]
 # Issue #584: the visit of a turn, and the turn that a gate refuses (WfTurnVisit)
 MV = "WfTurnVisit"
-def tv(v=2, r=1, w=0, f=0, refuse=0, again=0, workers="new", split=True, hold="keep", fault="none"):
-    return dict(MaxVisit=v, MaxReport=r, MaxWait=w, MaxFail=f, MaxRefuse=refuse, MaxAgain=again, Workers=q(workers), Split=b(split),
+def tv(v=2, r=1, w=0, f=0, refuse=0, again=0, workers="new", split=True, hold="keep", fault="none", cap=4, sched=False, regen=0):
+    return dict(MaxVisit=v, MaxReport=r, MaxWait=w, MaxFail=f, MaxRefuse=refuse, MaxAgain=again, QueueCap=cap, Schedules=b(sched), MaxRegen=regen, Workers=q(workers), Split=b(split),
                 Hold=q(hold), Fault=q(fault))
-TV_SAFE = ["TypeOK", "Inv_LiveCycleTurnRuns", "Inv_TaskNotLost", "Inv_NoTurnBeforeTask", "Inv_NoExpiredTask", "Inv_ReportOnce", "Inv_NoSpin"]
+TV_SAFE = ["TypeOK", "Inv_LiveCycleTurnRuns", "Inv_TaskNotLost", "Inv_NoTurnBeforeTask", "Inv_NoExpiredTask", "Inv_ReportOnce", "Inv_NoSpin",
+           "Inv_RunningTurnTakesReports", "Inv_LiveScheduleKept", "Inv_OneCopyWaits", "Inv_PackageDelivered"]
 TV_CASES = [
  ("tv.fix-safety", "proposal", "proposed-fix", "Spec", tv(v=3, r=2, w=1, f=1, refuse=1), TV_SAFE, ["Prop_StoredForward"], "PASS", False,
   "Three cycles, two reports, a finished wait, a failed attempt and a refusal, in every order: every promise holds."),
@@ -523,6 +524,28 @@ TV_CASES = [
   "Reports that were given back start a turn of their own (Inv_NoSpin)."),
  ("tv.wit-hard-paths", "proposal", "witness", "Spec", tv(v=3, r=2, w=1, f=1, refuse=1), ["W_HardPaths"], [], "safety", False,
   "Witness: a refused prompt and a refused retry, an arrival behind a refused turn, a late prompt, a held cycle that is over, a report given back, a turn between two cycles and a later cycle's turn without an id, in one behaviour."),
+ ("tv.fix-schedule", "proposal", "proposed-fix", "Spec", tv(v=3, w=1, refuse=1, sched=True), TV_SAFE, ["Prop_StoredForward"], "PASS", False,
+  "A cycle's turn sets a schedule. A late prompt of an earlier cycle leaves it; the end of its own cycle removes it."),
+ ("tv.fix-full-queue", "proposal", "proposed-fix", "LiveSpec", tv(f=1, refuse=1, again=1, cap=1), TV_SAFE, ["Prop_StoredForward", "Prop_TaskReachesModel"], "PASS", False,
+  "The session's queue holds one prompt. A cycle whose prompt it cannot take fails at once; a second copy of a prompt that waits or has run fails nothing."),
+ ("tv.fix-regeneration", "proposal", "proposed-fix", "Spec", tv(w=1, f=1, refuse=1, regen=1), TV_SAFE, ["Prop_StoredForward"], "PASS", False,
+  "The conversation is regenerated while a turn is owed. The first turn that runs brings the resume package."),
+ ("tv.fault-queued-leaves-parked", "deliberate", "deliberate", "Spec", tv(refuse=1, fault="queued-leaves-parked"), TV_SAFE, [], "safety", False,
+  "A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports)."),
+ ("tv.fault-late-ends-schedule", "deliberate", "deliberate", "Spec", tv(sched=True, fault="late-ends-schedule"), TV_SAFE, [], "safety", False,
+  "A late prompt of an ended cycle removes the live cycle's schedule (Inv_LiveScheduleKept)."),
+ ("tv.fault-silent-loss", "deliberate", "deliberate", "Spec", tv(refuse=1, cap=0, fault="silent-loss"), TV_SAFE, [], "safety", False,
+  "A prompt that the full queue cannot take is only traced (Inv_TaskNotLost)."),
+ ("tv.fault-copy-of-waiting", "deliberate", "deliberate", "Spec", tv(refuse=1, again=1, fault="copy-of-waiting"), TV_SAFE, [], "safety", False,
+  "A second copy of a prompt that still waits is queued (Inv_OneCopyWaits)."),
+ ("tv.fault-package-in-turn", "deliberate", "deliberate", "Spec", tv(refuse=1, regen=1, fault="package-in-turn"), TV_SAFE, [], "safety", False,
+  "The resume package is part of the owed turn, which is not run (Inv_PackageDelivered)."),
+ ("tv.limit-older-worker-after", "proposal", "design-limit", "Spec", tv(w=1, workers="mixed"), ["W_NewWorkerDrops"], [], "safety", False,
+  "Known limit: an older worker started the cycle and stored no visit. A new worker drops the cycle's later turn, also when the roll-out is over."),
+ ("tv.wit-hard-paths-2", "proposal", "witness", "Spec", tv(v=3, refuse=1, again=1, sched=True), ["W_HardPaths2"], [], "safety", False,
+  "Witness: a queued prompt takes reports given back after it was queued, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour."),
+ ("tv.wit-hard-paths-3", "proposal", "witness", "Spec", tv(refuse=1, cap=1, regen=1, v=3), ["W_HardPaths3"], [], "safety", False,
+  "Witness: a full queue, and a resume package that outlives a held turn whose cycle is over, in one behaviour."),
 ]
 def cfg(cid, spec, consts, invs, props, dl, note, exp):
     l = [f"\\* {cid} (expected {exp}): {note}", f"SPECIFICATION {spec}", "CONSTANTS"] + [f"    {k} = {v}" for k, v in consts.items()]

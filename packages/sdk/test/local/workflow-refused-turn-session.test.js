@@ -21,6 +21,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { systemSender } from "../../src/message-sender.ts";
 import { durableSessionOrchestration_1_0_89 as latest } from "../../src/orchestration/index.ts";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
+import { reportWorkflowAgentTurnFailure } from "../../src/workflow/agent-turn-failure.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import {
@@ -153,6 +154,8 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
     const kv = new Map();
     const queue = [];
     const attempts = [];
+    const reports = [];
+    const reportFailures = [];
     let now = Date.parse("2026-12-22T11:42:20.000Z");
     let guid = 0;
     const send = (...messages) => { for (const message of messages) queue.push(JSON.stringify(message)); };
@@ -174,6 +177,13 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
     const perform = async ({ name, input: value }) => {
         const turn = name.startsWith("runTurn");
         if (Object.hasOwn(stubs, name)) return stubs[name];
+        if (name === "reportWorkflowAgentTurnFailure") {
+            if (reportFailures.length > 0) throw reportFailures.shift();
+            const wire = JSON.parse(JSON.stringify(value));
+            const result = await reportWorkflowAgentTurnFailure({ store: catalog.workflowStore(), client: null }, wire);
+            reports.push({ input: wire, result });
+            return result;
+        }
         if (!h.handlers[name]) throw new Error(`no activity ${name}`);
         // As duroxide does: the input and the result cross as JSON.
         const wire = JSON.parse(JSON.stringify(value));
@@ -251,7 +261,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
         };
     };
     const events = async (...types) => (await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 500, types)).map((event) => event.data);
-    return { h, runs, attempts, send, shut, open, drive, events, failures, waiting: () => pendingEffect };
+    return { h, runs, attempts, reports, reportFailures, send, shut, open, drive, events, failures, waiting: () => pendingEffect };
 }
 
 const fire = () => "fire";
@@ -344,8 +354,72 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         expect(await current(run)).toEqual({ nodeExecutionId: second.id, open: true, inherited: true });
     });
 
+    for (const [kind, action, text] of [
+        ["cron", { type: "cron", action: "set", intervalSeconds: 600, reason: "poll the build" }, "poll the build"],
+        ["cron_at", { type: "cron_at", action: "set", schedule: { minute: 5, tz: "UTC", reason: "poll the build at five", firesCompleted: 0 } }, "poll the build at five"]]) {
+        it(`an ended cycle's prompt that arrives late leaves the open cycle's ${kind} schedule, which wakes it`, { timeout: TIMEOUT }, async () => {
+            const { run, session } = await start({ gate: "budget", script: [{ type: "completed", content: "scheduled", queuedActions: [action] }] });
+            const first = await run.visit(1);
+            await run.end(first.id);
+            const second = await run.visit(2);
+            session.send(second.message);
+            await session.drive();
+            session.send(first.message);
+            await session.drive();
+            expect(session.attempts.at(-1).result).toMatchObject({ type: "stopped", notRun: true });
+            await session.drive(fire);
+            expect(session.runs).toHaveLength(2);
+            expect(session.runs[1]).toContain(text);
+            // The schedule goes with its own cycle: its next fire finds the cycle over, and is the last.
+            await run.end(second.id);
+            await session.drive(fire);
+            expect(session.runs).toHaveLength(2);
+            expect(session.waiting().effect).toBe("dequeue");
+        });
+    }
+
     for (const gate of GATES) {
         describe(`the ${gate} gate`, () => {
+            it("a next cycle's prompt that the full queue cannot take fails that cycle at once, also when the first report fails", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(first.message);
+                await session.drive();
+                await run.end(first.id);
+                const second = await run.visit(2, `The task of cycle 2. ${"t".repeat(8_000)}`);
+                session.reportFailures.push(new Error("the store did not answer"));
+                const fill = Array.from({ length: 20 }, (_, n) => () => session.send({ prompt: `word ${n} ${"w".repeat(8_000)}`, clientMessageIds: [`m-${n}`], sender: SENDER }));
+                await session.drive(...fill, () => session.send(second.message), () => session.send({ prompt: `one more ${"w".repeat(8_000)}`, clientMessageIds: ["m-lost"], sender: SENDER }));
+                // A lost message that names no cycle makes no report.
+                expect((await session.events("session.fifo_overflow")).map((data) => data.clientMessageIds)).toEqual([[second.promptId], ["m-lost"]]);
+                // The queue is full, not the cycle that is held: only the cycle whose prompt was lost fails.
+                expect(session.reports.map(({ input, result }) => [input.clientMessageIds, input.undelivered, result])).toEqual([
+                    [[second.promptId], true, { decided: [second.id], reason: "decided" }]]);
+                const node = await run.store.readNodeExecution(second.id);
+                expect([node.state, node.outcome]).toEqual(["completed", "execution_failed"]);
+                expect(JSON.stringify(node.error)).toContain("the session's queue is full");
+            });
+
+            it("a cycle that ends while its prompt is held, with the next cycle's prompt queued behind it: the next cycle's turn brings the report", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(report(), first.message);
+                await session.drive();
+                await run.end(first.id);
+                const second = await run.visit(2);
+                await session.drive(() => session.send(second.message));
+                session.open();
+                await session.drive(fire);
+                expect(session.runs).toHaveLength(1);
+                expect(session.runs[0].startsWith(second.prompt)).toBe(true);
+                expect(times(session.runs[0], REPORT)).toBe(1);
+                expect(session.waiting().effect).toBe("dequeue");
+                // Nothing of the cycle that never ran is told as the session's task.
+                expect(JSON.stringify(session.attempts.at(-1).input)).not.toContain("The task of cycle 1.");
+            });
+
             for (const mode of ["continue", "new"]) {
                 it(`session: ${mode}: a refused prompt is recorded and run when the gate opens, under its own id, and its later turns run`, { timeout: TIMEOUT }, async () => {
                     const { run, session } = await start({ gate, session: mode });
