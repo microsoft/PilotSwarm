@@ -73,7 +73,7 @@ async function open(t, userSession) {
     const plain = configs.at(-1);
     await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
     const identity = configs.at(-1);
-    return { manager, plain, identity, managed: manager.sessions.get("ida-root") };
+    return { manager, plain, identity, configs, managed: manager.sessions.get("ida-root") };
 }
 
 test("legacy contract: the owner-bound identity without policy.session keeps today's restrictions, frozen at seal", async (t) => {
@@ -109,4 +109,25 @@ test("declared restricted keys apply by exact identity; a warm resume keeps the 
     await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /Run as me is not available/);
     await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 1 });
     assert.deepEqual({ ...manager.sessions.get("ida-root").config.identitySessionPolicy }, mixed);
+});
+
+test("offer equals call after the warm session is dropped and rebuilt: the same frozen policy and the same offered tools", async (t) => {
+    const { manager, identity, configs, managed } = await open(t, null);
+    const before = { policy: { ...managed.config.identitySessionPolicy }, offered: identity.availableTools ? [...identity.availableTools] : null };
+    await manager.dropWarmSession("ida-root");
+    await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 1 });
+    const rebuilt = manager.sessions.get("ida-root");
+    assert.notEqual(rebuilt, managed, "a new warm session");
+    assert.deepEqual({ ...rebuilt.config.identitySessionPolicy }, before.policy);
+    assert.equal(rebuilt.config.nativeSubagents, "off");
+    assert.equal(await manager._teardownResumeAllowed("ida-root"), false);
+    const after = configs.at(-1);
+    assert.notEqual(after, identity, "the SDK session was opened again");
+    assert.deepEqual(after.availableTools ? [...after.availableTools] : null, before.offered, "the same offered tools");
+    for (const name of after.availableTools ?? []) {
+        const decision = await after.onPermissionRequest({ kind: "custom-tool", toolName: name }, {});
+        assert.notEqual(decision?.kind, "reject", `${name}: offered, so the call is not refused by policy`);
+    }
+    const denied = await after.onPermissionRequest({ kind: "custom-tool", toolName: "publish_agent_package" }, {});
+    assert.equal(denied?.kind, "reject", "a name the legacy identity is denied is refused at call");
 });

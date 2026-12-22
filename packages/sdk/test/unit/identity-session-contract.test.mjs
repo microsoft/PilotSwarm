@@ -147,3 +147,62 @@ test("the frozen sets are compiled per validation, not read live: a later stamp 
     assert.equal(policy.identityToolRoute("draw_canvas", "root", FLAGS, "as-me"), before);
     assert.equal(policy.identityToolRoute("draw_canvas_late", "root", FLAGS, "as-me"), "refuse-stamp");
 });
+
+// A shipping application's actual toolScopeOverrides (its reviewed list of built-ins visible to every identity): each name
+// is listed for every registered identity, its owner-bound identity included.
+const APP_VISIBLE_TO_ALL = Object.freeze([
+    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "write_artifact", "read_artifact", "list_artifacts",
+    "show_artifact", "draw_canvas", "update_canvas", "read_canvas", "show_canvas", "bash", "view", "create", "edit", "grep",
+    "glob", "task", "load_skill", "spawn_agent", "message_agent", "check_agents", "wait_for_agents", "complete_agent",
+    "cancel_agent", "delete_agent", "stop_agent_turn", "read_agent_events", "context_health", "list_available_models",
+    "set_session_model", "list_session_capabilities", "search_capabilities", "use_package", "regenerate_context",
+    "regenerate_agent", "read_transcript_page", "enable_workflows", "spawn_workflow", "update_workflow", "read_workflow",
+    "send_workflow_input", "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request",
+    "read_bash", "write_bash", "stop_bash", "list_bash", "rg", "apply_patch", "decide", "list_logical_identities",
+]);
+
+test("new SDK with an application that has not opted in: its actual overrides add back no tool today's route refuses for the legacy identity", () => {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "as-me", label: "As me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    const overrides = Object.fromEntries(APP_VISIBLE_TO_ALL.map((name) => [name, ["default", "as-me"]]));
+    validateToolIdentityDeclarations({ builtins: APP_VISIBLE_TO_ALL, tools: [], toolScopeOverrides: overrides });
+    const excluded = [];
+    for (const name of APP_VISIBLE_TO_ALL) {
+        const today = policy.identityRouteRefusal(name, policy.identityToolRoute(name, "root", FLAGS));
+        const now = runs(name, "as-me");
+        if (today && ["IDENTITY_USER_AUTH_UNAVAILABLE", "IDENTITY_TOOL_DENIED"].includes(today.code)) {
+            excluded.push(name);
+            assert.deepEqual(now, { ok: false, code: today.code }, `${name}: listed by the override, still refused as today`);
+        }
+    }
+    assert.ok(excluded.includes("write_artifact"), `the stamp-classed names the application lists are covered: ${excluded.join(", ")}`);
+});
+
+test("3c-only: a features block without policy.session keeps the legacy contract; the features apply on their own", () => {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    registerIdentity({ id: "as-me", label: "As me", provider: ownerTokenBrokerProvider(),
+        policy: { ownerBound: true, sharing: "private", features: { facts: "on" } } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    const reg = identityRegistry();
+    assert.equal(reg.get("as-me").sessionContract, "legacy");
+    assert.equal(reg.get("as-me").legacyRestricted, true);
+    assert.deepEqual({ ...reg.get("as-me").session }, RESTRICTED);
+    assert.equal(reg.get("as-me").features.facts, "on", "the 3c feature is honored independently");
+});
+
+test("default only: the default identity gets the regular session and every built-in; no legacy set exists", () => {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    validateToolIdentityDeclarations({ builtins: BUILTINS, tools: [], toolScopeOverrides: null });
+    assert.deepEqual({ ...identityRegistry().get("default").session }, REGULAR);
+    assert.equal(registry.legacyToolSet("default"), null);
+    for (const tool of BUILTINS) assert.deepEqual([...toolIdentityDeclaration(`builtin:${tool}`).visibleTo], ["default"], tool);
+    assert.deepEqual(runs("write_artifact", "default"), { ok: true });
+});
