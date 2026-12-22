@@ -225,19 +225,27 @@ describe("issue 584: the stored turn visit", () => {
         // The start's transaction is still open when the report decides: the report waits for it.
         const b = await run.visit(2);
         const starting = await pool.connect();
+        let report = null;
+        let open = false;
         try {
             await starting.query("BEGIN");
+            open = true;
             await starting.query(`SELECT "${schema}".cms_turn_start($1, 1, '[]'::jsonb, 'w', 't1', $2::jsonb)`, [run.session, JSON.stringify([run.pid(b)])]);
             let settled = false;
-            const report = reportWorkflowAgentTurnFailure({ store: run.store, client: null }, input(b)).finally(() => { settled = true; });
+            report = reportWorkflowAgentTurnFailure({ store: run.store, client: null }, input(b)).finally(() => { settled = true; });
+            // PostgreSQL's own lock graph: the statement that waits for the start's backend is the report's read of the stored visit.
             await vi.waitFor(async () => {
-                const { rows } = await pool.query(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()`);
-                expect(rows[0].n).toBeGreaterThan(0);
+                const { rows } = await pool.query("SELECT query FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [starting.processID]);
+                expect(rows.map(({ query }) => query)).toEqual([expect.stringMatching(/^SELECT workflow_turn_visit .* FOR UPDATE$/)]);
             }, { timeout: 10_000 });
             expect(settled).toBe(false);
             await starting.query("COMMIT");
+            open = false;
             expect(await report).toEqual({ decided: [], reason: "already_decided" });
         } finally {
+            // A failed check leaves no lock behind, so the report and the catalog can end.
+            if (open) await starting.query("ROLLBACK");
+            await report?.catch(() => {});
             starting.release();
         }
         expect(await stateOf(b)).toBe("pending");
