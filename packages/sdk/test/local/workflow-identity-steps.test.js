@@ -481,19 +481,37 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
                 await undo?.();
             }
             // (e) The insert trigger is the second gate: a claim with no pre-check under a deleted parent creates nothing.
-            await h.q(`UPDATE SCHEMA.sessions SET deleted_at = now() WHERE session_id = $1`, [parent]);
-            const beforeTrigger = await counts();
-            const triggerRefusal = await caught(() => h.q(`SELECT SCHEMA.cms_create_workflow_session($1, $2, '{}'::jsonb)`, [randomUUID(), parent]));
-            expect(triggerRefusal?.code, triggerRefusal?.message).toBe("P0001");
-            expect(triggerRefusal?.message).toBe("PARENT_DELETED: cannot create a session under a deleted parent");
-            expect(await counts()).toEqual(beforeTrigger);
-            // (b) and L4: the parent deleted between the spawn's read and its claim: refused for good (not retried), no child.
-            const deletedBefore = await counts();
-            const deleted = await caught(() => spawnCreate(raced(async () => {})));
-            expect(deleted?.code, deleted?.message).toBe("PARENT_DELETED");
-            expect(deleted?.constructor?.name).toBe("WorkflowStoreError");
-            expect(await counts()).toEqual(deletedBefore);
-            await h.q(`UPDATE SCHEMA.sessions SET deleted_at = NULL WHERE session_id = $1`, [parent]);
+            const deleteParent = () => h.q(`UPDATE SCHEMA.sessions SET deleted_at = now() WHERE session_id = $1`, [parent]);
+            const restoreParent = () => h.q(`UPDATE SCHEMA.sessions SET deleted_at = NULL WHERE session_id = $1`, [parent]);
+            try {
+                await deleteParent();
+                const beforeTrigger = await counts();
+                const triggerRefusal = await caught(() => h.q(`SELECT SCHEMA.cms_create_workflow_session($1, $2, '{}'::jsonb)`, [randomUUID(), parent]));
+                expect(triggerRefusal?.code, triggerRefusal?.message).toBe("P0001");
+                expect(triggerRefusal?.message).toBe("PARENT_DELETED: cannot create a session under a deleted parent");
+                expect(await counts()).toEqual(beforeTrigger);
+
+                const beforeAdmission = await counts();
+                let claimCalls = 0;
+                const admission = await caught(() => spawnCreate(raced(() => { claimCalls++; })));
+                expect(admission?.constructor?.name).toBe("WorkflowStoreError");
+                expect(admission).toMatchObject({ code: "WORKFLOW_STEP_KIND_NOT_ALLOWED",
+                    details: { kind: "script", states: ["report"], setting: "the identity's policy.features.workflows" } });
+                expect(claimCalls, "an already-deleted parent is refused before the claim").toBe(0);
+                expect(await counts()).toEqual(beforeAdmission);
+
+                // (b) and L4: admission sees the live parent; the real claim sees its committed deletion.
+                await restoreParent();
+                expect(await h.catalog.getSessionIdentity(parent)).toEqual(identity);
+                const beforeClaim = await counts();
+                const deleted = await caught(() => spawnCreate(raced(async () => { claimCalls++; await deleteParent(); })));
+                expect(claimCalls, "the parent was deleted at the claim boundary exactly once").toBe(1);
+                expect(deleted?.code, deleted?.message).toBe("PARENT_DELETED");
+                expect(deleted?.constructor?.name).toBe("WorkflowStoreError");
+                expect(await counts()).toEqual(beforeClaim);
+            } finally {
+                await restoreParent();
+            }
             // (f0) A row with the child's id already there under another parent is never used (the claim's own existing-row
             // rule; this does not reach the post-create check, see L5 (f) below).
             const squat = randomUUID();

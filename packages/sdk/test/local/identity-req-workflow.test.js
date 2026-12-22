@@ -125,8 +125,7 @@ async function startWorker(env, edge, modelProvidersPath) {
                 const instanceId = `session-${config.sessionId}`;
                 await client.startOrchestrationVersioned(instanceId, AGENT_CHILD, {}, "1.0.0");
                 await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt, clientMessageIds: opts.clientMessageIds }));
-                // Recorded once delivered: a test that restarts the worker on this record never cuts the delivery short (an agent
-                // session whose orchestration was never started reads as ended, and its next visit gets a new session).
+                // Both submissions returned; the child's first durable turn may still be queued.
                 edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId, prompt });
             } };
         },
@@ -599,6 +598,22 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
     it("A legitimate agent step's session is reused and resumed in default-only and Run-as-me modes", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const h = await harness(env);
+        const visitIdOf = (prompt) => JSON.parse(prompt.split("\n")[1]).nodeExecutionId;
+        const witness = async (visitId, sessionId) => {
+            const instance = `session-${sessionId}`;
+            const [invocation, endMark, { status }] = await Promise.all([
+                h.store.readAgentInvocation(visitId), h.store.readSessionEndMark(sessionId), h.client.getStatus(instance),
+            ]);
+            const executionId = status === "Running" ? (await h.client.listExecutions(instance)).at(-1) : null;
+            const firstEvent = executionId == null ? null : (await h.client.readExecutionHistory(instance, executionId))[0];
+            return {
+                visitId, sessionId,
+                invocation: invocation && { nodeExecutionId: invocation.nodeExecutionId, runId: invocation.runId,
+                    workflowSessionId: invocation.workflowSessionId, childSessionId: invocation.childSessionId,
+                    spawnedAt: invocation.spawnedAt, endRequested: invocation.endRequested, endRequestedAt: invocation.endRequestedAt },
+                endMark, status, executionId, event: firstEvent && { eventId: firstEvent.eventId, kind: firstEvent.kind },
+            };
+        };
         try {
             // Three trees: Run-as-me and default with Run-as-me registered, then default with only the default identity.
             const cases = [["Run-as-me", "user"], ["default", "default"], ["default-only", "default-only"]];
@@ -611,22 +626,42 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                     const run = await start(h, root, "r13-continue", `continue-${label}`);
                     const mine = () => h.edge.sent.filter((x) => x.parentSessionId === run.workflowId);
                     const first = await until(async () => mine()[0] ?? null, `${label}: the first visit's prompt`);
+                    const firstVisit = visitIdOf(first.prompt);
+                    expect(firstVisit, label).toMatch(/^nx-[0-9a-f]{40}$/);
                     const expected = await boundOf(h, first.sessionId);
                     expect(expected.parent, label).toBe(run.workflowId);
-                    // Resume: the worker restarts between the visits; the next visit reuses the same stored step session.
+                    const before = await until(async () => {
+                        const seen = await witness(firstVisit, first.sessionId);
+                        if (!seen.invocation) return null;
+                        expect(seen.invocation, label).toMatchObject({ nodeExecutionId: firstVisit, runId: run.runId,
+                            workflowSessionId: run.workflowId, childSessionId: first.sessionId, endRequested: null, endRequestedAt: null });
+                        expect(seen.endMark, label).toBeNull();
+                        return seen.invocation.spawnedAt && seen.status === "Running" && Number.isSafeInteger(seen.executionId)
+                            && seen.event?.eventId != null && seen.event.kind ? seen : null;
+                    }, `${label}: first visit ${firstVisit}, child ${first.sessionId} durably running before restart`);
+                    console.info("Workflow reuse before restart", label, before);
                     await h.restartWorker();
-                    // Diagnostic: the platform starts a new step session instead when the earlier one's session orchestration ended.
-                    const statusOf = async (id) => (await h.client.getStatus(`session-${id}`).catch((e) => ({ status: `unreadable: ${e?.message}` }))).status;
-                    const afterRestart = await statusOf(first.sessionId);
-                    const nx = (prompt) => /nx-[0-9a-f]{40}/.exec(String(prompt))?.[0];
-                    const answered = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "again", operation_id: `${label}-1`, node_execution_id: nx(first.prompt) },
+                    // One read, before the second visit: losing a previously running execution must fail here.
+                    const after = await witness(firstVisit, first.sessionId);
+                    expect(after, `${label}: first child immediately after restart`).toEqual(before);
+                    expect(await boundOf(h, first.sessionId), `${label}: binding survived restart`).toEqual(expected);
+                    const answered = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "again", operation_id: `${label}-1`, node_execution_id: firstVisit },
                         { callerSessionId: first.sessionId, store: h.store, client: h.client }));
                     expect(answered, `${label}: ${JSON.stringify(answered)}`).toMatchObject({ ok: true });
                     const second = await until(async () => mine()[1] ?? null, `${label}: the second visit's prompt (after the restart)`);
-                    expect(second.sessionId, `${label}: the step's session continues (its session orchestration after the restart: ${afterRestart}, `
-                        + `before the second visit: ${await statusOf(first.sessionId)})`).toBe(first.sessionId);
+                    const secondVisit = visitIdOf(second.prompt);
+                    expect(secondVisit, label).toMatch(/^nx-[0-9a-f]{40}$/);
+                    if (second.sessionId !== first.sessionId) {
+                        const restarts = await h.catalog.getSessionEvents(run.workflowId, 0, 1000, ["workflow.agent_session_restarted"]);
+                        console.info("Workflow reuse after second prompt", label, {
+                            first: await witness(firstVisit, first.sessionId), second: await witness(secondVisit, second.sessionId),
+                            restarts: restarts.map(({ data }) => data),
+                        });
+                    }
+                    expect(secondVisit, `${label}: distinct visits`).not.toBe(firstVisit);
+                    expect(second.sessionId, `${label}: the step's session continues`).toBe(first.sessionId);
                     expect(await boundOf(h, second.sessionId), `${label}: the reused step session is unchanged`).toEqual(expected);
-                    const done = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "ok", operation_id: `${label}-2`, node_execution_id: nx(second.prompt) },
+                    const done = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "ok", operation_id: `${label}-2`, node_execution_id: secondVisit },
                         { callerSessionId: second.sessionId, store: h.store, client: h.client }));
                     expect(done, `${label}: ${JSON.stringify(done)}`).toMatchObject({ ok: true });
                     const end = await h.waitRun(run.runId);
