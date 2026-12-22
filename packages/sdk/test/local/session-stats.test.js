@@ -18,6 +18,7 @@ import {
     PgSessionCatalogProvider,
 } from "../../src/index.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
+import { runCmsMigrations } from "../../src/cms-migrator.ts";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -97,7 +98,9 @@ describe("Suite 1: Migration framework", () => {
     it("Test 2: Existing database upgrades without data loss", async () => {
         const env = getEnv();
 
-        // Simulate pre-migration database
+        // Simulate pre-migration database. The suite helper initialized a current store under this name (runtime no
+        // longer creates one), so the premise needs the schema absent first.
+        await directQuery(env, `DROP SCHEMA IF EXISTS "${env.cmsSchema}" CASCADE`);
         await directQuery(env, `CREATE SCHEMA IF NOT EXISTS "${env.cmsSchema}"`);
         await directQuery(env, `
             CREATE TABLE IF NOT EXISTS "${env.cmsSchema}".sessions (
@@ -136,9 +139,18 @@ describe("Suite 1: Migration framework", () => {
             ["test-session-upgrade"],
         );
 
-        // Now run migrations
-        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
+        // Runtime start does not migrate it (no recorded history); the migrator does, binding the row once (0114).
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
+        let refused = null;
+        try { await catalog.initialize(); } catch (error) { refused = error; }
+        assertEqual(refused?.code, "STORE_NOT_INITIALIZED", "runtime start refuses the unmigrated database");
+        const { default: pg } = await import("pg");
+        const pool = new pg.Pool({ connectionString: env.store, max: 2 });
+        try {
+            await runCmsMigrations(pool, env.cmsSchema, { identityUpgrade: { identity: "default" } });
+        } finally {
+            await pool.end();
+        }
         await catalog.initialize();
 
         // Verify pre-existing data is intact
