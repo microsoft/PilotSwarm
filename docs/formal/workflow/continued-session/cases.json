@@ -12370,7 +12370,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -12406,7 +12407,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -12433,7 +12435,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -12469,7 +12472,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -12496,7 +12500,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward",
@@ -12533,7 +12538,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward",
@@ -12766,7 +12772,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -12800,7 +12807,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -12825,7 +12833,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -12859,7 +12868,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -12884,7 +12894,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -12918,7 +12929,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -12943,7 +12955,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -12977,7 +12990,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13002,7 +13016,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -13036,7 +13051,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13100,7 +13116,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -13136,7 +13153,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -13163,16 +13181,17 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward",
    "Prop_TaskReachesModel"
   ],
   "deadlock": false,
-  "note": "The session's queue holds one prompt. A cycle whose prompt it cannot take fails at once; a second copy of a prompt that waits or has run fails nothing.",
+  "note": "The session's queue holds one prompt. A cycle whose prompt it cannot take fails; a second copy of a prompt that waits or has run fails nothing. A report can fail, be slow or be made twice, and the prompt can be delivered again meanwhile.",
   "tlc": {
-   "comment": "tv.fix-full-queue (expected PASS): The session's queue holds one prompt. A cycle whose prompt it cannot take fails at once; a second copy of a prompt that waits or has run fails nothing.",
+   "comment": "tv.fix-full-queue (expected PASS): The session's queue holds one prompt. A cycle whose prompt it cannot take fails; a second copy of a prompt that waits or has run fails nothing. A report can fail, be slow or be made twice, and the prompt can be delivered again meanwhile.",
    "spec": "LiveSpec",
    "constants": {
     "MaxVisit": "2",
@@ -13200,11 +13219,77 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward",
     "Prop_TaskReachesModel"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fix-two-reports",
+  "module": "WfTurnVisit",
+  "config": "tv.fix-two-reports.cfg",
+  "mode": "proposal",
+  "meaning": "proposed-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
+  ],
+  "properties": [
+   "Prop_StoredForward"
+  ],
+  "deadlock": false,
+  "note": "Two sub-agents report before and after a turn gives a report back. The next turn that runs brings the given-back one.",
+  "tlc": {
+   "comment": "tv.fix-two-reports (expected PASS): Two sub-agents report before and after a turn gives a report back. The next turn that runs brings the given-back one.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "3",
+    "MaxReport": "2",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "2",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
+   ],
+   "properties": [
+    "Prop_StoredForward"
    ],
    "deadlock": false
   }
@@ -13228,7 +13313,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [
    "Prop_StoredForward"
@@ -13264,7 +13350,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [
     "Prop_StoredForward"
@@ -13273,9 +13360,9 @@
   }
  },
  {
-  "id": "tv.fault-queued-leaves-parked",
+  "id": "tv.fault-queued-leaves-returned",
   "module": "WfTurnVisit",
-  "config": "tv.fault-queued-leaves-parked.cfg",
+  "config": "tv.fault-queued-leaves-returned.cfg",
   "mode": "deliberate",
   "meaning": "deliberate",
   "spec": "Spec",
@@ -13291,13 +13378,14 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
   "note": "A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports).",
   "tlc": {
-   "comment": "tv.fault-queued-leaves-parked (expected safety): A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports).",
+   "comment": "tv.fault-queued-leaves-returned (expected safety): A prompt that was queued before a turn gave its reports back runs without them (Inv_RunningTurnTakesReports).",
    "spec": "Spec",
    "constants": {
     "MaxVisit": "2",
@@ -13312,7 +13400,7 @@
     "Workers": "\"new\"",
     "Split": "TRUE",
     "Hold": "\"keep\"",
-    "Fault": "\"queued-leaves-parked\""
+    "Fault": "\"queued-leaves-returned\""
    },
    "invariants": [
     "TypeOK",
@@ -13325,7 +13413,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13350,7 +13439,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -13384,7 +13474,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13409,7 +13500,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -13443,7 +13535,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13468,7 +13561,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -13502,7 +13596,8 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
    ],
    "properties": [],
    "deadlock": false
@@ -13527,7 +13622,8 @@
    "Inv_RunningTurnTakesReports",
    "Inv_LiveScheduleKept",
    "Inv_OneCopyWaits",
-   "Inv_PackageDelivered"
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
   ],
   "properties": [],
   "deadlock": false,
@@ -13561,7 +13657,273 @@
     "Inv_RunningTurnTakesReports",
     "Inv_LiveScheduleKept",
     "Inv_OneCopyWaits",
-    "Inv_PackageDelivered"
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-package-refused-only",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-package-refused-only.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Only a refused turn that is owed goes with the package. A failed one's retry runs before it (Inv_PackageDelivered).",
+  "tlc": {
+   "comment": "tv.fault-package-refused-only (expected safety): Only a refused turn that is owed goes with the package. A failed one's retry runs before it (Inv_PackageDelivered).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "1",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "1",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"package-refused-only\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-update-joins-returned",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-update-joins-returned.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A new report takes the given-back ones into the live digest. A prompt that is queued already runs without them (Inv_RunningTurnTakesReports).",
+  "tlc": {
+   "comment": "tv.fault-update-joins-returned (expected safety): A new report takes the given-back ones into the live digest. A prompt that is queued already runs without them (Inv_RunningTurnTakesReports).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "2",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "0",
+    "QueueCap": "4",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"update-joins-returned\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-report-without-timer",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-report-without-timer.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_TaskReachesModel"
+  ],
+  "deadlock": false,
+  "note": "A failed report of a lost prompt waits for the next turn, and none comes (Prop_TaskReachesModel).",
+  "tlc": {
+   "comment": "tv.fault-report-without-timer (expected liveness): A failed report of a lost prompt waits for the next turn, and none comes (Prop_TaskReachesModel).",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "1",
+    "MaxRefuse": "0",
+    "MaxAgain": "0",
+    "QueueCap": "0",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"report-without-timer\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_TaskReachesModel"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.fault-report-reads-first",
+  "module": "WfTurnVisit",
+  "config": "tv.fault-report-reads-first.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_LiveCycleTurnRuns",
+   "Inv_TaskNotLost",
+   "Inv_NoTurnBeforeTask",
+   "Inv_NoExpiredTask",
+   "Inv_ReportOnce",
+   "Inv_NoSpin",
+   "Inv_RunningTurnTakesReports",
+   "Inv_LiveScheduleKept",
+   "Inv_OneCopyWaits",
+   "Inv_PackageDelivered",
+   "Inv_LossReportSparesStarted"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The report looks for a started turn before its decision, not with it (Inv_LossReportSparesStarted).",
+  "tlc": {
+   "comment": "tv.fault-report-reads-first (expected safety): The report looks for a started turn before its decision, not with it (Inv_LossReportSparesStarted).",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "QueueCap": "1",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"report-reads-first\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LiveCycleTurnRuns",
+    "Inv_TaskNotLost",
+    "Inv_NoTurnBeforeTask",
+    "Inv_NoExpiredTask",
+    "Inv_ReportOnce",
+    "Inv_NoSpin",
+    "Inv_RunningTurnTakesReports",
+    "Inv_LiveScheduleKept",
+    "Inv_OneCopyWaits",
+    "Inv_PackageDelivered",
+    "Inv_LossReportSparesStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "tv.wit-slow-report",
+  "module": "WfTurnVisit",
+  "config": "tv.wit-slow-report.cfg",
+  "mode": "proposal",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_SlowReport"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Witness: a report decides after the lost prompt was delivered again and its turn started. It fails nothing.",
+  "tlc": {
+   "comment": "tv.wit-slow-report (expected safety): Witness: a report decides after the lost prompt was delivered again and its turn started. It fails nothing.",
+   "spec": "Spec",
+   "constants": {
+    "MaxVisit": "2",
+    "MaxReport": "1",
+    "MaxWait": "0",
+    "MaxFail": "0",
+    "MaxRefuse": "1",
+    "MaxAgain": "1",
+    "QueueCap": "1",
+    "Schedules": "FALSE",
+    "MaxRegen": "0",
+    "Workers": "\"new\"",
+    "Split": "TRUE",
+    "Hold": "\"keep\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_SlowReport"
    ],
    "properties": [],
    "deadlock": false
@@ -13619,13 +13981,13 @@
   ],
   "properties": [],
   "deadlock": false,
-  "note": "Witness: a queued prompt takes reports given back after it was queued, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
+  "note": "Witness: a queued prompt takes reports given back after it was queued, another report comes between, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
   "tlc": {
-   "comment": "tv.wit-hard-paths-2 (expected safety): Witness: a queued prompt takes reports given back after it was queued, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
+   "comment": "tv.wit-hard-paths-2 (expected safety): Witness: a queued prompt takes reports given back after it was queued, another report comes between, a copy of a waiting prompt is known, and a late prompt leaves a schedule, in one behaviour.",
    "spec": "Spec",
    "constants": {
     "MaxVisit": "3",
-    "MaxReport": "1",
+    "MaxReport": "2",
     "MaxWait": "0",
     "MaxFail": "0",
     "MaxRefuse": "1",

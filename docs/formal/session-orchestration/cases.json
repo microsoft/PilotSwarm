@@ -910,7 +910,8 @@
   "constants": {
    "Traffic": "WithinWindow",
    "Window": "2",
-   "HasClientIds": "TRUE"
+   "HasClientIds": "TRUE",
+   "Queue": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -929,7 +930,8 @@
      "<-": "WithinWindow"
     },
     "Window": "2",
-    "HasClientIds": "TRUE"
+    "HasClientIds": "TRUE",
+    "Queue": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -954,7 +956,8 @@
   "constants": {
    "Traffic": "RecencyRefresh",
    "Window": "2",
-   "HasClientIds": "TRUE"
+   "HasClientIds": "TRUE",
+   "Queue": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -973,7 +976,8 @@
      "<-": "RecencyRefresh"
     },
     "Window": "2",
-    "HasClientIds": "TRUE"
+    "HasClientIds": "TRUE",
+    "Queue": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -998,7 +1002,8 @@
   "constants": {
    "Traffic": "EvictedRetry",
    "Window": "2",
-   "HasClientIds": "TRUE"
+   "HasClientIds": "TRUE",
+   "Queue": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -1015,7 +1020,8 @@
      "<-": "EvictedRetry"
     },
     "Window": "2",
-    "HasClientIds": "TRUE"
+    "HasClientIds": "TRUE",
+    "Queue": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1038,7 +1044,8 @@
   "constants": {
    "Traffic": "ProductionEviction",
    "Window": "20",
-   "HasClientIds": "TRUE"
+   "HasClientIds": "TRUE",
+   "Queue": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -1055,7 +1062,8 @@
      "<-": "ProductionEviction"
     },
     "Window": "20",
-    "HasClientIds": "TRUE"
+    "HasClientIds": "TRUE",
+    "Queue": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -1078,7 +1086,8 @@
   "constants": {
    "Traffic": "SessionRetry",
    "Window": "2",
-   "HasClientIds": "FALSE"
+   "HasClientIds": "FALSE",
+   "Queue": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -1095,7 +1104,8 @@
      "<-": "SessionRetry"
     },
     "Window": "2",
-    "HasClientIds": "FALSE"
+    "HasClientIds": "FALSE",
+    "Queue": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -3575,7 +3585,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3629,7 +3640,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3681,7 +3693,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3731,7 +3744,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3777,7 +3791,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_DigestOrder"
@@ -3815,7 +3830,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NoticeOrder"
@@ -3859,7 +3875,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3903,7 +3920,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -3951,7 +3969,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -3999,7 +4018,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4037,7 +4057,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_DigestOrder"
@@ -4075,7 +4096,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NoticeOrder"
@@ -4113,7 +4135,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_PromptNotLost"
@@ -4151,7 +4174,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4189,7 +4213,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NewestNoticeKept"
@@ -4227,7 +4252,8 @@
     "Chrono": "\"pending-newer\"",
     "SkipQueued": "\"none\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [],
    "properties": [
@@ -4265,7 +4291,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"any\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4303,7 +4330,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4341,7 +4369,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NewestNoticeKept"
@@ -4379,7 +4408,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4417,7 +4447,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_DeliveredOnce"
@@ -4455,7 +4486,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_LifecycleKept"
@@ -4493,7 +4525,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NewestNoticeKept"
@@ -4535,7 +4568,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -4583,7 +4617,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -4632,7 +4667,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -4675,7 +4711,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NewestNoticeKept"
@@ -4713,7 +4750,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_NewestNoticeKept"
@@ -4751,7 +4789,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "TRUE",
-    "PassSkip": "\"none\""
+    "PassSkip": "\"none\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "Inv_DigestOrder"
@@ -4789,7 +4828,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "W_NoDigestGiveBack"
@@ -4827,7 +4867,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "W_NoNoticeGiveBack"
@@ -4865,7 +4906,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "W_NoMerge"
@@ -4903,7 +4945,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "W_NoSkip"
@@ -4941,7 +4984,8 @@
     "Chrono": "\"observed\"",
     "SkipQueued": "\"rank\"",
     "AllowPassCancel": "FALSE",
-    "PassSkip": "\"rank\""
+    "PassSkip": "\"rank\"",
+    "SideKey": "FALSE"
    },
    "invariants": [
     "W_NoRequeue"
@@ -15800,9 +15844,9 @@
    "TypeOK",
    "Inv_OnceInOrder",
    "Inv_WindowNotExtended",
-   "Inv_ParkedStartsNoTurn",
+   "Inv_ReturnedStartsNoTurn",
    "Inv_NewestNotLost",
-   "Inv_RunningTurnTakesParked"
+   "Inv_RunningTurnTakesReturned"
   ],
   "properties": [],
   "deadlock": true,
@@ -15823,31 +15867,31 @@
     "TypeOK",
     "Inv_OnceInOrder",
     "Inv_WindowNotExtended",
-    "Inv_ParkedStartsNoTurn",
+    "Inv_ReturnedStartsNoTurn",
     "Inv_NewestNotLost",
-    "Inv_RunningTurnTakesParked"
+    "Inv_RunningTurnTakesReturned"
    ],
    "properties": [],
    "deadlock": true
   }
  },
  {
-  "id": "fault.dw-park-opens-window",
+  "id": "fault.dw-returned-opens-window",
   "module": "DigestWindow",
-  "config": "fault.dw-park-opens-window.cfg",
+  "config": "fault.dw-returned-opens-window.cfg",
   "mode": "impl",
   "meaning": "expected-violation",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
-   "Inv_ParkedStartsNoTurn"
+   "Inv_ReturnedStartsNoTurn"
   ],
   "properties": [],
   "deadlock": false,
   "note": "Issue 584: a given-back entry is due like any other, so it starts turns that are not run, one after another.",
   "batch": "gr1",
   "tlc": {
-   "comment": "fault.dw-park-opens-window (gr1; expected safety): Issue 584: a given-back entry is due like any other, so it starts turns that are not run, one after another.",
+   "comment": "fault.dw-returned-opens-window (gr1; expected safety): Issue 584: a given-back entry is due like any other, so it starts turns that are not run, one after another.",
    "spec": "Spec",
    "constants": {
     "U": "3",
@@ -15855,32 +15899,32 @@
     "T": "6",
     "MaxPrompts": "2",
     "MaxSkip": "2",
-    "Fault": "\"park-opens-window\""
+    "Fault": "\"returned-opens-window\""
    },
    "invariants": [
-    "Inv_ParkedStartsNoTurn"
+    "Inv_ReturnedStartsNoTurn"
    ],
    "properties": [],
    "deadlock": false
   }
  },
  {
-  "id": "fault.dw-queued-leaves-parked",
+  "id": "fault.dw-queued-leaves-returned",
   "module": "DigestWindow",
-  "config": "fault.dw-queued-leaves-parked.cfg",
+  "config": "fault.dw-queued-leaves-returned.cfg",
   "mode": "impl",
   "meaning": "expected-violation",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
-   "Inv_RunningTurnTakesParked"
+   "Inv_RunningTurnTakesReturned"
   ],
   "properties": [],
   "deadlock": false,
   "note": "Issue 584, the first version of the change: a prompt that was queued before the give-back runs without the entry.",
   "batch": "gr1",
   "tlc": {
-   "comment": "fault.dw-queued-leaves-parked (gr1; expected safety): Issue 584, the first version of the change: a prompt that was queued before the give-back runs without the entry.",
+   "comment": "fault.dw-queued-leaves-returned (gr1; expected safety): Issue 584, the first version of the change: a prompt that was queued before the give-back runs without the entry.",
    "spec": "Spec",
    "constants": {
     "U": "3",
@@ -15888,32 +15932,32 @@
     "T": "6",
     "MaxPrompts": "2",
     "MaxSkip": "2",
-    "Fault": "\"queued-leaves-parked\""
+    "Fault": "\"queued-leaves-returned\""
    },
    "invariants": [
-    "Inv_RunningTurnTakesParked"
+    "Inv_RunningTurnTakesReturned"
    ],
    "properties": [],
    "deadlock": false
   }
  },
  {
-  "id": "wit.dw-parked-taken",
+  "id": "wit.dw-returned-taken",
   "module": "DigestWindow",
-  "config": "wit.dw-parked-taken.cfg",
+  "config": "wit.dw-returned-taken.cfg",
   "mode": "impl",
   "meaning": "expected-violation",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
-   "W_NoParkedTaken"
+   "W_NoReturnedTaken"
   ],
   "properties": [],
   "deadlock": false,
-  "note": "A queued prompt that was there before the give-back takes the parked entry.",
+  "note": "A queued prompt that was there before the give-back takes the given-back entry.",
   "batch": "gr1",
   "tlc": {
-   "comment": "wit.dw-parked-taken (gr1; expected safety): A queued prompt that was there before the give-back takes the parked entry.",
+   "comment": "wit.dw-returned-taken (gr1; expected safety): A queued prompt that was there before the give-back takes the given-back entry.",
    "spec": "Spec",
    "constants": {
     "U": "3",
@@ -15924,7 +15968,7 @@
     "Fault": "\"none\""
    },
    "invariants": [
-    "W_NoParkedTaken"
+    "W_NoReturnedTaken"
    ],
    "properties": [],
    "deadlock": false
@@ -16087,22 +16131,22 @@
   }
  },
  {
-  "id": "wit.child-parked-turn",
+  "id": "wit.child-returned-turn",
   "module": "ChildDelivery",
-  "config": "wit.child-parked-turn.cfg",
+  "config": "wit.child-returned-turn.cfg",
   "mode": "impl",
   "meaning": "expected-violation",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
-   "W_NoParkedTurn"
+   "W_NoReturnedTurn"
   ],
   "properties": [],
   "deadlock": false,
   "note": "A report of a turn that is not run reaches the model with the next turn.",
   "batch": "gr1",
   "tlc": {
-   "comment": "wit.child-parked-turn (gr1; expected safety): A report of a turn that is not run reaches the model with the next turn.",
+   "comment": "wit.child-returned-turn (gr1; expected safety): A report of a turn that is not run reaches the model with the next turn.",
    "spec": "Spec",
    "constants": {
     "Updates": {
@@ -16116,7 +16160,7 @@
     "NotRun": "\"give-back\""
    },
    "invariants": [
-    "W_NoParkedTurn"
+    "W_NoReturnedTurn"
    ],
    "properties": [],
    "deadlock": false
@@ -16309,6 +16353,338 @@
    },
    "invariants": [
     "Wit_KeptSkips"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "delivery.waiting-known",
+  "module": "DeliveryIdentity",
+  "config": "delivery.waiting-known.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "WindowDeduplication",
+   "ReceiptAccounting",
+   "NoCopyBehindWaiting"
+  ],
+  "properties": [
+   "AllEnvelopesClassified"
+  ],
+  "deadlock": false,
+  "note": "Issue 584: a copy of a prompt that still waits is suppressed after 20 other ids, whenever the prompt runs.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "delivery.waiting-known (gr1; expected PASS): Issue 584: a copy of a prompt that still waits is suppressed after 20 other ids, whenever the prompt runs.",
+   "spec": "Spec",
+   "constants": {
+    "Traffic": {
+     "<-": "ProductionEviction"
+    },
+    "Window": "20",
+    "HasClientIds": "TRUE",
+    "Queue": "\"waiting-known\""
+   },
+   "invariants": [
+    "TypeOK",
+    "WindowDeduplication",
+    "ReceiptAccounting",
+    "NoCopyBehindWaiting"
+   ],
+   "properties": [
+    "AllEnvelopesClassified"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.delivery-recent-only",
+  "module": "DeliveryIdentity",
+  "config": "comparison.delivery-recent-only.cfg",
+  "mode": "impl",
+  "meaning": "expected-violation",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "NoCopyBehindWaiting"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "1.0.88: the recent ids alone admit a copy behind the prompt that still waits.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "comparison.delivery-recent-only (gr1; expected safety): 1.0.88: the recent ids alone admit a copy behind the prompt that still waits.",
+   "spec": "Spec",
+   "constants": {
+    "Traffic": {
+     "<-": "ProductionEviction"
+    },
+    "Window": "20",
+    "HasClientIds": "TRUE",
+    "Queue": "\"recent-only\""
+   },
+   "invariants": [
+    "NoCopyBehindWaiting"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.delivery-rerun",
+  "module": "DeliveryIdentity",
+  "config": "wit.delivery-rerun.cfg",
+  "mode": "impl",
+  "meaning": "expected-violation",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoRerun"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The known limit stays: an id that has run and left the window is admitted again.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "wit.delivery-rerun (gr1; expected safety): The known limit stays: an id that has run and left the window is admitted again.",
+   "spec": "Spec",
+   "constants": {
+    "Traffic": {
+     "<-": "EvictedRetry"
+    },
+    "Window": "2",
+    "HasClientIds": "TRUE",
+    "Queue": "\"waiting-known\""
+   },
+   "invariants": [
+    "W_NoRerun"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "cg.side-key",
+  "module": "CarriedGiveBack",
+  "config": "cg.side-key.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LifecycleKept",
+   "Inv_DeliveredOnce",
+   "Inv_DigestOrder",
+   "Inv_PromptNotLost",
+   "Inv_SideHasPrompt",
+   "Inv_SideOnce",
+   "Inv_SideFound"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Issue 584: a digest marker with no room is kept in the state. Across cancel, dispatch and continue-as-new no digest is lost, told twice or left behind. (A notice marker with no room is still dropped.)",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "cg.side-key (gr1; expected PASS): Issue 584: a digest marker with no room is kept in the state. Across cancel, dispatch and continue-as-new no digest is lost, told twice or left behind. (A notice marker with no room is still dropped.)",
+   "spec": "Spec",
+   "constants": {
+    "Fix": "TRUE",
+    "AllowBig": "TRUE",
+    "MaxUpd": "2",
+    "MaxGen": "2",
+    "MaxPrompts": "2",
+    "Fault": "\"none\"",
+    "SweepCan": "\"none\"",
+    "Chrono": "\"observed\"",
+    "SkipQueued": "\"rank\"",
+    "AllowPassCancel": "FALSE",
+    "PassSkip": "\"rank\"",
+    "SideKey": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LifecycleKept",
+    "Inv_DeliveredOnce",
+    "Inv_DigestOrder",
+    "Inv_PromptNotLost",
+    "Inv_SideHasPrompt",
+    "Inv_SideOnce",
+    "Inv_SideFound"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "cg.side-key-same-pass",
+  "module": "CarriedGiveBack",
+  "config": "cg.side-key-same-pass.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_LifecycleKept",
+   "Inv_DeliveredOnce",
+   "Inv_DigestOrder",
+   "Inv_PromptNotLost",
+   "Inv_SideHasPrompt",
+   "Inv_SideOnce",
+   "Inv_SideFound"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The same with a prompt cancelled in the pass that queued it.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "cg.side-key-same-pass (gr1; expected PASS): The same with a prompt cancelled in the pass that queued it.",
+   "spec": "Spec",
+   "constants": {
+    "Fix": "TRUE",
+    "AllowBig": "TRUE",
+    "MaxUpd": "2",
+    "MaxGen": "2",
+    "MaxPrompts": "2",
+    "Fault": "\"none\"",
+    "SweepCan": "\"none\"",
+    "Chrono": "\"observed\"",
+    "SkipQueued": "\"rank\"",
+    "AllowPassCancel": "TRUE",
+    "PassSkip": "\"rank\"",
+    "SideKey": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_LifecycleKept",
+    "Inv_DeliveredOnce",
+    "Inv_DigestOrder",
+    "Inv_PromptNotLost",
+    "Inv_SideHasPrompt",
+    "Inv_SideOnce",
+    "Inv_SideFound"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.cg-can-drops-side",
+  "module": "CarriedGiveBack",
+  "config": "fault.cg-can-drops-side.cfg",
+  "mode": "impl",
+  "meaning": "expected-violation",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SideFound"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Continue-as-new does not carry the digests kept in the state.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "fault.cg-can-drops-side (gr1; expected safety): Continue-as-new does not carry the digests kept in the state.",
+   "spec": "Spec",
+   "constants": {
+    "Fix": "TRUE",
+    "AllowBig": "TRUE",
+    "MaxUpd": "2",
+    "MaxGen": "2",
+    "MaxPrompts": "2",
+    "Fault": "\"can-drops-side\"",
+    "SweepCan": "\"none\"",
+    "Chrono": "\"observed\"",
+    "SkipQueued": "\"rank\"",
+    "AllowPassCancel": "FALSE",
+    "PassSkip": "\"rank\"",
+    "SideKey": "TRUE"
+   },
+   "invariants": [
+    "Inv_SideFound"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.cg-dispatch-leaves-side",
+  "module": "CarriedGiveBack",
+  "config": "fault.cg-dispatch-leaves-side.cfg",
+  "mode": "impl",
+  "meaning": "expected-violation",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SideHasPrompt"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A prompt that runs leaves its digest in the state.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "fault.cg-dispatch-leaves-side (gr1; expected safety): A prompt that runs leaves its digest in the state.",
+   "spec": "Spec",
+   "constants": {
+    "Fix": "TRUE",
+    "AllowBig": "TRUE",
+    "MaxUpd": "2",
+    "MaxGen": "2",
+    "MaxPrompts": "2",
+    "Fault": "\"dispatch-leaves-side\"",
+    "SweepCan": "\"none\"",
+    "Chrono": "\"observed\"",
+    "SkipQueued": "\"rank\"",
+    "AllowPassCancel": "FALSE",
+    "PassSkip": "\"rank\"",
+    "SideKey": "TRUE"
+   },
+   "invariants": [
+    "Inv_SideHasPrompt"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.cg-side-after-can",
+  "module": "CarriedGiveBack",
+  "config": "wit.cg-side-after-can.cfg",
+  "mode": "impl",
+  "meaning": "expected-violation",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoSideAfterCan"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A digest kept in the state crosses a continue-as-new, and a cancel gives it back.",
+  "batch": "gr1",
+  "tlc": {
+   "comment": "wit.cg-side-after-can (gr1; expected safety): A digest kept in the state crosses a continue-as-new, and a cancel gives it back.",
+   "spec": "Spec",
+   "constants": {
+    "Fix": "TRUE",
+    "AllowBig": "TRUE",
+    "MaxUpd": "2",
+    "MaxGen": "2",
+    "MaxPrompts": "2",
+    "Fault": "\"none\"",
+    "SweepCan": "\"none\"",
+    "Chrono": "\"observed\"",
+    "SkipQueued": "\"rank\"",
+    "AllowPassCancel": "FALSE",
+    "PassSkip": "\"rank\"",
+    "SideKey": "TRUE"
+   },
+   "invariants": [
+    "W_NoSideAfterCan"
    ],
    "properties": [],
    "deadlock": false

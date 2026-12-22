@@ -31,12 +31,11 @@ import {
     dropConvertedMessages,
     ensureTaskContext,
     maybeSummarize,
-    observedChronology,
     publishStatus,
     releaseAffinity,
-    restorePendingChildDigest,
+    returnChildDigest,
     takeChildDigestForTurn,
-    takeParkedChildDigest,
+    takeReturnedChildDigest,
     versionedContinueAsNew,
     wrapWithResumeContext,
     writeCommandResponse,
@@ -523,9 +522,9 @@ export function* processPrompt(
     }
     if (!ownedRetryMayAdopt) {
         // Issue 584: the updates that a turn that was not run gave back go with this one.
-        const parked = takeParkedChildDigest(runtime, childDigest);
-        turnSystemPrompt = mergePrompt(turnSystemPrompt, parked.note);
-        childDigest = parked.digest;
+        const returned = takeReturnedChildDigest(runtime, childDigest);
+        turnSystemPrompt = mergePrompt(turnSystemPrompt, returned.note);
+        childDigest = returned.digest;
     }
     if (prompt && state.runtimeModelNotice && !ownedRetryMayAdopt) {
         turnSystemPrompt = mergePrompt(turnSystemPrompt, state.runtimeModelNotice);
@@ -1836,10 +1835,7 @@ export function* handleTurnResult(
             // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla NotRun
             // TLA+: docs/formal/session-orchestration/DigestWindow.tla SkipPrompt, SkipDigestTurn
             // TLA+: docs/formal/session-orchestration/ChildDelivery.tla SkipPrompt, SkipDigest
-            if (result.notRun === true && runtime.turnAttempt?.childDigest) {
-                const { startedAtMs, updates } = runtime.turnAttempt.childDigest;
-                restorePendingChildDigest(runtime, { startedAtMs, updates, parked: true }, observedChronology);
-            }
+            if (result.notRun === true && runtime.turnAttempt?.childDigest) returnChildDigest(runtime, runtime.turnAttempt.childDigest);
             yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
                 eventType: "session.turn_stopped",
                 data: {

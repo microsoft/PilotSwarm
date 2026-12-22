@@ -2,7 +2,7 @@
  * Issue 584: the visit that a continued Workflow agent session's turns work for is a stored fact (migration 0113).
  * Turn start writes it in its own transaction, forward only, in the Workflow store's order; a turn without a visit id reads it.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
@@ -184,12 +184,12 @@ describe("issue 584: the stored turn visit", () => {
         await start(3, "t3", a);
         // Turn 2 is stale: it names a later visit, and stores nothing.
         expect(await start(2, "t2", b)).toHaveProperty("stale");
-        expect(await run.store.readStoredTurnVisit(run.session)).toBe(a);
+        expect((await run.store.readTurnVisit(run.session, [])).nodeExecutionId).toBe(a);
         // The commit's answer is lost, so the attempt starts its turn again, beside another attempt of the same turn.
         await Promise.all([start(4, "t4", b), start(4, "t4", b), start(4, "t4-again", b)]);
-        expect(await run.store.readStoredTurnVisit(run.session)).toBe(b);
+        expect((await run.store.readTurnVisit(run.session, [])).nodeExecutionId).toBe(b);
         await start(5, "t5", a);
-        expect(await run.store.readStoredTurnVisit(run.session)).toBe(b);
+        expect((await run.store.readTurnVisit(run.session, [])).nodeExecutionId).toBe(b);
     }));
 
     it("the report of a lost prompt fails the visit that the prompt names, and none that a turn has started for", { timeout: TIMEOUT }, () => withCatalog(async ({ catalog }) => {
@@ -199,10 +199,47 @@ describe("issue 584: the stored turn visit", () => {
         const a = await run.visit(1);
         await catalog.turnStart(run.session, 0, [], "w", "t0", [run.pid(a)]);
         // A second copy of a running visit's prompt, a message, and another session's visit: nothing was lost for this session's visits.
-        expect(await report(run.pid(a), "m-1", other.pid(await other.visit(1)))).toEqual({ decided: [], reason: "no_visit" });
+        expect(await report(run.pid(a), "m-1", other.pid(await other.visit(1)))).toEqual({ decided: [], reason: "already_decided" });
         await run.end(a);
         const b = await run.visit(2);
         expect(await report("m-2", run.pid(b))).toEqual({ decided: [b], reason: "decided" });
         expect(await report(run.pid(b))).toEqual({ decided: [], reason: "already_decided" });
+        // A turn that starts for the visit after the report finds it over.
+        await catalog.turnStart(run.session, 1, [], "w", "t1", [run.pid(b)]);
+        expect(await run.store.readTurnVisit(run.session, [run.pid(b)])).toEqual({ nodeExecutionId: b, open: false, inherited: false });
+    }));
+
+    it("a report of a lost prompt that was delayed past the visit's turn start fails nothing, also when the two overlap", { timeout: TIMEOUT }, () => withCatalog(async ({ catalog, pool, schema }) => {
+        const run = await continuedRun(catalog);
+        const input = (visit) => ({ sessionId: run.session, clientMessageIds: [run.pid(visit)], cause: "The step's prompt was not delivered.", undelivered: true });
+        const stateOf = async (visit) => (await run.store.readNodeExecution(visit)).state;
+        const a = await run.visit(1);
+        // The report has read everything; then the prompt is delivered again and its turn starts; then the report decides.
+        const delayed = Object.create(run.store, { completeNode: { value: async (...args) => {
+            await catalog.turnStart(run.session, 0, [], "w", "t0", [run.pid(a)]);
+            return run.store.completeNode(...args);
+        } } });
+        expect(await reportWorkflowAgentTurnFailure({ store: delayed, client: null }, input(a))).toEqual({ decided: [], reason: "already_decided" });
+        expect(await stateOf(a)).toBe("pending");
+        await run.end(a);
+        // The start's transaction is still open when the report decides: the report waits for it.
+        const b = await run.visit(2);
+        const starting = await pool.connect();
+        try {
+            await starting.query("BEGIN");
+            await starting.query(`SELECT "${schema}".cms_turn_start($1, 1, '[]'::jsonb, 'w', 't1', $2::jsonb)`, [run.session, JSON.stringify([run.pid(b)])]);
+            let settled = false;
+            const report = reportWorkflowAgentTurnFailure({ store: run.store, client: null }, input(b)).finally(() => { settled = true; });
+            await vi.waitFor(async () => {
+                const { rows } = await pool.query(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()`);
+                expect(rows[0].n).toBeGreaterThan(0);
+            }, { timeout: 10_000 });
+            expect(settled).toBe(false);
+            await starting.query("COMMIT");
+            expect(await report).toEqual({ decided: [], reason: "already_decided" });
+        } finally {
+            starting.release();
+        }
+        expect(await stateOf(b)).toBe("pending");
     }));
 });

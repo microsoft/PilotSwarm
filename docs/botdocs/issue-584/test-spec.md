@@ -15,11 +15,14 @@ $VITEST test/local/workflow-turn-visit-store.test.js test/local/workflow-refused
 $VITEST test/local/workflow-branch-session-continue-store.test.js test/local/workflow-simplified-session-continue.test.js \
         test/local/workflow-simplified-turn-fence.test.js test/local/workflow-intake-turn.test.js test/local/orchestration-budget-resume.test.js \
         test/local/opening-prompt-gates.test.js test/local/opening-prompt-held.test.js test/local/session-regen-orchestration.test.js \
-        test/local/turn-control-cms.test.js test/local/tool-composition-historical.test.js test/local/provider-budgets.test.js
+        test/local/turn-control-cms.test.js test/local/tool-composition-historical.test.js test/local/provider-budgets.test.js \
+        test/local/orchestration-schedule-fingerprint.test.js
+# The unit tests load dist/, so build first
+npm run build
 node --test test/unit/*.test.mjs
 # The models (TLA_TOOLS holds tla2tools.jar 1.7.4)
 docs/formal/workflow/continued-session/run-tlc.sh   # cases tv.*
-docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry, OpeningPrompt, DigestWindow, ChildDelivery
+docs/formal/session-orchestration/run-tlc.sh        # cases of OwnedRetry, OpeningPrompt, DigestWindow, ChildDelivery, DeliveryIdentity, CarriedGiveBack
 docs/formal/session-consistency/run-tlc.sh          # cases visit.*, fault.visit-*, wit.visit-*
 ```
 
@@ -53,7 +56,7 @@ docs/formal/session-consistency/run-tlc.sh          # cases visit.*, fault.visit
 | 13 | An opening prompt that was recorded is not recorded again. | R, O | Same on main (R) |
 | 14 | A real worker: a later cycle, a durable sub-agent, a `wait` that is armed, the sub-agent's result, and the cycle completes. | W | The cycle's turns are dropped |
 
-Cases added after the first review. They fail on the first version of this change, with three exceptions. Case 16 and case 20 at the workspace gate also passed there. Case 25 failed there only because it uses the new `readStoredTurnVisit`.
+Cases added after the first review. They fail on the first version of this change, with three exceptions. Case 16 and case 20 at the workspace gate also passed there. Case 25 passes there: it pins the rule of turn start.
 
 | # | Case | Tests |
 |---|---|---|
@@ -65,9 +68,21 @@ Cases added after the first review. They fail on the first version of this chang
 | 20 | A held task that never ran is in no later turn's configuration, and not in the session's task context. | R, O |
 | 21 | Two provider wakes, and a message and then a wake, in one pass. The wakes start no turn. | O |
 | 22 | A regenerated conversation whose first turn is not run. The next turn brings the resume package, once, with and without a session store. | O |
-| 23 | The queue is full. The visit whose prompt is lost fails at once, also when the first report fails. The held visit is not touched. | R, S |
+| 23 | The queue is full. The visit whose prompt is lost fails, also when the first report fails. The held visit is not touched. | R, S |
 | 24 | A second copy of a held or a queued prompt after 21 other ids. It starts no turn. | O |
 | 25 | Stale, overlapping and repeated turn starts. Only a start that is not stale moves the stored visit, and only forward. | S |
+
+Cases added after the second review. They fail on the second version of this change, except case 32, which adds coverage.
+
+| # | Case | Tests |
+|---|---|---|
+| 26 | A second sub-agent reports before, or right after, the held turn gives its report back. The next visit's prompt is queued already. Its first turn brings the first report. | O |
+| 27 | A poll finds a sub-agent's result while an older note of it waits. The turn is refused, then not run. The next visit gets the result and the settled status, not the note. | R |
+| 28 | A gate refuses, the next try fails, and the conversation is regenerated before the retry. The first turn that runs brings the resume package, also when the retry's visit is over. | O |
+| 29 | The report of a lost prompt fails twice while the gate stays shut, and in an idle session. Its own timer makes it again. No message comes, no turn starts, and the gate's wait goes on. | R |
+| 30 | A delayed report decides after the prompt was delivered again and its turn started, or while that start's transaction is open. The visit does not fail. | S |
+| 31 | The report of a lost prompt has a tag that a released worker does not declare. The report of a failed turn keeps its own. | R |
+| 32 | A queued prompt with no room for its report's data crosses a continue-as-new, and is then not run or cancelled. The report is told once, and no data stays behind. | O |
 
 `O` has more cases:
 

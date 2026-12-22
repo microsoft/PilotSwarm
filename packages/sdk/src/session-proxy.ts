@@ -1819,9 +1819,12 @@ export function createSessionManagerProxy(
          * 1.0.83 (PR 270): report a Workflow agent session's turn that failed for good, so the visits it worked on that are
          * still pending fail execution_failed and their Workflow is woken (workflow/agent-turn-failure.ts). Routed with
          * the workflow-request tag, which every worker that runs 1.0.83 declares.
+         * 1.0.89 (issue 584): `undelivered` reports prompts that the session lost before any turn. An older worker would take
+         * them for a failed turn's, so that report has the signals tag, which only workers that run 1.0.89 declare.
          */
         reportWorkflowAgentTurnFailure(input: { sessionId: string; clientMessageIds: string[]; cause: string; undelivered?: true }) {
-            return routeWorkflowRequestActivity(ctx.scheduleActivity(WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY, input));
+            const task = ctx.scheduleActivity(WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY, input);
+            return input.undelivered ? routeSignalsActivity(task) : routeWorkflowRequestActivity(task);
         },
         /** Persist this session's model metadata in CMS. */
         updateSessionModel(sessionId: string, model: string, reasoningEffort?: string | null, contextTier?: string | null, source?: string | null) {

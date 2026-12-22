@@ -1034,7 +1034,7 @@ describe("a refused turn of a Workflow agent session (issue 584)", () => {
     const CHILD = { kind: "agent", sessionId: "child-1", display: "tester" };
     const PROVIDER = { kind: "system", display: "provider budget" };
     const REPORT = "all 42 tests pass";
-    const [A, B] = ["a", "b"].map((digit) => `nx-${digit.repeat(40)}`);
+    const [A, B, C] = ["a", "b", "c"].map((digit) => `nx-${digit.repeat(40)}`);
     const idOf = (visit) => `workflow:wf-1:run-1:agent:${visit}`;
     const done = (content = "ok") => ran({ type: "completed", content });
     const failed = () => ({ type: "error", message: "Provider admission could not verify this turn: the store did not answer" });
@@ -1169,6 +1169,49 @@ describe("a refused turn of a Workflow agent session (issue 584)", () => {
             expect(times(h.turns[3].prompt, "the newer result")).toBe(1);
             expect(times(h.turns[3].prompt, REPORT)).toBe(0);
         });
+
+        for (const [order, afterTurns] of [["before the held turn gives its report back", 2], ["after it, right before the next visit's prompt starts", 3]]) {
+            it(`${gate} gate: a second sub-agent reports ${order}: the next visit's first turn still brings the first report`, async () => {
+                const handler = await latestHandler();
+                const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+                const h = createHarness({ turnResults: [refuse(), refuse(), over(A), done(), done()], fireTimers: 3,
+                    queue: [sendVisit(A, first), { afterTurns: 1, msg: sendVisit(B, second) },
+                        { afterTurns, msg: prompt("[CHILD_UPDATE from=child-2 type=completed iter=1 state=idle]\nthe second result") }] });
+                const report = childReport();
+                report.subAgents.push({ orchId: "session-child-2", sessionId: "child-2", task: "write docs", status: "running" });
+                drive(handler(h.ctx, agentInput(base, report)), h);
+                expect(h.turns.slice(0, 4).map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(A)], [idOf(B)]]);
+                expect(times(h.turns[3].prompt, REPORT)).toBe(1);
+                const later = h.turns.slice(3).map((turn) => turn.prompt).join("\n");
+                expect([times(later, REPORT), times(later, "the second result")]).toEqual([1, 1]);
+            });
+        }
+
+        for (const fate of ["dispatched and not run", "cancelled"]) {
+            it(`${gate} gate: a queued prompt with no room for its report's data crosses a continue-as-new and is ${fate}: the report is told once`, async () => {
+                const { MAX_FIFO_ITEM_BYTES } = await import("../../src/orchestration/state.ts");
+                const handler = await latestHandler();
+                const room = MAX_FIFO_ITEM_BYTES - 2_200 - (await cyclePrompt(B, 6, "")).length;
+                const [first, second, third] = [await cyclePrompt(A, 5), await cyclePrompt(B, 6, "x".repeat(room)), await cyclePrompt(C, 7, "The task of cycle seven.")];
+                const setModel = (id, afterTurns) => ({ afterTurns, msg: JSON.stringify({ type: "cmd", cmd: "set_model", id, args: { model: `fixture:${id}` } }) });
+                const h = createHarness({ turnResults: [refuse(), refuse()], queue: [sendVisit(A, first),
+                    { afterTurns: 1, msg: prompt(`[CHILD_UPDATE from=child-1 type=completed iter=1 state=idle]\n${REPORT} ${"r".repeat(1_900)}`) },
+                    { afterTurns: 1, msg: sendVisit(B, second) }, setModel("one", 2)] });
+                const { subAgents } = childReport();
+                const next = drive(handler(h.ctx, agentInput(base, { subAgents })), h);
+                expect(next.kind).toBe("continueAsNew");
+                expect(Object.values(next.input.queuedChildDigests).map((digest) => digest.updates.map((update) => update.sessionId))).toEqual([["child-1"]]);
+                const cancelled = fate === "cancelled";
+                const reborn = createHarness({ fireTimers: 2, turnResults: [over(A), ...(cancelled ? [done()] : [over(B)]), done(), done()],
+                    queue: [...(cancelled ? [{ cancelPending: [idOf(B)] }] : []).map((msg) => ({ msg: JSON.stringify(msg) })), { afterTurns: 2, msg: sendVisit(C, third) }, setModel("two", 3)] });
+                for (const [key, value] of h.kv) reborn.kv.set(key, value);
+                const last = drive(handler(reborn.ctx, next.input), reborn);
+                expect(last.kind).toBe("continueAsNew");
+                expect(last.input.queuedChildDigests).toBeUndefined();
+                const run = reborn.turns.filter((turn) => ![idOf(A), idOf(B)].includes(idsOf(turn)?.[0]));
+                expect(times(run.map((turn) => turn.prompt).join("\n"), REPORT)).toBe(1);
+            });
+        }
 
         it(`${gate} gate: a report behind a prompt near the queue's size limit is given back on both sides of the limit`, async () => {
             const { MAX_FIFO_ITEM_BYTES } = await import("../../src/orchestration/state.ts");
@@ -1395,6 +1438,27 @@ describe("a refused turn of a Workflow agent session (issue 584)", () => {
         });
     }
 
+    for (const expired of [false, true]) {
+        it(`a context regeneration while the retry of a turn that a gate had refused is owed: the first turn that runs brings the resume package${expired ? ", also when the retry's visit is over" : ""}`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const PACKAGE = "[CONTEXT REGENERATED] Mission: ship.";
+            const h = createHarness({ turnResults: [{ ...refusal(), workflowStep: true }, failed()], queue: [sendVisit(A, first)], fireTimers: 1 });
+            const retry = drive(handler(h.ctx, agentInput({ blobEnabled: true })), h);
+            expect(retry.input.ownedRetry).toMatchObject({ clientMessageIds: [idOf(A)], retryCount: 1 });
+            expect(retry.input.ownedRetry.refused).toBeUndefined();
+            const flip = createHarness({});
+            const { input } = drive(handler(flip.ctx, { ...retry.input,
+                regen: { attemptId: "r-1", stage: "distilled", requestedAtMs: NOW, trigger: "operator", bootstrap: PACKAGE } }), flip);
+            const proven = { ...done(), snapshotVersion: 1 };
+            const reborn = createHarness({ turnResults: expired ? [over(A), proven, done()] : [proven, done()],
+                queue: [{ afterTurns: 1, msg: sendVisit(B, second) }] });
+            drive(handler(reborn.ctx, input), reborn);
+            expect(reborn.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(B)]]);
+            expect(reborn.turns.map((turn) => times(turn.prompt, PACKAGE))).toEqual(expired ? [1, 1] : [1, 0]);
+        });
+    }
+
     it("an update given back by a turn that was not run starts no turn; it goes with the next update", async () => {
         const handler = await latestHandler();
         const report = childReport();
@@ -1412,9 +1476,9 @@ describe("a refused turn of a Workflow agent session (issue 584)", () => {
         const handler = await latestHandler();
         const report = childReport();
         report.subAgents[0].status = "completed";
-        report.pendingChildDigest.parked = true;
+        const { pendingChildDigest: returnedChildDigest, subAgents } = report;
         const h = createHarness({ turnResults: [done()], fireTimers: 3 });
-        const next = drive(handler(h.ctx, agentInput(report, {
+        const next = drive(handler(h.ctx, agentInput({ subAgents, returnedChildDigest }, {
             deferredChildProbes: [{ sessionId: "child-1", updateType: "completed", expectingReport: true }],
         })), h);
         expect(next.kind).toBe("blocked");

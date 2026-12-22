@@ -5579,9 +5579,18 @@ export class WorkflowStore {
      * order they commit: a parallel state's join of the first k and its time
      * limit read that order (owner decision join-k-of-n, J1b).
      */
-    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
+    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection,
+        options: { unlessStartedIn?: string } = {}): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
         return this.transaction(async client => {
-            const live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
+            let live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
+            if (live && options.unlessStartedIn !== undefined) {
+                // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportDecides
+                // Issue 584: not when a turn of this agent session has started for the visit. Turn start (cms_turn_start) stores
+                // the visit under the same row lock, so it comes wholly before this decision or wholly after it, and then it
+                // finds the visit decided. The Workflow's row is locked first, as every pair with its own child session.
+                const { rows } = await client.query(`SELECT workflow_turn_visit FROM ${this.t.sessions} WHERE session_id = $1 FOR UPDATE`, [options.unlessStartedIn]);
+                if (rows[0]?.workflow_turn_visit === nodeExecutionId) live = false;
+            }
             const { rows } = live ? await client.query(
                 `UPDATE ${this.t.nodes}
                     SET state = 'completed', outcome = $2, result_kind = $3,
@@ -7730,15 +7739,9 @@ export class WorkflowStore {
         const own = await visitsOf(promptClientMessageIds.map(workflowVisitOfPromptId).filter((id): id is string => id !== null));
         if (own) return { nodeExecutionId: own.id, open: own.open, inherited: false };
         // A turn whose prompt names none works for the visit turn start stored (migration 0113, cms_turn_start).
-        const stored = await this.readStoredTurnVisit(childSessionId);
-        const inherited = await visitsOf(stored ? [stored] : []);
+        const { rows: stored } = await this.pool.query(`SELECT workflow_turn_visit FROM ${this.t.sessions} WHERE session_id = $1`, [childSessionId]);
+        const inherited = await visitsOf(stored[0]?.workflow_turn_visit ? [str(stored[0], "workflow_turn_visit")] : []);
         return inherited ? { nodeExecutionId: inherited.id, open: inherited.open, inherited: true } : { nodeExecutionId: null, open: false, inherited: true };
-    }
-
-    /** The newest visit that a turn of session `childSessionId` was started for (cms_turn_start, migration 0113), or null. */
-    async readStoredTurnVisit(childSessionId: string): Promise<string | null> {
-        const { rows } = await this.pool.query(`SELECT workflow_turn_visit FROM ${this.t.sessions} WHERE session_id = $1`, [childSessionId]);
-        return rows[0] ? strOrNull(rows[0], "workflow_turn_visit") : null;
     }
 
     /** The request id of each turn control (a session event at `seq`) of session `sessionId`: seq -> requestId (null: none). */

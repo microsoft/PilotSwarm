@@ -1,6 +1,6 @@
 # Correspondence: batch gr1, a refused turn and a turn that is not run (issue #584)
 
-Four models of this folder cover code that the change touches: `OwnedRetry`, `OpeningPrompt`, `DigestWindow` and `ChildDelivery`.
+Six models of this folder cover code that the change touches: `OwnedRetry`, `OpeningPrompt`, `DigestWindow`, `ChildDelivery`, `DeliveryIdentity` and `CarriedGiveBack`.
 
 ## OwnedRetry: the slot
 
@@ -46,25 +46,59 @@ New constants `Keep` and `MaxKeep`, and the action `KeepRefused`. The earlier ca
 
 ## DigestWindow and ChildDelivery: an update that is given back
 
-New constants `MaxSkip` (`DigestWindow`) and `NotRun` (`ChildDelivery`). The earlier cases have `0` and `"none"`.
+New constants `MaxSkip` (`DigestWindow`) and `NotRun` (`ChildDelivery`). The earlier cases have `0` and `"none"`. Both models have one sub-agent. Two sub-agents, and an update that comes between the give-back and the next turn, are in `WfTurnVisit.tla`.
 
 | Model | Code |
 |---|---|
-| `SkipPrompt`, `SkipDigestTurn`, `SkipDigest` | `turn.ts`, the `stopped` result with `notRun`: `restorePendingChildDigest(…, parked: true)`. |
-| `parked` | `state.pendingChildDigest.parked`. `queue.ts` `childDigestWindowOpen` and `nextTimerCandidate` leave it out. |
-| `Update`, `Receive` clear `parked` | `lifecycle.ts` `bufferChildUpdate`. |
-| `Prompt`, `Attach` leave a parked entry | `queue.ts` `drain`: a prompt that arrives takes only a live digest. |
-| `Dispatch`, `OtherTurn`, `NextTurn` | `lifecycle.ts` `takeParkedChildDigest`, for every turn that starts. `Told` is its `untold` list. |
+| `SkipPrompt`, `SkipDigestTurn`, `SkipDigest` | `turn.ts`, the `stopped` result with `notRun`: `lifecycle.ts` `returnChildDigest`. |
+| `ret`, `returned` | `state.returnedChildDigest`, apart from `pendingChildDigest`: it opens no window, starts no turn, and no update joins it. |
+| `Dispatch`, `DigestTurn`, `OtherTurn`, `NextTurn` | `lifecycle.ts` `takeReturnedChildDigest`, for every turn that starts. `Told` is its `untold` list. |
 
 | Case | Expected | Result |
 |---|---|---|
-| `dw.not-run` | PASS | 247,726 generated, 93,541 distinct states |
-| `fault.dw-park-opens-window` | safety | `Inv_ParkedStartsNoTurn` violated |
-| `fault.dw-queued-leaves-parked` | safety | `Inv_RunningTurnTakesParked` violated |
-| `wit.dw-parked-taken` | reached | reached |
-| `child.not-run-prompt` | PASS | 43 / 29 |
-| `child.not-run-digest` | PASS | 25 / 21, with `SentReachesModel` |
+| `dw.not-run` | PASS | 238,020 generated, 87,390 distinct states |
+| `fault.dw-returned-opens-window` | safety | `Inv_ReturnedStartsNoTurn` violated |
+| `fault.dw-queued-leaves-returned` | safety | `Inv_RunningTurnTakesReturned` violated |
+| `wit.dw-returned-taken` | reached | reached |
+| `child.not-run-prompt` | PASS | 44 / 29 |
+| `child.not-run-digest` | PASS | 26 / 21, with `SentReachesModel` |
 | `comparison.child-not-run-prompt-drop`, `comparison.child-not-run-digest-drop` | safety | `DigestAccounted` violated: the code before |
-| `wit.child-parked-turn` | reached | reached |
+| `wit.child-returned-turn` | reached | reached |
 
-The earlier cases of the three models were run again on both commits: 37 of 37 as expected, and each case that passes has the state count that it had before.
+## DeliveryIdentity: a copy of a prompt that still waits
+
+New constant `Queue`, and the action `Run`. The earlier cases have `"none"`.
+
+| Model | Code |
+|---|---|
+| `duplicate` with `Queue = "waiting-known"` | `queue.ts` `duplicateClientMessageIds`: the recent ids, the ids of the owed turn, and the ids of every queued prompt. |
+| `waiting`, `Run` | An admitted prompt waits in the queue or in `ownedRetry` for any time, then runs. |
+
+| Case | Expected | Result |
+|---|---|---|
+| `delivery.waiting-known` | PASS | 527 generated, 297 distinct states, `NoCopyBehindWaiting` with 20 other ids between |
+| `comparison.delivery-recent-only` | safety | `NoCopyBehindWaiting` violated: 1.0.88 |
+| `wit.delivery-rerun` | reached | The known limit stays: an id that has run and left the window is admitted again. |
+
+## CarriedGiveBack: a digest with no room on its prompt
+
+New constant `SideKey` and the variable `side`. The earlier cases have `FALSE`: the marker is dropped (`cg.marker-size`).
+
+| Model | Code |
+|---|---|
+| `DrainPrompt` with `SideKey` | `queue.ts` `markCarriedWork`: `state.queuedChildDigests` under the item's `carriedChildDigestKey`. |
+| `Md` | `queue.ts` `queuedChildDigestOf`. |
+| `DropSide` in `Dispatch`, `LateCancel`, `PassCancel` | `queue.ts` `takeQueuedChildDigest`, at dispatch and merge, at a late cancel, and at a give-back in the same pass. |
+| `ContinueAsNew` keeps `side` | `lifecycle.ts` `buildContinueInput`. |
+
+| Case | Expected | Result |
+|---|---|---|
+| `cg.side-key` | PASS | 206,367 / 59,222: nothing lost, told twice or left behind |
+| `cg.side-key-same-pass` | PASS | 224,981 / 60,302 |
+| `fault.cg-can-drops-side` | safety | `Inv_SideFound` violated |
+| `fault.cg-dispatch-leaves-side` | safety | `Inv_SideHasPrompt` violated |
+| `wit.cg-side-after-can` | reached | A kept digest crosses a continue-as-new, and a cancel gives it back. |
+
+A rehydration notice with no room is still dropped, as before (`cg.marker-size-notice`).
+
+The earlier cases of the five models after `OwnedRetry` were run on both commits. Each case that passes has the state count that it had before.

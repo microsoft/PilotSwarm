@@ -9,10 +9,10 @@ FirstFinal == <<"final">>
 FinalThenProgress == <<"final", "progress">>
 VARIABLES next, wire, pending, payload, promptStage, sent, observed,
           suppressed, superseded, firstReported, forced, rankFloor,
-          parked,   \* the pending entry was given back: it starts no turn, and the next turn takes it
+          returned, \* the entry that a turn which was not run gave back; 0: none. It starts no turn, and the next turn takes it
           skipped   \* a turn was not run
 vars == <<next, wire, pending, payload, promptStage, sent, observed,
-          suppressed, superseded, firstReported, forced, rankFloor, parked, skipped>>
+          suppressed, superseded, firstReported, forced, rankFloor, returned, skipped>>
 N == Len(Updates)
 Ids == 1..N
 Members(s) == {s[i] : i \in DOMAIN s}
@@ -25,7 +25,7 @@ Init ==
     /\ promptStage = "none"
     /\ sent = {} /\ observed = {} /\ suppressed = {} /\ superseded = {}
     /\ firstReported = FALSE /\ forced = {} /\ rankFloor = 0
-    /\ parked = FALSE /\ skipped = FALSE
+    /\ returned = 0 /\ skipped = FALSE
 \* One tracked child. "final" is ordinary completed prose, not terminal.
 ChildCompletes ==
     /\ next <= N
@@ -37,7 +37,7 @@ ChildCompletes ==
           /\ forced' = IF first THEN forced \cup {next} ELSE forced
           /\ firstReported' = (firstReported \/ (notify /\ Updates[next] = "final"))
     /\ next' = next + 1
-    /\ UNCHANGED <<pending, payload, promptStage, observed, superseded, rankFloor, parked, skipped>>
+    /\ UNCHANGED <<pending, payload, promptStage, observed, superseded, rankFloor, returned, skipped>>
 Receive ==
     /\ wire # <<>>
     /\ LET id == Head(wire)
@@ -47,75 +47,68 @@ Receive ==
                (IF pending = 0 THEN {} ELSE IF replace THEN {pending} ELSE {id})
           /\ rankFloor' = IF pending = 0 THEN Rank(id)
                           ELSE IF Rank(id) > rankFloor THEN Rank(id) ELSE rankFloor
-    /\ wire' = Tail(wire) /\ parked' = FALSE
+    /\ wire' = Tail(wire)
     /\ UNCHANGED <<next, payload, promptStage, sent, observed,
-          suppressed, firstReported, forced, skipped>>
+          suppressed, firstReported, forced, returned, skipped>>
 \* The batch wait is abstracted as a fair dispatch when no wire item remains.
 DispatchDigest ==
-    /\ pending # 0 /\ wire = <<>> /\ ~AttachToPrompt /\ ~parked
+    /\ pending # 0 /\ wire = <<>> /\ ~AttachToPrompt
     /\ LET wake == Allowed(pending) \/ (PreserveFirst /\ pending \in forced)
-       IN /\ observed' = IF wake THEN observed \cup {pending} ELSE observed
+       IN /\ observed' = IF wake THEN observed \cup ({pending, returned} \ {0}) ELSE observed
           /\ suppressed' = IF wake THEN suppressed ELSE suppressed \cup {pending}
+          /\ returned' = IF wake THEN 0 ELSE returned
     /\ pending' = 0 /\ rankFloor' = 0
     /\ UNCHANGED <<next, wire, payload, promptStage, sent, superseded,
-          firstReported, forced, parked, skipped>>
-\* Issue 584: the digest's own turn is not run (turn.ts, "stopped" with notRun). The entry stays, parked.
+          firstReported, forced, skipped>>
+\* Issue 584: the digest's own turn is not run (turn.ts, "stopped" with notRun). The entry goes to a slot of its own.
 SkipDigest ==
     /\ NotRun # "none" /\ ~skipped /\ skipped' = TRUE
-    /\ pending # 0 /\ wire = <<>> /\ ~AttachToPrompt /\ ~parked
-    /\ pending' = IF NotRun = "give-back" THEN pending ELSE 0
-    /\ rankFloor' = IF NotRun = "give-back" THEN rankFloor ELSE 0
-    /\ parked' = (NotRun = "give-back")
+    /\ pending # 0 /\ wire = <<>> /\ ~AttachToPrompt
+    /\ returned' = IF NotRun = "give-back" THEN pending ELSE 0
+    /\ pending' = 0 /\ rankFloor' = 0
     /\ UNCHANGED <<next, wire, payload, promptStage, sent, observed, suppressed,
           superseded, firstReported, forced>>
-\* The next turn that something else starts takes the parked entry (takeParkedChildDigest).
+\* The next turn that something else starts takes the given-back entry (takeReturnedChildDigest).
 NextTurn ==
-    /\ parked /\ observed' = observed \cup {pending}
-    /\ pending' = 0 /\ rankFloor' = 0 /\ parked' = FALSE
-    /\ UNCHANGED <<next, wire, payload, promptStage, sent, suppressed,
-          superseded, firstReported, forced, skipped>>
+    /\ returned # 0 /\ observed' = observed \cup {returned} /\ returned' = 0
+    /\ UNCHANGED <<next, wire, pending, payload, promptStage, sent, suppressed,
+          superseded, firstReported, forced, rankFloor, skipped>>
 \* Actual code folds a digest into prompt text and clears pendingChildDigest.
 Attach ==
-    /\ AttachToPrompt /\ pending # 0 /\ promptStage = "none" /\ ~parked
+    /\ AttachToPrompt /\ pending # 0 /\ promptStage = "none"
     /\ payload' = pending /\ pending' = 0 /\ rankFloor' = 0
     /\ promptStage' = "stash"
     /\ UNCHANGED <<next, wire, sent, observed, suppressed, superseded,
-          firstReported, forced, parked, skipped>>
+          firstReported, forced, returned, skipped>>
 StorePrompt ==
     /\ promptStage = "stash" /\ promptStage' = "fifo"
     /\ UNCHANGED <<next, wire, pending, payload, sent, observed, suppressed,
-          superseded, firstReported, forced, rankFloor, parked, skipped>>
+          superseded, firstReported, forced, rankFloor, returned, skipped>>
 CancelInSamePass ==
     /\ promptStage = "stash" /\ pending = 0
     /\ pending' = payload /\ rankFloor' = Rank(payload)
     /\ payload' = 0 /\ promptStage' = "closed"
     /\ UNCHANGED <<next, wire, sent, observed, suppressed, superseded,
-          firstReported, forced, parked, skipped>>
+          firstReported, forced, returned, skipped>>
 CancelInLaterPass ==
     /\ promptStage = "fifo" /\ pending = 0
     /\ pending' = IF RestoreQueuedDigest THEN payload ELSE 0
     /\ rankFloor' = IF RestoreQueuedDigest THEN Rank(payload) ELSE 0
     /\ payload' = 0 /\ promptStage' = "closed"
     /\ UNCHANGED <<next, wire, sent, observed, suppressed, superseded,
-          firstReported, forced, parked, skipped>>
-\* Issue 584: the prompt's turn is not run. Its entry joins the pending one: a lifecycle entry is never replaced by a later
-\* progress note (joinChildDigests). With none pending it is parked.
+          firstReported, forced, returned, skipped>>
+\* Issue 584: the prompt's turn is not run. Its entry goes to the slot of its own, apart from the pending one.
 SkipPrompt ==
     /\ NotRun # "none" /\ ~skipped /\ skipped' = TRUE
     /\ promptStage = "fifo" /\ payload' = 0 /\ promptStage' = "closed"
-    /\ LET keeps == pending = 0 \/ Rank(pending) < Rank(payload)
-       IN IF NotRun = "drop" THEN UNCHANGED <<pending, rankFloor, superseded, parked>>
-          ELSE /\ pending' = IF keeps THEN payload ELSE pending
-               /\ superseded' = superseded \cup (IF pending = 0 THEN {} ELSE IF keeps THEN {pending} ELSE {payload})
-               /\ rankFloor' = IF pending = 0 \/ Rank(payload) > rankFloor THEN Rank(payload) ELSE rankFloor
-               /\ parked' = (pending = 0)
-    /\ UNCHANGED <<next, wire, sent, observed, suppressed, firstReported, forced>>
+    /\ returned' = IF NotRun = "drop" THEN 0 ELSE payload
+    /\ UNCHANGED <<next, wire, pending, sent, observed, suppressed, superseded, firstReported, forced, rankFloor>>
 ConsumePrompt ==
     /\ promptStage = "fifo"
     /\ observed' = observed \cup {payload}
     /\ payload' = 0 /\ promptStage' = "closed"
     /\ UNCHANGED <<next, wire, pending, sent, suppressed, superseded,
-          firstReported, forced, rankFloor, parked, skipped>>
+          firstReported, forced, rankFloor, returned, skipped>>
 Next == ChildCompletes \/ Receive \/ DispatchDigest \/ Attach \/ StorePrompt
         \/ CancelInSamePass \/ CancelInLaterPass \/ ConsumePrompt
         \/ SkipDigest \/ SkipPrompt \/ NextTurn
@@ -126,16 +119,16 @@ TypeOK ==
     /\ sent \subseteq Ids /\ observed \subseteq Ids
     /\ suppressed \subseteq Ids /\ superseded \subseteq Ids
     /\ forced \subseteq Ids /\ firstReported \in BOOLEAN /\ rankFloor \in 0..2
-    /\ parked \in BOOLEAN /\ skipped \in BOOLEAN /\ (parked => pending # 0)
+    /\ returned \in 0..N /\ skipped \in BOOLEAN
 LifecycleRankPreserved == pending = 0 \/ Rank(pending) >= rankFloor
 DigestAccounted ==
-    sent \subseteq Members(wire) \cup ({pending,payload} \ {0})
+    sent \subseteq Members(wire) \cup ({pending,payload,returned} \ {0})
                     \cup observed \cup suppressed \cup superseded
 Spec == Init /\ [][Next]_vars /\ WF_vars(ChildCompletes)
         /\ WF_vars(Receive) /\ WF_vars(DispatchDigest)
 \* The session gets another turn (a prompt, a wait that ends).
 TurnsSpec == Spec /\ WF_vars(NextTurn) /\ WF_vars(ConsumePrompt) /\ WF_vars(StorePrompt) /\ WF_vars(Attach)
 SentReachesModel == \A i \in Ids : (i \in sent) ~> (i \in observed \cup superseded \cup suppressed)
-W_NoParkedTurn == ~(skipped /\ observed # {} /\ ~parked /\ pending = 0 /\ payload = 0 /\ superseded = {} /\ next = N + 1)
+W_NoReturnedTurn == ~(skipped /\ observed # {} /\ returned = 0 /\ pending = 0 /\ payload = 0 /\ superseded = {} /\ next = N + 1)
 FirstReportObserved == <>(1 \in observed)
 =============================================================================

@@ -8,12 +8,14 @@ Paths are under `packages/sdk/src/`.
 | Model | Code |
 |---|---|
 | `Admit`, `Decide` | `workflow/store.ts` `enterNode`, `completeAgentNode` (and the deadline). `WfContinuedSession` models them in detail. |
-| `Send`, `SendAgain` | `workflow/agent-host.ts` sends the visit's prompt with its id. `Arrive` is `orchestration/queue.ts` `drain`: the waiting updates go into the arriving prompt (parked ones do not), and a gate's wait of a refused turn ends. `copyKnown` is `duplicateClientMessageIds`: the ids of the owed turn and of every queued prompt are known. |
-| `Arrive` at a full queue, `ReportLoss` | `queue.ts` `reportUnstoredItems`; `workflow-turn-failure.ts` `oweWorkflowPromptLoss`, `settleWorkflowTurnFailure`; `workflow/agent-turn-failure.ts` with `undelivered` (`v \in begun` is `readStoredTurnVisit`). |
-| `Regenerate`, `pack` | `lifecycle.ts` `advanceRegenPipeline` (the flip), `state.epochBootstrap`; `turn.ts` sends it before the turn's own note until the epoch is proven. |
-| `Report` | `orchestration/lifecycle.ts` `bufferChildUpdate`. A parked digest becomes a live one with the new update. |
+| `Send`, `SendAgain` | `workflow/agent-host.ts` sends the visit's prompt with its id. `Arrive` is `orchestration/queue.ts` `drain`: the waiting updates go into the arriving prompt (given-back ones do not), and a gate's wait of a refused turn ends. `copyKnown` is `duplicateClientMessageIds`: the ids of the owed turn and of every queued prompt are known. |
+| `Arrive` at a full queue | `queue.ts` `reportUnstoredItems`; `workflow-turn-failure.ts` `oweWorkflowPromptLoss`. |
+| `ReportLoss`, `ReportFails` | `workflow-turn-failure.ts` `settleWorkflowPromptLoss`, the activity `reportWorkflowAgentTurnFailure` with `undelivered`, and `queue.ts` `promptLossReportFirst`, `dequeueOrReportPromptLoss`: the report's own timer. |
+| `ReportDecides` | `workflow/agent-turn-failure.ts` `reportWorkflowAgentTurnFailure` with `undelivered`; `workflow/store.ts` `completeNode` with `unlessStartedIn`: the check and the decision under the session row's lock, which turn start takes too. |
+| `Regenerate`, `pack` | `lifecycle.ts` `advanceRegenPipeline` (the flip) with any owed turn, refused or failed, and `state.epochBootstrap`; `turn.ts` sends it before the turn's own note until the epoch is proven. |
+| `Report` | `orchestration/lifecycle.ts` `bufferChildUpdate`. Given-back updates stay apart from the new one. |
 | `WaitEnds`, `TakeWait` | `orchestration/turn.ts` `processTimer`, `wait`. |
-| `Takes`, `Unpark`, `With` | `lifecycle.ts` `takeParkedChildDigest`, called by `turn.ts` `processPrompt` for every turn that starts. |
+| `returned`, `Took`, `Begin` | `state.returnedChildDigest`; `lifecycle.ts` `returnChildDigest`, and `takeReturnedChildDigest`, called by `turn.ts` `processPrompt` for every turn that starts. |
 | `TakeOwed` | `orchestration/queue.ts` `decide`, the dispatch of `ownedRetry`. |
 | `TakeQueued` | `orchestration/queue.ts` `decide`, a FIFO prompt and `collectMergeablePrompts`. |
 | `TakeReports` | `orchestration/queue.ts` `processPendingChildDigest`. |
@@ -38,12 +40,13 @@ Paths are under `packages/sdk/src/`.
 
 | Case | Expected | Result |
 |---|---|---|
-| `tv.fix-safety` | PASS | PASS, 3,812,533 generated, 1,711,599 distinct states |
-| `tv.fix-again` | PASS | PASS, 384,157 / 187,112 |
-| `tv.fix-live` | PASS | PASS, 49,196 / 24,734 |
+| `tv.fix-safety` | PASS | PASS, 4,091,275 generated, 1,870,836 distinct states |
+| `tv.fix-again` | PASS | PASS, 389,594 / 189,803 |
+| `tv.fix-live` | PASS | PASS, 49,934 / 25,135 |
 | `tv.fix-schedule` | PASS | PASS, 349,067 / 176,226 |
-| `tv.fix-full-queue` | PASS | PASS, 121,120 / 59,506, with `Prop_TaskReachesModel` |
-| `tv.fix-regeneration` | PASS | PASS, 120,112 / 60,921 |
+| `tv.fix-full-queue` | PASS | PASS, 172,131 / 73,463, with `Prop_TaskReachesModel` |
+| `tv.fix-two-reports` | PASS | PASS, 577,521 / 305,153 |
+| `tv.fix-regeneration` | PASS | PASS, 122,126 / 61,807 |
 | `tv.old-report-behind-prompt` | safety | `Inv_LiveCycleTurnRuns` violated: the defect of the issue |
 | `tv.old-known-id` | safety | `Inv_LiveCycleTurnRuns` violated: path (b) of the issue |
 | `tv.old-gate-task` | safety | `Inv_TaskNotLost` violated: path (a) of the issue |
@@ -54,13 +57,15 @@ Paths are under `packages/sdk/src/`.
 | `tv.fault-join` | safety | `Inv_NoExpiredTask` violated |
 | `tv.fault-drop-reports` | safety | `Inv_ReportOnce` violated |
 | `tv.fault-restart-reports` | safety | `Inv_NoSpin` violated |
-| `tv.fault-queued-leaves-parked` | safety | `Inv_RunningTurnTakesReports` violated |
+| `tv.fault-queued-leaves-returned`, `tv.fault-update-joins-returned` | safety | `Inv_RunningTurnTakesReports` violated |
 | `tv.fault-late-ends-schedule` | safety | `Inv_LiveScheduleKept` violated |
 | `tv.fault-silent-loss` | safety | `Inv_TaskNotLost` violated |
+| `tv.fault-report-without-timer` | liveness | `Prop_TaskReachesModel` violated |
+| `tv.fault-report-reads-first` | safety | `Inv_LossReportSparesStarted` violated |
 | `tv.fault-copy-of-waiting` | safety | `Inv_OneCopyWaits` violated |
-| `tv.fault-package-in-turn` | safety | `Inv_PackageDelivered` violated |
-| `tv.wit-hard-paths`, `-2`, `-3` | reached | `W_HardPaths`, `W_HardPaths2`, `W_HardPaths3` reached |
+| `tv.fault-package-in-turn`, `tv.fault-package-refused-only` | safety | `Inv_PackageDelivered` violated |
+| `tv.wit-hard-paths`, `-2`, `-3`, `tv.wit-slow-report` | reached | each witness reached |
 
-25 of 25 as expected. The five faults from `queued-leaves-parked` to `package-in-turn` are the behavior of this change's first version. The cases of `WfContinuedSession` and `WfBranchContinuedSession` were not run: their modules and settings did not change.
+31 of 31 as expected. The nine faults from `queued-leaves-returned` on, in this table, are behaviors of earlier versions of this change. The cases of `WfContinuedSession` and `WfBranchContinuedSession` were not run: their modules and settings did not change.
 
 The stored write itself, with stale, overlapping and repeated turn starts, is in `../../session-consistency/TurnConsistency.tla` (`TStart`, `Visit`).

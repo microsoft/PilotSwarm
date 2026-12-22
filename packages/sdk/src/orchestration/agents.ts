@@ -372,7 +372,6 @@ export function markDigestReadyIfAllAgentsSettled(runtime: DurableSessionRuntime
     const { state } = runtime;
     if (state.waitingForAgentIds) return; // wait resolution handles this case
     if (!state.pendingChildDigest || state.pendingChildDigest.updates.length === 0) return;
-    if (state.pendingChildDigest.parked) return; // issue 584: it goes with the next turn and starts none
     if (state.subAgents.length === 0) return;
     if (!state.subAgents.every((agent) => isAgentWaitSettledStatus(agent.status))) return;
     state.pendingChildDigest.ready = true;
@@ -745,21 +744,27 @@ export function* finalizePendingShutdown(runtime: DurableSessionRuntime): Genera
 
 /**
  * Issue 584: the follow-up of an agent wait holds the sub-agents' results as text. Keep them as data too, so that its turn can
- * give them back when it is not run: each buffered update, and for a target with none, the result that the follow-up tells.
+ * give them back when it is not run: for each target the settled result that the follow-up tells, and every other buffered
+ * update. A target's buffered update can be an older note: a poll finds the result before its update arrives.
  */
 function keepAgentWaitResults(runtime: DurableSessionRuntime, targetIds: readonly string[]): void {
     const { state } = runtime;
     const buffered = state.pendingChildDigest?.updates ?? [];
-    const told = state.subAgents
-        .filter((agent) => targetIds.includes(agent.orchId) && !buffered.some((entry) => entry.sessionId === agent.sessionId))
-        .map((agent) => ({
+    const told = state.subAgents.filter((agent) => targetIds.includes(agent.orchId)).map((agent) => {
+        const update = buffered.find((entry) => entry.sessionId === agent.sessionId);
+        if (update && (!agent.result || update.content === agent.result)) return update;
+        const { status } = agent;
+        return {
             sessionId: agent.sessionId,
-            updateType: agent.status === "failed" || agent.status === "cancelled" ? agent.status : "completed",
+            updateType: status === "failed" || status === "cancelled" ? status : "completed",
+            ...(status === "input_required" || status === "waiting" ? {} : { state: status }),
             ...(agent.result ? { content: agent.result } : {}),
-            observedAtMs: 0,
-        }));
-    if (buffered.length + told.length === 0) return;
-    const digest: PendingChildDigest = { startedAtMs: 0, updates: [...told, ...buffered], parked: true };
+            observedAtMs: update?.observedAtMs ?? 0,
+        };
+    });
+    const others = buffered.filter((entry) => !told.some((one) => one.sessionId === entry.sessionId));
+    if (told.length + others.length === 0) return;
+    const digest: PendingChildDigest = { startedAtMs: 0, updates: [...told, ...others] };
     state.promptChildDigest = state.promptChildDigest ? joinChildDigests(state.promptChildDigest, digest, observedChronology) : digest;
 }
 

@@ -54,7 +54,7 @@ import {
 import { handleTurnResult, processPrompt, processTimer } from "./turn.js";
 import { validClientMessageIds , noteMessageSender, applySenderAttribution, maybeQueueSharedPreamble } from "./utils.js";
 import { intakeDueAtMs } from "./intake-machine.js";
-import { oweWorkflowPromptLoss } from "./workflow-turn-failure.js";
+import { oweWorkflowPromptLoss, settleWorkflowPromptLoss } from "./workflow-turn-failure.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
 import {
     hasReadySignal,
@@ -475,6 +475,7 @@ function giveBackCarriedWork(
  * it back too. Without room on the item it stays in the session's state, and
  * the item names its key.
  */
+// TLA+: docs/formal/session-orchestration/CarriedGiveBack.tla DrainPrompt
 function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: CarriedWork): void {
     if (carried.rehydrationMessage !== undefined) item.carriedRehydrationMessage = carried.rehydrationMessage;
     if (carried.digest) item.carriedChildDigest = carried.digest;
@@ -501,6 +502,7 @@ function queuedChildDigestOf(runtime: DurableSessionRuntime, item: any): Pending
 }
 
 /** The same for a prompt that leaves the queue: the session's state no longer keeps them. */
+// TLA+: docs/formal/session-orchestration/CarriedGiveBack.tla Dispatch, LateCancel, PassCancel
 function takeQueuedChildDigest(runtime: DurableSessionRuntime, item: any): PendingChildDigest | null {
     const digest = queuedChildDigestOf(runtime, item);
     delete runtime.state.queuedChildDigests[item?.carriedChildDigestKey];
@@ -564,6 +566,7 @@ function duplicateClientMessageIds(
     if (ids.length === 0) return [];
     const recent = new Set(runtime.state.recentClientMessageIds);
     // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla SendAgain
+    // TLA+: docs/formal/session-orchestration/DeliveryIdentity.tla Receive
     // Issue 584: a prompt that still waits is known, however many ids came after it. A gate can hold a turn for hours.
     const waiting = new Set([...(runtime.state.ownedRetry?.clientMessageIds ?? []),
         ...queuedFifoItems(runtime).flatMap((item) => validClientMessageIds(item?.clientMessageIds))]);
@@ -609,7 +612,7 @@ function nextTimerCandidate(
             timer: activeTimer,
         });
     }
-    if (pendingChildDigest && !pendingChildDigest.ready && !pendingChildDigest.parked && pendingChildDigest.updates.length > 0) {
+    if (pendingChildDigest && !pendingChildDigest.ready && pendingChildDigest.updates.length > 0) {
         // ≥1.0.71: if the parent's own wait/cron fires within the coalesce
         // window anyway, the digest waits for that turn and rides into its
         // prompt (processTimer flushes it) instead of waking the parent on
@@ -636,12 +639,6 @@ function nextTimerCandidate(
 }
 
 // ─── drain: greedily move queue events + timer fires into KV FIFO ──
-
-/** Whether the digest window is open: updates wait for it to close. A parked digest waits for a turn that runs, not for a time. */
-function childDigestWindowOpen(runtime: DurableSessionRuntime): boolean {
-    const digest = runtime.state.pendingChildDigest;
-    return Boolean(digest && !digest.ready && !digest.parked);
-}
 
 function hasReadyPendingChildDigest(runtime: DurableSessionRuntime): boolean {
     const digest = runtime.state.pendingChildDigest;
@@ -683,6 +680,34 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
     return other === null || other.remainingMs > 0;
 }
 
+/** Issue 584: whether the owed report of a lost prompt is due before the armed timer, the digest window and the intake's write. */
+function promptLossReportFirst(runtime: DurableSessionRuntime): boolean {
+    const { state } = runtime;
+    if (!state.workflowPromptLoss) return false;
+    const dueAtMs = state.workflowPromptLoss.retryAtMs ?? 0;
+    const intakeAtMs = intakeDueAtMs(state.intake);
+    if (intakeAtMs !== null && intakeAtMs <= dueAtMs) return false;
+    const other = nextTimerCandidate(state.activeTimer, state.pendingChildDigest, dueAtMs, {
+        batchMs: childUpdateBatchMs(state.subAgents?.length ?? 0),
+        digestHasError: pendingChildDigestHasError(runtime),
+    });
+    return other === null || other.remainingMs > 0;
+}
+
+/** Issue 584: the next message, or null after the owed report of a lost prompt came due first and was made again. */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportLoss
+function* dequeueOrReportPromptLoss(runtime: DurableSessionRuntime): Generator<any, any, any> {
+    const { ctx, state } = runtime;
+    const now: number = yield ctx.utcNow();
+    const waitMs = Math.max(NON_BLOCKING_TIMER_MS, (state.workflowPromptLoss?.retryAtMs ?? now) - now);
+    const race: any = yield ctx.race(ctx.dequeueEvent("messages"), ctx.scheduleTimer(waitMs));
+    if (race.index === 1) {
+        yield* settleWorkflowPromptLoss(runtime);
+        return null;
+    }
+    return typeof race.value === "string" ? JSON.parse(race.value) : race.value;
+}
+
 /**
  * 1.0.82 (issue 192, R3): queued work runs at once instead of waiting for the
  * armed timer, the next message or the digest window to close.
@@ -700,7 +725,7 @@ function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): b
     // Issue 584: what is queued behind a refused turn waits for that turn, not for a timer. An arrival asked the gate once.
     if (gateHoldsTurn(state)) return false;
     const timer = state.activeTimer;
-    const digestOpen = childDigestWindowOpen(runtime);
+    const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
     if (!timer && !digestOpen) return false;
     if (stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime)) return true;
     // 1.0.89: a ready signal wakes immediately unless a budget or workspace gate timer is active.
@@ -994,6 +1019,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 msg = typeof raced.value === "string" ? JSON.parse(raced.value) : raced.value;
             }
 
+        } else if ((state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready)) && promptLossReportFirst(runtime)) {
+            // Issue 584: the report of a lost prompt is due before the armed timer (a gate's can take hours).
+            msg = yield* dequeueOrReportPromptLoss(runtime);
+
         } else if (intakeDeadlineFirst(runtime)) {
             // 1.0.83 (design 5.4, N2; review of b92ff04b, P2-3): the intake's
             // due write is the earliest deadline. Drain races the queue for
@@ -1009,7 +1038,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
             msg = typeof intakeRace.value === "string" ? JSON.parse(intakeRace.value) : intakeRace.value;
 
-        } else if (state.activeTimer || childDigestWindowOpen(runtime)) {
+        } else if (state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready)) {
             const now: number = yield ctx.utcNow();
             const candidate = nextTimerCandidate(state.activeTimer, state.pendingChildDigest, now, {
                 batchMs: childUpdateBatchMs(state.subAgents?.length ?? 0),
@@ -1087,8 +1116,13 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             } else {
                 publishStatus(runtime, "idle");
             }
-            const rawMsg: any = yield ctx.dequeueEvent("messages");
-            msg = typeof rawMsg === "string" ? JSON.parse(rawMsg) : rawMsg;
+            // Issue 584: an owed report of a lost prompt is made again also when nothing else wakes the session.
+            if (state.workflowPromptLoss) {
+                msg = yield* dequeueOrReportPromptLoss(runtime);
+            } else {
+                const rawMsg: any = yield ctx.dequeueEvent("messages");
+                msg = typeof rawMsg === "string" ? JSON.parse(rawMsg) : rawMsg;
+            }
 
         } else {
             const msgTask = ctx.dequeueEvent("messages");
@@ -1409,8 +1443,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
 
             let carriedDigest: PendingChildDigest | undefined;
-            // Issue 584: parked updates go with the next turn that starts (processPrompt), not with the next prompt that arrives.
-            if (state.pendingChildDigest?.updates.length && !state.pendingChildDigest.parked) {
+            if (state.pendingChildDigest?.updates.length) {
                 const digestBefore = state.pendingChildDigest;
                 let withDigest: string;
                 if (msg.carriedSteersWake === true) {

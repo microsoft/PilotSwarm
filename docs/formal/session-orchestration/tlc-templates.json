@@ -12,7 +12,8 @@
       "Chrono",
       "SkipQueued",
       "AllowPassCancel",
-      "PassSkip"
+      "PassSkip",
+      "SideKey"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -36,7 +37,8 @@
     "constants": [
       "Traffic",
       "Window",
-      "HasClientIds"
+      "HasClientIds",
+      "Queue"
     ],
     "lists": "block",
     "deadlockFirst": true

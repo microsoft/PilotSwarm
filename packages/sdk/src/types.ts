@@ -1391,7 +1391,7 @@ export interface OrchestrationInput {
     /** One-shot: the next turn is the first of a fresh epoch (dispatches as runTurn2). */
     epochStartPending?: boolean;
     /**
-     * 1.0.89 (issue 584): the resume package of a conversation that starts with a turn a gate had refused. Every turn is sent it
+     * 1.0.89 (issue 584): the resume package of a conversation that starts with an owed turn (a refused or a failed one). Every turn is sent it
      * until the first turn of the epoch is proven.
      */
     epochBootstrap?: string;
@@ -1559,8 +1559,6 @@ export interface OrchestrationInput {
     pendingChildDigest?: {
         startedAtMs: number;
         ready?: boolean;
-        /** 1.0.89 (issue 584): given back by a turn that was not run. It goes with the next turn and starts none of its own. */
-        parked?: boolean;
         updates: Array<{
             sessionId: string;
             updateType: string;
@@ -1574,6 +1572,11 @@ export interface OrchestrationInput {
             observedAtMs: number;
         }>;
     };
+    /**
+     * 1.0.89 (issue 584): the child updates that turns which were not run gave back. The next turn that starts takes them,
+     * whatever starts it. They open no window and start no turn, and a new update does not join them.
+     */
+    returnedChildDigest?: NonNullable<OrchestrationInput["pendingChildDigest"]>;
     /**
      * 1.0.89 (issue 584): the child updates that the text of `prompt` holds, as data (the result of an agent wait). A turn
      * that is not run gives them back.

@@ -20,7 +20,7 @@ import {
 } from "./intake-state.js";
 import type { IntakeAttemptDispatch, IntakeStimulus } from "./intake-machine.js";
 import { IntakeShapeError, intakeId, intakeObject } from "../workflow/intake.js";
-import { restoreWorkflowTurnFailure, type WorkflowTurnFailureReport } from "./workflow-turn-failure.js";
+import { restoreWorkflowPromptLoss, restoreWorkflowTurnFailure, type WorkflowPromptLossReport, type WorkflowTurnFailureReport } from "./workflow-turn-failure.js";
 
 export interface ActiveTimer {
     deadlineMs: number;
@@ -196,6 +196,8 @@ export interface DurableSessionState {
     /** Test only: the retry schedule in milliseconds, replacing WORKSPACE_RETRY_SCHEDULE_SECONDS. */
     workspaceRetryScheduleMs?: number[];
     pendingChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates that turns which were not run gave back. The next turn that starts takes them. */
+    returnedChildDigest: PendingChildDigest | null;
     /** Issue 584: the child updates that `pendingPrompt`'s text holds (an agent wait's result), as data. */
     promptChildDigest: PendingChildDigest | null;
     /** Issue 584: the child updates of queued prompts too large to carry them (queue.ts markCarriedWork), by the item's key. */
@@ -243,7 +245,7 @@ export interface DurableSessionState {
      * turn's result is recorded.
      */
     epochStartPending: boolean;
-    /** Issue 584: the resume package of an epoch that starts with a refused turn, sent until that epoch is proven. */
+    /** Issue 584: the resume package of an epoch that starts with an owed turn, sent until that epoch is proven. */
     epochBootstrap?: string;
     /** In-flight regeneration pipeline (cleared at the flip and on abort). */
     regen: RegenState | null;
@@ -300,7 +302,7 @@ export interface DurableSessionState {
      */
     workflowTurnFailure: WorkflowTurnFailureReport | null;
     /** Issue 584: the owed report of prompts that the session could not queue (workflow-turn-failure.ts). A later turn's success does not drop it. */
-    workflowPromptLoss: WorkflowTurnFailureReport | null;
+    workflowPromptLoss: WorkflowPromptLossReport | null;
 
     // ── Durable signals (1.0.89) ─────────────────────────────────
     /** Active `wait_for_signal` or `wait_for_any` park. */
@@ -734,7 +736,6 @@ function clonePendingChildDigest(input: OrchestrationInput["pendingChildDigest"]
     return {
         startedAtMs: input.startedAtMs,
         ...(input.ready ? { ready: true } : {}),
-        ...(input.parked ? { parked: true } : {}),
         updates: [...(input.updates || [])],
     };
 }
@@ -866,6 +867,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? [...input.workspaceRetryScheduleMs]
             : undefined,
         pendingChildDigest: clonePendingChildDigest(input.pendingChildDigest),
+        returnedChildDigest: childDigestOf(input.returnedChildDigest),
         promptChildDigest: childDigestOf(input.promptChildDigest),
         queuedChildDigests: Object.fromEntries(Object.entries(input.queuedChildDigests ?? {}).flatMap(([key, value]) => {
             const digest = childDigestOf(value);
@@ -915,7 +917,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         ownedRetry,
         intakeArrivalPending: restoreIntakeArrivalPending((input as IntakeCarryingInput).intakeArrivalPending),
         workflowTurnFailure: restoreWorkflowTurnFailure((input as { workflowTurnFailure?: unknown }).workflowTurnFailure),
-        workflowPromptLoss: restoreWorkflowTurnFailure((input as { workflowPromptLoss?: unknown }).workflowPromptLoss),
+        workflowPromptLoss: restoreWorkflowPromptLoss((input as { workflowPromptLoss?: unknown }).workflowPromptLoss),
 
         pendingSignalWait: input.pendingSignalWait
             ? { ...input.pendingSignalWait, names: [...input.pendingSignalWait.names] }

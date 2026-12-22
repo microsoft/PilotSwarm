@@ -17,11 +17,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.mjs";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+import * as routing from "../../src/activity-routing.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { systemSender } from "../../src/message-sender.ts";
+import { createSessionManagerProxy } from "../../src/session-proxy.ts";
 import { durableSessionOrchestration_1_0_89 as latest } from "../../src/orchestration/index.ts";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
-import { reportWorkflowAgentTurnFailure } from "../../src/workflow/agent-turn-failure.ts";
+import { registerWorkflowAgentTurnFailureActivity } from "../../src/workflow/agent-turn-failure.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import {
@@ -119,7 +121,7 @@ async function agentRun(session = "continue") {
  * the prompt. `quiet` steps run in order, each when the session would wait for a long timer or for a message: a step returns
  * "fire" to let the timer fire, or puts messages in the queue (`send`); the drive ends when no step is left.
  */
-function agentSession({ sessionId, parentSessionId, script = [], gate = null, blobEnabled = false, retryScheduleMs, input = {} }) {
+function agentSession({ sessionId, parentSessionId, script = [], gate = null, blobEnabled = false, retryScheduleMs, childStatus = { status: "running" }, input = {} }) {
     const workspaceProvider = createFakeWorkspaceProvider({ roots: [{ name: "a", path: folder }] });
     const runs = [];
     const answers = [...script];
@@ -145,6 +147,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
         }) },
         managerExtras: { holdWorkspaceFolders: vi.fn(), noteWorkspaceAttached: vi.fn(), releaseWorkspace: vi.fn(async () => ({ released: true })) },
     });
+    registerWorkflowAgentTurnFailureActivity({ registerActivity: (name, handler) => { h.handlers[name] = handler; } }, { store: catalog.workflowStore() });
     const shut = () => {
         if (gate === "budget") budgetShut = true;
         else workspaceProvider.script({ type: "fail", code: "WORKSPACE_ATTACH_TIMEOUT", message: "root \"a\" did not answer" });
@@ -173,17 +176,11 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
     // What the session asks of other sessions and of the knowledge index is not under test.
     const children = JSON.stringify(input.subAgents ? [{ orchId: `session-${CHILD}`, sessionId: CHILD, title: "tests", status: "running" }] : []);
     const stubs = { loadKnowledgeIndex: null, summarizeSession: null, getOrchestrationStats: { historySizeBytes: 0 }, listChildSessionsV2: children,
-        getSessionStatusV2: JSON.stringify({ status: "running" }), sendToSession: null };
+        getSessionStatusV2: JSON.stringify(childStatus), sendToSession: null };
     const perform = async ({ name, input: value }) => {
         const turn = name.startsWith("runTurn");
         if (Object.hasOwn(stubs, name)) return stubs[name];
-        if (name === "reportWorkflowAgentTurnFailure") {
-            if (reportFailures.length > 0) throw reportFailures.shift();
-            const wire = JSON.parse(JSON.stringify(value));
-            const result = await reportWorkflowAgentTurnFailure({ store: catalog.workflowStore(), client: null }, wire);
-            reports.push({ input: wire, result });
-            return result;
-        }
+        if (name === "reportWorkflowAgentTurnFailure" && value.undelivered && reportFailures.length > 0) throw reportFailures.shift();
         if (!h.handlers[name]) throw new Error(`no activity ${name}`);
         // As duroxide does: the input and the result cross as JSON.
         const wire = JSON.parse(JSON.stringify(value));
@@ -191,6 +188,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
             const result = await h.handlers[name](actx, wire);
             const answered = result === undefined ? undefined : JSON.parse(JSON.stringify(result));
             if (turn) attempts.push({ input: wire, result: answered });
+            if (wire?.undelivered) reports.push({ input: wire, result: answered });
             return answered;
         } catch (error) {
             if (turn) attempts.push({ input: wire, error: error.message });
@@ -378,9 +376,32 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         });
     }
 
+    it("the report of a lost prompt fails in an idle session: its timer wakes the session, with nothing else armed", { timeout: TIMEOUT }, async () => {
+        const { run, session } = await start({ gate: "budget" });
+        const first = await run.visit(1, "t".repeat(70_000));
+        session.reportFailures.push(new Error("the store did not answer"));
+        session.send(first.message);
+        await session.drive(fire);
+        expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [first.id], reason: "decided" }]);
+        expect(session.attempts).toEqual([]);
+        expect(session.waiting().effect).toBe("dequeue");
+    });
+
+    it("the report of a lost prompt has a tag that no released worker declares; the report of a failed turn keeps its own", () => {
+        const scheduled = [];
+        const manager = createSessionManagerProxy({ scheduleActivity: (name, input) => ({ withTag(tag) { scheduled.push([name, tag, input]); return this; } }) });
+        const input = { sessionId: "s-1", clientMessageIds: ["workflow:wf:run:agent:nx-1"], cause: "why" };
+        manager.reportWorkflowAgentTurnFailure({ ...input, undelivered: true });
+        manager.reportWorkflowAgentTurnFailure(input);
+        // The tags that a worker of 0.8.27 declares.
+        const released = [routing.AGENT_HANDOFF_CAPABILITY, routing.WORKSPACE_CAPABILITY, routing.TURN_CONTROL_CAPABILITY, routing.WORKFLOW_REQUEST_CAPABILITY, routing.TOOL_COMPOSITION_CAPABILITY];
+        expect(scheduled).toEqual([["reportWorkflowAgentTurnFailure", routing.SIGNALS_CAPABILITY, { ...input, undelivered: true }], ["reportWorkflowAgentTurnFailure", routing.WORKFLOW_REQUEST_CAPABILITY, input]]);
+        expect(scheduled.map(([, tag]) => released.includes(tag))).toEqual([false, true]);
+    });
+
     for (const gate of GATES) {
         describe(`the ${gate} gate`, () => {
-            it("a next cycle's prompt that the full queue cannot take fails that cycle at once, also when the first report fails", { timeout: TIMEOUT }, async () => {
+            it("a next cycle's prompt that the full queue cannot take fails that cycle, also when the first report fails", { timeout: TIMEOUT }, async () => {
                 const { run, session } = await start({ gate });
                 const first = await run.visit(1);
                 session.shut();
@@ -390,15 +411,63 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
                 const second = await run.visit(2, `The task of cycle 2. ${"t".repeat(8_000)}`);
                 session.reportFailures.push(new Error("the store did not answer"));
                 const fill = Array.from({ length: 20 }, (_, n) => () => session.send({ prompt: `word ${n} ${"w".repeat(8_000)}`, clientMessageIds: [`m-${n}`], sender: SENDER }));
-                await session.drive(...fill, () => session.send(second.message), () => session.send({ prompt: `one more ${"w".repeat(8_000)}`, clientMessageIds: ["m-lost"], sender: SENDER }));
+                await session.drive(...fill, () => session.send(second.message), () => session.send({ prompt: `one more ${"w".repeat(8_000)}`, clientMessageIds: ["m-lost"], sender: SENDER }), fire);
                 // A lost message that names no cycle makes no report.
                 expect((await session.events("session.fifo_overflow")).map((data) => data.clientMessageIds)).toEqual([[second.promptId], ["m-lost"]]);
                 // The queue is full, not the cycle that is held: only the cycle whose prompt was lost fails.
-                expect(session.reports.map(({ input, result }) => [input.clientMessageIds, input.undelivered, result])).toEqual([
-                    [[second.promptId], true, { decided: [second.id], reason: "decided" }]]);
+                expect(session.reports.map(({ input, result }) => [input.clientMessageIds, result])).toEqual([[[second.promptId], { decided: [second.id], reason: "decided" }]]);
                 const node = await run.store.readNodeExecution(second.id);
                 expect([node.state, node.outcome]).toEqual(["completed", "execution_failed"]);
                 expect(JSON.stringify(node.error)).toContain("the session's queue is full");
+            });
+
+            it("the report of a lost prompt fails twice while the gate stays shut: it is made again on its own timer, with no message and no turn", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate, retryScheduleMs: [6 * 3_600_000] });
+                const first = await run.visit(1);
+                session.shut();
+                session.send(first.message);
+                await session.drive();
+                await run.end(first.id);
+                // Too large for any queue: the prompt is refused before the gate's wait is touched.
+                const second = await run.visit(2, "t".repeat(70_000));
+                session.reportFailures.push(new Error("the store did not answer"), new Error("the store did not answer"));
+                session.send(second.message);
+                await session.drive();
+                const timer = () => session.waiting().sides.find((side) => side.effect === "timer").ms;
+                expect(timer()).toBe(60_000);
+                expect((await run.store.readNodeExecution(second.id)).state).toBe("pending");
+                await session.drive(fire);
+                expect(timer()).toBe(60_000);
+                await session.drive(fire);
+                expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [second.id], reason: "decided" }]);
+                expect(JSON.stringify((await run.store.readNodeExecution(second.id)).error)).toContain("too large");
+                // The gate was not asked again, and its own wait goes on.
+                expect(session.attempts).toHaveLength(1);
+                expect(timer()).toBeGreaterThan(300_000);
+            });
+
+            it("a poll finds a sub-agent's result while an older note of it waits: a turn that is not run gives the result back, not the note", { timeout: TIMEOUT }, async () => {
+                const { run, session } = await start({ gate, childStatus: { status: "idle", result: REPORT }, input: { waitingForAgentIds: [`session-${CHILD}`],
+                    activeTimerState: { remainingMs: 25_000, originalDurationMs: 30_000, reason: "waiting for 1 agent", type: "agent-poll", agentIds: [`session-${CHILD}`] },
+                    pendingChildDigest: { startedAtMs: Date.parse("2026-12-22T11:42:20.000Z"), updates: [{ sessionId: CHILD, updateType: "wait", state: "running", content: "still compiling", observedAtMs: 1 }] } } });
+                const first = await run.visit(1);
+                await catalog.turnStart(run.sessionId, 0, [], "w", "t0", [first.promptId]);
+                session.shut();
+                // The poll is due, then the note's window closes.
+                await session.drive(fire, fire);
+                expect(session.attempts).toHaveLength(1);
+                expect(session.attempts[0].input.prompt).toContain(`Result: ${REPORT}`);
+                await run.end(first.id);
+                session.open();
+                await session.drive(fire);
+                expect(session.attempts.at(-1).result).toMatchObject({ type: "stopped", notRun: true });
+                const second = await run.visit(2);
+                session.send(second.message);
+                await session.drive();
+                expect(session.runs).toHaveLength(1);
+                expect(times(session.runs[0], REPORT)).toBe(1);
+                expect(session.runs[0]).toContain("Status: idle");
+                expect(session.runs[0]).not.toContain("still compiling");
             });
 
             it("a cycle that ends while its prompt is held, with the next cycle's prompt queued behind it: the next cycle's turn brings the report", { timeout: TIMEOUT }, async () => {

@@ -270,8 +270,8 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   nothing starts before it. Sub-agents' updates in the text of a turn that is
   not run go with the next turn that starts. A late turn of an ended visit
   leaves a later visit's `cron` or `cron_at` schedule. A visit whose prompt the
-  session's queue cannot take (it is full, or the prompt is too large) fails at
-  once with `execution_failed` (issue #584). A turn whose
+  session's queue cannot take (it is full, or the prompt is too large) fails
+  with `execution_failed` (issue #584). A turn whose
   visit is already decided does not run (no model call), and neither does a
   turn of a `session: new` step whose own visit is decided (issue I1). The
   turn's visit is read again at admission under a row lock that waits for a
