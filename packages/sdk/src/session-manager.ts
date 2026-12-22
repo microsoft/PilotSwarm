@@ -1,12 +1,12 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
-import { resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
+import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
-import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
+import { mcpAllowlistAdmits, mcpServerServesIdentity, type McpAllowlistAgent } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskName, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
@@ -1426,15 +1426,16 @@ export function pinWorkflowWorkspaceConfig(
 }
 
 /**
- * Whether a Run-as-me session may use `server` from `sourceId`: a static (deployment) source exports it, no other
- * capability source exports the same name, and the deployment serves it to the "user" context. The worker keeps one
- * identityContexts entry per name, so an approval is bound to a definition only when the name has exactly one.
+ * Whether a Run-as-me session bound to `identityId` may use `server` from `sourceId`: a static (deployment) source
+ * exports it, no other capability source exports the same name, and the server's identityContexts lists that exact
+ * identity. The worker keeps one identityContexts entry per name, so an approval is bound to a definition only when the
+ * name has exactly one.
  */
 export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId: string, server: string,
-    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): boolean {
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, identityId: string | null): boolean {
     const exporters = sources.filter(source => Object.hasOwn(source.mcpServers ?? {}, server));
     return exporters.length === 1 && exporters[0].id === sourceId && exporters[0].source === "static"
-        && mcpIdentityContextAdmits(contexts, server, "user");
+        && mcpServerServesIdentity(contexts, server, identityId, identityRegistry().defaultIdentity().id);
 }
 
 /**
@@ -1443,11 +1444,11 @@ export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId:
  * with neither is dropped.
  */
 export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
-    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, identityId: string | null,
     toolAdmitted?: (sourceId: string, name: string) => boolean): CapabilitySelection[] {
     const out: CapabilitySelection[] = [];
     for (const selection of selections) {
-        const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts));
+        const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts, identityId));
         const tools = toolAdmitted ? selection.tools.filter(name => toolAdmitted(selection.sourceId, name)) : [];
         if (mcpServers.length > 0 || tools.length > 0) out.push({ ...selection, tools, mcpServers });
     }
@@ -1717,6 +1718,8 @@ export class SessionManager {
     private sessionIdentityModes = new Map<string, SessionIdentityMode>();
     /** The resolved trusted tool caller identity of each session (WO-TOOL-DECL); a session's identity never changes. */
     private toolCallerIdentities = new Map<string, string>();
+    /** The bound identity of each session's MCP calls (_mcpCallerIdentityId), once resolved. */
+    private mcpCallerIdentities = new Map<string, string>();
     /** The session-bound HTTP MCP gate, created on first use. */
     private mcpHttpGate: McpHttpGateHost | null = null;
     /** The worker-owned STDIO MCP hosts, created on first use. */
@@ -3752,7 +3755,7 @@ export class SessionManager {
     private _mcpGate(): McpHttpGateHost {
         if (!this.mcpHttpGate) {
             this.mcpHttpGate = createMcpHttpGate({
-                callerIdentity: (sessionId) => this._toolCallerIdentityId(sessionId),
+                callerIdentity: (sessionId) => this._mcpCallerIdentityId(sessionId),
                 userSend: () => this.workerDefaults.mcpUserSend?.() ?? null,
             });
         }
@@ -3763,7 +3766,7 @@ export class SessionManager {
     private _stdioHosts(): StdioHostRegistry {
         if (!this.stdioHosts) {
             this.stdioHosts = createStdioHostRegistry({
-                callerIdentity: (sessionId) => this._toolCallerIdentityId(sessionId),
+                callerIdentity: (sessionId) => this._mcpCallerIdentityId(sessionId),
                 sessionOwner: (sessionId) => this.mcpSessionOwner(sessionId),
             });
         }
@@ -3870,9 +3873,44 @@ export class SessionManager {
         return out;
     }
 
-    /** The trusted caller identity of a session's tool calls (_toolCallerIdentityId), for the identity MCP relay's per-request check. */
+    /** The trusted caller identity of a session's tool calls (_toolCallerIdentityId). */
     toolCallerIdentityId(sessionId: string): Promise<string | null> {
         return this._toolCallerIdentityId(sessionId);
+    }
+
+    /** The exact identity of a session's MCP calls (_mcpCallerIdentityId), for the identity MCP relay's per-request check. */
+    mcpCallerIdentityId(sessionId: string): Promise<string | null> {
+        return this._mcpCallerIdentityId(sessionId);
+    }
+
+    /**
+     * ASME-DELEAK 3b: the exact registered identity of a session's MCP calls, for MCP discovery and every MCP call (HTTP
+     * gate, STDIO host, relay): its stored name bound under its stored provider pin (boundSessionIdentity: bindingOf), never its mode. A row
+     * carrying no name and no pin (or no catalog) is the default identity only when that is the only registered identity
+     * (defaultOnlyCallerIdentity). Anything else, an unknown name or a pin that is not the identity's own built-in key
+     * included, is null: no MCP server is offered and every call is refused.
+     */
+    private async _mcpCallerIdentityId(sessionId: string): Promise<string | null> {
+        const cached = this.mcpCallerIdentities.get(sessionId);
+        if (cached) return cached;
+        const catalog = this.sessionCatalog;
+        let id: string | null;
+        try {
+            if (!catalog || (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false)
+                || typeof catalog.getSessionIdentity !== "function") {
+                id = defaultOnlyCallerIdentity();
+            } else {
+                const stored = await catalog.getSessionIdentity(sessionId);
+                const name = stored?.identity;
+                const pin = stored?.binding;
+                if ((name === undefined || name === null || name === "") && (pin === undefined || pin === null)) id = defaultOnlyCallerIdentity();
+                else id = boundSessionIdentity(stored)?.id ?? null;
+            }
+        } catch {
+            return null;
+        }
+        if (id) this.mcpCallerIdentities.set(sessionId, id);
+        return id;
     }
 
     private async _toolCallerIdentityId(sessionId: string): Promise<string | null> {
@@ -4860,9 +4898,8 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
-        // A session keeps only the servers that serve its identity context ("user" runs as its owner, "default" as the
-        // deployment). An identity session gets no capability attachment.
-        const mcpContext: McpIdentityContext = identityRestricted ? "user" : DEFAULT_IDENTITY_MODE;
+        // A session keeps only the servers whose identityContexts list its exact bound identity (mcpServerCaller below).
+        // An identity session gets no capability attachment.
         const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
         // Each admitted server paired with the credential target it was admitted with (undefined: no relay) and with its
         // catalog definition. The relay opens later, after a warm teardown, and the worker's catalog may change meanwhile
@@ -4886,6 +4923,10 @@ export class SessionManager {
         // a server left with none is not offered at all. A STDIO server whose methods declare more than one runAs is not
         // offered. The hooks check every call again (withToolIdentityDeny).
         const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        // ASME-DELEAK 3b: MCP membership and methods are decided for the session's bound name (bindingOf), never its mode.
+        const mcpServerCaller = await this._mcpCallerIdentityId(sessionId).catch(() => null);
+        const mcpDefaultId = identityRegistry().defaultIdentity().id;
+        const mcpServed = (server: string) => mcpServerServesIdentity(this.workerDefaults.mcpIdentityContexts, server, mcpServerCaller, mcpDefaultId);
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
         // A feature flag left unset on the config is off (identityTreeSettingFlags).
         const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
@@ -4944,19 +4985,19 @@ export class SessionManager {
             // No tools list, or "*": the rows alone decide; a list narrows them.
             const any = !Array.isArray(configured) || listed.includes("*");
             return mcpDeclaredToolNames(canonical).filter(tool => (any || listed.includes(tool))
-                && mcpToolIdentityDecision({ server: canonical, tool, callerIdentityId: mcpCallerIdentityId }).ok);
+                && mcpToolIdentityDecision({ server: canonical, tool, callerIdentityId: mcpServerCaller }).ok);
         };
         const keepContextMcpServers = () => {
             for (const server of Object.keys(effectiveMcpServers)) {
-                const offered = mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)
+                const offered = mcpServed(server)
                     ? mcpOfferedTools(server, effectiveMcpServers[server] as { tools?: unknown; command?: unknown } | undefined) : null;
                 if (offered === null) delete effectiveMcpServers[server];
                 else if (offered.length === 0) {
                     identityDroppedMcpServers.add(server);
                     delete effectiveMcpServers[server];
                 }
-                // A "user" server that needs the owner's credential runs only through the relay: without it, none.
-                else if (mcpContext === "user" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
+                // An owner-bound session's server that needs the owner's credential runs only through the relay: without it, none.
+                else if (identityRestricted && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
                     delete effectiveMcpServers[server];
                 } else {
@@ -4995,7 +5036,7 @@ export class SessionManager {
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
         const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner,
-                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts,
+                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts, mcpServerCaller,
                     (sourceId, name) => capabilityToolDecision(name, getSources().find(source => source.id === sourceId)?.tools.get(name)).ok)
                     : selections,
                 originalTools, originalMcp, capabilityAgent);
@@ -5157,7 +5198,7 @@ export class SessionManager {
                 if (identityRestricted && args.action !== "remove") {
                     const sources = getSources();
                     const refusedServer = (args.mcp_servers ?? []).find((server: string) =>
-                        !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts));
+                        !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts, mcpServerCaller));
                     if (refusedServer !== undefined) {
                         throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
                             + "is not served to Run-as-me sessions by this deployment, or more than one source defines it. Nothing was done. "
@@ -5381,11 +5422,11 @@ export class SessionManager {
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
-        // The CLI's copy: a "user" server with a credential target gets the relay's socket and a single-use ticket, never a
+        // The CLI's copy: an owner-bound session's server with a credential target gets the relay's socket and a single-use ticket, never a
         // token. Its relay is opened right before each create or resume (withLiveRelays): discarding a warm session
         // below (rebind, epoch start, runtime loss, turn-0 reset) closes this session's relays, so a socket opened here
         // could already be gone. Until then the copy holds no such server (fail closed).
-        const meRelay = mcpContext === "user" && mcpRelay ? mcpRelay : null;
+        const meRelay = identityRestricted && mcpRelay ? mcpRelay : null;
         const cliMcpServers = meRelay
             ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => admittedMcpTargets.has(name) && admittedMcpTargets.get(name) === undefined))
             : effectiveMcpServers;
@@ -5394,7 +5435,7 @@ export class SessionManager {
             if (!meRelay) servers = { ...cliMcpServers };
             else {
                 // A server keeps its admission only if the worker's catalog still gives it the same credential target and
-                // definition and still serves it to the me context. Otherwise it is omitted: a relayed server never starts
+                // definition and still lists the session's exact identity. Otherwise it is omitted: a relayed server never starts
                 // as a plain one.
                 const admitted: Record<string, any> = {};
                 const targets = new Map<string, string>();
@@ -5403,7 +5444,7 @@ export class SessionManager {
                     const target = admittedMcpTargets.get(name);
                     const current = this.workerDefaults.mcpCredentialTargets?.get(name);
                     if (current !== target || catalogMcpDefinition(name) !== admittedMcpDefinitions.get(name)
-                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, name, mcpContext)) {
+                        || !mcpServed(name)) {
                         console.warn(`[SessionManager] MCP server "${name}" changed in the worker's catalog before its relay opened; omitted.`);
                         continue;
                     }
@@ -5503,7 +5544,7 @@ export class SessionManager {
                 if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
                 const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                 const declaredSource = permissionBinding.mcpSources?.[request.serverName];
-                if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext)) {
+                if (!mcpServed(request.serverName)) {
                     return { kind: "reject", feedback: "The MCP server is not available in this identity context." };
                 }
                 if (!tools.length && !declaredSource) return base(request, invocation);
@@ -5555,12 +5596,12 @@ export class SessionManager {
                 // Keep the per-call pin check even when inherited policy approves the whole session.
                 return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
             } : base;
-            // Every MCP call, with or without a pinned grant, must name a server of the session's identity context: a
-            // session that runs as the deployment never reaches a user-only server, even by naming it.
+            // Every MCP call, with or without a pinned grant, must name a server that lists the session's exact identity: a
+            // session never reaches a server listed only for another identity (even one on the same provider) by naming it.
             const contextGated = async (request: Parameters<typeof approvePermissionForSession>[0],
                 invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
                 if (request?.kind === "mcp" && (typeof request.serverName !== "string"
-                    || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext))) {
+                    || !mcpServed(request.serverName))) {
                     return { kind: "reject" as const, feedback: "The MCP server is not available in this identity context." };
                 }
                 return pinned(request, invocation);
@@ -5778,7 +5819,7 @@ export class SessionManager {
                 await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
             } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)
-                || (mcpContext === "user" && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
+                || (identityRestricted && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
                 // A relayed MCP server that answered sign-in pending was dropped by the CLI: resume, so it connects again.
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
@@ -6800,6 +6841,7 @@ export class SessionManager {
     private _forgetTurnState(sessionId: string): void {
         this.sessionIdentityModes.delete(sessionId);
         this.toolCallerIdentities.delete(sessionId);
+        this.mcpCallerIdentities.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);
@@ -7297,8 +7339,9 @@ export class SessionManager {
         agent: WorkflowAgentDefinition | null, capturedOwner?: WorkflowToolBinding["owner"] | null): Promise<WorkflowAgentToolOffer> {
         const owner = capturedOwner !== undefined ? capturedOwner
             : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), callerSessionId) : null;
-        const mcpContext: McpIdentityContext = (await this._identityModeOf(callerSessionId)) === "user" ? "user" : DEFAULT_IDENTITY_MODE;
-        const contextAdmits = (server: string) => mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext);
+        const mcpCaller = await this._mcpCallerIdentityId(callerSessionId).catch(() => null);
+        const mcpDefaultId = identityRegistry().defaultIdentity().id;
+        const contextAdmits = (server: string) => mcpServerServesIdentity(this.workerDefaults.mcpIdentityContexts, server, mcpCaller, mcpDefaultId);
         const config: SerializableSessionConfig = agent ? {
             boundAgentName: agent.name, ...(agent.packageId ? { boundAgentPackageId: agent.packageId } : {}),
             toolNames: agent.tools ?? [],

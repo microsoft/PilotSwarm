@@ -1294,8 +1294,11 @@ export async function validateAgentPackageDir(
     // Two deployment-catalog fields are refused outright, because the worker
     // ignores them in packages and an author must not discover that at
     // runtime: "default": true (would join the every-inheriting-agent set)
-    // and "allowedAgents" (only a deployment may restrict a server). The
-    // worker drops a package server with "identityContexts", so that is refused too.
+    // and "allowedAgents" (only a deployment may restrict a server).
+    // "identityContexts", "identityContextsVersion" and "credentialTarget" never
+    // give a package server membership: a worker with an owner-token identity
+    // drops such a server, any other strips them (package servers serve the
+    // default identity only).
     const mcpJsonPath = path.join(rootDir, ".mcp.json");
     const reservedMcp = new Set(opts.reservedMcpServerNames ?? []);
     let mcpServerNames: string[] = [];

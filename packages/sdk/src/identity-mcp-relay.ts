@@ -1,14 +1,14 @@
 /**
  * Identity sessions: a relay that lets a deployment MCP server process act as the session's owner.
  *
- * A deployment `.mcp.json` server with `identityContexts` including "user" and a `credentialTarget` runs in a Run-as-me
- * session as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
+ * A deployment `.mcp.json` server whose `identityContexts` list an owner-bound identity, with a `credentialTarget`, runs in
+ * a session bound to that exact identity as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
  * per (session, server) in a directory only the worker user can enter (0700), and gives the process the socket path and
  * a single-use ticket in its environment. The process connects, presents the ticket as its first line, then sends
  * newline-delimited JSON request frames. Each request frame names the call it serves: its grant id (from the tools/call
  * frame's params._meta["pilotswarm/grant"]) and its method. The relay honors it only under that call's live grant (same
  * session, server, method, credential target, owner and policy generation; mcp-call-grants.ts), with the caller's current
- * row still admitting it and resolving the same Y, and then sends it itself with Y's credential only: an owner-bound Y
+ * row and its server's membership (identityContexts) still admitting it and resolving the same Y, and then sends it itself with Y's credential only: an owner-bound Y
  * through the session's identity user fetch (the owner's token from the broker, the consent prompt, the audit row, the
  * size cap and the error codes all apply), a custom Y through its own registered provider. No token reaches the process.
  * The relay refuses any host the credential target does not list.
@@ -346,7 +346,7 @@ export function identityMcpRelayApprovalWaitMs(timeoutMs: unknown): number {
 }
 
 /**
- * A copy of a "user" session's MCP servers in which each server with a credential target carries the relay's socket and
+ * A copy of an owner-bound session's MCP servers in which each server with a credential target carries the relay's socket and
  * a new single-use ticket in its environment. A server the relay cannot open is dropped (fail closed). The input is
  * not changed.
  */

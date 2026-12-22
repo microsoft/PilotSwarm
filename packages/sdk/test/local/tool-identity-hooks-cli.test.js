@@ -107,6 +107,8 @@ function managerFixture(home, baseUrl, rows, nativeSubagents = "sync", { workerD
         nativeSubagents,
         modelProviders: registry,
         baseMcpServers: servers,
+        // Both servers list both registered identities (exact ids); the per-method rows decide each call.
+        mcpIdentityContexts: new Map(Object.keys(servers).map((name) => [name, new Set(["default", "reader"])])),
         ...workerDefaults,
     }, join(home, "session-state"));
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),

@@ -58,6 +58,7 @@ function managerFixture(t, { check = true } = {}) {
     };
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     manager.setSessionCatalog({
+        // The MCP caller is the row's bound name under its built-in provider pin (bindingOf), never its mode.
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
             subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id === "id-child" ? "id-root" : id,
             identity: ROWS[id], binding: ROWS[id] === "user" ? "owner-token-broker" : "ambient" } : null,

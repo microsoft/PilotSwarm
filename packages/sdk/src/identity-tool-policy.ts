@@ -112,7 +112,7 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "list_session_capabilities", "search_capabilities",
     // Selection of this session's own capabilities: each tool is decided by the manifest rule for the caller
     // (identityUsePackageRefusal) and each server by the session manager (only deployment servers whose identityContexts
-    // include "user").
+    // list the session's exact bound identity).
     "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",

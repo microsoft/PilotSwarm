@@ -138,7 +138,9 @@ function managerFixture(t) {
     const home = mkdtempSync(join(tmpdir(), "ps-tool-identity-overlap-"));
     const configs = [];
     publishTestMcpCatalog(SERVERS);
-    const manager = new SessionManager(undefined, null, { baseMcpServers: SERVERS }, home);
+    // Each server's members (its identityContexts, exact ids): both registered identities, so only the per-method rows decide.
+    const manager = new SessionManager(undefined, null, { baseMcpServers: SERVERS,
+        mcpIdentityContexts: new Map(NAMES.map((name) => [name, new Set(["default", "reader"])])) }, home);
     const handled = [];
     const tools = DEPLOYMENT_TOOLS.map((name) => ({
         name, description: `Example ${name}.`, parameters: { type: "object", properties: {} },

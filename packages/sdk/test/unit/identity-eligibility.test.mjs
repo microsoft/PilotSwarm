@@ -16,7 +16,8 @@ const CATALOG = {
     clusterOnly: { allowedAgents: ["assistant"] },
     defaultUser: { identityContexts: ["user"], default: true },
 };
-const opts = (over = {}) => ({ catalog: CATALOG, flags: FLAGS, ...over });
+// No sealed registry here: judge the exact id the catalog names, as a sealed one with a "user" owner-token-broker would.
+const opts = (over = {}) => ({ catalog: CATALOG, flags: FLAGS, identityIds: ["user"], ...over });
 
 test("Generic and an agent with no tool list and no servers are eligible", () => {
     assert.deepEqual(runAsMeEligibility(null, opts()), { eligible: true, blockers: [], warnings: [] });

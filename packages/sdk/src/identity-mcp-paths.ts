@@ -1,7 +1,7 @@
 /**
- * Which Run-as-me paths can reach a deployment MCP server. Pure: it reads a catalog and agent declarations the caller
- * supplies and applies the same rules the worker and session manager apply, so an application can test that every
- * server it serves to the "user" context is reachable, and see which guard blocks one that is not.
+ * Which Run-as-me paths can reach a deployment MCP server for one exact identity. Pure: it reads a catalog and agent
+ * declarations the caller supplies and applies the same rules the worker and session manager apply, so an application
+ * can test that every server it serves to that identity is reachable, and see which guard blocks one that is not.
  *
  * Paths:
  *   root-generic  a Generic Run-as-me root: the server is in the base map (a base agent declares it, or it is a default
@@ -10,8 +10,8 @@
  *   child         the same agent spawned inside a Run-as-me tree: it inherits Run-as-me and passes the same check.
  * A named path also needs the agent to declare the server and allowedAgents to admit it.
  *
- * Every path also needs "user" in identityContexts. Attachment with use_package depends on the live capability catalog
- * and is not counted.
+ * Every path also needs the exact identity id in identityContexts. Attachment with use_package depends on the live
+ * capability catalog and is not counted.
  *
  * @module
  */
@@ -27,6 +27,7 @@ export interface RunAsMePath {
 }
 
 export interface RunAsMeCatalogServer {
+    /** The exact registered identity ids the server serves. */
     identityContexts?: readonly string[];
     allowedAgents?: readonly string[];
     default?: boolean;
@@ -58,11 +59,12 @@ export function runAsMeAdmittingPaths(
     server: string,
     catalog: Readonly<Record<string, RunAsMeCatalogServer>>,
     agents: readonly RunAsMeAgent[],
+    identityId: string,
 ): RunAsMeAdmission {
     const cfg = Object.hasOwn(catalog, server) ? catalog[server] : undefined;
     if (!cfg) return { server, paths: [], blocked: ["not in the deployment catalog"] };
-    if (!(cfg.identityContexts ?? []).includes("user")) {
-        return { server, paths: [], blocked: ['identityContexts has no "user", so no Run-as-me session keeps it'] };
+    if (typeof identityId !== "string" || !(cfg.identityContexts ?? []).includes(identityId)) {
+        return { server, paths: [], blocked: [`identityContexts does not list ${JSON.stringify(identityId)}, so no session bound to it keeps it`] };
     }
     const declares = (agent: RunAsMeAgent) => (agent.mcpServers ?? []).includes(server)
         || (cfg.default === true && agent.inheritDefaultMcpServers === true);

@@ -32,28 +32,34 @@ const buildWorker = (pluginDirs) => new PilotSwarmWorker({
     sessionStateDir: path.join(tmp("ps-idctx-state-"), "session-state"), pluginDirs, workerNodeId: "test-idctx",
 });
 
-const BOTH = { type: "http", url: "https://mcp.example.com/both", tools: ["*"], identityContexts: ["default", "user"] };
+const BOTH = { type: "http", url: "https://mcp.example.com/both", tools: ["*"], identityContexts: ["default", "user"], identityContextsVersion: 2 };
 const CLUSTER = { type: "http", url: "https://mcp.example.com/cluster", tools: ["*"] };
-const ME = { type: "http", url: "https://mcp.example.com/me", tools: ["ask"], identityContexts: ["user"] };
+const ME = { type: "http", url: "https://mcp.example.com/me", tools: ["ask"], identityContexts: ["user"], identityContextsVersion: 2 };
+// The registry facts the loader reads, as the usual test registry ({ default ambient, user owner-token-broker }) gives them.
+const REGISTRY = { ids: ["default", "user"], defaultId: "default" };
 
 test("a missing field means cluster only; a known list is kept", () => {
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", {})], ["default"]);
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["default", "user"] })].sort(), ["default", "user"]);
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("x", { identityContexts: ["user"] })], ["user"]);
+    const v = mcpLoader.MCP_IDENTITY_CONTEXTS_VERSION;
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("x", {}, REGISTRY)], ["default"]);
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("x", { identityContexts: ["default", "user"], identityContextsVersion: v }, REGISTRY)].sort(),
+        ["default", "user"]);
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("x", { identityContexts: ["user"], identityContextsVersion: v }, REGISTRY)], ["user"]);
 });
 
 test("an unknown, empty or malformed value is refused with a clear error", () => {
     for (const bad of [["bogus"], [], "user", ["user", 1], null, ["me"]]) {
-        assert.throws(() => mcpLoader.mcpIdentityContexts("srv", { identityContexts: bad }), /MCP server "srv".*identityContexts/,
+        assert.throws(() => mcpLoader.mcpServerIdentities("srv", { identityContexts: bad, identityContextsVersion: 2 }, REGISTRY),
+            /MCP server "srv".*identityContexts/,
             JSON.stringify(bad));
     }
 });
 
 test("the filter keeps only the servers that serve the context", () => {
     const servers = { both: BOTH, cluster: CLUSTER, me: ME };
-    const contexts = new Map([["both", new Set(["default", "user"])], ["me", new Set(["user"])]]);
-    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "user")).sort(), ["both", "me"]);
-    assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "default")).sort(), ["both", "cluster"]);
+    const members = new Map([["both", new Set(["default", "user"])], ["me", new Set(["user"])]]);
+    const serving = (id) => Object.keys(servers).filter((name) => mcpLoader.mcpServerServesIdentity(members, name, id, REGISTRY.defaultId)).sort();
+    assert.deepEqual(serving("user"), ["both", "me"]);
+    assert.deepEqual(serving("default"), ["both", "cluster"]);
 });
 
 test("the worker reads the field, strips it before the CLI, and fails closed on an unknown value", (t) => {
@@ -64,7 +70,7 @@ test("the worker reads the field, strips it before the CLI, and fails closed on 
     assert.deepEqual([...map.get("me")], ["user"]);
     assert.deepEqual([...(map.get("cluster") ?? ["default"])], ["default"], "a missing field is the cluster default");
     for (const cfg of Object.values(worker._loadedMcpServers)) assert.equal("identityContexts" in cfg, false);
-    assert.throws(() => buildWorker([writePlugin("bad", { bad: { ...CLUSTER, identityContexts: ["everyone"] } })]),
+    assert.throws(() => buildWorker([writePlugin("bad", { bad: { ...CLUSTER, identityContexts: ["everyone"], identityContextsVersion: 2 } })]),
         /MCP server "bad".*identityContexts/);
 });
 

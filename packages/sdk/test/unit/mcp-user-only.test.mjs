@@ -1,5 +1,6 @@
 /**
- * A user-only MCP server (`identityContexts: ["me"]` with a `credentialTarget`, such as Work IQ) is reachable from a
+ * A user-only MCP server (`identityContexts: ["user"]`, `identityContextsVersion: 2`, with a `credentialTarget`, such as
+ * Work IQ) is reachable from a
  * Run-as-me session only, through the identity relay. A session that runs as the deployment (a cluster root, its
  * sub-agents, a cluster Workflow's agent step) never lists it and every call to it is refused, also a call that names
  * the server without it being offered. Without the relay the server is dropped: it never starts with the worker's
@@ -32,6 +33,7 @@ const ROWS = {
 };
 const OWNER = { provider: "test", subject: "alice" };
 const catalog = {
+    // The MCP caller is the row's bound name under its built-in provider pin (bindingOf), never its mode.
     getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id].mode, provider: ROWS[id].mode === "user" ? "test" : null,
         subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].root,
         identity: ROWS[id].mode, binding: ROWS[id].mode === "user" ? "owner-token-broker" : "ambient" } : null,
@@ -150,7 +152,7 @@ test("a package .mcp.json cannot re-add the user-only server under another ident
     const dir = tmp("ps-useronly-pkg-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "pkg", version: "1.0.0", description: "p" }));
     for (const contexts of [["default"], ["default", "user"]]) {
-        fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, identityContexts: contexts } }));
+        fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, identityContexts: contexts, identityContextsVersion: 2 } }));
         const result = await validateAgentPackageDir(dir, { skipSyntaxCheck: true });
         assert.equal(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), false, JSON.stringify(result.errors));
     }
@@ -158,11 +160,11 @@ test("a package .mcp.json cannot re-add the user-only server under another ident
     const base = tmp("ps-useronly-deploy-");
     fs.writeFileSync(path.join(base, "plugin.json"), JSON.stringify({ name: "deploy", version: "1.0.0" }));
     fs.writeFileSync(path.join(base, ".mcp.json"), JSON.stringify({
-        wiq: { ...USER_ONLY, identityContexts: ["user"], credentialTarget: "workiq" }, cluster: CLUSTER,
+        wiq: { ...USER_ONLY, identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "workiq" }, cluster: CLUSTER,
     }));
     const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-useronly-state-"), "s"), pluginDirs: [base],
         workerNodeId: "test-useronly" });
-    for (const [label, cfg] of [["field", { ...USER_ONLY, identityContexts: ["default"] }], ["plain", { ...USER_ONLY }]]) {
+    for (const [label, cfg] of [["field", { ...USER_ONLY, identityContexts: ["default"], identityContextsVersion: 2 }], ["plain", { ...USER_ONLY }]]) {
         fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: cfg }));
         worker._packageDirOwners = new Map([[path.resolve(dir), { packageId: "p1", scope: "shared", owner: null }]]);
         worker._resetLoadedPluginState();

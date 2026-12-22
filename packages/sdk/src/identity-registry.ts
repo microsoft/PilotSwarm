@@ -1622,6 +1622,11 @@ const MCP_SERVER_FIELDS = new Set(["tools"]);
 const mcpToolRows = new Map<string, ReadonlyMap<string, StoredToolIdentityRow>>();
 /** The published transport bindings, by canonical server id; replaced only as a whole by publishMcpToolPolicy. */
 let mcpPublishedBindings: ReadonlyMap<string, PublishedMcpBinding> = new Map();
+/**
+ * The published server membership (a server's identityContexts), by canonical id: the exact registered ids it serves.
+ * null: the last publication carried no membership (an embedder without a worker), so the server level restricts nothing.
+ */
+let mcpPublishedMembers: ReadonlyMap<string, readonly string[]> | null = null;
 /** Moves on every change of the MCP rows or the published bindings; never moves back. */
 let mcpPolicyGeneration = 0;
 const mcpPolicyListeners = new Set<(generation: number) => void>();
@@ -1767,6 +1772,8 @@ function stdioConflictError(message: string): IdentitySessionError {
 export function mcpStdioHostExecutor(server: string, callerIdentityId: string | null | undefined): string | null {
     const rows = mcpToolRows.get(server);
     if (!rows || typeof callerIdentityId !== "string" || !callerIdentityId || stdioConflict(server, rows)) return null;
+    // A caller the server does not serve has no host: a publication that drops it rebinds and reaps a warm one.
+    if (!mcpServerServes(server, callerIdentityId)) return null;
     const first = [...rows.values()].find(enabledRow);
     if (!first) return null;
     return first.runAs.kind === "inherit" ? callerIdentityId : first.runAs.id;
@@ -1917,6 +1924,24 @@ export function mcpPublishedBinding(server: string): PublishedMcpBinding | null 
     return typeof server === "string" ? mcpPublishedBindings.get(server) ?? null : null;
 }
 
+/**
+ * The exact registered ids a canonical server serves, as last published; null when the last publication carried no
+ * membership. A server missing from a published membership serves the default identity only.
+ */
+export function mcpServerMembers(server: string): readonly string[] | null {
+    if (mcpPublishedMembers === null || typeof server !== "string") return null;
+    const listed = mcpPublishedMembers.get(server);
+    if (listed) return listed;
+    try { return Object.freeze([identityRegistry().defaultIdentity().id]); } catch { return Object.freeze([]); }
+}
+
+/** Does the server serve this exact caller id? Membership only restricts: the per-method row still decides. */
+export function mcpServerServes(server: string, callerIdentityId: string | null | undefined): boolean {
+    if (typeof callerIdentityId !== "string" || callerIdentityId === "") return false;
+    const members = mcpServerMembers(server);
+    return members === null || members.includes(callerIdentityId);
+}
+
 /** Called synchronously after each publication (and each row change) with the new generation. Answers the unsubscribe. */
 export function onMcpToolPolicyPublished(listener: (generation: number) => void): () => void {
     mcpPolicyListeners.add(listener);
@@ -1931,7 +1956,8 @@ export function onMcpToolPolicyPublished(listener: (generation: number) => void)
  * generation. A rejected publication changes nothing: the last valid rows, bindings and generation stay in force.
  * Omitted parts keep their current value. Answers the new generation.
  */
-export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, McpTransportBinding>>; rows?: McpToolIdentityManifest }): number {
+export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, McpTransportBinding>>; rows?: McpToolIdentityManifest;
+    members?: Readonly<Record<string, readonly string[]>> }): number {
     // The first read seals the registry, as every other read does.
     identityRegistry();
     if (!sealed) throw invalid("an MCP policy is published after sealIdentityRegistry().");
@@ -1956,6 +1982,21 @@ export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, 
         }
         bindings = staged;
     }
+    // Membership is published with the catalog it describes: a catalog without it clears it (no server-level restriction).
+    let members: ReadonlyMap<string, readonly string[]> | null = input.catalog !== undefined ? null : mcpPublishedMembers;
+    if (input.members !== undefined) {
+        if (input.members === null || typeof input.members !== "object" || Array.isArray(input.members)) throw invalid("MCP members must be an object keyed by canonical server id.");
+        const registry = sealed!;
+        const staged = new Map<string, readonly string[]>();
+        for (const [id, list] of Object.entries(input.members)) {
+            if (!bindings.has(id)) throw invalid(`MCP members name ${JSON.stringify(id)}, which is not in the published catalog.`);
+            if (!Array.isArray(list) || !list.every((item) => typeof item === "string" && registry.get(item)) || new Set(list).size !== list.length) {
+                throw invalid(`MCP members of ${id} must be distinct registered identity ids; got ${JSON.stringify(list)}.`);
+            }
+            staged.set(id, Object.freeze([...list]));
+        }
+        members = staged;
+    }
     const catalog: Record<string, McpToolIdentityCatalogEntry> = {};
     for (const [id, published] of bindings) catalog[id] = { transport: published.binding.transport };
     throwMcpFailures(mcpToolIdentityFailures(catalog, rows));
@@ -1964,6 +2005,7 @@ export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, 
         for (const [server, serverRows] of rows) mcpToolRows.set(server, serverRows);
     }
     mcpPublishedBindings = bindings;
+    mcpPublishedMembers = members;
     bumpMcpPolicy();
     return mcpPolicyGeneration;
 }
@@ -2005,6 +2047,7 @@ export function resetIdentityRegistryForTests(): void {
     toolIdentityRows.clear();
     mcpToolRows.clear();
     mcpPublishedBindings = new Map();
+    mcpPublishedMembers = null;
     bumpMcpPolicy();
     builtinToolNames.clear();
     validatedToolIdentities = null;

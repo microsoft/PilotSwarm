@@ -362,6 +362,7 @@ export {
     MCP_STDIO_RUN_AS_CONFLICT,
     MCP_DISPATCH_STALE,
     publishMcpToolPolicy,
+    mcpServerMembers,
     mcpToolPolicyGeneration,
     discoveryContext,
     rootBindRecord,
@@ -733,7 +734,7 @@ export { loadExtensionModules, parseExtensionModules, type ExtensionModuleContex
 // Skills loader
 export { loadSkills, loadSkillsSync, composeDeclaredSkillsPrompt } from "./skills.js";
 export { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, listBundledAgentNames, agentSupportsDirectStart } from "./agent-loader.js";
-export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames } from "./mcp-loader.js";
+export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames, mcpServerIdentities, MCP_IDENTITY_CONTEXTS_VERSION } from "./mcp-loader.js";
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
 export { identityEligibility, staticIdentitySupport, buildIdentityEligibilitySnapshot, publishIdentityEligibility } from "./identity-eligibility.js";
 export type { IdentitySupportSource, IdentityEligibility, IdentityEligibilityOptions, IdentityEligibilitySnapshot, IdentityEligibilityPublisher } from "./identity-eligibility.js";

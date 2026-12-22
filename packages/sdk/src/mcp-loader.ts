@@ -37,7 +37,6 @@
  * @module
  */
 
-import { DEFAULT_IDENTITY_MODE } from "./identity-base.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -71,20 +70,21 @@ export interface MCPLocalServerConfig {
      */
     allowedAgents?: string[];
     /**
-     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
-     * contexts this server serves, "default" (a session that runs as the
-     * deployment's default identity) and "user" (a Run-as-me session, which runs
-     * as its owner). Missing means ["default"]; any other value refuses the
-     * catalog, the retired cluster and me included. Stripped by the
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the exact
+     * registered identity ids this server serves, with `identityContextsVersion: 2`
+     * (see mcpServerIdentities). It only restricts the per-method rows; it
+     * never grants. Missing means the default identity only. Stripped by the
      * worker before configs reach the Copilot CLI. Refused in package dirs.
      */
-    identityContexts?: McpIdentityContext[];
+    identityContexts?: string[];
+    /** The identityContexts schema: 2 (exact registered ids). Stripped with identityContexts. */
+    identityContextsVersion?: number;
     /**
      * PilotSwarm-only deployment tag: the identity token target
-     * (PILOTSWARM_IDENTITY_TOKEN_RESOURCES key) a "user" session's server
+     * (PILOTSWARM_IDENTITY_TOKEN_RESOURCES key) an owner-bound session's server
      * process uses through the worker's identity relay. It never receives a
-     * token. Valid only with "user" in identityContexts. Stripped by the worker;
-     * refused in package dirs.
+     * token. Valid only when identityContexts lists an identity the relay can
+     * serve. Stripped by the worker; refused in package dirs.
      */
     credentialTarget?: string;
 }
@@ -112,65 +112,96 @@ export interface MCPRemoteServerConfig {
      */
     allowedAgents?: string[];
     /**
-     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
-     * contexts this server serves, "default" (a session that runs as the
-     * deployment's default identity) and "user" (a Run-as-me session, which runs
-     * as its owner). Missing means ["default"]; any other value refuses the
-     * catalog, the retired cluster and me included. Stripped by the
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the exact
+     * registered identity ids this server serves, with `identityContextsVersion: 2`
+     * (see mcpServerIdentities). It only restricts the per-method rows; it
+     * never grants. Missing means the default identity only. Stripped by the
      * worker before configs reach the Copilot CLI. Refused in package dirs.
      */
-    identityContexts?: McpIdentityContext[];
+    identityContexts?: string[];
+    /** The identityContexts schema: 2 (exact registered ids). Stripped with identityContexts. */
+    identityContextsVersion?: number;
 }
 
 // ─── Identity contexts ──────────────────────────────────────────
 
-/** "default": a session that runs as the deployment's default identity. "user": a Run-as-me session (as its owner). */
-export type McpIdentityContext = typeof DEFAULT_IDENTITY_MODE | "user";
-const MCP_IDENTITY_CONTEXTS: readonly McpIdentityContext[] = [DEFAULT_IDENTITY_MODE, "user"];
+/** The current identityContexts schema: a list of exact registered identity ids. */
+export const MCP_IDENTITY_CONTEXTS_VERSION = 2;
+const IDENTITY_ID = /^[a-z0-9-]{1,40}$/;
+
+/** The registry facts the loader needs (a sealed registry supplies them; the loader never reads mode or provider class). */
+export interface McpIdentityRegistryView {
+    /** Every registered identity id. */
+    ids: readonly string[];
+    /** The default identity's id. */
+    defaultId: string;
+}
 
 /**
- * The identity contexts a deployment server serves. A missing field is
- * ["default"]. An empty list, a non-list or an unknown value (the retired
- * cluster and me included: they are not aliases) throws: the
- * catalog fails closed rather than guessing who may use the server.
+ * The exact registered identities a deployment server serves. The current schema lists registered ids in
+ * `identityContexts` with `identityContextsVersion: 2`; a missing `identityContexts` is the default identity only.
+ * Membership only restricts: the per-method rows still decide every call. Throws, and the catalog is refused, for:
+ * - the obsolete context schema (`identityContexts` without the version: "default"/"user" as session contexts), whatever
+ *   its values, also when an identity named "user" is registered; it is never reinterpreted;
+ * - a version without `identityContexts`, or another version;
+ * - an empty list, a non-list, a malformed id or a duplicate;
+ * - a name the registry does not register. Exception: a registry with exactly one identity (no other caller exists)
+ *   drops such a name instead; it matches no caller, so a server listing none of the registered ids serves nobody.
  */
-export function mcpIdentityContexts(name: string, cfg: unknown): Set<McpIdentityContext> {
-    const value = cfg && typeof cfg === "object" ? (cfg as { identityContexts?: unknown }).identityContexts : undefined;
-    if (value === undefined) return new Set([DEFAULT_IDENTITY_MODE]);
-    if (!Array.isArray(value) || value.length === 0
-        || !value.every(item => MCP_IDENTITY_CONTEXTS.includes(item as McpIdentityContext))) {
-        throw new Error(`MCP server "${name}": identityContexts must be a non-empty list of ${MCP_IDENTITY_CONTEXTS.map(v => `"${v}"`).join(" or ")}; got ${JSON.stringify(value)}.`);
+export function mcpServerIdentities(name: string, cfg: unknown, registry: McpIdentityRegistryView): Set<string> {
+    const raw = cfg && typeof cfg === "object" ? cfg as { identityContexts?: unknown; identityContextsVersion?: unknown } : {};
+    const value = raw.identityContexts;
+    const version = raw.identityContextsVersion;
+    const where = `MCP server "${name}"`;
+    if (value === undefined) {
+        if (version !== undefined) throw new Error(`${where}: identityContextsVersion is set without identityContexts.`);
+        return new Set([registry.defaultId]);
     }
-    return new Set(value as McpIdentityContext[]);
+    if (version === undefined) {
+        throw new Error(`${where}: identityContexts uses the retired context schema ("default"/"user" as session contexts), which is `
+            + `refused; list the exact registered identity ids and set identityContextsVersion: ${MCP_IDENTITY_CONTEXTS_VERSION}.`);
+    }
+    if (version !== MCP_IDENTITY_CONTEXTS_VERSION) {
+        throw new Error(`${where}: identityContextsVersion must be ${MCP_IDENTITY_CONTEXTS_VERSION}; got ${JSON.stringify(version)}.`);
+    }
+    if (!Array.isArray(value) || value.length === 0 || !value.every(item => typeof item === "string" && IDENTITY_ID.test(item))
+        || new Set(value).size !== value.length) {
+        throw new Error(`${where}: identityContexts must be a non-empty list of distinct identity ids; got ${JSON.stringify(value)}.`);
+    }
+    const registered = new Set(registry.ids);
+    const unknown = (value as string[]).filter(id => !registered.has(id));
+    if (unknown.length && registered.size !== 1) {
+        throw new Error(`${where}: identityContexts names identities that are not registered: ${unknown.join(", ")}.`);
+    }
+    return new Set((value as string[]).filter(id => registered.has(id)));
 }
 
-/** Does the server serve the context? A server without an entry serves "default" only. */
-export function mcpIdentityContextAdmits(contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, server: string,
-    context: McpIdentityContext): boolean {
-    return (contexts?.get(server) ?? new Set<string>([DEFAULT_IDENTITY_MODE])).has(context);
-}
-
-/** The servers of a map that serve the context. */
-export function mcpServersForIdentityContext<T>(servers: Record<string, T>,
-    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, context: McpIdentityContext): Record<string, T> {
-    return Object.fromEntries(Object.entries(servers).filter(([name]) => mcpIdentityContextAdmits(contexts, name, context)));
+/**
+ * Does the server serve this exact identity? A server without an entry (a package server, or none was loaded) serves
+ * the default identity only. A null identity is never served.
+ */
+export function mcpServerServesIdentity(members: ReadonlyMap<string, ReadonlySet<string>> | undefined, server: string,
+    identityId: string | null | undefined, defaultId: string): boolean {
+    if (typeof identityId !== "string" || identityId === "") return false;
+    const set = members?.get(server);
+    return set ? set.has(identityId) : identityId === defaultId;
 }
 
 const CREDENTIAL_TARGET = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /**
- * The server's credential target, or undefined. A value that is not a valid
- * target key, or a target on a server that does not serve "user", throws: the
- * catalog is refused.
+ * The server's credential target, or undefined. A value that is not a valid target key, or a target on a server whose
+ * members include no identity the relay can serve (`relayable`), throws: the catalog is refused. It grants nothing.
  */
-export function mcpCredentialTarget(name: string, cfg: unknown, contexts: ReadonlySet<string>): string | undefined {
+export function mcpCredentialTarget(name: string, cfg: unknown, members: ReadonlySet<string>,
+    relayable: (identityId: string) => boolean): string | undefined {
     const value = cfg && typeof cfg === "object" ? (cfg as { credentialTarget?: unknown }).credentialTarget : undefined;
     if (value === undefined) return undefined;
     if (typeof value !== "string" || !CREDENTIAL_TARGET.test(value)) {
         throw new Error(`MCP server "${name}": credentialTarget must be an identity token target key; got ${JSON.stringify(value)}.`);
     }
-    if (!contexts.has("user")) {
-        throw new Error(`MCP server "${name}": credentialTarget is only valid when identityContexts includes "user".`);
+    if (![...members].some(relayable)) {
+        throw new Error(`MCP server "${name}": credentialTarget is only valid when identityContexts lists an identity the identity relay can serve.`);
     }
     return value;
 }

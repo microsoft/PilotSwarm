@@ -4,8 +4,9 @@
  * - With no deployment registration the sealed registry is exactly { default }; PilotSwarm registers no "user" itself.
  * - A deployment registers "user" (owner-token broker) to enable Run-as-me.
  * - PILOTSWARM_IDENTITY_SESSIONS is ignored.
- * - The mode is "default" | "user" (DEFAULT_IDENTITY_MODE); the legacy sentinel is "@legacy-default"; MCP identity contexts
- *   are "default" | "user". Old inputs ("managed", "cluster", "me" as a context) refuse before anything else runs.
+ * - The mode is "default" | "user" (DEFAULT_IDENTITY_MODE); the legacy sentinel is "@legacy-default"; MCP identityContexts
+ *   list exact registered identity ids (identityContextsVersion 2). Old inputs ("managed", "cluster", "me" as a context,
+ *   the retired context schema) refuse before anything else runs.
  * - Kept FLAG-OFF pieces: the no-guess memo, canvasIdentityClass mode-first, try/catch mode reads, workflowStepKindRefusal
  *   at the effect for an identity the registry does not list.
  *
@@ -177,14 +178,27 @@ test("DID-05 mode default | user via DEFAULT_IDENTITY_MODE; sentinel @legacy-def
     assert.equal(sessions.resolveSessionIdentityId("@legacy-managed", null), null, "the old sentinel is no alias");
 });
 
-test("DID-06 MCP identity contexts are default | user; cluster and me are refused", () => {
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("s", {})], ["default"]);
-    assert.deepEqual([...mcpLoader.mcpIdentityContexts("s", { identityContexts: ["default", "user"] })], ["default", "user"]);
-    for (const old of [["cluster"], ["me"], ["default", "me"], ["cluster", "user"]]) {
-        assert.throws(() => mcpLoader.mcpIdentityContexts("s", { identityContexts: old }), /identityContexts/, JSON.stringify(old));
+test("DID-06 MCP identityContexts are exact registered ids (version 2); the retired context schema and cluster/me are refused", () => {
+    // The { default, user } registry as the loader reads it: every registered id and the default's id.
+    const registry = { ids: ["default", "user"], defaultId: "default" };
+    const version = mcpLoader.MCP_IDENTITY_CONTEXTS_VERSION;
+    assert.equal(version, 2);
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("s", {}, registry)], ["default"], "a missing field is the default identity only");
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("s", { identityContexts: ["default", "user"], identityContextsVersion: version }, registry)],
+        ["default", "user"], "current-schema registered ids are accepted");
+    assert.deepEqual([...mcpLoader.mcpServerIdentities("s", { identityContexts: ["user"], identityContextsVersion: version }, registry)], ["user"]);
+    // The retired schema (no identityContextsVersion) is refused whatever it lists, "user" (a registered id) included.
+    for (const old of [["default"], ["user"], ["default", "user"], ["cluster"], ["me"], ["default", "me"], ["cluster", "user"]]) {
+        assert.throws(() => mcpLoader.mcpServerIdentities("s", { identityContexts: old }, registry), /identityContexts uses the retired context schema/,
+            JSON.stringify(old));
     }
-    assert.equal(mcpLoader.mcpIdentityContextAdmits(undefined, "s", "default"), true);
-    assert.equal(mcpLoader.mcpIdentityContextAdmits(undefined, "s", "user"), false);
+    // cluster and me are no registered ids: refused in the current schema too.
+    for (const unregistered of [["cluster"], ["me"], ["default", "me"], ["cluster", "user"]]) {
+        assert.throws(() => mcpLoader.mcpServerIdentities("s", { identityContexts: unregistered, identityContextsVersion: version }, registry),
+            /identityContexts names identities that are not registered/, JSON.stringify(unregistered));
+    }
+    assert.equal(mcpLoader.mcpServerServesIdentity(undefined, "s", "default", "default"), true);
+    assert.equal(mcpLoader.mcpServerServesIdentity(undefined, "s", "user", "default"), false);
 });
 
 /** Identity source files of the four packages. */

@@ -19,7 +19,7 @@
  * (mcpToolIdentityDecision), with this same evaluator; a method without a row is MCP_TOOL_UNDECLARED for every caller.
  */
 import {
-    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, sessionToolIdentityDeclaration,
+    identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpServerServes, mcpToolIdentityDeclaration, MCP_TOOL_UNDECLARED, sessionToolIdentityDeclaration,
     toolIdentityDeclaration,
     type EffectiveToolIdentityDeclaration,
 } from "./identity-registry.js";
@@ -207,6 +207,11 @@ export function mcpToolIdentityDecision(input: McpToolIdentityDecisionInput): To
     let binding: EffectiveToolIdentityDeclaration | null = null;
     try { binding = server && tool ? mcpToolIdentityDeclaration(server, tool) : null; } catch { binding = null; }
     if (!binding) return mcpToolUndeclared(server, tool, caller);
+    // The server's membership (identityContexts) only restricts: a caller it does not list is refused before its row.
+    if (!mcpServerServes(server, caller)) {
+        return Object.freeze({ ok: false, code: TOOL_CALLER_DENIED, tool, callerIdentityId: caller,
+            message: `Identity '${caller}' is not served by MCP server '${server}'.` });
+    }
     return evaluateToolIdentity({ binding, callerIdentityId: caller, tool });
 }
 

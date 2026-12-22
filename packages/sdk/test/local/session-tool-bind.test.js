@@ -285,7 +285,8 @@ describe("SESSION-TOOL-BIND: a session tool never takes the place of a built-in,
         const server = { type: "http", url: "https://example.test/mcp", tools: ["read"] };
         validateMcpToolIdentities({ lookup: { transport: "http" } });
         publishMcpToolPolicy({ catalog: { lookup: mcpTransportBindingOf(server) } });
-        const h = fixture();
+        // The session's stored name and built-in pin: an unnamed row has no MCP caller in a two-identity registry.
+        const h = fixture({ a: "default" });
         setup(h, { mcpServers: { lookup: server } });
         const own = sessionTool("lookup-read");
         const managed = await session(h, "a", [own]);

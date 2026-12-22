@@ -85,9 +85,9 @@ function plugin() {
     const dir = tmp("ps-restrict-plugin-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "app", version: "1.0.0" }));
     fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({
-        userapi: STDIO("userapi", { identityContexts: ["user"], credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
-        opsapi: STDIO("opsapi", { identityContexts: ["user"], credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
-        memo: STDIO("memo", { identityContexts: ["user"], credentialTarget: "memo" }),
+        userapi: STDIO("userapi", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
+        opsapi: STDIO("opsapi", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
+        memo: STDIO("memo", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "memo" }),
         wiki: STDIO("wiki"),
     }, null, 2));
     fs.mkdirSync(path.join(dir, "agents"));
@@ -109,7 +109,7 @@ function fixture(t, { rows = {} } = {}) {
         sessionStateDir: stateDir, pluginDirs: [plugin()], workerNodeId: "test-restrict",
         modelProvidersPath: modelCatalog(),
         // Direct worker-config servers apply to every session (the base map).
-        mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"] }) },
+        mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"], identityContextsVersion: 2 }) },
     });
     // The deployment's explicit Run-as-me access, one row per method each server offers (a method without a row is offered
     // to nobody), so the ceiling decides.
@@ -140,6 +140,7 @@ function fixture(t, { rows = {} } = {}) {
     const ROWS = { "id-root": { mode: "user" }, "m-root": { mode: "default" }, "id-child": { mode: "user", parent: "id-root" },
         "m-child": { mode: "default", parent: "m-root" }, ...rows };
     manager.setSessionCatalog({
+        // The MCP caller is the row's bound name under its built-in provider pin (bindingOf), never its mode.
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id].mode, provider: ROWS[id].mode === "user" ? "test" : null,
             subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].parent ?? id,
             identity: ROWS[id].mode, binding: ROWS[id].mode === "user" ? "owner-token-broker" : "ambient" } : null,

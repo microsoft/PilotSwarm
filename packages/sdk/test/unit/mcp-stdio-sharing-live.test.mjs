@@ -11,7 +11,8 @@
  * credential every request carried.
  *
  * Sessions: "default" and "ops" (default identity, the same server config), "alice" and "bob" (Run-as-me, identity
- * "user", two owners), "reviewer" (identity "reviewer"). The server's method rows ("mcp:notes/read_note",
+ * "user", two owners), "reviewer" (identity "reviewer"). The server's identityContexts list all three registered ids
+ * (the old "default" context served reviewer too), so its method rows decide: they ("mcp:notes/read_note",
  * "mcp:notes/write_note", the same row, one runAs as a STDIO server needs) admit default and user, not reviewer.
  *
  * Run: node --test test/unit/mcp-stdio-sharing-live.test.mjs
@@ -34,7 +35,7 @@ import {
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
-import { loadMcpConfig, mcpCredentialTarget, mcpIdentityContexts } from "../../dist/mcp-loader.js";
+import { loadMcpConfig, mcpCredentialTarget, mcpServerIdentities } from "../../dist/mcp-loader.js";
 import { createIdentityMcpRelayHost } from "../../dist/identity-mcp-relay.js";
 import { createIdentityUserDelegation } from "../../dist/identity-user-fetch.js";
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
@@ -254,12 +255,16 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         fs.writeFileSync(path.join(pluginDir, ".mcp.json"), JSON.stringify({ notes: {
             type: "stdio", command: process.execPath, args: [script, logPath, markerDir], tools: ["*"],
             env: { FIXTURE_UPSTREAM_HOST: FIXTURE_RESOURCE_HOST },
-            identityContexts: ["default", "user"], credentialTarget: FIXTURE_RESOURCE_KEY,
+            identityContexts: ["default", "user", "reviewer"], identityContextsVersion: 2, credentialTarget: FIXTURE_RESOURCE_KEY,
         } }));
         const loaded = loadMcpConfig(pluginDir);
-        const contexts = mcpIdentityContexts("notes", loaded.notes);
-        const target = mcpCredentialTarget("notes", loaded.notes, contexts);
+        const registered = identityRegistry();
+        const contexts = mcpServerIdentities("notes", loaded.notes, { ids: registered.ids(), defaultId: registered.defaultIdentity().id });
+        // The relay serves an identity whose provider is not ambient, as the worker judges it.
+        const relayable = (id) => { const identity = registered.get(id); return Boolean(identity) && identity.providerKind !== "ambient"; };
+        const target = mcpCredentialTarget("notes", loaded.notes, contexts, relayable);
         delete loaded.notes.identityContexts;
+        delete loaded.notes.identityContextsVersion;
         delete loaded.notes.credentialTarget;
         assert.equal(target, FIXTURE_RESOURCE_KEY);
         // The worker publishes its catalog with the rows; the STDIO host runs the published definition.
@@ -295,7 +300,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const registry = new ModelProviderRegistry({ providers: [{ id: "fixture", type: "openai", baseUrl: provider.baseUrl, apiKey: "synthetic", models: [MODEL] }] });
         let manager;
         // Wired as the worker wires it: the relay checks each request for the session's trusted caller.
-        const relay = createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity: (sessionId) => manager.toolCallerIdentityId(sessionId),
+        const relay = createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity: (sessionId) => manager.mcpCallerIdentityId(sessionId),
             sessionOwner: (sessionId) => manager.mcpSessionOwner(sessionId) });
         t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
         manager = new SessionManager(undefined, null, {

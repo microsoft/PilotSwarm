@@ -3,7 +3,7 @@
  *
  * mcp-method-identity.test.mjs builds the relay itself and passes callerIdentity in. This file starts a real
  * PilotSwarmWorker and takes the relay from the accessor the session manager uses (workerDefaults.identityMcpRelay),
- * so the worker's own construction (delegation, stop baseline, callerIdentity = sessionManager.toolCallerIdentityId)
+ * so the worker's own construction (delegation, stop baseline, callerIdentity = sessionManager.mcpCallerIdentityId)
  * is what runs. Fakes are only the external edges: the session database (catalog with its token store), the token
  * key vault (fixture), the upstream MCP HTTP server (loopback) and the network hop to it (fetch). The orchestration
  * store is the real in-memory SQLite provider.
@@ -111,7 +111,8 @@ async function sessionDatabase() {
         async workerHeartbeat() {},
         identityTokenStore: () => tokens,
         identityToolCallStore: () => toolCalls,
-        // Every session is a Run-as-me row, except one whose identity names nothing registered.
+        // Every session is a Run-as-me row (identity "user" on its owner-token-broker pin), except one whose identity
+        // names nothing registered (left as it was: no pin).
         async getSessionIdentity(sessionId) {
             return { rootSessionId: ROOT, sessionId, provider: OWNER.provider, subject: OWNER.subject, mode: "user",
                 ...(sessionId === "s-unregistered" ? { identity: "nobody-registered" } : { identity: "user", binding: "owner-token-broker" }) };
@@ -127,7 +128,8 @@ const factStore = new Proxy({}, {
 function plugin() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-relaywire-plugin-"));
     const server = (name) => ({
-        type: "http", url: `${MCP_URL}?s=${name}`, tools: ["*"], identityContexts: ["default", "user"], credentialTarget: FIXTURE_RESOURCE_KEY,
+        type: "http", url: `${MCP_URL}?s=${name}`, tools: ["*"], identityContexts: ["default", "user"], identityContextsVersion: 2,
+        credentialTarget: FIXTURE_RESOURCE_KEY,
     });
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "relaywire", version: "1.0.0" }));
     fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ docs: server("docs"), writer: server("writer"), closed: server("closed") }));

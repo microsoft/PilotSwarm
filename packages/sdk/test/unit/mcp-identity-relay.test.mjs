@@ -18,6 +18,7 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
+import { identityRegistry } from "../../dist/identity-registry.js";
 import { declareRunAsMeToolAccess, useRunAsMeRegistry, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { cliMcpView } from "../helpers/mcp-launch.mjs";
 import { withGrant } from "../helpers/mcp-grants.mjs";
@@ -140,10 +141,12 @@ test("a credential target names its hosts; a bad host list is refused", () => {
 });
 
 test("credentialTarget needs a valid name and the me context", () => {
-    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default", "user"])), "icm");
-    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["default"])), undefined);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default"])), /credentialTarget/);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["user"])), /credentialTarget/);
+    // The relay serves an identity whose provider is not ambient ("user" here), as the worker judges it.
+    const relayable = (id) => { const identity = identityRegistry().get(id); return Boolean(identity) && identity.providerKind !== "ambient"; };
+    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default", "user"]), relayable), "icm");
+    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["default"]), relayable), undefined);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default"]), relayable), /credentialTarget/);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["user"]), relayable), /credentialTarget/);
 });
 
 // The relay serves an owner-only (0600) Unix socket in a 0700 folder. Windows cannot give a socket those

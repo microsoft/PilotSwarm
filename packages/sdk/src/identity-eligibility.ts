@@ -16,6 +16,7 @@
 import { IDENTITY_DENIED_TOOLS, identityToolRoute, type IdentityToolFlags, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import { createHash } from "node:crypto";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { identityRegistry } from "./identity-registry.js";
 
 export interface RunAsMeAgentDef extends McpAllowlistAgent {
     /** The agent's declared tools; absent or null means none declared. */
@@ -30,6 +31,7 @@ export interface RunAsMeAgentDef extends McpAllowlistAgent {
 }
 
 export interface RunAsMeCatalogEntry {
+    /** The exact registered identity ids the server serves (absent: none of the judged identities). */
     identityContexts?: readonly string[];
     allowedAgents?: readonly string[];
     credentialTarget?: string;
@@ -74,11 +76,24 @@ export interface RunAsMeEligibilityOptions {
     catalog: Readonly<Record<string, RunAsMeCatalogEntry>>;
     flags: RunAsMeEligibilityFlags;
     context?: Exclude<IdentityToolPolicyContext, "script-step">;
+    /**
+     * The exact identities the answer is for: an MCP server is supported only when it serves every one of them. Absent:
+     * the registry's owner-token-broker identities (the identities Run-as-me sessions bind). Per target: commit 7.
+     */
+    identityIds?: readonly string[];
     /** Replaces the static answer (for example with the user's own permissions). */
     source?: RunAsMeSupportSource;
 }
 
 const OK: RunAsMeSupport = { ok: true };
+
+/** The registry's owner-token-broker identities (the set runAsMeRegistered reads); [] when the registry cannot be read. */
+function runAsMeIdentityIds(): string[] {
+    try {
+        const registry = identityRegistry();
+        return registry.ids().filter((id) => registry.get(id)?.providerKind === "owner-token-broker");
+    } catch { return []; }
+}
 
 /** Today's answer: the identity tool route and the deployment MCP catalog. */
 export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "source">): RunAsMeSupportSource {
@@ -100,7 +115,9 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
         },
         mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
-            if (!(cfg?.identityContexts ?? []).includes("user")) return { ok: false, reason: "serves the cluster identity only" };
+            const judged = opts.identityIds ?? runAsMeIdentityIds();
+            const members = cfg?.identityContexts ?? [];
+            if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "serves the cluster identity only" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
             return OK;
@@ -208,6 +225,7 @@ export function buildRunAsMeEligibilitySnapshot(
             resolvedMcpServers: [...(a.resolvedMcpServers ?? [])].sort(), inherit: a.inheritDefaultMcpServers === true }))
             .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
         catalog: opts.catalog, flags: opts.flags, context: opts.context ?? "root",
+        identities: [...(opts.identityIds ?? runAsMeIdentityIds())].sort(),
     });
     return {
         schema: RUN_AS_ME_SNAPSHOT_SCHEMA,

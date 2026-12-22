@@ -37,7 +37,7 @@ function withIdentity(t) {
 
 function workerWithPackage() {
     const base = plugin("app", {
-        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"], identityContexts: ["default", "user"] } },
+        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"], identityContexts: ["default", "user"], identityContextsVersion: 2 } },
         agents: [["reader.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reader\nmcpServers: [wiki, gone]"]],
     });
     const pkg = plugin("pkgx", {
@@ -181,7 +181,7 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     });
     const worker = new PilotSwarmWorker({
         sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), pluginDirs: [], workerNodeId: "test-raw",
-        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["user"] } },
+        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["user"], identityContextsVersion: 2 } },
     });
     const install = () => {
         worker._packageDirOwners = new Map([[path.resolve(pkg), { packageId: "pkg-y", scope: "shared", owner: null }]]);
