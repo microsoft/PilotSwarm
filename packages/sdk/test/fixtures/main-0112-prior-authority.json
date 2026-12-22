@@ -1,5 +1,5 @@
 {
-  "description": "PilotSwarm main d96843fa8 (before logical identities): what each seeded main-era session could do. Frozen by hand from main's source (citations are main file:line under packages/sdk/src). Independent of this build's constants: a value here changes only with new evidence about main. allow = available, running in the worker's own context with no owner credential; deny = not available. A feature or session value of false, off, none means main denied it.",
+  "description": "PilotSwarm main d96843fa8 (before logical identities): what each seeded main-era session could do. Frozen by hand from main's source (citations are main file:line under packages/sdk/src). Independent of this build's constants: a value here changes only with new evidence about main. allow = available, running in the worker's own context with no owner credential; deny = not available. A feature or session value of false or off means main denied it. Main had no skills or agents key, so those two session values are null (no main value) and the test checks only that this build gives a value of its own schema; where main denied any skill reach, skillMechanisms records how.",
   "source": "d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580",
   "executionContext": "session-manager.ts:2472-2478 every CLI built-in ran in the worker's CLI process (process.env); the only owner credential was the model key, used for inference (session-manager.ts:2862-2880), never for a tool",
   "builtins": [
@@ -39,9 +39,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -86,9 +86,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -133,9 +133,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -180,9 +180,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -227,9 +227,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -274,9 +274,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -323,9 +323,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "deny",
@@ -373,9 +373,9 @@
         "customAgents": false,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": false,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -423,9 +423,9 @@
         "customAgents": false,
         "fileHooks": false,
         "teardownResume": true,
-        "skills": "none",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "allow",
@@ -456,7 +456,18 @@
       "denialEvidence": [
         "canvas-operations.ts:249,258 a Workflow session has no canvas of its own",
         "session-manager.ts:4519,4541-4547 a Workflow tool session: excludedTools task and wait, skillDirectories [], customAgents [], enableFileHooks false"
-      ]
+      ],
+      "skillMechanisms": {
+        "cliSkillDirectories": "deny",
+        "loadSkillByName": "binding-only: allowed only through the Workflow's captured tool binding, and this seed captured none",
+        "loadSkillPathOrUnload": "deny",
+        "evidence": [
+          "session-manager.ts:4538-4547 the Workflow tool session (options.workflowTools) gets skillDirectories []",
+          "workflow/runtime.ts:181,3568-3571 with no captured binding every script tool call except child_workflows throws: This workflow has no delegated tool grant; scripts in it cannot call tools.",
+          "worker.ts:1190-1194,1222 the binding is creation_config.workflowToolBinding; this seed writes cms_create_workflow_session(w1, NULL, '{}'), so it has none",
+          "workflow/tool-policy.ts:390 a script's load_skill with path or unload is refused: Workflow scripts cannot change loaded capabilities."
+        ]
+      }
     },
     "wA": {
       "kind": "Workflow agent-step child whose agent state limits tools to [read_facts]",
@@ -473,9 +484,9 @@
         "customAgents": true,
         "fileHooks": true,
         "teardownResume": true,
-        "skills": "any",
+        "skills": null,
         "workflowBinding": true,
-        "agents": "any"
+        "agents": null
       },
       "tools": {
         "builtin:bash": "deny",

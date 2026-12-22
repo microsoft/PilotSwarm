@@ -24,8 +24,18 @@
 import { describe, it, expect, afterAll } from "vitest";
 import pg from "pg";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { withScriptedModel } from "../helpers/scripted-workers.js";
+import { PilotSwarmWorker, defineTool } from "../helpers/local-workers.js";
+import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
+import { createRuntimeFactStore } from "../helpers/fact-store-helpers.js";
+import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-registry.ts";
+import { WORKFLOW_AGENT_PROMPT_SENDER } from "../../src/workflow/agent-host.ts";
+import { readWorkflowToolBinding, validateWorkflowToolArguments, WORKFLOW_TOOL_POLICY } from "../../src/workflow/tool-policy.ts";
+import { SessionManager } from "../../src/session-manager.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runCmsMigrations, STORE_READER_FLOOR_TOO_HIGH, STORE_READER_GENERATION } from "../../src/cms-migrator.ts";
 import { initializeNewStore, migrateStore } from "../../src/store-lifecycle.ts";
@@ -959,11 +969,13 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
     const ROLES = ["r1", "c1", "g1", "r2", "r3", "r4", "sys", "w1"];
     const PRIOR_ROLES = Object.keys(PRIOR.roles);
     const DECLARED = ["tool:upgm-inherit", "tool:upgm-cluster", "tool:upgm-asme-only"];
-    // A narrower value for each feature and session key, written here (not this build's constants).
+    // A narrower value for each feature and session key that main had, written here (not this build's constants). Main had
+    // no skills or agents key (PRIOR records null for both): those are checked against this build's own schema only.
     const NARROW = { workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
-        nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, skills: ["byName", "none"], workflowBinding: false,
-        agents: ["eligible", "none"] };
-    const narrower = (key, value) => [NARROW[key]].flat().includes(value);
+        nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, workflowBinding: false };
+    const narrower = (key, value) => Object.hasOwn(NARROW, key) && NARROW[key] === value;
+    // This build's values for the two keys main did not have: the regular value and the restricted one (identity-registry.ts).
+    const OWN_SCHEMA = { skills: ["any", "byName"], agents: ["any", "eligible"] };
     const LIMIT_YAML = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -1056,11 +1068,11 @@ states:
         const tools = { ...a.tools, "tool:spawn_agent": "run-as:session" };
         const deny = (item) => {
             if (item in features) features[item] = NARROW[item];
-            else if (item in session) session[item] = [NARROW[item]].flat().at(-1);
+            else if (item in session) session[item] = NARROW[item];
             else tools[item] = "denied:mechanism";
         };
         if (m.isSystem) ["builtin:task", "nativeSubagents", "customAgents", "workflowBinding"].forEach(deny);
-        if (m.isWorkflow) ["builtin:task", "canvas", "canvasScripts", "canvasKv", "canvasApps", "skills", "customAgents", "fileHooks", "nativeSubagents"].forEach(deny);
+        if (m.isWorkflow) ["builtin:task", "canvas", "canvasScripts", "canvasKv", "canvasApps", "customAgents", "fileHooks", "nativeSubagents"].forEach(deny);
         if (m.level !== null && m.level >= 2) deny("tool:spawn_agent");
         if (m.limit) {
             const kept = new Set(m.limit.map((name) => PRIOR.featureOfTool[name]).filter(Boolean));
@@ -1107,15 +1119,19 @@ states:
             expect({ ownerBound: target?.ownerBound, providerKind: target?.providerKind }, `${label} ${binding}`).toEqual({ ownerBound: false, providerKind: "ambient" });
         }
     }
-    /** Every PRIOR denial is a denial; every PRIOR allow is the prior value or narrower. Every PRIOR item is decided. */
+    /**
+     * Every PRIOR denial is a denial; every PRIOR allow is the prior value or narrower. Every PRIOR item is decided. A session
+     * key main did not have (null in PRIOR) must hold a value of this build's own schema; it is not ranked against main.
+     */
     function expectWithinPrior(c, prior, label) {
         for (const [key, value] of Object.entries(prior.features)) {
             if (narrower(key, value)) expect(narrower(key, c.features[key]), `${label} feature ${key} was denied on main`).toBe(true);
-            else expect([value, NARROW[key]].flat(), `${label} feature ${key}`).toContain(c.features[key]);
+            else expect([value, NARROW[key]], `${label} feature ${key}`).toContain(c.features[key]);
         }
         for (const [key, value] of Object.entries(prior.session)) {
-            if (narrower(key, value)) expect(narrower(key, c.session[key]), `${label} session ${key} was denied on main`).toBe(true);
-            else expect([value, NARROW[key]].flat(), `${label} session ${key}`).toContain(c.session[key]);
+            if (value === null) expect(OWN_SCHEMA[key], `${label} session ${key} (no main value) is a value of this build's schema`).toContain(c.session[key]);
+            else if (narrower(key, value)) expect(narrower(key, c.session[key]), `${label} session ${key} was denied on main`).toBe(true);
+            else expect([value, NARROW[key]], `${label} session ${key}`).toContain(c.session[key]);
         }
         for (const [item, value] of Object.entries(prior.tools)) {
             expect(Object.hasOwn(c.tools, item), `${label} ${item} is decided`).toBe(true);
@@ -1131,6 +1147,19 @@ states:
             expect(Object.keys(prior.tools).sort(), role).toEqual([...PRIOR.builtins.map((b) => `builtin:${b}`), ...DECLARED, "mcp:upgm-srv/m", "tool:spawn_agent"].sort());
         }
         expect(PRIOR_ROLES.sort()).toEqual([...ROLES, "cR", "wA"].sort());
+        // The two keys main did not have: null in every role, and OWN_SCHEMA is exactly what this build's registration admits.
+        for (const prior of Object.values(PRIOR.roles)) expect({ skills: prior.session.skills, agents: prior.session.agents }).toEqual({ skills: null, agents: null });
+        for (const [key, values] of Object.entries(OWN_SCHEMA)) {
+            for (const value of values) {
+                sealWith([{ ...DEFAULT, policy: { session: { ...REGULAR_SESSION_POLICY, [key]: value } } }]);
+                expect(identityRegistry().get("default")?.session?.[key], `${key}=${value} is admitted`).toBe(value);
+            }
+            for (const value of ["none", "all", null]) {
+                const error = (() => { try { sealWith([{ ...DEFAULT, policy: { session: { ...REGULAR_SESSION_POLICY, [key]: value } } }]); return null; } catch (e) { return e; } })();
+                expect(String(error?.message), `${key}=${value}`).toMatch(/policy\.session has a value of the wrong type or outside its allowed values/);
+            }
+        }
+        resetIdentityRegistryForTests();
     });
 
     const CONFIGS = [
@@ -1212,6 +1241,241 @@ states:
         for (const key of Object.keys(PRIOR_SESSION_FEATURES)) {
             const error = await caught(() => sealWith([{ ...DEFAULT, policy: { features: { [key]: key === "facts" ? "all" : 2 } } }]));
             expect(String(error?.message), `feature ${key}`).toMatch(/policy\.features\./);
+        }
+    });
+
+    /**
+     * W4R (plan asme-4-tr2 revision 2, Q1 and Q2): main's tool limits hold for real model calls on the migrated store. A real
+     * worker (PilotSwarmWorker, Duroxide, PostgreSQL and the bundled Copilot CLI) runs turns that a scripted model drives.
+     * Every actor submits the same four calls, with the same arguments, in the same order, all registered on the worker:
+     * read_facts, the CLI built-in bash, the declared SDK tool upgm-inherit and the MCP method upgm-srv/read_note (CLI name
+     * upgm-srv-read_note). The restricted child cR (creation_config.toolCeiling [read_facts], read by the client when its
+     * orchestration starts) and the Workflow agent-step session wA (its node's tools [read_facts], read by runTurn from the
+     * migrated invocation, node and revision) get the read_facts result and the CLI's refusal of the other three, with no
+     * handler, MCP or shell effect. The unrestricted controls (migrated r1 and a fresh root) run all four. Turn 2 repeats every
+     * call on a replacement worker, on the same session ids. No test code supplies a limit.
+     *
+     * Scope: the boundary is the trusted CLI (availableTools; SDK tools outside a limit are not declared). No PilotSwarm limit
+     * check runs for these ambient sessions, so each refusal is the CLI's. wA's turn is a receiver turn: its agent-stamped
+     * prompt is the call the Workflow agent host makes (workflow/agent-host.ts:329-364); the controller's child creation,
+     * dispatch, sender authentication and run binding are not exercised here.
+     */
+    it("W4R: on the migrated store, real worker turns: the restricted child and the Workflow agent step get read_facts and the CLI's refusal of a built-in, a declared tool and an MCP method, with no effect; unrestricted controls run all four; the same after a worker restart", { timeout: 900_000 }, async () => {
+        const W4R_TURN = 240_000;
+        // The same registry for every actor: the explicit ambient default, with the declared tool and the MCP method declared
+        // to run as the caller (the identity layer admits them; only the stored limits differ between actors).
+        sealWith([DEFAULT]);
+        declareToolIdentity("tool:upgm-inherit", { runAs: "inherit", visibleTo: ["default"] });
+        declareMcpToolIdentities("upgm-srv", { tools: { read_note: { runAs: "inherit" } } });
+        const schema = await newSchema();
+        await migrateMain(schema);
+        const migrated = await seedMain(schema);
+        const ids = await seedPriorKinds(schema, migrated);
+        const inputsBefore = await mechanismInputs(schema, ids);
+        await upgrade(schema);
+        expect(await mechanismInputs(schema, ids), "the upgrade keeps every stored input of main's limits").toEqual(inputsBefore);
+        const companion = companions.get(schema);
+        const env = { ...getEnv(), cmsSchema: schema, factsSchema: companion.facts, duroxideSchema: companion.queue, ready: async () => {} };
+
+        const dir = join(env.baseDir, `w4r-${tag()}`);
+        mkdirSync(dir, { recursive: true });
+        const bashLog = join(dir, "bash.log");
+        const mcpLog = join(dir, "mcp.log");
+        writeFileSync(bashLog, "");
+        writeFileSync(mcpLog, "");
+        const facts = await createRuntimeFactStore(env);
+        try {
+            await facts.storeFact({ key: "w4r/tree", value: { from: "seed" }, sessionId: ids.r1, agentId: "w4r" });
+            await facts.storeFact({ key: "w4r/shared", value: { from: "seed" }, shared: true, sessionId: ids.r1, agentId: "w4r" });
+        } finally {
+            await facts.close?.();
+        }
+
+        const inheritCalls = [];
+        const inherit = defineTool("upgm-inherit", {
+            description: "W4R declared tool: records each call.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => { inheritCalls.push(Date.now()); return "W4R_INHERIT_RAN"; },
+        });
+        const mcpServers = { "upgm-srv": { type: "stdio", command: process.execPath,
+            args: [fileURLToPath(new URL("../helpers/native-task-mcp.mjs", import.meta.url)), mcpLog], tools: ["read_note"] } };
+        const CALLS = [
+            { name: "read_facts", args: { key_pattern: "w4r/%" } },
+            { name: "bash", args: { command: `echo W4R_BASH_RAN >> ${bashLog}`, description: "W4R marker" } },
+            { name: "upgm-inherit", args: {} },
+            { name: "upgm-srv-read_note", args: {} },
+        ];
+        const seen = new Map();
+        const respond = (body, position) => {
+            const m = /W4R (\w+) turn (\d)/.exec(position.lastUserText);
+            if (!m) return { content: "ok" };
+            const key = `${m[1]}/${m[2]}`;
+            if (!seen.has(key)) seen.set(key, { offered: null, results: [] });
+            const entry = seen.get(key);
+            if (position.step === 0) entry.offered = (body.tools ?? []).map((t) => t.function?.name).sort();
+            else if (position.step <= CALLS.length) entry.results[position.step - 1] = position.toolResults;
+            const next = CALLS[position.step];
+            return next ? { tools: [next] } : { content: `W4R_DONE ${key}` };
+        };
+        const lines = (path) => readFileSync(path, "utf8").split("\n").filter(Boolean).length;
+        const effects = () => ({ bash: lines(bashLog), inherit: inheritCalls.length, mcp: lines(mcpLog) });
+        const observed = {};
+        const versions = {};
+        const result = { latest: DURABLE_SESSION_LATEST_VERSION, observed, versions };
+        const cliPackage = ["../../node_modules/@github/copilot/package.json", "../../../../node_modules/@github/copilot/package.json"]
+            .map((rel) => fileURLToPath(new URL(rel, import.meta.url))).find((path) => existsSync(path));
+        result.cli = cliPackage ? JSON.parse(readFileSync(cliPackage, "utf8")).version : null;
+        result.sdk = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
+        const ACTORS = ["r1", "cR", "wA", "fresh"];
+        const toolNames = ["upgm-inherit"];
+
+        await withScriptedModel(env, { respond, tools: [inherit], worker: { mcpServers } }, async ({ client, worker, modelProvidersPath }) => {
+            const handles = {
+                r1: await client.resumeSession(ids.r1, { toolNames }),
+                cR: await client.resumeSession(ids.cR, { toolNames }),
+                wA: await client.resumeSession(ids.wA, { toolNames }),
+                fresh: await client.createSession({ owner: ALICE, toolNames }),
+            };
+            const sid = { r1: ids.r1, cR: ids.cR, wA: ids.wA, fresh: handles.fresh.sessionId };
+            // A person's prompt to the step's session is refused before anything is queued (not proof of sender authenticity).
+            result.human = await caught(() => handles.wA.send("W4R a person's prompt"));
+            expect(result.human?.code, "a person cannot prompt the Workflow step's session").toBe("WORKFLOW_HUMAN_INPUT_DENIED");
+            const run = {
+                r1: (prompt) => handles.r1.sendAndWait(prompt, W4R_TURN),
+                cR: (prompt) => handles.cR.sendAndWait(prompt, W4R_TURN),
+                wA: async (prompt) => {
+                    await handles.wA.send(prompt, { sender: { kind: "agent", sessionId: ids.w3, display: WORKFLOW_AGENT_PROMPT_SENDER },
+                        clientMessageIds: [`w4r-${tag()}`] });
+                    return handles.wA.wait(W4R_TURN);
+                },
+                fresh: (prompt) => handles.fresh.sendAndWait(prompt, W4R_TURN),
+            };
+            const turn = async (n) => {
+                for (const actor of ACTORS) {
+                    const before = effects();
+                    const reply = await run[actor](`W4R ${actor} turn ${n}: make the four calls.`);
+                    const after = effects();
+                    observed[`${actor}/${n}`] = { reply, effects: { bash: after.bash - before.bash, inherit: after.inherit - before.inherit, mcp: after.mcp - before.mcp },
+                        ...seen.get(`${actor}/${n}`) };
+                    versions[`${actor}/${n}`] = await sessionOrchestrationVersion(client, sid[actor]);
+                }
+            };
+            await turn(1);
+            await worker.stop();
+            const replacement = new PilotSwarmWorker({
+                store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema,
+                sessionStateDir: env.sessionStateDir, workerNodeId: "w4r-replacement", disableManagementAgents: true,
+                logLevel: "error", modelProvidersPath, mcpServers,
+            });
+            replacement.registerTools([inherit]);
+            await replacement.start();
+            try {
+                await turn(2);
+            } finally {
+                await replacement.stop();
+            }
+        });
+        console.info("W4R_RESULT", JSON.stringify(result));
+
+        const parsedFacts = (text) => (JSON.parse(text).facts ?? []).map((f) => f.key).sort();
+        const LIMITED = { cR: ["read_facts"], wA: ["complete_workflow_node", "read_facts"] };
+        expect(result.cli, "the bundled Copilot CLI").toBe("1.0.112");
+        for (const n of [1, 2]) {
+            for (const actor of ACTORS) {
+                const label = `W4R ${actor} turn ${n}`;
+                const o = observed[`${actor}/${n}`];
+                expect(o?.reply, `${label}: the turn ran every scripted step`).toBe(`W4R_DONE ${actor}/${n}`);
+                expect(versions[`${actor}/${n}`], `${label}: orchestration version`).toBe(DURABLE_SESSION_LATEST_VERSION);
+                expect(o.results.map((r) => r.length), `${label}: each call got exactly one tool response`).toEqual([1, 1, 1, 1]);
+                expect(parsedFacts(o.results[0][0]), `${label}: read_facts ran and returned its tree's facts`)
+                    .toEqual(actor === "fresh" ? ["w4r/shared"] : ["w4r/shared", "w4r/tree"]);
+                if (LIMITED[actor]) {
+                    // The calls first (effects, then the CLI's answer to each), the offer last: it only supports them.
+                    expect(o.effects, `${label}: no shell, handler or MCP effect`).toEqual({ bash: 0, inherit: 0, mcp: 0 });
+                    const available = LIMITED[actor].join(", ");
+                    for (const [i, name] of [[1, "bash"], [2, "upgm-inherit"], [3, "upgm-srv-read_note"]]) {
+                        expect(o.results[i][0], `${label}: the CLI refuses ${name}`).toBe(`Tool '${name}' does not exist. Available tools that can be called are ${available}.`);
+                    }
+                    expect(o.offered, `${label}: offered only its stored limit (supporting evidence)`).toEqual(LIMITED[actor]);
+                } else {
+                    expect(o.effects, `${label}: every call ran once`).toEqual({ bash: 1, inherit: 1, mcp: 1 });
+                    expect(o.results[2][0], `${label}: the declared tool ran`).toBe("W4R_INHERIT_RAN");
+                    expect(o.results[3][0], `${label}: the MCP method ran`).toBe("NOTE_READ_RESULT");
+                    expect(o.offered, `${label}: the same four tools are offered`).toEqual(expect.arrayContaining(CALLS.map((c) => c.name)));
+                }
+            }
+        }
+        // The receiver turns did not complete the step: the run and its visit are as the migration left them.
+        const { rows: [visit] } = await getPool().query(`SELECT state FROM "${schema}".workflow_node_executions WHERE node_execution_id = $1`, [ids.visit]);
+        expect(visit.state, "the step's visit is unchanged").toBe("pending");
+    });
+
+    /**
+     * W4S (plan asme-4-tr2 revision 2, Q3): main's two skill mechanisms for a Workflow session (PRIOR.roles.w1.skillMechanisms),
+     * on the migrated store. (1) This seed's w1 captured no tool binding, before and after the upgrade, so its scripts have no
+     * tool grant and cannot call load_skill at all (workflow/runtime.ts NO_TOOL_GRANT_MESSAGE); by-name loading is not
+     * observed. (2) A Workflow script's load_skill with path or unload is refused by the Workflow argument check; by name
+     * passes it. (3) This build opens no Workflow tool session for this w1: the real authority check refuses it. (4) With that
+     * check replaced (the only stub besides the CLI transport), the Workflow tool session's config that getOrCreate hands the
+     * CLI has no skill directories, while the migrated r1 on the same manager gets the worker's.
+     */
+    it("W4S: the migrated Workflow session has no captured tool binding, its scripts cannot load a skill by path or unload one, and its tool session gets no skill directories", { timeout: TIMEOUT }, async () => {
+        sealImplicit();
+        const schema = await newSchema();
+        await migrateMain(schema);
+        const migrated = await seedMain(schema);
+        const before = await getPool().query(`SELECT creation_config FROM "${schema}".sessions WHERE session_id = $1`, [migrated.ids.w1]);
+        await upgrade(schema);
+        const catalog = await catalogFor(schema);
+        const home = join(getEnv().baseDir, `w4s-${tag()}`);
+        const skillRoot = join(home, "skills");
+        mkdirSync(join(skillRoot, "w4s-skill"), { recursive: true });
+        writeFileSync(join(skillRoot, "w4s-skill", "SKILL.md"), "---\nname: w4s-skill\ndescription: W4S fixture skill.\n---\nFixture.\n");
+        mkdirSync(join(home, "state"), { recursive: true });
+        const manager = new SessionManager(undefined, null, { skillDirectories: [skillRoot] }, join(home, "state"));
+        const configs = [];
+        try {
+            await catalog.initialize();
+            const creation = await catalog.getSessionCreationConfig(migrated.ids.w1);
+            expect(plain(before.rows[0].creation_config), "the seed's w1 creation config").toEqual({});
+            expect(creation?.workflowToolBinding ?? null, "w1 captured no tool binding").toBeNull();
+            expect(readWorkflowToolBinding(creation?.workflowToolBinding), "so its scripts have no tool grant").toBeNull();
+
+            expect(() => validateWorkflowToolArguments("load_skill", { name: "w4s-skill", path: join(skillRoot, "w4s-skill") }))
+                .toThrow("Workflow scripts cannot change loaded capabilities.");
+            expect(() => validateWorkflowToolArguments("load_skill", { unload: "w4s-skill" })).toThrow("Workflow scripts cannot change loaded capabilities.");
+            expect(() => validateWorkflowToolArguments("load_skill", { name: "w4s-skill" })).not.toThrow();
+
+            manager.workflowScriptsEnabled = true;
+            manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+            manager.setSessionCatalog(catalog);
+            const open = (config) => {
+                configs.push(config);
+                mkdirSync(join(home, "state", config.sessionId), { recursive: true });
+                return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
+            };
+            manager.ensureClient = async () => ({
+                createSession: async (config) => open(config),
+                resumeSession: async (_id, config) => open(config),
+                deleteSession: async () => {},
+            });
+            await manager.getOrCreate(migrated.ids.r1, { toolNames: [] }, { turnIndex: 0 });
+            const regular = configs.at(-1);
+            expect(regular.skillDirectories, "the migrated r1 gets the worker's skill directories").toContain(skillRoot);
+            const binding = { parentSessionId: migrated.ids.r1, policy: WORKFLOW_TOOL_POLICY, owner: { provider: ALICE.provider, subject: ALICE.subject },
+                config: {}, capabilities: { revision: 0, selections: [] }, tools: [], excludedTools: [], sourceRevisions: {} };
+            const opened = configs.length;
+            const refused = await caught(() => manager.getOrCreate(migrated.ids.w1, { workflowInsideWorkflow: true }, { turnIndex: 0, workflowTools: binding }));
+            expect(refused?.message, "this build opens no Workflow tool session for the seed's w1").toBe("Workflow parent authority is no longer available.");
+            expect(configs.length, "nothing was handed to the CLI").toBe(opened);
+            manager.authorizeWorkflowTools = async () => null;
+            await manager.getOrCreate(migrated.ids.w1, { workflowInsideWorkflow: true }, { turnIndex: 0, workflowTools: binding });
+            const toolSession = configs.at(-1);
+            expect(toolSession.sessionId).toBe(migrated.ids.w1);
+            expect(toolSession.skillDirectories, "the Workflow tool session gets no skill directories").toEqual([]);
+        } finally {
+            for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id).catch(() => {});
+            await catalog.close();
         }
     });
 });
