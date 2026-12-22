@@ -232,13 +232,18 @@ export async function ensureTestFactsSchema(factsSchema, { store = DATABASE_URL 
 
 /**
  * A fingerprint of a test's schemas: their objects (catalog rows and their versions) and, per table, the row count and
- * the newest row version, plus sequence positions. Equal fingerprints mean a test left the stores as initialized, so
- * the next test reuses them instead of dropping and initializing again.
+ * the newest row version, plus sequence positions, and each schema's owner, privileges and default privileges (a
+ * grant on the schema itself changes no object row). Equal fingerprints mean a test left the stores as initialized,
+ * so the next test reuses them instead of dropping and initializing again.
  */
 const FINGERPRINT_SQL = `
 WITH ns AS MATERIALIZED (SELECT oid, nspname FROM pg_namespace WHERE nspname = ANY($1::text[]))
 SELECT
   (SELECT string_agg(nspname, ',' ORDER BY nspname) FROM ns) AS schemas,
+  (SELECT string_agg(n.nspname || ':' || n.nspowner::text || ':' || COALESCE(n.nspacl::text, '-'), ',' ORDER BY n.nspname)
+     FROM pg_namespace n JOIN ns ON ns.oid = n.oid) AS nsacl,
+  (SELECT string_agg(ns.nspname || ':' || d.defaclrole::text || ':' || d.defaclobjtype::text || ':' || COALESCE(d.defaclacl::text, '-'), ','
+          ORDER BY 1) FROM pg_default_acl d JOIN ns ON ns.oid = d.defaclnamespace) AS defacl,
   (SELECT count(*) || '/' || COALESCE(max(c.xmin::text::bigint), 0) FROM pg_class c JOIN ns ON ns.oid = c.relnamespace) AS rels,
   (SELECT count(*) || '/' || COALESCE(max(p.xmin::text::bigint), 0) FROM pg_proc p JOIN ns ON ns.oid = p.pronamespace) AS procs,
   (SELECT count(*) || '/' || COALESCE(max(k.xmin::text::bigint), 0) FROM pg_constraint k JOIN ns ON ns.oid = k.connamespace) AS cons,
