@@ -21,7 +21,8 @@ import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from ".
  * The { default, user } registry as an ordinary deployment registers it: the ambient default, an owner-bound "user" on
  * the owner-token broker (bindable by a signed-in person when the platform keeps tokens apart), and an interaction rule
  * equal to the old built-in one (two default sessions, or one owner's own tree, always; anything else only when
- * `interaction` is open, the default). `userFeatures` is the "user" identity's declared policy.features (absent: none).
+ * `interaction` is open, the default). `userFeatures` is the "user" identity's declared policy.features (absent: none);
+ * `userSession` its declared policy.session block (absent: the legacy contract, 3a-2).
  */
 let interactionOverride = null;
 
@@ -33,13 +34,14 @@ export function setRunAsMeInteraction(value) {
     interactionOverride = value ?? null;
 }
 
-export function registerRunAsMeIdentities({ defaultLabel = "Default", userFeatures, interaction = "open" } = {}) {
+export function registerRunAsMeIdentities({ defaultLabel = "Default", userFeatures, userSession, interaction = "open" } = {}) {
     registerIdentity({ id: "default", label: defaultLabel, provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
     registerIdentity({
         id: "user", label: "Run as me", provider: ownerTokenBrokerProvider(),
         policy: {
             ownerBound: true, sharing: "private",
             ...(userFeatures ? { features: userFeatures } : {}),
+            ...(userSession ? { session: userSession } : {}),
             canBind: (principal) => identityPlatformRefusal(process.env) === null
                 && typeof principal?.provider === "string" && principal.provider.trim() !== ""
                 && typeof principal?.subject === "string" && principal.subject.trim() !== "",
