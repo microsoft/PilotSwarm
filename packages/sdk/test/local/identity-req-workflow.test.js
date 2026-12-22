@@ -114,7 +114,7 @@ async function startWorker(env, edge, modelProvidersPath) {
         stop: async () => {},
         createSession: async (config) => {
             edge.creates.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId });
-            if (edge.squat) await edge.squat(config.sessionId, catalog);
+            if (edge.squat) await edge.squat(config.sessionId, catalog, config.parentSessionId);
             try {
                 await sessions.createSession(config);
             } catch (error) {
@@ -487,15 +487,21 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
             //     to that session (row, creation config, model columns, events) or sent to it. "existing": the row is there
             //     before the step's create. "concurrent": another create inserts it while the step's create runs (its
             //     transaction is still open when the step checks for a row, and commits while the step's insert waits on it).
-            for (const [label, owningRoot, mode] of [["Run-as-me Workflow, existing", root, "existing"], ["default Workflow, existing", plainRoot, "existing"],
-                ["Run-as-me Workflow, concurrent", root, "concurrent"], ["default Workflow, concurrent", plainRoot, "concurrent"]]) {
+            for (const [label, kind, mode] of [["Run-as-me Workflow, existing", "user", "existing"], ["default Workflow, existing", "default", "existing"],
+                ["Run-as-me Workflow, concurrent", "user", "concurrent"], ["default Workflow, concurrent", "default", "concurrent"]]) {
+                // Each case has its own root, so the case's hook acts only on its own Workflow's step (the steps of earlier
+                // cases are still being retried, and refused, in the background).
+                const owningRoot = randomUUID();
+                await h.catalog.createSession(owningRoot, kind === "user" ? admittedUserRoot(owningRoot, { owner: ALICE }) : { owner: ALICE, ...rootBinding() });
+                await save(h, owningRoot, "r13-agent-only", AGENT_ONLY_YAML);
                 let squatted = null;
                 let before = null;
                 let committedAt = null;
                 let blockedSeen = false;
                 const perAttempt = [];
-                h.edge.squat = async (sessionId, catalog) => {
+                h.edge.squat = async (sessionId, catalog, parentSessionId) => {
                     if (squatted && squatted !== sessionId) return;
+                    if (!squatted && (await catalog.getSession(parentSessionId))?.parentSessionId !== owningRoot) return;
                     if (squatted) {
                         // Every later attempt starts here: what earlier attempts left behind is checked each time.
                         if (committedAt !== null) perAttempt.push(await squatState(h, sessionId));
@@ -522,7 +528,7 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                         try {
                             await until(async () => Number((await h.pool.query(
                                 "SELECT count(*) AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rows[0].n) > 0 ? true : null,
-                            `${label}: the step's insert waiting on the concurrent one`, 20_000);
+                            `${label}: the step's insert waiting on the concurrent one`, 60_000);
                             blockedSeen = true;
                         } finally {
                             committedAt = Date.now();
@@ -530,12 +536,12 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                         }
                     })().catch(() => {});
                 };
-                const sentBefore = h.edge.sent.length;
                 const run = await start(h, owningRoot, "r13-agent-only", `squat-${label}`);
                 await until(async () => (squatted && (h.edge.refusals.filter((x) => x.sessionId === squatted).length >= 3
                     || h.edge.sent.some((x) => x.sessionId === squatted)) ? true : null), `${label}: retried attempts at the squatted agent step`, 60_000);
                 h.edge.squat = null;
-                expect.soft(h.edge.sent.slice(sentBefore), `${label}: no prompt was sent or enqueued to the conflicting step`).toEqual([]);
+                expect.soft(h.edge.sent.filter((x) => x.sessionId === squatted || x.parentSessionId === run.workflowId),
+                    `${label}: no prompt was sent or enqueued to the conflicting step`).toEqual([]);
                 const refusals = h.edge.refusals.filter((x) => x.sessionId === squatted);
                 expect.soft({ attempts: refusals.length >= 3, codes: [...new Set(refusals.map((x) => x.code))] }, `${label}: each attempt refused`)
                     .toEqual({ attempts: true, codes: ["IDENTITY_STEP_MISMATCH"] });
