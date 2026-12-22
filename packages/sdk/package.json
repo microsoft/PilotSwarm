@@ -138,6 +138,9 @@
     "engines": {
         "node": "^24.22.1 || >=26.12.1"
     },
+    "bin": {
+        "pilotswarm-store": "dist/store-cli.js"
+    },
     "files": [
         "dist/**/*",
         "plugins/**/*",

@@ -9,6 +9,7 @@ import {
 } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { createDuroxidePostgresProvider } from "./duroxide-provider-factory.js";
+import { verifyQueueStore } from "./store-lifecycle.js";
 import { DEFAULT_DUROXIDE_SCHEMA, resolveSessionCatalogUrl, type DuroxideStorageConfig, type RuntimeStorageConfig } from "./storage-config.js";
 
 const require = createRequire(import.meta.url);
@@ -83,6 +84,23 @@ async function preflightLegacyDuroxideSchema(args: DuroxideStorageConfig, schema
     }
 }
 
+async function verifyQueueBeforeConnect(args: DuroxideStorageConfig, schema: string): Promise<void> {
+    const { default: pg } = await import("pg");
+    const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
+    const pool = new pg.Pool(buildPgPoolConfig({
+        connectionString: args.url,
+        useManagedIdentity: args.useManagedIdentity,
+        aadUser: args.aadDbUser,
+        max: 1,
+    }));
+    pool.on("error", () => {});
+    try {
+        await verifyQueueStore(pool, schema);
+    } finally {
+        await pool.end().catch(() => {});
+    }
+}
+
 const postgresRuntimeStorageProvider: RuntimeStorageProvider = {
     id: "postgres",
     capabilities: {},
@@ -153,6 +171,8 @@ const postgresDuroxideStorageProvider: DuroxideStorageProvider = {
         assertPostgresUrl(args.url, "postgres duroxide storage");
         const schema = args.schema ?? DEFAULT_DUROXIDE_SCHEMA;
         await preflightLegacyDuroxideSchema(args, schema);
+        // duroxide migrates when it connects; the runtime connects only to a queue whose history is exactly this build's.
+        await verifyQueueBeforeConnect(args, schema);
         return createDuroxidePostgresProvider(PostgresProvider, args.url, schema, {
             useManagedIdentity: args.useManagedIdentity ?? false,
             aadUser: args.aadDbUser,

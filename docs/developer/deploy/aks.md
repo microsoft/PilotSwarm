@@ -1070,6 +1070,21 @@ Before you upgrade such an environment: stop every worker, then either drain it 
 no queued messages), or reset its session state, CMS schema and duroxide schema. Then deploy the merged build and
 start the workers.
 
+### Store lifecycle jobs (runtime never migrates)
+
+From this release a worker or portal never creates or migrates its stores; it refuses to start on a store that is not
+exactly at its generation (see configuration.md, "Store lifecycle"). Run the store step as a Job from the worker image,
+with the worker's storage settings and a login that owns the schemas:
+
+- a new deployment: `pilotswarm-store init` once (every schema must be absent);
+- an upgrade: stop and exclude the old workloads, then `pilotswarm-store migrate --approved-roles <the job's role and
+  any role allowed to stay connected> [--denied-roles <old runtime logins>] [--identities <module>]`; start the new
+  workers after it reports `done`. `--dry-run` reports what is pending and the exclusion evidence without writing.
+  The first write closes the store (its transition record is not `done`); a refused or interrupted run leaves it
+  closed at the recorded state, and running the same command again resumes it. A rollout job that holds a cluster
+  Lease passes its transition count as `--fencing-token` (each resume a newer one), or calls `migrateStore` with
+  `lease: { token, assertHeld }` so the loss of the Lease stops the writes.
+
 ### Upgrading to orchestration 1.0.90 (queued messages rechecked at release)
 
 Session orchestration 1.0.90 rechecks each queued session message and Workflow

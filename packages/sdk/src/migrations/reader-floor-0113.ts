@@ -24,6 +24,75 @@ function sdkVersion(): string {
     }
 }
 
+/**
+ * The store transition record (store-lifecycle.ts): one row per target generation, written by the store initializer or
+ * the explicit migration under the migration lock before any change, and set to 'done' last. Its state only moves
+ * forward: open -> blocked -> drained -> migrating -> verifying -> done (the initializer skips blocked and drained).
+ * Runtime refuses a store with any row not 'done'. The fencing token (the holder's lock generation) never decreases;
+ * every write of the record and every session catalog migration checks it under a row lock. Target, kind,
+ * destinations and approved roles never change; evidence is append-only; a 'done' row never changes; no row is removed.
+ * Created here for new stores and by the explicit migration before 0113 on an older store.
+ */
+export function storeTransitionTableSql(schema: string): string {
+    const s = `"${schema.replace(/"/g, "\"\"")}"`;
+    return `
+CREATE TABLE IF NOT EXISTS ${s}.store_transition (
+    target          TEXT PRIMARY KEY CHECK (target ~ '^store-generation-[0-9]{1,4}$'),
+    kind            TEXT NOT NULL CHECK (kind IN ('initialize', 'migrate')),
+    destinations    JSONB NOT NULL,
+    approved_roles  JSONB NOT NULL,
+    evidence        JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(evidence) = 'array'),
+    state           TEXT NOT NULL CHECK (state IN ('open', 'blocked', 'drained', 'migrating', 'verifying', 'done')),
+    fencing_token   BIGINT NOT NULL CHECK (fencing_token >= 1),
+    holder          TEXT NOT NULL,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at    TIMESTAMPTZ
+);
+
+CREATE OR REPLACE FUNCTION ${s}.cms_store_transition_guard() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: a store transition record cannot be removed' USING ERRCODE = 'P0001';
+    END IF;
+    IF OLD.state = 'done' THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: the completed transition to % cannot change', OLD.target USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.target IS DISTINCT FROM OLD.target OR NEW.kind IS DISTINCT FROM OLD.kind
+       OR NEW.destinations IS DISTINCT FROM OLD.destinations OR NEW.approved_roles IS DISTINCT FROM OLD.approved_roles
+       OR NEW.started_at IS DISTINCT FROM OLD.started_at THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: the target, destinations and approved roles of the transition to % cannot change', OLD.target
+            USING ERRCODE = 'P0001';
+    END IF;
+    IF array_position(ARRAY['open', 'blocked', 'drained', 'migrating', 'verifying', 'done'], NEW.state)
+       < array_position(ARRAY['open', 'blocked', 'drained', 'migrating', 'verifying', 'done'], OLD.state) THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: the transition to % cannot move back from % to %', OLD.target, OLD.state, NEW.state
+            USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.fencing_token < OLD.fencing_token THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: the fencing token of the transition to % cannot decrease', OLD.target USING ERRCODE = 'P0001';
+    END IF;
+    IF jsonb_typeof(NEW.evidence) IS DISTINCT FROM 'array'
+       OR jsonb_array_length(NEW.evidence) < jsonb_array_length(OLD.evidence)
+       OR COALESCE((SELECT jsonb_agg(e.value ORDER BY e.ordinality) FROM jsonb_array_elements(NEW.evidence) WITH ORDINALITY AS e
+                    WHERE e.ordinality <= jsonb_array_length(OLD.evidence)), '[]'::jsonb) IS DISTINCT FROM OLD.evidence THEN
+        RAISE EXCEPTION 'STORE_TRANSITION_IMMUTABLE: transition evidence is append-only' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS cms_store_transition_guard ON ${s}.store_transition;
+CREATE TRIGGER cms_store_transition_guard
+    BEFORE UPDATE OR DELETE ON ${s}.store_transition
+    FOR EACH ROW EXECUTE FUNCTION ${s}.cms_store_transition_guard();
+DROP TRIGGER IF EXISTS cms_store_transition_truncate ON ${s}.store_transition;
+CREATE TRIGGER cms_store_transition_truncate
+    BEFORE TRUNCATE ON ${s}.store_transition
+    FOR EACH STATEMENT EXECUTE FUNCTION ${s}.cms_store_transition_guard();
+`;
+}
+
 export function readerFloorMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, "\"\"")}"`;
     const setBy = `pilotswarm ${sdkVersion()}`.replace(/'/g, "''");
@@ -39,7 +108,7 @@ CREATE TABLE IF NOT EXISTS ${s}.store_reader_floor (
 
 CREATE OR REPLACE FUNCTION ${s}.cms_store_reader_floor_guard() RETURNS trigger AS $$
 BEGIN
-    IF TG_OP = 'DELETE' THEN
+    IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
         RAISE EXCEPTION 'STORE_READER_FLOOR_IMMUTABLE: the store reader floor cannot be removed' USING ERRCODE = 'P0001';
     END IF;
     IF NEW.min_reader_generation < OLD.min_reader_generation THEN
@@ -54,6 +123,11 @@ DROP TRIGGER IF EXISTS cms_store_reader_floor_guard ON ${s}.store_reader_floor;
 CREATE TRIGGER cms_store_reader_floor_guard
     BEFORE UPDATE OR DELETE ON ${s}.store_reader_floor
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_store_reader_floor_guard();
+DROP TRIGGER IF EXISTS cms_store_reader_floor_truncate ON ${s}.store_reader_floor;
+CREATE TRIGGER cms_store_reader_floor_truncate
+    BEFORE TRUNCATE ON ${s}.store_reader_floor
+    FOR EACH STATEMENT EXECUTE FUNCTION ${s}.cms_store_reader_floor_guard();
+${storeTransitionTableSql(schema)}
 
 INSERT INTO ${s}.store_reader_floor AS f (id, min_reader_generation, set_by)
 VALUES (1, ${STORE_READER_GENERATION}, '${setBy}')

@@ -44,6 +44,15 @@ registered at the time; there is no deployment-wide pin.
 
 ### Identity migrations in their final form, and the upgrade from main
 
+Runtime start never creates or migrates a store: a worker, client or portal opens the session catalog, facts and
+queue only at exactly its generation and refuses otherwise with a fixed `STORE_*` message, issuing no DDL. New stores
+come from `initializeNewStore` (`pilotswarm-store init`, plain `CREATE SCHEMA` proves newness); existing stores change
+only through the explicit migration `migrateStore` (`pilotswarm-store migrate`), which checks live exclusion on every
+destination and records the transition (`store_transition`) before any change. The record moves forward only
+(`open`, `blocked`, `drained`, `migrating`, `verifying`, `done`) and keeps the store closed to runtime until `done`;
+every write rechecks the database lock, an optional external lease and a monotonic fencing token, and the opening step
+is one transaction. `runCmsMigrations` is no longer exported.
+
 CMS migration 0113 `reader_floor` runs first, in its own transaction: it creates `store_reader_floor` with minimum
 reader generation 2, never lowered. The SDK exports `STORE_READER_GENERATION` (2) and refuses a store whose floor is
 higher (`STORE_READER_FLOOR_TOO_HIGH`), before and after migrating, with nothing changed.

@@ -431,8 +431,19 @@ export type {
 export {
     configureServiceCredential, ServiceCredentialError, SERVICE_CREDENTIAL_INVALID, SERVICE_CREDENTIAL_SEALED,
 } from "./service-credential.js";
-// Migrate-only runbook step: apply pending CMS (session catalog) migrations to a schema without starting a worker.
-export { runCmsMigrations, assertStoreReaderFloor, STORE_READER_GENERATION, STORE_READER_FLOOR_TOO_HIGH } from "./cms-migrator.js";
+// The reader floor of this build (P3).
+export { assertStoreReaderFloor, STORE_READER_GENERATION, STORE_READER_FLOOR_TOO_HIGH } from "./cms-migrator.js";
+// Store lifecycle: runtime is verify-only; a new store comes from the initializer, an existing one changes only through
+// the explicit operator migration (also the pilotswarm-store CLI).
+export {
+    initializeNewStore, migrateStore, storeStatus, liveExclusionCheck, verifyCmsStore, verifyFactsStore, verifyQueueStore,
+    STORE_TRANSITION_TARGET, DUROXIDE_QUEUE_HISTORY, STORE_NOT_INITIALIZED, STORE_MIGRATION_PENDING, STORE_HISTORY_INVALID,
+    STORE_HISTORY_UNREADABLE, STORE_TRANSITION_INCOMPLETE, STORE_NOT_NEW, STORE_EXCLUSION_FAILED, STORE_TRANSITION_MISMATCH,
+    STORE_TRANSITION_LOCK_LOST, STORE_MIGRATION_INVALID,
+    type StoreDestinations, type StoreDestinationInput, type ResolvedDestination, type InitializeNewStoreOptions,
+    type MigrateStoreOptions, type StoreLifecycleResult, type StoreExclusionCheck, type ExclusionCheckContext,
+    type ExclusionCheckResult, type LiveExclusionOptions,
+} from "./store-lifecycle.js";
 // The retired PILOTSWARM_USER_SESSION_* settings (refused at startup) and the session-interaction helper.
 export {
     USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTINGS_RETIRED, assertNoUserSessionSettings, sessionInteractionPermits, WORKFLOWS_NOT_AS_YOU,

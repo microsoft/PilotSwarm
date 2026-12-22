@@ -15,7 +15,7 @@ import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
  */
 
 import { randomUUID } from "crypto";
-import { runCmsMigrations } from "./cms-migrator.js";
+import { verifyCmsStore } from "./store-lifecycle.js";
 import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
 import { ProviderStore } from "./provider-store.js";
@@ -59,12 +59,9 @@ import {
     identityBindError,
     IDENTITY_BINDING_KEY_PATTERN,
     identityRegistry,
-    declaredMcpToolIdentities,
-    declaredToolIdentities,
     isAdmittedIdentityRoot,
     type IdentityBindContext,
 } from "./identity-registry.js";
-import { identityUpgradeDefault } from "./identity-upgrade.js";
 import { storedPickerContext } from "./logical-identity-catalog.js";
 
 /** The registered identity of a persisted name and pin (one registry lookup), or null when it does not resolve. */
@@ -2001,12 +1998,10 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        // Every migration runs on every deployment, the identity ones (0114-0116) included; the identity registry gates
-        // behaviour, never the schema (cms-migrator.ts). A populated main-0112 database is bound once to this process's
-        // compatibility default (identity-upgrade.ts); without one it stops before any change and nothing is served.
-        const registry = identityRegistry();
-        const tools = [...declaredToolIdentities().values(), ...[...declaredMcpToolIdentities().values()].flatMap((server) => [...server.values()])];
-        await runCmsMigrations(this.pool, this.sql.schema, { identityUpgrade: identityUpgradeDefault(registry, { tools }) });
+        // Runtime never creates or migrates a store (store-lifecycle.ts): the floor, the transition record and the exact
+        // history of this build are checked read-only; anything else is refused with a fixed STORE_* message. A new store
+        // comes from initializeNewStore, an existing one changes through the explicit migration (migrateStore).
+        await verifyCmsStore(this.pool, this.sql.schema);
         await this.recordIdentitySharing();
         this.initialized = true;
     }

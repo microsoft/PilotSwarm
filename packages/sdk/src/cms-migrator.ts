@@ -4,7 +4,7 @@
  * @module
  */
 
-import { runMigrations } from "./pg-migrator.js";
+import { runMigrations, type RunMigrationsOptions } from "./pg-migrator.js";
 import { CMS_MIGRATIONS, mixedIdentityHistory, type CmsMigrationOptions } from "./cms-migrations.js";
 import { STORE_READER_GENERATION } from "./migrations/reader-floor-0113.js";
 
@@ -14,10 +14,12 @@ export const STORE_READER_FLOOR_TOO_HIGH = "STORE_READER_FLOOR_TOO_HIGH";
 export type { MigrationEntry } from "./pg-migrator.js";
 export type { CmsMigrationOptions, IdentityUpgradeDefault } from "./cms-migrations.js";
 
-const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
+export const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
 
 /**
- * Run all pending CMS migrations against the given schema.
+ * Apply all pending CMS migrations against the given schema. Internal step of the store lifecycle (store-lifecycle.ts):
+ * hosts use initializeNewStore (a new store) or migrateStore (the explicit migration of an existing store), never this
+ * directly; runtime start never migrates (verifyCmsStore).
  *
  * Every deployment gets every migration, the identity ones (0114-0116) included: one schema for everyone. The registry
  * gates behaviour, never the schema.
@@ -34,17 +36,25 @@ const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
  * @param schema  - target schema name (e.g. "copilot_sessions")
  * @param options - see CmsMigrationOptions
  */
-export async function runCmsMigrations(pool: any, schema: string, options: CmsMigrationOptions = {}): Promise<void> {
-    await assertStoreReaderFloor(pool, schema);
-    await runMigrations(pool, schema, CMS_MIGRATIONS(schema, options), CMS_LOCK_SEED, (applied) => {
-        const mixed = mixedIdentityHistory(applied);
-        if (mixed.length > 0) {
-            throw Object.assign(new Error(`IDENTITY_SCHEMA_HISTORY_MIXED: schema ${schema} recorded identity migrations of another build `
-                + `(${mixed.slice(0, 12).join(", ")}); it is not migrated. Rebuild it; an interim schema is never converted.`),
-                { code: "IDENTITY_SCHEMA_HISTORY_MIXED" });
-        }
+export async function runCmsMigrations(pool: any, schema: string, options: CmsMigrationOptions = {},
+    run: Pick<RunMigrationsOptions, "lockedClient" | "beforeEach" | "inTransaction"> = {}): Promise<void> {
+    const reader = run.lockedClient ?? pool;
+    await assertStoreReaderFloor(reader, schema);
+    await runMigrations(pool, schema, CMS_MIGRATIONS(schema, options), CMS_LOCK_SEED, {
+        ...run,
+        verifyApplied: (applied) => assertNoMixedIdentityHistory(schema, applied),
     });
-    await assertStoreReaderFloor(pool, schema);
+    await assertStoreReaderFloor(reader, schema);
+}
+
+/** Refuse an interim build's identity history (IDENTITY_SCHEMA_HISTORY_MIXED). */
+export function assertNoMixedIdentityHistory(schema: string, applied: ReadonlyArray<{ version: string; name: string }>): void {
+    const mixed = mixedIdentityHistory(applied);
+    if (mixed.length > 0) {
+        throw Object.assign(new Error(`IDENTITY_SCHEMA_HISTORY_MIXED: schema ${schema} recorded identity migrations of another build `
+            + `(${mixed.slice(0, 12).join(", ")}); it is not migrated. Rebuild it; an interim schema is never converted.`),
+            { code: "IDENTITY_SCHEMA_HISTORY_MIXED" });
+    }
 }
 
 /**

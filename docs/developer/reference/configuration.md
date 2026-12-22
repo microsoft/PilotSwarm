@@ -411,6 +411,10 @@ no legacy name. If that identity is later removed or changes provider, its sessi
 
 #### Upgrading from a release without identities
 
+Runtime start does not upgrade such a database: it refuses with `STORE_MIGRATION_PENDING`. The operator runs the
+explicit migration (`migrateStore` / `pilotswarm-store migrate`, see "Store lifecycle" below) after the old workloads are
+stopped and excluded.
+
 CMS migration 0113 (`reader_floor`) runs first, in its own transaction, and creates `store_reader_floor` with minimum
 reader generation 2 (this SDK's exported `STORE_READER_GENERATION`). The floor is never lowered or removed. A reader of
 generation 1 (a release without identities) must not open a store that has it. The SDK refuses a store whose floor is
@@ -501,12 +505,68 @@ the credential and before each PostgreSQL and Foundry token request: from a Run-
 `IDENTITY_STAMP_CREDENTIAL_REFUSED` and the credential is never asked for a token. The duroxide orchestration store's
 Entra path uses duroxide's own credential chain and is not covered by this setting.
 
-### Migrate-only step
+### Store lifecycle: new stores, explicit migration, verify-only runtime
 
-`runCmsMigrations(pool, schema)` applies the pending session catalog (CMS) migrations to `schema` with a `pg` pool and
-returns; it starts no worker. It refuses a store whose reader floor is above `STORE_READER_GENERATION`
-(`STORE_READER_FLOOR_TOO_HIGH`). On a populated main database it needs `{ identityUpgrade }` (the catalog passes the
-registry's compatibility default); without it the upgrade stops at 0114 with nothing changed. A runbook can use it to migrate the database before rolling out a release.
+Runtime start (worker, client, portal) never creates or migrates a store. It opens the session catalog, the PostgreSQL
+facts store and the duroxide queue only when each has exactly this build's recorded history, the reader floor is not
+above `STORE_READER_GENERATION` and no store transition is incomplete. Otherwise it refuses with a fixed message and
+issues no DDL:
+
+| Code | When |
+|---|---|
+| `STORE_NOT_INITIALIZED` | the schema is absent or its history is empty |
+| `STORE_MIGRATION_PENDING` | the history is a prefix of this build's (names the pending versions and the target) |
+| `STORE_HISTORY_INVALID` | an unknown, renamed or out-of-order version (an interim build's history included) |
+| `STORE_HISTORY_UNREADABLE` | the history cannot be read |
+| `STORE_TRANSITION_INCOMPLETE` | a store transition record is not `done` (an interrupted initialization or migration) |
+| `STORE_READER_FLOOR_TOO_HIGH` | the store was written by a newer reader generation |
+
+Two operator entry points change a store, each an SDK export and a command of the `pilotswarm-store` CLI (it reads
+the same storage settings as a worker, so it runs as a Kubernetes Job from the worker image and secrets):
+
+- `initializeNewStore({ cms, facts, queue })` / `pilotswarm-store init`: creates a **new** store. It proves newness
+  with a plain `CREATE SCHEMA` (no `IF NOT EXISTS`) for each schema and stops if any exists (the schemas it created
+  are removed again), then installs the current generation, writes the reader floor and records a `done` transition.
+  An interrupted initialization stays refused everywhere: drop its schemas and run it again.
+- `migrateStore({ cms, facts, queue, approvedRoles, checks?, deniedRoles?, lease?, registry? })` /
+  `pilotswarm-store migrate --approved-roles <roles> [--denied-roles <roles>] [--fencing-token <n>] [--identities <module>] [--dry-run]`:
+  the explicit migration of an **existing** store. Under the session catalog's migration lock it first writes the
+  transition record `store_transition` (target, destinations read back from the connections, approved roles, fencing
+  token, holder) in one transaction. From then on the store is closed to runtime until the record is `done`.
+
+  The record moves forward only: `open` → `blocked` → `drained` → `migrating` → `verifying` → `done`. Any state but
+  `done` keeps the store closed (`STORE_TRANSITION_INCOMPLETE`), whatever locks are held.
+
+  | State | Reached when |
+  | --- | --- |
+  | `open` | the record is written (before any change) |
+  | `blocked` | the checks of phase `blocked` pass on every destination (the old generation is denied) |
+  | `drained` | the checks of phase `drained` pass on every destination (nothing of it is left) |
+  | `migrating` | the pending migrations start |
+  | `verifying` | every destination's history is complete |
+  | `done` | the opening step: one transaction that runs the checks of phase `opening` (effective permissions), rechecks every history and sets `done` |
+
+  A failed check stops the run with `STORE_EXCLUSION_FAILED` at that state, with its evidence recorded; the store stays
+  closed. Every write of the record, and every session catalog migration inside its own transaction, rechecks the
+  database lock, the caller's external lock (`lease.assertHeld`, for example a rollout job's cluster Lease) and the
+  fencing token under a row lock. The loss of either lock stops the writes at once (`STORE_TRANSITION_LOCK_LOST`); a
+  holder whose token is no longer the recorded one writes nothing more (`STORE_TRANSITION_FENCED`).
+
+  A resume reacquires both locks and needs a newer fencing token: the caller's lease generation (`lease.token`,
+  `--fencing-token`), or without a lease the recorded token plus one. It recollects the `blocked` and `drained`
+  evidence on every destination, compares the record (another target, destination set or set of approved roles is
+  refused, `STORE_TRANSITION_MISMATCH`) and continues from the recorded state. An older or equal token is refused
+  (`STORE_TRANSITION_FENCED`).
+
+The default check, `liveExclusionCheck({ deniedRoles })`, refuses in phase `blocked` when a denied role can still log
+in or has `CONNECT`, and in phase `drained` when a client backend of a role outside the approved roles is connected to
+the destination's database (two samples), a prepared transaction exists, or the queue holds an unexpired lease (a
+lease carries no role, so any unexpired lease refuses). It checks nothing in phase `opening`. PilotSwarm checks the
+roles the operator supplies; it provisions none. Pass `checks` to add or replace checks; each check receives the
+phase. The migrating process's identity configuration decides the compatibility default of the main-0112 upgrade, so
+load the same identities as the runtime (`--identities`, a module whose default export registers them).
+
+A HorizonDB facts store manages its own schema and is not part of this lifecycle yet.
 
 ## PostgreSQL Setup
 
