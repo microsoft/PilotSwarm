@@ -4,20 +4,12 @@
  * whose identity does not resolve, or whose identity cannot be read, gets RESTRICTIVE_IDENTITY_FEATURES. No mode is read.
  */
 import { identityRegistry, RESTRICTIVE_IDENTITY_FEATURES, type IdentityFeatures } from "./identity-registry.js";
+import { boundSessionIdentity } from "./identity-sessions.js";
 
 /** A stored session identity as the catalog reports it: its exact registered name and its provider pin. */
 export interface StoredIdentityRef {
     identity?: string | null;
     binding?: string | null;
-}
-
-function field(stored: unknown, key: "identity" | "binding"): unknown {
-    if (!stored || typeof stored !== "object") return null;
-    try {
-        return (stored as Record<string, unknown>)[key];
-    } catch {
-        return null;
-    }
 }
 
 /** The feature policy of a registered identity by its exact id; restrictive when the id is not registered. */
@@ -28,13 +20,12 @@ export function registeredIdentityFeatures(identityId: unknown): IdentityFeature
 
 /**
  * The feature policy of a stored session identity: the registered identity its stored name binds under its stored pin
- * (SealedIdentityRegistry.bindingOf), else RESTRICTIVE_IDENTITY_FEATURES (unknown name, legacy or NULL pin, a pin of
- * another provider, no row).
+ * (boundSessionIdentity, which is SealedIdentityRegistry.bindingOf), else RESTRICTIVE_IDENTITY_FEATURES (unknown name,
+ * legacy or NULL pin, a pin of another provider, no row).
  */
 export function sessionIdentityFeatures(stored: StoredIdentityRef | null | undefined): IdentityFeatures {
-    const registry = identityRegistry();
-    const binding = registry.bindingOf(field(stored, "identity"), field(stored, "binding"));
-    return binding ? registry.get(binding.id)?.features ?? RESTRICTIVE_IDENTITY_FEATURES : RESTRICTIVE_IDENTITY_FEATURES;
+    if (!stored || typeof stored !== "object") return RESTRICTIVE_IDENTITY_FEATURES;
+    return boundSessionIdentity(stored)?.features ?? RESTRICTIVE_IDENTITY_FEATURES;
 }
 
 /** sessionIdentityFeatures of `sessionId` read from `catalog`; restrictive when the catalog cannot report it or the read fails. */

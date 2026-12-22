@@ -18,7 +18,7 @@
  * Before any governed effect (workflowStepKindRefusal), a session bound to an identity the sealed registry does not list
  * is refused, with or without a policy: it backs up the startup store check.
  */
-import { DEFAULT_IDENTITY_MODE, resolveSessionIdentityId, storedIdentityBinding, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding, type SessionIdentity, type SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
 import { sessionIdentityFeatures } from "../identity-features.js";
@@ -155,22 +155,24 @@ function firstGoverned(ir: Pick<WorkflowIR, "nodes"> | null | undefined): { kind
 type IdentityReader = { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined;
 
 /**
+ * Whether a stored session identity may not run Workflows: its bound identity (name under its pin) is owner-bound and does
+ * not declare them, or it does not resolve (it declares nothing). A resolved identity that is not owner-bound is not gated.
+ */
+function workflowsOff(identity: unknown): boolean {
+    const bound = boundSessionIdentity(identity as SessionIdentity | null);
+    if (bound && !bound.ownerBound) return false;
+    return !sessionIdentityFeatures(identity as SessionIdentity | null).workflows;
+}
+
+/**
  * Whether `sessionId` is an owner-bound (Run-as-me) session whose identity does not declare Workflows: a catalog without
- * identity bindings, or a Workflow created with no parent (null), has none. An unknown or unreadable mode, or an identity
- * that does not resolve, declares nothing.
+ * identity bindings, or a Workflow created with no parent (null), has none. An identity that does not resolve declares
+ * nothing.
  */
 async function ownerBoundWorkflowsOff(catalog: IdentityReader, sessionId: string | null): Promise<boolean> {
     if (typeof catalog?.getSessionIdentity !== "function" || sessionId === null) return false;
     if (!sessionId) return true;
-    const identity = await catalog.getSessionIdentity(sessionId);
-    if (knownMode(identity) === DEFAULT_IDENTITY_MODE) return false;
-    return !sessionIdentityFeatures(identity).workflows;
-}
-
-function knownMode(identity: unknown): SessionIdentityMode | null {
-    let mode: unknown;
-    try { mode = (identity as { mode?: unknown } | null)?.mode; } catch { return null; }
-    return mode === DEFAULT_IDENTITY_MODE || mode === "user" ? mode : null;
+    return workflowsOff(await catalog.getSessionIdentity(sessionId));
 }
 
 /** The setting a refusal of an unlisted identity names: the identity registry the deployment sealed at startup. */
@@ -203,8 +205,7 @@ export async function workflowStepKindRefusal(policy: WorkflowStepKindPolicy | n
         }
     }
     if (!policy) return null;
-    const mode = lookup ? knownMode(identity) : DEFAULT_IDENTITY_MODE;
-    if (mode !== DEFAULT_IDENTITY_MODE && !sessionIdentityFeatures(identity).workflows) {
+    if (lookup && workflowsOff(identity)) {
         return { setting: IDENTITY_WORKFLOWS_FEATURE_SETTING, text: userSessionWorkflowsOffText(kind, nodes) };
     }
     if (workflowStepKindAllowed(policy, kind)) return null;
