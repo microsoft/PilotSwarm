@@ -157,8 +157,6 @@ function createSocketTransport(overrides = {}) {
         getAccessToken: async () => null,
         fetchImpl: async () => { throw new Error("unexpected fetch"); },
         WebSocketImpl: FakeWebSocket,
-        // No features hello: these tests check the artifacts frames only (http-api-transport tests cover the hello).
-        socketFeatures: [],
         ...overrides,
     });
 }

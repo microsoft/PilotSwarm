@@ -53,6 +53,12 @@ function errorExtras(error) {
  * Isomorphic: runs in browsers and Node. `fetch` and `WebSocket` come from
  * the global environment unless injected (`fetchImpl` / `WebSocketImpl`).
  */
+function normalizeSocketFeatures(features) {
+    return Array.isArray(features)
+        ? [...new Set(features.filter((feature) => typeof feature === "string" && feature))]
+        : [];
+}
+
 export class ApiClient {
     constructor({
         apiUrl,
@@ -70,9 +76,7 @@ export class ApiClient {
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
         this.WebSocketImpl = WebSocketImpl || globalThis.WebSocket;
         // Declared in a hello before any subscription on every connection.
-        this.socketFeatures = Array.isArray(socketFeatures)
-            ? [...new Set(socketFeatures.filter((feature) => typeof feature === "string" && feature))]
-            : [];
+        this.socketFeatures = normalizeSocketFeatures(socketFeatures);
 
         this.socket = null;
         this.socketOpenPromise = null;
@@ -455,6 +459,18 @@ export class ApiClient {
                 this.socketOpenPromise = null;
             }
         }
+    }
+
+    /**
+     * Replace the features the hello declares. An open connection says hello
+     * again at once when the list is not empty; the server applies a later
+     * hello to the subscriptions it already holds.
+     */
+    setSocketFeatures(features) {
+        const next = normalizeSocketFeatures(features);
+        const changed = next.length !== this.socketFeatures.length || next.some((feature, i) => feature !== this.socketFeatures[i]);
+        this.socketFeatures = next;
+        if (changed && next.length) this.socketSend({ type: "hello", features: next });
     }
 
     socketSend(message) {

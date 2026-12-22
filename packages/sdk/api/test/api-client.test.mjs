@@ -627,6 +627,22 @@ test("a client without socket features sends no hello", async () => {
     await client.stop();
 });
 
+test("features set on an open connection say hello at once, and only when they change", async () => {
+    const client = createWsClient();
+    client.subscribeCanvasLive("s1", () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    client.setSocketFeatures(["canvas-comments"]);
+    client.setSocketFeatures(["canvas-comments"]);
+    assert.deepEqual(socket.sent, [
+        { type: "subscribeCanvas", sessionId: "s1" },
+        { type: "hello", features: ["canvas-comments"] },
+    ]);
+    await client.stop();
+});
+
 test("the server's subscribedCanvas reaches canvas subscribers as a subscribed signal", async () => {
     const client = createWsClient();
     const seen = [];

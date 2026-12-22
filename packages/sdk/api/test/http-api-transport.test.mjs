@@ -295,9 +295,17 @@ test("canvasComments sends the request through the API client", async () => {
     assert.equal(calls[0].url, `https://portal.example.com${API_PREFIX}/sessions/s1/canvas-comments`);
 });
 
-test("the portal transport declares canvas-comments on its socket", () => {
-    const { transport } = createTransport();
-    assert.deepEqual(transport.api.socketFeatures, ["canvas-comments"]);
+test("the portal transport declares canvas-comments on its socket only to a server that advertises them", async () => {
+    for (const [bootstrap, features] of [
+        [{ canvasComments: true }, ["canvas-comments"]],
+        [{ canvasComments: false }, []],
+        [{}, []],
+    ]) {
+        const { transport } = createTransport({ responses: [jsonResponse(bootstrap)] });
+        assert.deepEqual(transport.api.socketFeatures, [], "nothing before the bootstrap");
+        await transport.start();
+        assert.deepEqual(transport.api.socketFeatures, features, JSON.stringify(bootstrap));
+    }
 });
 
 test("cm/ socket events reach consumers as invalidations without a value", () => {

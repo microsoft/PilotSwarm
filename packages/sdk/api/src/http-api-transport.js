@@ -63,13 +63,24 @@ function unsupported(name, hint) {
  * mode; both inject their environment-specific conveniences (artifact
  * save-to-disk / browser download, open-in-app) via `options.host`.
  */
+/** The offered socket features this server takes: canvas comments only when its bootstrap advertises them. */
+function socketFeaturesFor(offered, bootstrap) {
+    if (!Array.isArray(offered)) return [];
+    return offered.filter((feature) => feature !== WS_FEATURE_CANVAS_COMMENTS || bootstrap?.canvasComments === true);
+}
+
 export class HttpApiTransport {
     constructor(options = {}) {
         // This transport takes cm/ changes as invalidations and hands them
-        // only to comment state, never to a canvas page: it declares that.
+        // only to comment state, never to a canvas page: it declares that,
+        // but only to a server whose bootstrap advertises canvas comments
+        // (start), so an older server never gets a hello it does not know.
+        this.socketFeaturesOffered = options.api instanceof ApiClient
+            ? null
+            : (options.socketFeatures ?? [WS_FEATURE_CANVAS_COMMENTS]);
         this.api = options.api instanceof ApiClient ? options.api : new ApiClient({
             ...options,
-            socketFeatures: options.socketFeatures ?? [WS_FEATURE_CANVAS_COMMENTS],
+            socketFeatures: socketFeaturesFor(this.socketFeaturesOffered, null),
         });
         this.bootstrap = null;
         const host = options.host || {};
@@ -87,6 +98,7 @@ export class HttpApiTransport {
     async start() {
         await this.api.start();
         this.bootstrap = await this.api.getBootstrap();
+        if (this.socketFeaturesOffered) this.api.setSocketFeatures(socketFeaturesFor(this.socketFeaturesOffered, this.bootstrap));
     }
 
     async stop() {

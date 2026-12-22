@@ -116,6 +116,8 @@ export declare class ApiClient {
     getBootstrap(): Promise<any>;
     /** Socket features this client declares in its hello (empty: no hello). */
     socketFeatures: string[];
+    /** Replace the declared features; an open connection says hello again when the list is not empty. */
+    setSocketFeatures(features: string[]): void;
     /**
      * One canvas comment operation. Answers the server's CommentResult, a structured refusal
      * included; throws ApiError for 401 and for an answer that is not a CommentResult.
