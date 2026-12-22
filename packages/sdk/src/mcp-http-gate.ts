@@ -343,8 +343,9 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
     const ensureListening = (): Promise<number> => {
         if (listening) return listening;
         server = http.createServer((req, res) => {
-            handle(req, res).catch((error) => {
-                log(`[mcp-gate] request failed: ${String((error as Error)?.message ?? error)}`);
+            // A fixed line: the error text may carry request or connection details.
+            handle(req, res).catch(() => {
+                log("[mcp-gate] a request failed inside the gate; it was answered with an error.");
                 respond(res, 500, JSON.stringify({ error: "gate failure" }));
             });
         });

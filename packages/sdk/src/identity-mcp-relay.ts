@@ -365,8 +365,9 @@ export async function identityMcpRelayServers<T extends Record<string, any>>(
             const { socketPath, ticket } = await relay.open({ sessionId, server: name, credentialTarget: target,
                 approvalWaitMs: identityMcpRelayApprovalWaitMs(cfg.timeout) });
             out[name] = { ...cfg, env: { ...(cfg.env ?? {}), [IDENTITY_MCP_RELAY_SOCKET_ENV]: socketPath, [IDENTITY_MCP_RELAY_TICKET_ENV]: ticket } };
-        } catch (err: any) {
-            log(`[identity] MCP server "${name}" dropped: the relay did not open (${err?.code ?? "error"}: ${err?.message ?? err}).`);
+        } catch {
+            // A fixed line: the error, its code and the server's configuration are not logged.
+            log("[identity] an MCP server was dropped: its credential relay did not open.");
         }
     }
     return out;

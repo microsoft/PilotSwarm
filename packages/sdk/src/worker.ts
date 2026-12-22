@@ -823,7 +823,7 @@ export class PilotSwarmWorker {
             validateToolIdentityDeclarations(this._toolIdentityInventory());
         } catch (error) {
             if (phase === "start") throw error;
-            console.error(`[PilotSwarmWorker] tool identity rows not rebound after a package refresh; the last valid binding keeps serving: ${(error as Error).message}`);
+            console.error("[PilotSwarmWorker] tool identity rows not rebound after a package refresh; the last valid binding keeps serving.");
         }
         // A package tool named like a deployment row stays undeclared: logged once.
         for (const [packageId, tools] of this._agentPackageToolsByPackage) {
@@ -2638,7 +2638,7 @@ export class PilotSwarmWorker {
             this._mcpUnpublishedServers.clear();
         } catch (error) {
             if (phase === "startup") throw error;
-            console.error(`[PilotSwarmWorker] MCP policy not published after a catalog change; the last valid one keeps serving: ${(error as Error).message}`);
+            console.error("[PilotSwarmWorker] MCP policy not published after a catalog change; the last valid one keeps serving.");
             this._mcpUnpublishedServers.clear();
             for (const [name] of Object.entries(this._loadedMcpServers)) {
                 const id = this._mcpCanonicalIds.get(name);
