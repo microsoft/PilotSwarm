@@ -31,6 +31,7 @@ import { parseApprovalCommand } from "./approval.js";
 import {
     advanceWorkflowTest,
     controlWorkflowRun,
+    readmitWorkflow,
     inspectWorkflowController,
     previewWorkflowAgentVersions,
     recoverWorkflowRun,
@@ -84,6 +85,7 @@ export const UPDATE_WORKFLOW_OPERATIONS = {
     agent: ["recover"],
     milestone: ["stop", "test", "test_respond", "test_advance"],
     approval: ["approval_respond"],
+    readmission: ["readmit"],
 } as const;
 
 /** Operations as a sentence names them: "a, b or c". */
@@ -102,7 +104,7 @@ function updateWorkflowDescription(options: { stop: boolean; test: boolean }): s
     return "Control one of your Workflows, or a child Workflow below one (started by its spawn steps, at any depth): workflow_id, operation, and a new operation_id for each change (a retry reuses it). "
         + "pause, resume, cancel; "
         + (options.stop ? "stop (grace_seconds 0 to 3600, default 60: nothing new starts, started work may finish); "
-            + "approval_respond answers an approval for its owner; " : "")
+            + "approval_respond for owner; readmit on tool pause; " : "")
         + "set_vars (set, delete, and expected_kv_revision from read_workflow: one atomic change to the run's variables); recover (when "
         + "read_workflow shows needsRecovery). "
         + (options.test ? "test, test_respond and test_advance run and answer a draft's test run (call load_skill with name workflow-testing). " : "")
@@ -162,7 +164,11 @@ export const UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC = {
         type: "object",
         properties: {
             ...UPDATE_WORKFLOW_TOOL_SPEC.parameters.properties,
-            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, "stop", ...UPDATE_WORKFLOW_OPERATIONS.approval] },
+            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, "stop", ...UPDATE_WORKFLOW_OPERATIONS.approval,
+                ...UPDATE_WORKFLOW_OPERATIONS.readmission] },
+            pause_id: { type: "string" },
+            revision: { type: "integer" },
+            needs_owner: { type: "boolean" },
             grace_seconds: { type: "integer" },
             // approval_respond: each read_workflow approval row's mayAnswer (the workflow-tools skill).
             approval_id: { type: "string" },
@@ -181,7 +187,7 @@ export const UPDATE_WORKFLOW_MILESTONE_TOOL_SPEC = {
         properties: {
             ...UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC.parameters.properties,
             operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, ...UPDATE_WORKFLOW_MILESTONE_OPERATIONS,
-                ...UPDATE_WORKFLOW_OPERATIONS.approval] },
+                ...UPDATE_WORKFLOW_OPERATIONS.approval, ...UPDATE_WORKFLOW_OPERATIONS.readmission] },
             // test: the draft's revision and hash (read_workflow), its inputs and initial variables (the workflow-testing skill).
             expected_revision: { type: "integer" },
             definition_hash: { type: "string" },
@@ -692,6 +698,20 @@ export async function runUpdateWorkflowCommand(args: Record<string, unknown>, ho
     const testing = resolveWorkflowTestMode(host.testMode);
     const refusal = workflowTestModeRefusal(args.operation, host);
     if (refusal) throw refusal;
+    if (args.operation === "readmit") {
+        const workflowId = requiredString(args, "workflow_id");
+        const reason = requiredString(args, "reason");
+        const allowed = new Set(["operation", "operation_id", "workflow_id", "run_id", "pause_id", "reason", "needs_owner", "revision"]);
+        if (Object.keys(args).some(key => !allowed.has(key))) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "Unexpected readmit argument.");
+        if (reason.length > 500 || (args.needs_owner !== undefined && typeof args.needs_owner !== "boolean")
+            || (args.revision !== undefined && (typeof args.revision !== "number" || !Number.isSafeInteger(args.revision) || args.revision < 1))) {
+            throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "Use a reason up to 500 characters, a boolean needs_owner and a positive revision.");
+        }
+        await authorize(workflowId);
+        return readmitWorkflow(host, workflowId, { operationId: requiredString(args, "operation_id"), runId: optionalString(args, "run_id"),
+            pauseId: requiredString(args, "pause_id"), reason, ...(args.needs_owner ? { needsOwner: true } : {}),
+            ...(typeof args.revision === "number" ? { revision: args.revision } : {}) }, actor);
+    }
     if (typeof args.operation === "string" && TEST_OPERATIONS.has(args.operation) && testing) {
         return await testOperation(args, host, actor, authorize);
     }
@@ -737,7 +757,7 @@ export async function updateWorkflowFromTool(args: Record<string, unknown>, cont
         // I2: a run command (pause, resume, stop, cancel, set_vars) is control, which every session above the Workflow has; the
         // definition and test operations stay with its parent.
         const operation = typeof args.operation === "string" ? args.operation : "";
-        const access: WorkflowAccess = RUN_COMMANDS.has(operation) || operation === "stop" ? "control" : "definition";
+        const access: WorkflowAccess = RUN_COMMANDS.has(operation) || operation === "stop" || operation === "readmit" ? "control" : "definition";
         // A cancel by a session above the parent says so, unless it gives its own reason: the relation the authorization
         // returns picks the default after the request is hashed (controlWorkflowRun's aboveParent).
         const runId = typeof args.run_id === "string" ? args.run_id : null;
@@ -1376,6 +1396,8 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
         ...(options.hideTestRuns === false ? { testMode: true } : {}),
         run: selected && sections ? {
             runId: selected.runId, mode: selected.mode, status: selected.status, outcome: selected.terminalOutcome, ...runTimesView(selected),
+            ...(selected.toolPause ? { pauseReason: selected.toolPause.reason, toolPause: selected.toolPause } : {}),
+            ...(selected.toolAudit ? { toolAudit: selected.toolAudit } : {}),
             ...rerunOfView(selected, gone),
             ...(selected.pausedFrom !== null ? { pausedFrom: selected.pausedFrom, pauseSettled } : {}),
             // A graceful stop (only such a run has one): when it was accepted, its deadline, and while the run is
@@ -1935,6 +1957,7 @@ async function readExecution(store: WorkflowStore, workflowSessionId: string, ru
         runId: run.runId,
         execution: {
             nodeExecutionId: node.nodeExecutionId, stateId: node.nodeId, ordinal: node.ordinal, state: node.state,
+            ...(node.toolChange ? { toolChange: node.toolChange } : {}),
             outcome: node.outcome, resultKind: node.resultKind, winner: node.winner, attempts: node.effectAttempts,
             approval: (await approvalViewsOf(store, run, [node], viewer)).get(node.nodeExecutionId) ?? null,
             ...(agentModel !== undefined ? { agentModel } : {}),

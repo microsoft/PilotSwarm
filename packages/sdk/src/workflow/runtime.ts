@@ -1,4 +1,5 @@
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
+import { toolChangeNotice } from "./tool-changes.js";
 import { workflowPublicValuePreview, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
 // Each frozen effect module keeps its own copy of the error redaction and clipping (about 110 lines) on purpose: a
 // shared helper could change in a later release and alter the error text an old history replays. Do not merge them.
@@ -58,8 +59,8 @@ import { executeDecisionCall } from "../decision-call.js";
 import type { ProviderStore } from "../provider-store.js";
 import { WORKFLOW_COMMAND_QUEUE, workflowErrorMessage } from "./commands.js";
 import { SESSION_END_REQUESTED_EVENT } from "../session-end-mark.js";
-import { admittedWorkflowToolGrant, isWorkflowControlTool, isWorkflowScriptRefusedCanvasTool, validateWorkflowToolArguments,
-    workflowScriptCanvasToolMessage, type WorkflowToolBinding } from "./tool-policy.js";
+import { WorkflowToolChangedError, admittedWorkflowToolGrant, isWorkflowControlTool, isWorkflowScriptRefusedCanvasTool, validateWorkflowToolArguments,
+    workflowChildBinding, workflowScriptCanvasToolMessage, type WorkflowToolBinding, type WorkflowToolChange } from "./tool-policy.js";
 import type { WorkflowToolExecutor } from "./tool-executor.js";
 import type { WorkflowScriptInvocation } from "../types.js";
 import { WorkflowPackageCheckError } from "./package-pins.js";
@@ -1794,6 +1795,36 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     };
     /** The run's pinned definition. */
     const irOf = (run: WorkflowRunRow): Promise<WorkflowIR> => store.readRevisionIr(run.workflowSessionId, run.revision, run.irSha256);
+    const notifyToolPause = async (run: WorkflowRunRow, actx: ActivityContext, id = run.toolPause?.pauseId) => {
+        if (typeof id !== "string") return;
+        try {
+            await store.withRunNoticeLock(run.runId, async () => {
+                const visit = await store.readNodeExecution(id);
+                if (!visit?.toolChange || visit.toolNoticeSent || visit.runId !== run.runId) return;
+                let child = run.workflowSessionId;
+                const seen = new Set<string>();
+                while (!seen.has(child)) {
+                    seen.add(child);
+                    const parent = (await store.readDefinition(child))?.parentSessionId;
+                    if (!parent || !await deps.authorizeParentNotification(child, parent)) return;
+                    if ((await store.readSessionLink(parent))?.sessionKind === "workflow") {
+                        child = parent;
+                        continue;
+                    }
+                    const latest = await runOf(run.runId);
+                    const readmitted = latest.toolAudit?.some(entry => entry.kind === "readmit" && entry.pauseId === id);
+                    if (!readmitted && latest.toolPause?.pauseId !== id) return;
+                    const notice = toolChangeNotice(run.workflowSessionId, run.runId, id, visit.toolChange, readmitted);
+                    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Enqueue, Record
+                    const delivery = await deps.notifyParent(parent, notice.prompt, notice.sender, notice.clientMessageId);
+                    if (delivery?.delivered !== false) await store.markToolNoticeSent(id);
+                    return;
+                }
+            });
+        } catch (error) {
+            actx.traceWarn(`Could not deliver the tool pause for ${id}: ${workflowErrorMessage(error)}`);
+        }
+    };
     const nodeOf = (ir: WorkflowIR, nodeId: string): WorkflowIRNode => {
         const node = ir.nodes[nodeId];
         if (!node) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Pinned definition has no state ${nodeId}.`);
@@ -2309,7 +2340,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     register("plan", async (_ctx, rawInput) => {
         const input = record(rawInput, "plan input");
         const run = await runOf(text(input.runId, "runId"));
-        if (run.irSha256 !== text(input.irSha256, "irSha256")) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Run definition pin changed.");
+        let pin = text(input.irSha256, "irSha256");
+        for (const entry of run.toolAudit ?? []) {
+            if (entry.kind === "readmit" && entry.fromHash === pin) pin = text(entry.toHash, "readmitted plan hash");
+        }
+        if (run.irSha256 !== pin) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Run definition pin changed.");
         const ir = await irOf(run);
         const nodes: ControllerPlan["nodes"] = {};
         for (const node of Object.values(ir.nodes)) {
@@ -2348,6 +2383,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const predecessorId = textOrNull(input.predecessorId, "predecessorId");
         const arrivalRoute = textOrNull(input.arrivalRoute, "arrivalRoute");
         const run = await runOf(runId);
+        if (run.toolPause) await notifyToolPause(run, actx);
         const ir = await irOf(run);
         const node = nodeOf(ir, nodeId);
         if ((node.type === "approval") !== approvalEntry || (approvalEntry && !workflowControllerFeatures(run.controllerVersion ?? "1.0.0").approval)) {
@@ -2409,7 +2445,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             else {
                 value = arrived.incoming;
                 // E2: maxVisits is decided FIRST, before carry and input evaluation; output is the incoming value.
-                if (node.type !== "terminal" && node.maxVisits !== undefined && ordinal > node.maxVisits) {
+                // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Enter
+                const interrupted = node.type !== "terminal" && node.maxVisits !== undefined && ordinal > node.maxVisits
+                    && current.toolAudit?.some(entry => entry.kind === "readmit")
+                    ? await store.countToolInterruptions(runId, scopeId, nodeId, ordinal) : 0;
+                if (node.type !== "terminal" && node.maxVisits !== undefined && ordinal - interrupted > node.maxVisits) {
                     try {
                         const outText = boundedCanonicalJson(value, `Output of state '${nodeId}'`);
                         immediate = { outcome: STATE_EXHAUSTED, resultKind: "business", valueText: outText, winner: "controller" };
@@ -2852,11 +2892,30 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
         // And whether the run is past its deadline, by its own clock: only a run with one says so.
         const expired = ACTIVE_RUN_STATUSES.includes(run.status) && await store.isRunExpired(run);
+        if (run.toolPause) await notifyToolPause(run, actx);
+        // Older controllers understand only paused. They hand the same pending cursors to the latest controller.
+        // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Route, Retry
+        const retryTools = run.status === "running" && !run.stop && rows.some(row => row.winner === "tool_changed");
+        if (retryTools) {
+            for (const row of rows) {
+                if (!row.toolNoticeSent && row.toolChange?.pauseId === row.nodeExecutionId) {
+                    await notifyToolPause(run, actx, row.nodeExecutionId);
+                }
+            }
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Handoff
+            // A frozen execution counts wakes toward its normal handoff. Do not wait 50 backstop periods after readmission.
+            if (run.controllerVersion !== WORKFLOW_CONTROLLER_VERSION) {
+                await actx.getClient()?.enqueueEvent(run.controllerInstanceId, WORKFLOW_COMMAND_QUEUE,
+                    JSON.stringify({ type: "workflow-wake", runId, reason: "readmit" }))
+                    .catch(error => actx.traceWarn(`Readmission wake failed: ${workflowErrorMessage(error)}`));
+            }
+        }
         // And whether it is paused (adversarial review R2-RT-1): its controller then routes none of these results, even when
         // every cursor waits on work and no admission would find the pause. And whether it ended (S7-DX2: an accepted cancel
         // or done, or a deletion, ended it in the store): its controller then routes none of them and does its post-end work.
         return { collected, stopping: ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null ? { deadlineMs: run.stop.deadlineAt.getTime() } : null,
-            ...(expired ? { expired: true } : {}), ...(run.status === "paused" ? { paused: true } : {}),
+            ...(expired ? { expired: true } : {}), ...(run.status === "paused" || retryTools ? { paused: true } : {}),
+            ...(retryTools ? { retryTools: run.irSha256 } : {}),
             ...(!ACTIVE_RUN_STATUSES.includes(run.status) ? { ended: true } : {}) };
     });
 
@@ -3565,7 +3624,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actx.traceWarn(`[workflow] ${eventType} for ${executed.nodeExecutionId} was not recorded: ${workflowErrorMessage(error)}`);
             }
         };
-        const callTool = async (call: ScriptToolCall): Promise<unknown> => {
+        const runTool = async (call: ScriptToolCall): Promise<unknown> => {
             // G3: a test run's call is answered by its fixture even where the grant lacks its tool (or there is no grant).
             if (testFixtures !== null) return interceptedToolCall(binding, call, testFixtures);
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);
@@ -3612,14 +3671,37 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 });
             };
             try {
-                const value = await executor.call(call.name, call.arguments, { started: at => {
-                    startedAtMs = at;
-                    startRecorded = recordToolCall("workflow.tool_call_started", { call: callNumber, tool: call.name, startedAt: new Date(at).toISOString() });
-                } });
+                const value = await executor.call(call.name, call.arguments, {
+                    annotation: (name, hash) => store.recordToolAnnotation(executed.nodeExecutionId, name, hash),
+                    started: at => {
+                        startedAtMs = at;
+                        startRecorded = recordToolCall("workflow.tool_call_started", { call: callNumber, tool: call.name, startedAt: new Date(at).toISOString() });
+                    },
+                });
                 await ended(null);
                 return value;
             } catch (error) {
                 await ended(error);
+                throw error;
+            }
+        };
+        const refusal: { pending?: WorkflowToolChangedError } = {};
+        const callTool = async (call: ScriptToolCall) => {
+            if (decidedElsewhere || refusal.pending) throw new Error("This visit has ended.");
+            try {
+                return await runTool(call);
+            } catch (error) {
+                if (binding && error instanceof WorkflowToolChangedError && run.mode === "live") {
+                    // Release this owner before publishing the pause. A different visit can still hold the share.
+                    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Close, Refuse
+                    await tools.executor?.close();
+                    try {
+                        if (await store.pauseForToolChange(executed.nodeExecutionId, binding, error.changes)) decidedElsewhere = true;
+                    } catch (failure) {
+                        refusal.pending = error;
+                        actx.traceWarn(`Retrying the tool pause for ${executed.nodeExecutionId} at effect recording: ${workflowErrorMessage(failure)}`);
+                    }
+                }
                 throw error;
             }
         };
@@ -3655,7 +3737,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 callTool,
                 enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => start(scriptContext(attempt)))).entered,
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
-                isCancelled: () => actx.isCancelled() || decidedElsewhere,
+                isCancelled: () => actx.isCancelled() || decidedElsewhere || Boolean(refusal.pending),
             });
         } catch (error) {
             return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
@@ -3670,6 +3752,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
         // Not started: the node was decided, or its run or session ended, before entry.
         if (ran.resultSource === "not_started" || decidedElsewhere) return { kind: "completed" };
+        // Only a host refusal can take this path. The effect records this value durably and retries the write, not the script.
+        if (refusal.pending) return { kind: "tool_changed", changes: refusal.pending.changes };
         return { kind: "result", result: scriptResult(node, run, ir, ran) };
     });
 
@@ -3714,8 +3798,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const bindingProvider = async (): Promise<WorkflowToolBinding | null> => {
             const parentBinding = await deps.resolveToolBinding(run.workflowSessionId);
             if (!parentBinding) return null;
-            const { agentStepBindings: _drop, ...baseBinding } = parentBinding;
-            return { ...baseBinding, parentSessionId: run.workflowSessionId };
+            return workflowChildBinding(parentBinding, run.workflowSessionId);
         };
         const workspace = readWorkflowWorkspace(creation);
         const owner = await resolveEffectiveSpawnOwner(id => deps.catalog.getSession(id), run.workflowSessionId);
@@ -3775,9 +3858,23 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
 
     register("recordEffectResult", async (_ctx, rawInput) => {
         const input = parseEffectInput(rawInput);
-        const result = parseEffectOutcome(record(rawInput, "record input").outcome);
+        const outcome = record(record(rawInput, "record input").outcome, "effect outcome");
         const executed = await store.readNodeExecution(input.nodeExecutionId);
         if (!executed || executed.runId !== input.runId) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${input.nodeExecutionId} is missing.`);
+        // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla LoseWrite, CompleteEffect
+        if (outcome.kind === "tool_changed") {
+            if (executed.state !== "pending") return { nodeExecutionId: executed.nodeExecutionId, won: false, outcome: executed.outcome };
+            const run = await runOf(executed.runId);
+            const binding = await deps.resolveToolBinding(run.workflowSessionId);
+            expect(binding !== null && executed.nodeType === "script" && Array.isArray(outcome.changes) && outcome.changes.length > 0
+                && outcome.changes[0]?.kind !== "compatible" && outcome.changes.every((change: unknown): change is WorkflowToolChange =>
+                    isJsonObject(change) && typeof change.tool === "string" && "admitted" in change && "current" in change
+                    && (change.kind === "incompatible" || change.kind === "removed" || change.kind === "unknown" || change.kind === "compatible")),
+                "invalid script tool refusal");
+            const won = await store.pauseForToolChange(executed.nodeExecutionId, binding, outcome.changes);
+            return { nodeExecutionId: executed.nodeExecutionId, won, outcome: won ? "tool_changed" : null };
+        }
+        const result = parseEffectOutcome(outcome);
         if (!result) return { nodeExecutionId: executed.nodeExecutionId, won: false, outcome: executed.outcome };
         const run = await runOf(executed.runId);
         const stored = await store.completeNode(executed.nodeExecutionId, result, {
@@ -4540,13 +4637,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
      * End a run at its deadline (limits.timeoutSeconds with
      * onExceeded expired): by the run's own clock (a test
      * run's virtual clock, else the store's clock), store.expireRun ends it
-     * failed with timed_out, paused or stopping or not, and cancels what is
+     * failed with timed_out, including an ordinary pause or stop, and cancels what is
      * still pending; before the deadline it reports the time left. Then the
      * effect of every node execution the deadline cancelled is asked to stop
      * (a running script's liveness check stops it too). The list comes from
      * the store on every execution, so an attempt retried after the run ended
      * still sends the requests. A run that another end decided first is
-     * reported as it ended (`expired` false).
+     * reported as it ended (`expired` false). A tool pause has no active run deadline.
      */
     runtime.registerActivity(WORKFLOW_ACTIVITIES.expire, async (actx, rawInput) => {
         const runId = text(record(rawInput, "expire input").runId, "runId");

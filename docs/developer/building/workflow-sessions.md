@@ -434,8 +434,9 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
 
 A session owns named **Workflow Definitions**; each save is a new, immutable
 **revision** (1, 2, 3) that records who saved it (`by the session`, `by <person>`)
-and the revision it was based on. A Workflow runs the revision it
-started with; a later save never changes it. The session changes, starts and deletes its own definitions with its
+and the revision it was based on. A save never changes a running Workflow.
+Only [tool readmission](#tool-changes) can select a compatible revision in place.
+The session changes, starts and deletes its own definitions with its
 `workflow_definition` tool (`delete` refuses package definitions with
 `DEFINITION_LOCKED` and active Workflows — or active Workflows of the session,
 including spawned child Workflows and parallel lanes, whose running revision
@@ -1148,8 +1149,8 @@ captured defaults; or pass `"none"` to remove the record and defaults. Real-agen
 test runs use `"none"`. Nodes cannot call `set_session_workspace`. The captured
 workspace stays fixed if the parent navigates to another folder or the
 deployment's default folders change. A terminal or deleted parent,
-revoked capability, changed tool schema or changed package binding stops later
-tool calls. A named parent's agent identity supplies the same authorization
+revoked capability or changed package binding can stop later tool calls.
+See [Tool changes](#tool-changes) for schema changes. A named parent's agent identity supplies the same authorization
 context; the child session remains the source of execution events and facts.
 
 Parent policies and tools that exist only as in-memory callbacks cannot be
@@ -1308,6 +1309,71 @@ immutable. Retrying a pending creation with the same key resumes its stored
 start after a catalog/start interruption. A different definition or owner
 conflicts; a completed run does not restart. There is no automatic sweep for
 a pending creation that is never retried.
+
+## Tool changes
+
+Start records each admitted input contract. A tool description, schema title,
+example or comment can change without stopping a run. The run logs the edit
+without notifying the coordinator. Adding an optional property, widening an
+enum or adding another tool to a deployment agent does not stop a call.
+An added tool does not enter the grant automatically.
+
+If a called tool loses a property, requires another property, changes a type
+or narrows an enum, the worker refuses that call with `WORKFLOW_TOOL_CHANGED`.
+Removal of a granted deployment tool also pauses the run. The script or agent
+visit ends as `tool_changed`. Catching the error cannot take a failure route.
+An old grant may have only a full schema hash. The worker still accepts
+the seven known native description changes from 1.0.83 to 1.0.112.
+For other mismatches it reports unknown details rather than guessing the old schema.
+
+The coordinator gets one `tools_changed` notice per pause. It names the run,
+step, changes, removed tools and affected steps. Dynamic calls may have only
+possible matches. For a notice larger than the queue limit, follow its
+`read` arguments with `read_workflow`. The original `execution.toolChange`
+is available by `execution_id` even after readmission. If delivery failed and
+the owner already readmitted the run, the late notice reports that decision.
+
+**A retry starts the interrupted step again. Earlier calls in that step
+can repeat their side effects.** Check those effects before proceeding.
+Finished steps, variables and the pinned workspace stay in place. A retry
+gets a new execution ID but does not spend an extra visit or step.
+
+If another parallel script or agent still holds the old grant, `readmit`
+returns `WORKFLOW_TOOLS_UNAVAILABLE`. Retry the same request after it finishes.
+The run stays paused. Completed siblings do not repeat. If two visits report
+changes during the same pause, one readmission retries both.
+
+A nested Workflow inherits its immediate parent Workflow's grant at Start.
+Readmission refreshes only tools that parent still grants from the same
+provider. It cannot add a tool held by the coordinator alone.
+
+| Decision | Coordinator action |
+|---|---|
+| No change in behavior | Call `update_workflow` with `operation: readmit`, `workflow_id`, a new `operation_id`, `pause_id` and `reason`. |
+| Same behavior, new argument name | Save the edited definition. Include its `revision` in `readmit`. Only the interrupted script or inline prompt and version label may change. |
+| Different outputs, decisions, routes, side effects or destinations | Send `readmit` with `needs_owner: true`, the proposed revision if any and a reason. Explain the change and ask the owner. |
+| Job no longer wanted | Stop the run. |
+
+For `needs_owner`, the owner can reply `approve readmit <pause_id>` in the
+coordinating session. The coordinator then calls `readmit` in that turn.
+Only the owner can request readmission in the portal, and only for
+`tool_changed` or `needs_owner`. Agent-step subtrees still take only human
+pause, stop and cancel. A portal request waits for the coordinator's worker
+to check its current grant. `resume` cannot bypass a tool pause.
+
+`read_workflow` shows `run.pauseReason`, `run.toolPause` and `run.toolAudit`.
+Each readmission records who acted, when, why and the per-tool changes.
+If the coordinator cannot take a turn, the pause remains visible. Ending the
+parent still cancels the run. A changed owner cannot readmit it.
+
+Only these two pauses stop the run timeout. Readmission restores the remaining
+duration. Ordinary pauses and timers on already admitted steps keep counting.
+
+**First upgrade:** upgrade all workers serving these runs before changing
+contracts or readmitting. An unmodified worker can still fail the step.
+Older controllers hand off to the new controller at their next continuation.
+Later builds that support this protocol can serve compatible calls together.
+This does not pin worker code or detect changes inside a handler.
 
 ## Re-running from a step
 
@@ -1769,7 +1835,7 @@ poll:
 This is a design principle, not a missing feature.
 
 - A session's parent is set when the session is created. No update changes it (`cms.ts:258-281` has no parent field).
-- A Workflow's definition, inputs, owner, parent and tool grant are fixed at its first Start (see [Starting a workflow](#starting-a-workflow)). The parent is recorded then in the Workflow's definition, in its tool grant and in each agent step's record, and none of these is updated (`workflow/store.ts:2557-2563, 3972-3979`; `workflow/service.ts:810`).
+- Start fixes the inputs, owner and parent. Only [tool readmission](#tool-changes) can replace the effective grant or move the run to a compatible revision.
 - A Workflow's tools are its parent's tools, captured at Start (`session-manager.ts:3862-3896`). Each tool call checks the parent again: a parent that is missing, deleted or ended stops the call (`session-manager.ts:3906-3915`).
 - With the agent tools, the parent session and every session above it in the same owner's tree read and control a Workflow, and its own agent step and that step's sub-agents read it (`workflow/access.ts`; the table in [The model: a Workflow belongs to its session](#the-model-a-workflow-belongs-to-its-session)). `read_workflow` and `update_workflow` refuse every other session. A person can do both, in the portal or through the management API.
 - A start key is scoped to the session that starts, so a new session cannot adopt a Workflow by its key.

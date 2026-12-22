@@ -13116,5 +13116,575 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "tools.paused",
+  "module": "WfPaused",
+  "mode": "reviewed",
+  "spec": "ToolSpec",
+  "config": "tools.paused.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoAdmissionWhilePaused",
+   "Inv_NoChildAfterTimeoutRouted",
+   "Inv_NoRouteWhilePaused",
+   "Inv_NoRouteAfterEnd",
+   "Inv_TimedJoinCut",
+   "Inv_ParallelRoutedAfterCut",
+   "Inv_CutNotRouted"
+  ],
+  "expected": "PASS",
+  "note": "Only readmission releases a tool pause. Other deadlines and child ends continue.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.paused (reviewed; expected PASS): Only readmission releases a tool pause. Other deadlines and child ends continue.",
+   "spec": "ToolSpec",
+   "constants": {
+    "Code": "\"a9f60db7\"",
+    "AllowResume": "FALSE",
+    "AllowChildComplete": "TRUE",
+    "AllowEndFail": "TRUE",
+    "PauseFirst": "FALSE",
+    "TimedJoin": "TRUE",
+    "AllowEndElsewhere": "TRUE",
+    "AllowCutFail": "TRUE",
+    "AllowPause": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoAdmissionWhilePaused",
+    "Inv_NoChildAfterTimeoutRouted",
+    "Inv_NoRouteWhilePaused",
+    "Inv_NoRouteAfterEnd",
+    "Inv_TimedJoinCut",
+    "Inv_ParallelRoutedAfterCut",
+    "Inv_CutNotRouted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.readmit",
+  "module": "WfToolReadmission",
+  "mode": "reviewed",
+  "spec": "Spec",
+  "config": "tools.readmit.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "NoFailureRoute",
+   "OneNotice",
+   "BudgetPreserved",
+   "OwnerRequired",
+   "RejectStale",
+   "LatestProposal",
+   "RetryRecorded",
+   "RetryFits",
+   "ShareSafe",
+   "NoLostRefusal",
+   "NoticeOwed",
+   "ParentCurrent",
+   "WithinParent",
+   "SingleWinner"
+  ],
+  "expected": "PASS",
+  "note": "Concurrent visits, competing captures, lost replies and a controller handoff.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.readmit (reviewed; expected PASS): Concurrent visits, competing captures, lost replies and a controller handoff.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "NoFailureRoute",
+    "OneNotice",
+    "BudgetPreserved",
+    "OwnerRequired",
+    "RejectStale",
+    "LatestProposal",
+    "RetryRecorded",
+    "RetryFits",
+    "ShareSafe",
+    "NoLostRefusal",
+    "NoticeOwed",
+    "ParentCurrent",
+    "WithinParent",
+    "SingleWinner"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.old",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.old.cfg",
+  "head": "design",
+  "properties": [
+   "NoFailureRoute"
+  ],
+  "expected": "safety",
+  "note": "The old fault breaks NoFailureRoute.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.old (comparison; expected safety): The old fault breaks NoFailureRoute.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"old\""
+   },
+   "invariants": [
+    "NoFailureRoute"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.duplicate",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.duplicate.cfg",
+  "head": "design",
+  "properties": [
+   "OneNotice"
+  ],
+  "expected": "safety",
+  "note": "The duplicate fault breaks OneNotice.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.duplicate (comparison; expected safety): The duplicate fault breaks OneNotice.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"duplicate\""
+   },
+   "invariants": [
+    "OneNotice"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.clock",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.clock.cfg",
+  "head": "design",
+  "properties": [
+   "BudgetPreserved"
+  ],
+  "expected": "safety",
+  "note": "The clock fault breaks BudgetPreserved.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.clock (comparison; expected safety): The clock fault breaks BudgetPreserved.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"clock\""
+   },
+   "invariants": [
+    "BudgetPreserved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.consent",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.consent.cfg",
+  "head": "design",
+  "properties": [
+   "OwnerRequired"
+  ],
+  "expected": "safety",
+  "note": "The consent fault breaks OwnerRequired.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.consent (comparison; expected safety): The consent fault breaks OwnerRequired.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"consent\""
+   },
+   "invariants": [
+    "OwnerRequired"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.stale",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.stale.cfg",
+  "head": "design",
+  "properties": [
+   "RejectStale"
+  ],
+  "expected": "safety",
+  "note": "The stale fault breaks RejectStale.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.stale (comparison; expected safety): The stale fault breaks RejectStale.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"stale\""
+   },
+   "invariants": [
+    "RejectStale"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.proposal",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.proposal.cfg",
+  "head": "design",
+  "properties": [
+   "LatestProposal"
+  ],
+  "expected": "safety",
+  "note": "The proposal fault breaks LatestProposal.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.proposal (comparison; expected safety): The proposal fault breaks LatestProposal.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"proposal\""
+   },
+   "invariants": [
+    "LatestProposal"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.audit",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.audit.cfg",
+  "head": "design",
+  "properties": [
+   "RetryRecorded"
+  ],
+  "expected": "safety",
+  "note": "The audit fault breaks RetryRecorded.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.audit (comparison; expected safety): The audit fault breaks RetryRecorded.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"audit\""
+   },
+   "invariants": [
+    "RetryRecorded"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.limit",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.limit.cfg",
+  "head": "design",
+  "properties": [
+   "RetryFits"
+  ],
+  "expected": "safety",
+  "note": "The limit fault breaks RetryFits.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.limit (comparison; expected safety): The limit fault breaks RetryFits.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"limit\""
+   },
+   "invariants": [
+    "RetryFits"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.drain",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.drain.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The drain fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.drain (comparison; expected safety): The drain fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"drain\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cache",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cache.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The cache fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cache (comparison; expected safety): The cache fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cache\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.discard",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.discard.cfg",
+  "head": "design",
+  "properties": [
+   "NoLostRefusal"
+  ],
+  "expected": "safety",
+  "note": "The discard fault breaks NoLostRefusal.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.discard (comparison; expected safety): The discard fault breaks NoLostRefusal.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"discard\""
+   },
+   "invariants": [
+    "NoLostRefusal"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.drop",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.drop.cfg",
+  "head": "design",
+  "properties": [
+   "NoticeOwed"
+  ],
+  "expected": "safety",
+  "note": "The drop fault breaks NoticeOwed.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.drop (comparison; expected safety): The drop fault breaks NoticeOwed.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"drop\""
+   },
+   "invariants": [
+    "NoticeOwed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.parent",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.parent.cfg",
+  "head": "design",
+  "properties": [
+   "ParentCurrent"
+  ],
+  "expected": "safety",
+  "note": "The parent fault breaks ParentCurrent.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.parent (comparison; expected safety): The parent fault breaks ParentCurrent.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"parent\""
+   },
+   "invariants": [
+    "ParentCurrent"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.widen",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.widen.cfg",
+  "head": "design",
+  "properties": [
+   "WithinParent"
+  ],
+  "expected": "safety",
+  "note": "The widen fault breaks WithinParent.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.widen (comparison; expected safety): The widen fault breaks WithinParent.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"widen\""
+   },
+   "invariants": [
+    "WithinParent"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cas",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cas.cfg",
+  "head": "design",
+  "properties": [
+   "SingleWinner"
+  ],
+  "expected": "safety",
+  "note": "The cas fault breaks SingleWinner.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cas (comparison; expected safety): The cas fault breaks SingleWinner.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cas\""
+   },
+   "invariants": [
+    "SingleWinner"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cut",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cut.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The cut fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cut (comparison; expected safety): The cut fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cut\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-retry",
+  "module": "WfToolReadmission",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-retry.cfg",
+  "head": "design",
+  "properties": [
+   "Witness"
+  ],
+  "expected": "safety",
+  "note": "Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-retry (witness; expected safety): Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Witness"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-both",
+  "module": "WfToolReadmission",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-both.cfg",
+  "head": "design",
+  "properties": [
+   "BothWitness"
+  ],
+  "expected": "safety",
+  "note": "Two refusals share a pause and both retry. A delayed notice reaches the receiver.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-both (witness; expected safety): Two refusals share a pause and both retry. A delayed notice reaches the receiver.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "BothWitness"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
  }
 ]

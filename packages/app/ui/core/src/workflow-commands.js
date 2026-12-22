@@ -141,6 +141,7 @@ export function workflowRunControls(model, command = null) {
     const stopping = ACTIVE.has(run.status) && isRecord(run.stop);
     const busy = isRecord(command) && command.phase === "pending";
     const controls = WORKFLOW_RUN_CONTROL_OPERATIONS
+        .filter(operation => operation !== "resume" || !run.toolPause)
         .filter(operation => offered.has(operation) && applies(operation, run.status, stopping))
         .map(operation => {
             const pending = busy && command.operation === operation && command.runId === run.runId;
@@ -161,6 +162,10 @@ export function workflowRunControls(model, command = null) {
  * changed since (KV_REVISION_CONFLICT) and checks everything else again.
  */
 export function workflowRunCommandArgs(operation, input = {}) {
+    if (operation === "readmit") {
+        if (!text(input.pauseId) || !text(input.reason) || input.reason.length > 500) return { ok: false };
+        return { ok: true, args: { pauseId: input.pauseId, reason: input.reason } };
+    }
     if (WORKFLOW_RUN_CONTROL_OPERATIONS.includes(operation)) return { ok: true, args: null };
     if (operation === "approval_respond") {
         if (!isRecord(input) || !text(input.approvalId) || typeof input.contextSha256 !== "string" || !/^[0-9a-f]{64}$/.test(input.contextSha256)
@@ -273,6 +278,7 @@ export function workflowRunCommandWire(operation, runId, operationId, args = nul
     }
     const command = { operation, operation_id: operationId, run_id: runId };
     if (!args) return command;
+    if (operation === "readmit") return { ...command, pause_id: args.pauseId, reason: args.reason };
     if (operation === "approval_respond") {
         return { ...command, approval_id: args.approvalId, context_sha256: args.contextSha256, decision: args.decision, reason: args.reason };
     }
@@ -978,6 +984,8 @@ export function workflowDraftEdit(base, textValue, model) {
  * the keys it also sets, when it is one update of several).
  */
 export function workflowRunCommandConfirm(operation, runId, args = null) {
+    if (operation === "readmit") return { title: "Approve Workflow readmission", confirmLabel: "Approve and retry",
+        message: "Use the coordinator's current tools and retry the interrupted step? Earlier calls and their side effects can repeat." };
     // Review 19:10Z (D-W10): a Workflow has one live run, so a confirm names none; a stop either way ends as Canceled.
     if (operation === "set_vars") {
         const removed = Array.isArray(args?.delete) ? args.delete : [];
@@ -1010,6 +1018,7 @@ export function workflowRunCommandConfirm(operation, runId, args = null) {
 export function workflowRunCommandAccepted(operation, runId, receipt, args = null) {
     const again = isRecord(receipt) && receipt.replayed === true ? " It had already been accepted." : "";
     const status = isRecord(receipt) ? text(receipt.status) : null;
+    if (operation === "readmit") return `Readmission requested. The run stays paused until the coordinator checks its tools.${again}`;
     if (operation === "approval_respond") return `Approval answer accepted: ${receipt?.decision === "rejected" ? "rejected" : "approved"}.${again}`;
     if (operation === "replace_definition") {
         const saved = isRecord(receipt) && Number.isSafeInteger(receipt.revision) ? `revision ${receipt.revision}` : "a new revision";

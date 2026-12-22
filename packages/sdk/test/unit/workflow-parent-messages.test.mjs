@@ -229,13 +229,16 @@ test("provenance comes from the queued message's server-stamped sender, never fr
         message: { kind: "system", display: "workflow message" },
         request: { kind: "system", display: "workflow request" },
         test_waiting: { kind: "system", display: "workflow test" },
+        tools_changed: { kind: "system", display: "workflow tools changed" },
     });
-    for (const type of ["ended", "message", "request", "test_waiting"]) {
+    for (const type of ["ended", "message", "request", "test_waiting", "tools_changed"]) {
         assert.equal(isWorkflowRuntimeSender(workflowRuntimeSender(type), type), true);
         assert.notEqual(workflowRuntimeSender(type), WORKFLOW_RUNTIME_SENDERS[type], "a fresh object for a queue payload");
     }
     assert.equal(isWorkflowRuntimeSender(workflowRuntimeSender("ended"), "unknown"), false);
     assert.equal(isWorkflowRuntimeSender(workflowRuntimeSender("ended"), "__proto__"), false);
+    assert.equal(isWorkflowRuntimeSender(workflowRuntimeSender("message"), "tools_changed"), false);
+    assert.equal(isWorkflowRuntimeSender(workflowRuntimeSender("tools_changed"), "approval"), false);
 });
 
 test("an approval notice's provenance is the runtime's approval sender, for its type only", () => {

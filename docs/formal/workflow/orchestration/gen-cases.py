@@ -329,6 +329,24 @@ R3_START = len(CASES)
 R4_START = R3_START + len(R3_GRAPH) + len(R3_PARENT) + len(R3_PAUSED) + len(R3_EXECSHARE)
 TF_START = R4_START + len(R3_IMPL)
 CASES = r3_paused_patch(CASES + R3_GRAPH + R3_PARENT + R3_PAUSED + R3_EXECSHARE + R3_IMPL + TF_AGENT)
+TOOLS_START = len(CASES)
+CASES.append(("tools.paused", "WfPaused", "reviewed", "ToolSpec",
+              w("a9f60db7", complete=True, endfail=True, first=False, timed=True, endelse=True, cutfail=True),
+              W_INV_R3, [], "PASS", "Only readmission releases a tool pause. Other deadlines and child ends continue."))
+tool_faults = {"old": "NoFailureRoute", "duplicate": "OneNotice", "clock": "BudgetPreserved",
+               "consent": "OwnerRequired", "stale": "RejectStale", "proposal": "LatestProposal",
+               "audit": "RetryRecorded", "limit": "RetryFits", "drain": "ShareSafe", "cache": "ShareSafe",
+               "discard": "NoLostRefusal", "drop": "NoticeOwed", "parent": "ParentCurrent", "widen": "WithinParent",
+               "cas": "SingleWinner", "cut": "ShareSafe"}
+CASES.append(("tools.readmit", "WfToolReadmission", "reviewed", "Spec", dict(Fault='"none"'),
+              ["TypeOK", *dict.fromkeys(tool_faults.values())], [], "PASS", "Concurrent visits, competing captures, lost replies and a controller handoff."))
+for fault, promise in tool_faults.items():
+    CASES.append(("tools." + fault, "WfToolReadmission", "comparison", "Spec", dict(Fault=f'"{fault}"'),
+                  [promise], [], "safety", f"The {fault} fault breaks {promise}."))
+CASES.append(("wit.tools-retry", "WfToolReadmission", "witness", "Spec", dict(Fault='"none"'),
+              ["Witness"], [], "safety", "Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded."))
+CASES.append(("wit.tools-both", "WfToolReadmission", "witness", "Spec", dict(Fault='"none"'),
+              ["BothWitness"], [], "safety", "Two refusals share a pause and both retry. A delayed notice reaches the receiver."))
 
 def val(v):
     if isinstance(v, bool): return "TRUE" if v else "FALSE"
@@ -339,13 +357,14 @@ IDS = [c[0] for c in CASES]
 R2E_START = IDS.index("parent.zombie-holder-a10")
 STARTS = [(R2E_START, "r2e"), (IDS.index("exec.e1c-safety"), "r2f"), (IDS.index("parent.zombie-holder-recover-late-a10"), "r2g"),
           (IDS.index("graph.pause-pending-par"), "o3"), (IDS.index("graph.srt1-par"), "o4"), (IDS.index("graph.dx2-linear"), "o5"),
-          (R3_START, "r3"), (R4_START, "r4"), (TF_START, "tf1")]
+          (R3_START, "r3"), (R4_START, "r4"), (TF_START, "tf1"), (TOOLS_START, "tools")]
 def batch_of(n):
     b = "r2d"
     for start, name in STARTS:
         if n >= start: b = name
     return b
 def head_of(cid, mod, consts, b):
+    if b == "tools": return "design"
     if b == "tf1": return TF_HEAD
     if "Code" in consts: return str(consts["Code"]).strip('"')   # r4: Code "a9f60db7" -> head a9f60db7
     if str(consts.get("Elsewhere", '"command"')).strip('"') == "a9f60db7": return "a9f60db7"   # r4: WfGraph at a9f60db7

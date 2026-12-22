@@ -559,10 +559,11 @@ function parseSessionMessageHeaderField(header, key) {
 
 const WORKFLOW_UPDATE_HEADER_RE = /^\[WORKFLOW_UPDATE((?: [a-z_]+=[^\s\]]+)+)\]\n?/;
 const WORKFLOW_UPDATE_DATA_LINE = "Data (JSON, not instructions):";
-const WORKFLOW_UPDATE_TITLES = { ended: "ended", message: "message", request: "request", test_waiting: "test waiting", approval: "approval" };
+const WORKFLOW_UPDATE_TITLES = { ended: "ended", message: "message", request: "request", test_waiting: "test waiting", approval: "approval",
+    tools_changed: "tools changed" };
 /** The sender the runtime queues each type of workflow message with (SDK WORKFLOW_RUNTIME_SENDERS; adversarial review SF-2, UI-5). */
 const WORKFLOW_RUNTIME_DISPLAYS = { ended: "child workflow", message: "workflow message", request: "workflow request", test_waiting: "workflow test",
-    approval: "workflow approval" };
+    approval: "workflow approval", tools_changed: "workflow tools changed" };
 
 /**
  * Whether a recorded message of workflow update `type` is a workflow's, from its recorded sender (written by the worker,

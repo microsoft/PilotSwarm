@@ -1,4 +1,10 @@
-# Workflow orchestration models (controller 1.9.0)
+# Workflow orchestration models
+
+Batch `tools` adds `WfToolReadmission` and a directed `WfPaused` case for controller 1.4.0.
+The [correspondence](CORRESPONDENCE-tools.md) maps the new behavior to storage, notification and retry.
+The remaining sections describe the historical cases at their original commits.
+
+## Original packet (controller 1.9.0)
 
 Nine TLA+ modules model how workflow executes a graph and how its runs
 talk to the parent agent and to agent-state children, as the code in

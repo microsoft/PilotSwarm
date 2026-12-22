@@ -129,7 +129,11 @@ test("recorded 1.2.0 decision-continue-as-new: the resumed execution keeps the p
 const passoverRecordings = JSON.parse(readFileSync(new URL("../fixtures/workflow-rerun-passover-history.json", import.meta.url)));
 
 test("pass-over histories pin the unchanged controller version and never start effects on reused/supplied steps", () => {
-    assert.equal(passoverRecordings.controllerVersion, WORKFLOW_CONTROLLER_VERSION);
+    assert.equal(passoverRecordings.controllerVersion, "1.3.0");
+    assert.equal(WORKFLOW_CONTROLLER_VERSION, "1.4.0");
+    for (const history of passoverRecordings.histories) {
+        replayControllerHistory(handlerOf(WORKFLOW_CONTROLLER_VERSION), history, WORKFLOW_CONTROLLER_VERSION);
+    }
     assert.equal(passoverRecordings.histories.length, 6);
     const byName = Object.fromEntries(passoverRecordings.histories.map(h => [h.scenario.name, h]));
     // script-and-agent: step1 + agent1 passed over (0 starts), only post-cut step2 starts 1 workflow-effect; agent1 gets endAgent no-op.
