@@ -142,4 +142,16 @@ describe("runtime start is verify-only: no store is created or migrated by a wor
         expect(String((await caught(() => factsInit(unreadable)))?.message)).toMatch(/^STORE_HISTORY_UNREADABLE: the facts store \S+ could not be read \(42703\); it is not served\.$/);
         expect(await state(unreadable)).toEqual(before);
     });
+
+    it("RV5b: a queue with a short, non-empty duroxide history is pending and refused before duroxide connects; nothing is applied", { timeout: TIMEOUT }, async () => {
+        const queue = await schemaName();
+        await getPool().query(`CREATE TABLE "${queue}"._duroxide_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+        await getPool().query(`INSERT INTO "${queue}"._duroxide_migrations (version, name) VALUES (1, '0001_initial_schema.sql'), (2, '0002_create_stored_procedures.sql')`);
+        const before = await state(queue);
+        expect(before.history).toEqual(["1:0001_initial_schema.sql", "2:0002_create_stored_procedures.sql"]);
+        const error = await caught(() => queueOpen(queue));
+        expect(error?.code).toBe("STORE_MIGRATION_PENDING");
+        expect(String(error?.message)).toMatch(new RegExp(`^STORE_MIGRATION_PENDING: the queue store ${queue} has pending migrations 3\\.\\.26 \\(target store-generation-2\\); this process does not migrate\\. Run the explicit migration\\.$`));
+        expect(await state(queue)).toEqual(before);
+    });
 });

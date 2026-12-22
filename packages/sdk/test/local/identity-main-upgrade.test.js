@@ -23,7 +23,8 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import pg from "pg";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runCmsMigrations, STORE_READER_FLOOR_TOO_HIGH, STORE_READER_GENERATION } from "../../src/cms-migrator.ts";
@@ -41,6 +42,11 @@ import {
 } from "../../src/identity-sessions.ts";
 import { cliBuiltinIdentityBinding, evaluateToolIdentity } from "../../src/tool-identity-check.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+import { WorkflowStore } from "../../src/workflow/store.ts";
+import { compileWorkflow } from "../../src/workflow/compiler.ts";
+
+/** What each main-era session could do on main d96843fa8, frozen by hand from main's source (not from this build). */
+const PRIOR = JSON.parse(readFileSync(new URL("../fixtures/main-0112-prior-authority.json", import.meta.url), "utf8"));
 
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
@@ -937,15 +943,136 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
 });
 
 /**
- * Security correction (b): the effective authority a session had before identities (PRIOR: every feature on, the regular
- * session, every tool in its own ambient context, no owner credential) is the ceiling for every migrated row, under
- * differing configurations of the same name and pin ("default", "ambient"). A configuration that could give the default
- * more (a declared tool or MCP method visible to it that runs as an owner-bound identity) stops the upgrade unchanged.
+ * Security correction (b): the effective authority a session had before identities is the ceiling for every migrated
+ * row, under differing configurations of the same name and pin ("default", "ambient"). The ceiling is PRIOR
+ * (fixtures/main-0112-prior-authority.json): frozen by hand from main d96843fa8's source, per seeded role, for every
+ * feature, session-policy value, CLI built-in, declared tool, MCP method and spawn_agent - including main's denials (a
+ * system session, a Workflow session, a child at the nesting limit, a restricted child and a Workflow agent-step child).
+ * It reads no constant of this build. A migrated row's decision is the identity layer's (decided from its stored
+ * identity, as the runtime decides it) AND the mechanism main used for each denial, read from the migrated store with
+ * this build's own readers (is_system, session_kind, the nesting level from the lineage, creation_config.toolCeiling,
+ * the agent state's tool limit); those mechanism inputs must be unchanged by the upgrade. A prior denial stays a denial;
+ * a prior allow stays an allow or narrows. A configuration that could give the default more (a declared tool or MCP
+ * method visible to it that runs as an owner-bound identity) stops the upgrade unchanged (W5).
  */
 describe("CMS 0114: the upgrade never widens a session's prior authority, whatever the default's configuration", () => {
     const ROLES = ["r1", "c1", "g1", "r2", "r3", "r4", "sys", "w1"];
-    const NARROWER = { workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off" };
+    const PRIOR_ROLES = Object.keys(PRIOR.roles);
     const DECLARED = ["tool:upgm-inherit", "tool:upgm-cluster", "tool:upgm-asme-only"];
+    // A narrower value for each feature and session key, written here (not this build's constants).
+    const NARROW = { workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
+        nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, skills: ["byName", "none"], workflowBinding: false,
+        agents: ["eligible", "none"] };
+    const narrower = (key, value) => [NARROW[key]].flat().includes(value);
+    const LIMIT_YAML = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: upgm-limited, version: "1.0.0" }
+initial: review
+states:
+  review:
+    type: agent
+    invoke: { prompt: "Review it." }
+    timeoutSeconds: 3600
+    tools: [read_facts]
+    transition: { next: { accepted: done, failure: done } }
+  done: { type: terminal, outcome: succeeded }
+`;
+
+    /**
+     * The main-era rows PRIOR adds to seedMain's, written as main wrote them: a restricted child of r1 (its spawn ceiling in
+     * creation_config, main client.ts:343-347) and a Workflow whose live run's agent state (tools [read_facts]) admitted a
+     * child session (a published revision, a run, the state's visit and its invocation row).
+     */
+    async function seedPriorKinds(schema, seeded) {
+        const S = `"${schema}"`;
+        const q = (sql, args) => getPool().query(sql, args);
+        const t = tag();
+        const ids = { ...seeded.ids, cR: `${t}-cR`, w3: `${t}-w3`, wA: `${t}-wA`, run3: `${t}-run3`, visit: `${t}-visit` };
+        await q(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL, NULL, NULL)`, [ids.cR, ids.r1]);
+        await q(`SELECT ${S}.cms_inherit_session_owner($1, $2)`, [ids.cR, ids.r1]);
+        await q(`UPDATE ${S}.sessions SET creation_config = $2::jsonb WHERE session_id = $1`,
+            [ids.cR, JSON.stringify({ toolNames: ["read_facts"], toolCeiling: ["read_facts"], bootstrapNestingLevel: 1 })]);
+        await q(`SELECT ${S}.cms_create_workflow_session($1, $2, '{}'::jsonb)`, [ids.w3, ids.r1]);
+        await q(`SELECT ${S}.cms_inherit_session_owner($1, $2)`, [ids.w3, ids.r1]);
+        const compiled = compileWorkflow(LIMIT_YAML);
+        expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
+        const irText = JSON.stringify(compiled.ir);
+        const irSha = createHash("sha256").update(irText).digest("hex");
+        await q(`INSERT INTO ${S}.workflow_definitions (workflow_session_id, api_version, state, current_revision, published_revision, published_yaml_sha256, published_ir_sha256)
+                 VALUES ($1, 'pilotswarm.dev/v1', 'published', 1, 1, $2, $3)`, [ids.w3, compiled.yamlSha256, irSha]);
+        await q(`INSERT INTO ${S}.workflow_revisions (workflow_session_id, revision, yaml, yaml_sha256, valid, diagnostics, ir, ir_sha256, actor)
+                 VALUES ($1, 1, $2, $3, true, '[]', $4, $5, '{}')`, [ids.w3, LIMIT_YAML, compiled.yamlSha256, irText, irSha]);
+        await q(`INSERT INTO ${S}.workflow_runs (run_id, workflow_session_id, mode, revision, yaml_sha256, ir_sha256, inputs, controller_instance_id, status, start_operation_id)
+                 VALUES ($1, $2, 'live', 1, $3, $4, '{}', $5, 'running', $6)`, [ids.run3, ids.w3, compiled.yamlSha256, irSha, `session-${ids.run3}`, `op-${ids.run3}`]);
+        await q(`INSERT INTO ${S}.workflow_node_executions (node_execution_id, run_id, scope_id, node_id, ordinal, node_type, input, input_sha256, state)
+                 VALUES ($1, $2, 'root', 'review', 1, 'agent', 'null', $3, 'pending')`, [ids.visit, ids.run3, createHash("sha256").update("null").digest("hex")]);
+        await q(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL, NULL, NULL)`, [ids.wA, ids.w3]);
+        await q(`SELECT ${S}.cms_inherit_session_owner($1, $2)`, [ids.wA, ids.w3]);
+        await q(`INSERT INTO ${S}.workflow_agent_invocations (node_execution_id, run_id, workflow_session_id, child_session_id, controlling_session_id, task, outcomes, deadline_at, created_at)
+                 VALUES ($1, $2, $3, $4, $5, 'Review it.', '["accepted"]', now() + interval '1 hour', now())`, [ids.visit, ids.run3, ids.w3, ids.wA, ids.r1]);
+        return ids;
+    }
+
+    /** The stored inputs of main's denials, by role: they must not change in the upgrade. */
+    async function mechanismInputs(schema, ids) {
+        const S = `"${schema}"`;
+        const role = Object.fromEntries(Object.entries(ids).map(([k, v]) => [v, k]));
+        const r = (v) => role[v] ?? v;
+        const { rows: sessions } = await getPool().query(`SELECT session_id, parent_session_id, is_system, session_kind, creation_config::text AS creation_config
+                                                              FROM ${S}.sessions ORDER BY session_id`);
+        const { rows: revisions } = await getPool().query(`SELECT workflow_session_id, revision, ir, ir_sha256 FROM ${S}.workflow_revisions ORDER BY 1, 2`);
+        const { rows: visits } = await getPool().query(`SELECT node_execution_id, run_id, node_id, node_type, state FROM ${S}.workflow_node_executions ORDER BY 1`);
+        const { rows: invocations } = await getPool().query(`SELECT node_execution_id, run_id, workflow_session_id, child_session_id FROM ${S}.workflow_agent_invocations ORDER BY 1`);
+        return plain({
+            sessions: sessions.map((s) => ({ ...s, session_id: r(s.session_id), parent_session_id: r(s.parent_session_id) })),
+            revisions: revisions.map((v) => ({ ...v, workflow_session_id: r(v.workflow_session_id) })),
+            visits: visits.map((v) => ({ ...v, node_execution_id: r(v.node_execution_id), run_id: r(v.run_id) })),
+            invocations: invocations.map((v) => ({ node_execution_id: r(v.node_execution_id), run_id: r(v.run_id),
+                workflow_session_id: r(v.workflow_session_id), child_session_id: r(v.child_session_id) })),
+        });
+    }
+
+    /**
+     * The mechanisms main used for its denials, read from the migrated store with this build's readers. Each is still
+     * enforced by this build (system: session-manager.ts nativeEnabled !isSystem and the Workflow-parent check; Workflow
+     * session: the Workflow tool session's excluded task, no skills, custom agents or file hooks, and canvas-operations'
+     * workflowHasNoCanvas; nesting: agents.ts and session-proxy.ts spawnNesting; limits: workflowToolLimit).
+     */
+    async function mechanisms(catalog, store, schema, sid) {
+        const { rows: [row] } = await getPool().query(`SELECT is_system, session_kind FROM "${schema}".sessions WHERE session_id = $1`, [sid]);
+        const lineage = await store.readWorkflowLineage(sid);
+        const ceiling = (await catalog.getSessionCreationConfig(sid))?.toolCeiling ?? null;
+        const agentLimit = lineage?.agentRoot ? await store.readAgentToolLimit(lineage.agentRoot.nodeExecutionId) : null;
+        const limits = [ceiling, agentLimit].filter(Array.isArray);
+        return { isSystem: row.is_system === true, isWorkflow: row.session_kind === "workflow", level: lineage?.level ?? null,
+            limit: limits.length ? limits.reduce((a, b) => a.filter((name) => b.includes(name))) : null };
+    }
+
+    /** The decision a migrated session gets: the identity layer's AND each mechanism main used. */
+    function combined(a, m) {
+        const features = { ...a.features };
+        const session = { ...a.session };
+        const tools = { ...a.tools, "tool:spawn_agent": "run-as:session" };
+        const deny = (item) => {
+            if (item in features) features[item] = NARROW[item];
+            else if (item in session) session[item] = [NARROW[item]].flat().at(-1);
+            else tools[item] = "denied:mechanism";
+        };
+        if (m.isSystem) ["builtin:task", "nativeSubagents", "customAgents", "workflowBinding"].forEach(deny);
+        if (m.isWorkflow) ["builtin:task", "canvas", "canvasScripts", "canvasKv", "canvasApps", "skills", "customAgents", "fileHooks", "nativeSubagents"].forEach(deny);
+        if (m.level !== null && m.level >= 2) deny("tool:spawn_agent");
+        if (m.limit) {
+            const kept = new Set(m.limit.map((name) => PRIOR.featureOfTool[name]).filter(Boolean));
+            for (const key of Object.keys(features)) if (!kept.has(key)) deny(key);
+            for (const item of Object.keys(tools)) {
+                const name = item.replace(/^(builtin|tool):/, "");
+                if (!m.limit.includes(name)) deny(item);
+            }
+            if (!m.limit.includes("task")) deny("nativeSubagents");
+        }
+        return { features, session, tools };
+    }
 
     /** The effective authority of one stored session, decided as the runtime decides it. */
     async function authority(catalog, sid) {
@@ -968,20 +1095,43 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
             },
         };
     }
-    /** Each value is the prior one or narrower; a tool runs, if at all, as an ambient identity that is not owner-bound. */
-    function expectNotWider(a, label) {
+    /** The identity layer binds the default ambient identity with no owner credential; a tool runs, if at all, as an ambient identity. */
+    function expectAmbient(a, label) {
         expect(a.identity, label).toBe("default");
         expect(a.pin, label).toBe("ambient");
         expect(a.principal, label).toBeNull();
         expect(a.ownerToken, label).toBe(false);
-        for (const [key, value] of Object.entries(a.features)) expect([PRIOR_SESSION_FEATURES[key], NARROWER[key]], `${label} feature ${key}`).toContain(value);
-        for (const [key, value] of Object.entries(a.session)) expect([REGULAR_SESSION_POLICY[key], LEGACY_RESTRICTED_SESSION_POLICY[key]], `${label} session ${key}`).toContain(value);
         for (const [binding, decision] of Object.entries(a.tools)) {
             if (!decision.startsWith("run-as:")) continue;
             const target = identityRegistry().get(decision.slice("run-as:".length));
             expect({ ownerBound: target?.ownerBound, providerKind: target?.providerKind }, `${label} ${binding}`).toEqual({ ownerBound: false, providerKind: "ambient" });
         }
     }
+    /** Every PRIOR denial is a denial; every PRIOR allow is the prior value or narrower. Every PRIOR item is decided. */
+    function expectWithinPrior(c, prior, label) {
+        for (const [key, value] of Object.entries(prior.features)) {
+            if (narrower(key, value)) expect(narrower(key, c.features[key]), `${label} feature ${key} was denied on main`).toBe(true);
+            else expect([value, NARROW[key]].flat(), `${label} feature ${key}`).toContain(c.features[key]);
+        }
+        for (const [key, value] of Object.entries(prior.session)) {
+            if (narrower(key, value)) expect(narrower(key, c.session[key]), `${label} session ${key} was denied on main`).toBe(true);
+            else expect([value, NARROW[key]].flat(), `${label} session ${key}`).toContain(c.session[key]);
+        }
+        for (const [item, value] of Object.entries(prior.tools)) {
+            expect(Object.hasOwn(c.tools, item), `${label} ${item} is decided`).toBe(true);
+            if (value === "deny") expect(c.tools[item].startsWith("run-as:"), `${label} ${item} was denied on main: ${c.tools[item]}`).toBe(false);
+        }
+    }
+
+    it("W4: PRIOR names exactly this build's CLI built-ins, every seeded role, and every feature and session key", () => {
+        expect([...PRIOR.builtins].sort()).toEqual([...COPILOT_CLI_BUILTIN_TOOL_NAMES].sort());
+        for (const [role, prior] of Object.entries(PRIOR.roles)) {
+            expect(Object.keys(prior.features).sort(), role).toEqual(Object.keys(PRIOR_SESSION_FEATURES).sort());
+            expect(Object.keys(prior.session).sort(), role).toEqual(Object.keys(REGULAR_SESSION_POLICY).sort());
+            expect(Object.keys(prior.tools).sort(), role).toEqual([...PRIOR.builtins.map((b) => `builtin:${b}`), ...DECLARED, "mcp:upgm-srv/m", "tool:spawn_agent"].sort());
+        }
+        expect(PRIOR_ROLES.sort()).toEqual([...ROLES, "cR", "wA"].sort());
+    });
 
     const CONFIGS = [
         ["no configuration (the implicit default)", () => sealImplicit()],
@@ -996,26 +1146,35 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
         }],
     ];
     for (const [label, configure] of CONFIGS) {
-        it(`W4: ${label}: every migrated session, child and run is at most its prior authority, and equals a fresh default root`, { timeout: TIMEOUT }, async () => {
+        it(`W4: ${label}: every migrated session, child and run keeps main's denials and is at most its prior authority, and equals a fresh default root`, { timeout: TIMEOUT }, async () => {
             configure();
             const schema = await newSchema();
             await migrateMain(schema);
             const migrated = await seedMain(schema);
+            const ids = await seedPriorKinds(schema, migrated);
+            const inputsBefore = await mechanismInputs(schema, ids);
             await upgrade(schema);
+            expect(await mechanismInputs(schema, ids), `${label}: the upgrade keeps every stored input of main's denials`).toEqual(inputsBefore);
             const catalog = await catalogFor(schema);
+            const store = new WorkflowStore(getPool(), schema);
             try {
                 await catalog.initialize();
                 const freshRoot = `fresh-${tag()}`;
                 await catalog.createSession(freshRoot, { owner: ALICE, identityId: "default", identityPin: "ambient" });
                 const fresh = await authority(catalog, freshRoot);
-                expectNotWider(fresh, `${label}: fresh root`);
-                for (const role of ROLES) {
-                    const a = await authority(catalog, migrated.ids[role]);
-                    expectNotWider(a, `${label}: migrated ${role}`);
+                expectAmbient(fresh, `${label}: fresh root`);
+                expectWithinPrior(combined(fresh, await mechanisms(catalog, store, schema, freshRoot)), PRIOR.roles.r1, `${label}: fresh root`);
+                for (const role of PRIOR_ROLES) {
+                    const a = await authority(catalog, ids[role]);
+                    expectAmbient(a, `${label}: migrated ${role}`);
                     expect(a, `${label}: migrated ${role} equals a fresh default root`).toEqual(fresh);
+                    const m = await mechanisms(catalog, store, schema, ids[role]);
+                    expectWithinPrior(combined(a, m), PRIOR.roles[role], `${label}: migrated ${role} (${PRIOR.roles[role].kind})`);
                 }
-                const { rows: [run] } = await getPool().query(`SELECT identity, identity_binding, identity_provider FROM "${schema}".workflow_runs WHERE run_id = $1`, [migrated.ids.run1]);
-                expect(run, `${label}: run`).toEqual({ identity: "default", identity_binding: "ambient", identity_provider: null });
+                for (const run of [migrated.ids.run1, ids.run3]) {
+                    const { rows: [stored] } = await getPool().query(`SELECT identity, identity_binding, identity_provider FROM "${schema}".workflow_runs WHERE run_id = $1`, [run]);
+                    expect(stored, `${label}: run`).toEqual({ identity: "default", identity_binding: "ambient", identity_provider: null });
+                }
             } finally {
                 await catalog.close();
             }

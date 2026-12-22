@@ -6,7 +6,9 @@
  * PS_UPGRADE_APP_IDS: the comma-separated identity ids that registration must give).
  *
  * Every cell is a soft expectation, so one run reports all of them; UPGRADE_MATRIX_RESULT carries the observations.
- * The expectations are the supported-upgrade requirements: authorized creation, resume and tool calls; owner access
+ * The expectations are the supported-upgrade requirements: authorized creation, resume (the resumed turn carries the
+ * main-era conversation) and tool calls (a child's parsed read_facts result: its tree's main-era facts, never another
+ * tree's); owner access
  * kept, unrelated users refused, existing grants kept; facts and canvas KV unchanged; feature (publishing and script)
  * restrictions unchanged; sessions bound before the enable step never rebound or downgraded.
  *
@@ -95,6 +97,22 @@ async function factRows(factStore) {
     const { facts } = await factStore.readFacts({ scope: "accessible", keyPattern: "upgm/%", limit: 100 }, { unrestricted: true });
     return facts.map((f) => ({ key: f.key, value: f.value, sessionId: f.sessionId ?? null, shared: f.shared }))
         .sort((a, b) => `${a.key}|${a.sessionId}`.localeCompare(`${b.key}|${b.sessionId}`));
+}
+
+/** The upgm/* facts in a child's parsed read_facts result, as [key, value, owning session or "shared"]. */
+function factPayload(spawn) {
+    return (spawn?.factResult?.facts ?? []).filter((f) => String(f.key).startsWith("upgm/"))
+        .map((f) => [f.key, f.value, f.shared ? "shared" : f.sessionId ?? null])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+}
+
+/** The conversation a turn's model request carried: its turn number, first prompt and every earlier prompt and reply. */
+function turnRequest(model, prompt) {
+    const record = model.sessionRequests().find((r) => r.position.lastUserText.includes(prompt) && r.position.step === 0);
+    if (!record) return null;
+    const messages = (record.body?.messages ?? []).filter((m) => m?.role === "user" || m?.role === "assistant");
+    const text = (m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""));
+    return { turn: record.position.turn, first: record.position.firstUserText, history: messages.map((m) => `${m.role}:${text(m)}`) };
 }
 
 async function spawnTurn(client, session, offers, factResults) {
@@ -230,6 +248,22 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
             expect.soft(result.A.newSpawn?.value?.tools ?? [], "A: new session tool call (spawn + read_facts)").toContain("read_facts");
             expect.soft(result.A.oldResume, "A: a main-era session resumes").toMatchObject({ ok: true, value: "ok" });
             expect.soft(result.A.oldSpawn?.value?.tools ?? [], "A: a main-era session's tool call").toContain("read_facts");
+            // The tool call's parsed result: the main-era session's child reads the main-era facts of its own tree (its
+            // parent's session fact) and the shared one, unchanged; a new session's child reads the shared one but never
+            // another tree's session fact.
+            result.A.oldFacts = factPayload(result.A.oldSpawn?.value);
+            result.A.newFacts = factPayload(result.A.newSpawn?.value);
+            expect.soft(result.A.oldFacts, "A: a main-era session's child reads its tree's main-era facts").toEqual([
+                ["upgm/session", { from: "main" }, P], ["upgm/shared", { from: "main" }, "shared"]]);
+            expect.soft(result.A.newFacts, "A: a new session's child reads the shared main-era fact, not another tree's").toEqual([
+                ["upgm/shared", { from: "main" }, "shared"]]);
+            // The resumed turn carries the main-era conversation: its first prompt, the spawn turn and their replies.
+            result.A.resumed = turnRequest(model, "Resume a main-era session.");
+            // At least main's two prompts and this one (a child's update can arrive as its own prompt first).
+            expect.soft(result.A.resumed?.turn ?? 0, "A: the resumed main-era session continues its conversation (third prompt or later)").toBeGreaterThanOrEqual(3);
+            expect.soft(result.A.resumed?.first ?? "", "A: its first prompt is main's").toContain("Create a main-era conversation.");
+            expect.soft(result.A.resumed?.history.filter((h) => h === "assistant:ok").length ?? 0, "A: main's replies are in it").toBeGreaterThanOrEqual(1);
+            expect.soft((result.A.resumed?.history ?? []).some((h) => h.startsWith("user:") && h.includes(SPAWN)), "A: main's spawn turn is in it").toBe(true);
             expect.soft(result.A.access.P, "A: main-era private session access (owner, grantee, unrelated)").toEqual(result.old.access.P);
             expect.soft(result.A.access.S, "A: main-era shared session access").toEqual(result.old.access.S);
             expect.soft(result.A.access.N?.unrelated, "A: an unrelated user is refused a new session").toEqual({ read: false, write: false });
@@ -275,6 +309,7 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
                 expect.soft(result.C.identity.P, "C: a main-era row is not rebound by the enable step").toEqual(result.A.oldIdentity.P);
                 expect.soft(result.C.boundResume, "C: a session bound before the enable step resumes").toMatchObject({ ok: true, value: "ok" });
                 expect.soft(result.C.boundSpawn?.value?.tools ?? [], "C: its tool call").toContain("read_facts");
+                expect.soft(factPayload(result.C.boundSpawn?.value), "C: its tool call's result is unchanged by the enable step").toEqual(result.A.newFacts);
                 expect.soft(result.C.create, "C: authorized default creation after enable").toMatchObject({ ok: true, identity: { identity: "default", binding: "ambient" } });
                 expect.soft(result.C.newTurn, "C: its turn").toMatchObject({ ok: true, value: "ok" });
                 expect.soft(result.C.oldResume, "C: a main-era session resumes after enable").toMatchObject({ ok: true, value: "ok" });
