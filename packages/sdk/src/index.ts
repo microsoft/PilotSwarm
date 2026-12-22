@@ -321,6 +321,7 @@ export {
     fixedIdentityRefusal,
     IDENTITY_ID_PATTERN,
     IDENTITY_REGISTRY_INVALID,
+    IDENTITY_POLICY_SESSION_KEYS,
     IDENTITY_REGISTRY_SEALED,
     IDENTITY_REGISTRY_MISMATCH,
     IDENTITY_SELECTOR_INVALID,
@@ -437,7 +438,7 @@ export {
 } from "./user-session-settings.js";
 // What a session may use: the feature policy its bound identity declares (registerIdentity policy.features).
 export {
-    DEFAULT_IDENTITY_FEATURES, RESTRICTIVE_IDENTITY_FEATURES, type IdentityFeaturePolicy, type IdentityFeatures,
+    DEFAULT_IDENTITY_FEATURES, RESTRICTIVE_IDENTITY_FEATURES, type IdentityFeaturePolicy, type IdentityFeatures, type IdentitySessionPolicy,
 } from "./identity-registry.js";
 export {
     sessionIdentityFeatures, registeredIdentityFeatures, catalogSessionFeatures, ownerBoundIdentitiesFeatures, canvasScriptIdentityIds,

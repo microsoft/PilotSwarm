@@ -296,6 +296,30 @@ const PERMISSIVE_FEATURE: Readonly<Record<keyof IdentityFeatures, boolean | stri
     workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on",
 });
 
+/**
+ * ASME-DELEAK 3a-2 (O2): the session policy a registration may declare as one complete `policy.session` block. Each key
+ * maps to its allowed values; the key names exist only here (IDENTITY_POLICY_SESSION_KEYS is derived from it), so a
+ * rename is a one-line change. Validated at registration; no runtime consumer reads the block yet (O1/O3 pending).
+ */
+const IDENTITY_POLICY_SESSION_SCHEMA = Object.freeze({
+    nativeSubagents: Object.freeze([true, false]),
+    customAgents: Object.freeze([true, false]),
+    fileHooks: Object.freeze([true, false]),
+    teardownResume: Object.freeze([true, false]),
+    skills: Object.freeze(["any", "byName"]),
+    workflowBinding: Object.freeze([true, false]),
+    agents: Object.freeze(["any", "eligible"]),
+} as const);
+
+/** The keys of a complete `policy.session` block, in declaration order. */
+export const IDENTITY_POLICY_SESSION_KEYS: readonly (keyof typeof IDENTITY_POLICY_SESSION_SCHEMA)[] =
+    Object.freeze(Object.keys(IDENTITY_POLICY_SESSION_SCHEMA) as (keyof typeof IDENTITY_POLICY_SESSION_SCHEMA)[]);
+
+/** A complete `policy.session` block: every key of IDENTITY_POLICY_SESSION_KEYS, each with one of its allowed values. */
+export type IdentitySessionPolicy = {
+    readonly [K in keyof typeof IDENTITY_POLICY_SESSION_SCHEMA]: (typeof IDENTITY_POLICY_SESSION_SCHEMA)[K][number];
+};
+
 export interface IdentityPolicy {
     /** New roots record the creating principal as owner; only that principal reaches the tree. */
     ownerBound?: boolean;
@@ -308,6 +332,8 @@ export interface IdentityPolicy {
     sharingDisabledReason?: string;
     /** What this identity's sessions may use (IdentityFeaturePolicy). Absent: DEFAULT_IDENTITY_FEATURES. */
     features?: IdentityFeaturePolicy;
+    /** 3a-2: the complete session policy block (every key of IDENTITY_POLICY_SESSION_KEYS). Validated only, not yet read. */
+    session?: IdentitySessionPolicy;
     /** Who may bind a new root to this identity. Absent: anyone ordinary authorization admits. Must return a boolean. */
     canBind?: (principal: IdentityBindPrincipal | null, ctx: IdentityBindContext) => boolean;
     /** A trusted local check of a prerequisite without which the binding cannot be stored. Never reads tokens or grants. */
@@ -509,6 +535,7 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
     }
     if (policy?.sharingDisabledReason !== undefined) checkSharingDisabledReason(reg.id, policy);
     if (policy?.features !== undefined) checkFeaturePolicy(reg.id, policy.features);
+    if (policy !== undefined && Object.hasOwn(policy, "session")) checkSessionPolicy(reg.id, policy.session);
     if (policy?.canBind !== undefined && typeof policy.canBind !== "function") throw invalid(`identity ${reg.id}: policy.canBind must be a function.`);
     if (policy?.bindPrerequisite !== undefined && typeof policy.bindPrerequisite !== "function") {
         throw invalid(`identity ${reg.id}: policy.bindPrerequisite must be a function.`);
@@ -525,6 +552,30 @@ function checkFeaturePolicy(id: string, features: unknown): void {
         if (key === "facts" ? value !== "on" && value !== "off" : typeof value !== "boolean") {
             throw invalid(`identity ${id}: policy.features.${key} must be ${key === "facts" ? '"on" or "off"' : "a boolean"}.`);
         }
+    }
+}
+
+/**
+ * A `policy.session` block must be an object holding exactly the keys of IDENTITY_POLICY_SESSION_KEYS, each with an allowed
+ * value. The refusal names the identity and the keys only: a configured value is never echoed.
+ */
+function checkSessionPolicy(id: string, session: unknown): void {
+    if (session === null || typeof session !== "object" || Array.isArray(session)) {
+        throw invalid(`identity ${id}: policy.session must be an object with every key of ${IDENTITY_POLICY_SESSION_KEYS.join(", ")}.`);
+    }
+    const keys = Object.keys(session);
+    const unknown = keys.filter((key) => !(IDENTITY_POLICY_SESSION_KEYS as readonly string[]).includes(key));
+    if (unknown.length) {
+        throw invalid(`identity ${id}: policy.session has unknown key(s) ${unknown.join(", ")}. Known keys: ${IDENTITY_POLICY_SESSION_KEYS.join(", ")}.`);
+    }
+    const missing = IDENTITY_POLICY_SESSION_KEYS.filter((key) => !keys.includes(key));
+    if (missing.length) {
+        throw invalid(`identity ${id}: policy.session is incomplete; missing key(s) ${missing.join(", ")}. Declare every key.`);
+    }
+    const wrong = IDENTITY_POLICY_SESSION_KEYS.filter((key) =>
+        !(IDENTITY_POLICY_SESSION_SCHEMA[key] as readonly unknown[]).includes((session as Record<string, unknown>)[key]));
+    if (wrong.length) {
+        throw invalid(`identity ${id}: policy.session has a value of the wrong type or outside its allowed values for key(s) ${wrong.join(", ")}.`);
     }
 }
 
@@ -629,7 +680,9 @@ function signedIn(principal: IdentityBindPrincipal | null | undefined): boolean 
 
 function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFeatures): RegisteredIdentity {
     const declared = reg.policy?.features;
-    const policy = Object.freeze({ ...(reg.policy ?? {}), ...(declared ? { features: Object.freeze({ ...declared }) } : {}) });
+    const session = reg.policy?.session;
+    const policy = Object.freeze({ ...(reg.policy ?? {}), ...(declared ? { features: Object.freeze({ ...declared }) } : {}),
+        ...(session ? { session: Object.freeze({ ...session }) } : {}) });
     const features: IdentityFeatures = implicitFeatures ?? Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, ...(declared ?? {}) });
     return Object.freeze({
         id: reg.id,
