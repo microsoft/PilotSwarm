@@ -515,9 +515,15 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                         return;
                     }
                     const racer = await h.pool.connect();
-                    await racer.query("BEGIN");
-                    await racer.query(`INSERT INTO "${env.cmsSchema}".sessions (session_id, parent_session_id, creation_config) VALUES ($1, $2, '{"squat": true}'::jsonb)`,
-                        [sessionId, other]);
+                    try {
+                        await racer.query("BEGIN");
+                        await racer.query(`INSERT INTO "${env.cmsSchema}".sessions (session_id, parent_session_id, creation_config) VALUES ($1, $2, '{"squat": true}'::jsonb)`,
+                            [sessionId, other]);
+                    } catch (error) {
+                        await racer.query("ROLLBACK").catch(() => {});
+                        racer.release();
+                        throw error;
+                    }
                     const [row] = (await racer.query(`SELECT parent_session_id, identity, identity_binding, identity_provider, identity_subject, root_session_id,
                             creation_config::text AS creation_config, context_tier, model_resolution_source, model
                        FROM "${env.cmsSchema}".sessions WHERE session_id = $1`, [sessionId])).rows;
@@ -607,12 +613,16 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
                     expect(expected.parent, label).toBe(run.workflowId);
                     // Resume: the worker restarts between the visits; the next visit reuses the same stored step session.
                     await h.restartWorker();
+                    // Diagnostic: the platform starts a new step session instead when the earlier one's session orchestration ended.
+                    const statusOf = async (id) => (await h.client.getStatus(`session-${id}`).catch((e) => ({ status: `unreadable: ${e?.message}` }))).status;
+                    const afterRestart = await statusOf(first.sessionId);
                     const nx = (prompt) => /nx-[0-9a-f]{40}/.exec(String(prompt))?.[0];
                     const answered = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "again", operation_id: `${label}-1`, node_execution_id: nx(first.prompt) },
                         { callerSessionId: first.sessionId, store: h.store, client: h.client }));
                     expect(answered, `${label}: ${JSON.stringify(answered)}`).toMatchObject({ ok: true });
                     const second = await until(async () => mine()[1] ?? null, `${label}: the second visit's prompt (after the restart)`);
-                    expect(second.sessionId, `${label}: the step's session continues`).toBe(first.sessionId);
+                    expect(second.sessionId, `${label}: the step's session continues (its session orchestration after the restart: ${afterRestart}, `
+                        + `before the second visit: ${await statusOf(first.sessionId)})`).toBe(first.sessionId);
                     expect(await boundOf(h, second.sessionId), `${label}: the reused step session is unchanged`).toEqual(expected);
                     const done = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "ok", operation_id: `${label}-2`, node_execution_id: nx(second.prompt) },
                         { callerSessionId: second.sessionId, store: h.store, client: h.client }));
