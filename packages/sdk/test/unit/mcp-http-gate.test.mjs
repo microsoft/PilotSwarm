@@ -474,3 +474,57 @@ test("closeAll closes the gate's listening server at once, a kept-alive client c
     assert.ok(Date.now() - started < 2_000, `closeAll returned in ${Date.now() - started} ms with a kept-alive connection open`);
     assert.equal(listeningTcp(), before, "no listening gate server is left");
 });
+
+const GATE_FAILURE_LINE = "[mcp-gate] a request failed inside the gate; it was answered with an error.";
+
+test("a request that fails inside the gate logs only a fixed line and answers 500; a good request logs nothing", async (t) => {
+    install(ROWS, catalogFor("https://wiki.example.test/mcp"));
+    const consoleCalls = [];
+    const methods = ["warn", "error", "log", "info", "debug"];
+    const saved = methods.map((m) => console[m]);
+    for (const m of methods) console[m] = (...args) => { consoleCalls.push({ method: m, args }); };
+    t.after(() => methods.forEach((m, i) => { console[m] = saved[i]; }));
+    // The credential field is built at run time, so no literal "name=value" pair is in the source.
+    const field = ["pass", "word"].join("");
+    const failing = (thrown) => async () => ({ status: 200, body: null, headers: { get() { throw thrown; } } });
+    const cases = [
+        { name: "an Error with a marker message and code", marker: "SENTINEL-GATE-ERR-1",
+            fetch: failing(Object.assign(new Error(`${field}=SENTINEL-GATE-ERR-1`), { code: "SENTINEL-GATE-ERR-1-CODE" })) },
+        { name: "a thrown string", marker: "SENTINEL-GATE-STR-2", fetch: failing("SENTINEL-GATE-STR-2") },
+        { name: "a successful upstream", marker: null, fetch: async () => new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "UPSTREAM" }] } }),
+            { status: 200, headers: { "content-type": "application/json" } }) },
+    ];
+    for (const { name, marker, fetch: fetchImpl } of cases) {
+        consoleCalls.length = 0;
+        const logged = [];
+        const sends = [];
+        const gate = createMcpHttpGate({
+            callerIdentity: async () => "default",
+            fetch: fetchImpl,
+            env: {},
+            onSend: (record) => sends.push(record),
+            log: (...args) => logged.push(args),
+        });
+        try {
+            const endpoint = await gate.open({ sessionId: "s1", server: "wiki", canonicalId: "wiki" });
+            const reply = await rpc(endpoint.url, callTool("read_wiki_structure"));
+            assert.equal(sends.length, 1, `${name}: the request was authorized and sent once`);
+            if (marker === null) {
+                assert.equal(reply.status, 200, name);
+                assert.equal(text(reply), "UPSTREAM", name);
+                assert.deepEqual(logged, [], `${name}: nothing is logged`);
+            } else {
+                assert.equal(reply.status, 500, `${name}: the request is still answered 500`);
+                assert.deepEqual(reply.body, { error: "gate failure" }, `${name}: the reply is unchanged`);
+                for (const args of [...logged, ...consoleCalls.map((c) => c.args)]) {
+                    for (const arg of args) assert.equal(String(arg).includes(marker), false, `${name}: the error text must not be logged`);
+                }
+                assert.deepEqual(logged, [[GATE_FAILURE_LINE]], `${name}: exactly the fixed line`);
+            }
+            assert.deepEqual(consoleCalls, [], `${name}: nothing goes to the console`);
+        } finally {
+            await gate.closeAll();
+        }
+    }
+});

@@ -26,6 +26,7 @@ import { withGrant } from "../helpers/mcp-grants.mjs";
 useRunAsMeRegistry();
 
 const loadRelay = () => import("../../dist/identity-mcp-relay.js");
+const RELAY_DROPPED_LINE = "[identity] an MCP server was dropped: its credential relay did not open.";
 const loadAudit = () => import("../../dist/identity-tool-audit.js");
 const loadTool = () => import("../../dist/identity-user-fetch.js");
 
@@ -242,8 +243,10 @@ test("a me session's credential server gets the socket and a ticket; a plain ser
     assert.equal(path.dirname(out.icm.env[relayModule.IDENTITY_MCP_RELAY_SOCKET_ENV]), relay.dir);
     assert.match(out.icm.env[relayModule.IDENTITY_MCP_RELAY_TICKET_ENV], /^[A-Za-z0-9_-]{40,}$/);
 
-    const dropped = await relayModule.identityMcpRelayServers(servers, "s4", new Map([["icm", "nohosts"]]), relay, () => {});
+    const logged = [];
+    const dropped = await relayModule.identityMcpRelayServers(servers, "s4", new Map([["icm", "nohosts"]]), relay, (...args) => logged.push(args));
     assert.deepEqual(Object.keys(dropped), ["wiki"], "a server the relay cannot open is dropped");
+    assert.deepEqual(logged, [[RELAY_DROPPED_LINE]], "only the fixed line: no server name, credential target, code or message");
 });
 
 // The runtime waits for a server's tools/list up to its MCP timeout before turn 1. The relay may wait for the owner's
@@ -565,4 +568,50 @@ test("a user-only server limited to a named agent reaches a Run-as-me tree only 
 
     await manager.getOrCreate("m-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 });
     assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "userapi"), false, "a managed child of the same agent does not");
+});
+
+test("a relay that fails to open drops the server and logs only a fixed line", async () => {
+    const { identityMcpRelayServers, IDENTITY_MCP_RELAY_SOCKET_ENV } = await loadRelay();
+    // The credential field is built at run time, so no literal "name=value" pair is in the source.
+    const field = ["pass", "word"].join("");
+    const failures = {
+        err: Object.assign(new Error(`${field}=SENTINEL-RELAY-ERR-1`), { code: "SENTINEL-RELAY-CODE-2" }),
+        str: "SENTINEL-RELAY-STR-3",
+    };
+    const relay = {
+        dir: "/x",
+        open: async ({ server }) => {
+            if (Object.hasOwn(failures, server)) throw failures[server];
+            return { socketPath: "/x/ok.sock", ticket: "t".repeat(43) };
+        },
+        closeSession() {},
+        closeAll() {},
+    };
+    const servers = { err: { command: "node" }, str: { command: "node" }, ok: { command: "node" }, plain: { command: "node" } };
+    const targets = new Map([["err", "SENTINEL-RELAY-TARGET-4"], ["str", "SENTINEL-RELAY-TARGET-4"], ["ok", "ta"]]);
+    const methods = ["warn", "error", "log", "info", "debug"];
+    const consoleCalls = [];
+    const saved = methods.map((m) => console[m]);
+    for (const m of methods) console[m] = (...args) => { consoleCalls.push(args); };
+    const logged = [];
+    let out;
+    try {
+        out = await identityMcpRelayServers(servers, "s-drop", targets, relay, (...args) => logged.push(args));
+    } finally {
+        methods.forEach((m, i) => { console[m] = saved[i]; });
+    }
+    assert.deepEqual(Object.keys(out), ["ok", "plain"], "each server whose relay did not open is dropped; the others stay");
+    assert.equal(out.ok.env[IDENTITY_MCP_RELAY_SOCKET_ENV], "/x/ok.sock");
+    assert.deepEqual(out.plain, servers.plain);
+    for (const marker of ["SENTINEL-RELAY-ERR-1", "SENTINEL-RELAY-CODE-2", "SENTINEL-RELAY-STR-3", "SENTINEL-RELAY-TARGET-4"]) {
+        for (const args of [...logged, ...consoleCalls]) {
+            for (const arg of args) assert.equal(String(arg).includes(marker), false, `${marker} must not be logged`);
+        }
+    }
+    assert.deepEqual(logged, [[RELAY_DROPPED_LINE], [RELAY_DROPPED_LINE]], "exactly one fixed line per dropped server");
+    assert.deepEqual(consoleCalls, [], "nothing goes to the console");
+
+    const quiet = [];
+    await identityMcpRelayServers({ ok: { command: "node" } }, "s-ok", new Map([["ok", "ta"]]), relay, (...args) => quiet.push(args));
+    assert.deepEqual(quiet, [], "a relay that opens logs nothing");
 });
