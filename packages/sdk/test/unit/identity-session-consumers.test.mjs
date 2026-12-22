@@ -14,7 +14,8 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareToolIdentity, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { identityRegistryFor, declareRunAsMeToolAccess } from "../helpers/identity-registry.mjs";
 
 const ALICE = { provider: "test", subject: "alice" };
 const REGULAR = Object.freeze({ nativeSubagents: true, customAgents: true, fileHooks: true, teardownResume: true,
@@ -130,4 +131,111 @@ test("offer equals call after the warm session is dropped and rebuilt: the same 
     }
     const denied = await after.onPermissionRequest({ kind: "custom-tool", toolName: "publish_agent_package" }, {});
     assert.equal(denied?.kind, "reject", "a name the legacy identity is denied is refused at call");
+});
+
+// Security correction (3a-2 changed tests): the offer above may be empty and the rebuild re-reads one unchanged policy.
+// The cases below give the session a real tool, call its handler, and change the registration between the drop and
+// the resume, as a new worker release does (the registry is sealed once per worker process).
+const PROBE = "ida_probe";
+
+/** One application tool whose handler records each run; registered on the manager as a worker registers its tools. */
+function withProbe(manager) {
+    const runs = [];
+    manager.setToolRegistry(new Map([[PROBE, { name: PROBE, description: "Probe.", parameters: { type: "object", properties: {} },
+        handler: async () => { runs.push(PROBE); return { ok: true }; } }]]), { staticNames: new Set([PROBE]) });
+    return runs;
+}
+
+/** The probe's row: visible to `visibleTo`, validated as a worker validates at startup. */
+function probeRow(visibleTo) {
+    if (visibleTo.includes("user")) { declareRunAsMeToolAccess({ tools: [PROBE] }); return; }
+    declareToolIdentity(`tool:${PROBE}`, { visibleTo, runAs: "inherit" });
+    validateToolIdentityDeclarations({ builtins: [], tools: [PROBE] });
+}
+
+const offeredOf = (config) => {
+    const declared = (config.tools ?? []).map((tool) => tool.name);
+    return config.availableTools ? declared.filter((name) => config.availableTools.includes(name)) : declared;
+};
+
+/** The offered probe, called through the session's own handler and permission check. */
+async function callProbe(config) {
+    const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: PROBE }, {});
+    const tool = (config.tools ?? []).find((candidate) => candidate.name === PROBE);
+    if (decision?.kind === "reject" || !tool) return { offered: Boolean(tool), refused: decision?.kind === "reject" };
+    return { offered: true, refused: false, result: await tool.handler({}, { sessionId: config.sessionId, toolCallId: "call-probe" }) };
+}
+
+async function openWithProbe(t, userSession, visibleTo = ["default", "user"]) {
+    identityRegistryFor(t, true, userSession ? { userSession } : {});
+    probeRow(visibleTo);
+    const { manager, configs } = managerFixture(t);
+    const runs = withProbe(manager);
+    await manager.getOrCreate("ida-root", { toolNames: [PROBE] }, { turnIndex: 0 });
+    return { manager, configs, runs };
+}
+
+/** As a new worker release: the warm session is gone, and the registration is sealed again with `userSession`. */
+async function resumeUnder(t, manager, userSession, visibleTo) {
+    await manager.dropWarmSession("ida-root");
+    identityRegistryFor(t, true, userSession ? { userSession } : {});
+    probeRow(visibleTo);
+    await manager.getOrCreate("ida-root", { toolNames: [PROBE] }, { turnIndex: 1 });
+}
+
+test("offer and call after a warm rebuild: the offer is not empty and the offered tool's handler runs", async (t) => {
+    const { manager, configs, runs } = await openWithProbe(t, REGULAR);
+    await manager.dropWarmSession("ida-root");
+    await manager.getOrCreate("ida-root", { toolNames: [PROBE] }, { turnIndex: 1 });
+    const after = configs.at(-1);
+    assert.equal(configs.length, 2, "the SDK session was opened again");
+    assert.ok(offeredOf(after).includes(PROBE), "the rebuilt session offers the probe (a non-empty offer)");
+    const call = await callProbe(after);
+    assert.equal(call.refused, false, "the offered probe is not refused at call");
+    assert.deepEqual(call.result, { ok: true });
+    assert.deepEqual(runs, [PROBE], "its handler ran once");
+    assert.deepEqual({ ...manager.sessions.get("ida-root").config.identitySessionPolicy }, REGULAR);
+    await manager.assertRunAsMeChildAgent("ida-root", { name: "helper" });
+});
+
+test("a changed policy on resume revokes: the rebuilt session takes the new registration, not the old frozen policy", async (t) => {
+    const { manager, configs, runs } = await openWithProbe(t, REGULAR);
+    const first = configs.at(-1);
+    assert.ok(offeredOf(first).includes(PROBE));
+    assert.equal((await callProbe(first)).refused, false);
+    assert.deepEqual(runs, [PROBE]);
+    assert.equal(manager.sessions.get("ida-root").config.nativeSubagents, "sync");
+
+    // The new release narrows the session (RESTRICTED) and removes the probe's row for the owner-bound identity.
+    await resumeUnder(t, manager, RESTRICTED, ["default"]);
+    const after = configs.at(-1);
+    const rebuilt = manager.sessions.get("ida-root");
+    assert.deepEqual({ ...rebuilt.config.identitySessionPolicy }, RESTRICTED, "the new policy, not the one frozen before the drop");
+    assert.equal(rebuilt.config.nativeSubagents, "off");
+    assert.deepEqual(after.customAgents ?? [], []);
+    assert.equal(after.enableFileHooks, false);
+    assert.equal(await manager._teardownResumeAllowed("ida-root"), false);
+    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /Run as me is not available for helper/);
+    assert.equal(offeredOf(after).includes(PROBE), false, "the revoked probe is not offered");
+    const call = await callProbe(after);
+    assert.equal(call.result, undefined, "the revoked probe does not run");
+    assert.deepEqual(runs, [PROBE], "no second run");
+});
+
+test("an old-release transition works: a session that ran under the legacy contract resumes under a declared block, offer and call", async (t) => {
+    const { manager, configs, runs } = await openWithProbe(t, null);
+    assert.deepEqual({ ...manager.sessions.get("ida-root").config.identitySessionPolicy }, RESTRICTED, "the legacy contract: today's restrictions");
+    assert.equal((await callProbe(configs.at(-1))).refused, false, "the probe runs under the legacy contract too");
+
+    await resumeUnder(t, manager, REGULAR, ["default", "user"]);
+    const after = configs.at(-1);
+    const rebuilt = manager.sessions.get("ida-root");
+    assert.deepEqual({ ...rebuilt.config.identitySessionPolicy }, REGULAR, "the declared block applies to the resumed session");
+    assert.equal(rebuilt.config.nativeSubagents, "sync");
+    assert.equal(await manager._teardownResumeAllowed("ida-root"), true);
+    await manager.assertRunAsMeChildAgent("ida-root", { name: "helper" });
+    assert.ok(offeredOf(after).includes(PROBE), "a non-empty offer after the transition");
+    const call = await callProbe(after);
+    assert.deepEqual(call.result, { ok: true }, "and the call runs");
+    assert.deepEqual(runs, [PROBE, PROBE]);
 });
