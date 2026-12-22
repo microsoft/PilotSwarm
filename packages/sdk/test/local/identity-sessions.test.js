@@ -1,7 +1,7 @@
 /**
- * Identity sessions — CMS model (migration 0113), failing-first.
+ * Identity sessions — CMS model (migration 0114), failing-first.
  *
- * An identity session (identity_mode='user') is bound to its owner's identity
+ * An owner-bound identity session (owner-token-broker pin and owner pair) is bound to its owner's identity
  * at creation and never changes; it cannot be shared (visibility, targeted
  * shares, public canvas links) and its owner cannot be swapped. Children
  * inherit the identity. DB triggers are the backstop for raw SQL.
@@ -56,7 +56,7 @@ async function expectIdentityRefusal(promise) {
     expect(`${err.code ?? ""} ${err.message ?? ""}`).toMatch(/IDENTITY_SESSION/);
 }
 
-describe.skipIf(!DATABASE_URL)("identity sessions (migration 0113)", () => {
+describe.skipIf(!DATABASE_URL)("identity sessions (migration 0114)", () => {
     let catalog, pool;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;
@@ -131,7 +131,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0113)", () => {
 
     it("T03 identity, lineage and visibility are immutable under raw SQL", async () => {
         const updates = [
-            [`UPDATE ${S}.sessions SET identity_mode='default', identity_provider=NULL, identity_subject=NULL WHERE session_id=$1`, [root]],
+            [`UPDATE ${S}.sessions SET identity_binding='ambient', identity_provider=NULL, identity_subject=NULL WHERE session_id=$1`, [root]],
             [`UPDATE ${S}.sessions SET identity_subject='mallory' WHERE session_id=$1`, [root]],
             [`UPDATE ${S}.sessions SET identity_provider='other' WHERE session_id=$1`, [child]],
             [`UPDATE ${S}.sessions SET parent_session_id=$2 WHERE session_id=$1`, [child, managed]],
@@ -139,20 +139,20 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0113)", () => {
             [`UPDATE ${S}.sessions SET root_session_id=$2 WHERE session_id=$1`, [child, managed]],
             [`UPDATE ${S}.sessions SET visibility='shared_read' WHERE session_id=$1`, [root]],
             [`UPDATE ${S}.sessions SET visibility='shared_write' WHERE session_id=$1`, [root]],
-            // managed -> user conversion after creation
-            [`UPDATE ${S}.sessions SET identity_mode='user', identity_provider='dev', identity_subject='alice' WHERE session_id=$1`, [managedOther]],
+            // managed -> owner-bound conversion after creation
+            [`UPDATE ${S}.sessions SET identity_binding='owner-token-broker', identity_provider='dev', identity_subject='alice' WHERE session_id=$1`, [managedOther]],
         ];
         for (const [sql, values] of updates) {
             await expectIdentityRefusal(q(sql, values));
         }
-        // F4: the mode never changes after create, even with a matching identity request in force.
+        // F4: the pin and owner pair never change after create, even with a matching owner request in force.
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
             await client.query("SELECT set_config('pilotswarm.identity_request', $1, true)",
-                [["user", "dev", "bob", managedOther].join("\x1f")]);
+                [["owner", "dev", "bob", managedOther].join("\x1f")]);
             await expectIdentityRefusal(client.query(
-                `UPDATE ${S}.sessions SET identity_mode='user', identity_provider='dev', identity_subject='bob' WHERE session_id=$1`, [managedOther]));
+                `UPDATE ${S}.sessions SET identity_binding='owner-token-broker', identity_provider='dev', identity_subject='bob' WHERE session_id=$1`, [managedOther]));
         } finally {
             await client.query("ROLLBACK").catch(() => {});
             client.release();
@@ -179,13 +179,21 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0113)", () => {
         expect(await catalog.getSession(foreign)).toBeNull();
 
         const raw = sid("raw");
-        await q(`INSERT INTO ${S}.sessions (session_id, parent_session_id, identity_mode) VALUES ($1, $2, 'default')`, [raw, root]);
+        // Raw values for the identity columns are never trusted: the child takes its parent's.
+        await q(`INSERT INTO ${S}.sessions (session_id, parent_session_id, identity, identity_binding) VALUES ($1, $2, 'default', 'ambient')`, [raw, root]);
         expect(await catalog.getSessionIdentity(raw)).toMatchObject({ mode: "user", provider: ALICE.provider, subject: ALICE.subject });
 
-        // A user-mode child under a managed parent is refused.
-        await expectIdentityRefusal(q(
-            `INSERT INTO ${S}.sessions (session_id, parent_session_id, identity_mode, identity_provider, identity_subject)
-             VALUES ($1, $2, 'user', 'dev', 'alice')`, [sid("raw-bad"), managed]));
+        // An owner-bound child under a managed parent is refused.
+        const rawBad = sid("raw-bad");
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query("SELECT set_config('pilotswarm.identity_request', $1, true)", [["owner", "dev", "alice", rawBad].join("\x1f")]);
+            await expectIdentityRefusal(client.query(`INSERT INTO ${S}.sessions (session_id, parent_session_id) VALUES ($1, $2)`, [rawBad, managed]));
+        } finally {
+            await client.query("ROLLBACK").catch(() => {});
+            client.release();
+        }
     });
 
     it("T05 visibility and targeted shares are refused (catalog and raw INSERT)", async () => {

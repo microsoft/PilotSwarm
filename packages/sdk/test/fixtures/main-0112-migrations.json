@@ -1,0 +1,561 @@
+{
+  "source": "CMS_MIGRATIONS(\"main_fixture\") from main d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580, built with npm ci and the SDK build; sha256 of each migration's sql (or JSON of its steps)",
+  "schema": "main_fixture",
+  "migrations": [
+    {
+      "version": "0001",
+      "name": "baseline",
+      "sha256": "c37eea2e38f09c4c6bb4acd13e359bdab5669f7f436ef05ad33ab81f38660e83"
+    },
+    {
+      "version": "0002",
+      "name": "session_metric_summaries",
+      "sha256": "ef75f41b8085d4a26d42124c315f536dcaead0b3b02138865ab1c3712c685aab"
+    },
+    {
+      "version": "0003",
+      "name": "session_metric_summaries_backfill_from_events",
+      "sha256": "0bda90b7cf9a7648c7c797a88181ab62580128259edc5c0cfab5e65f5638dc6e"
+    },
+    {
+      "version": "0004",
+      "name": "stored_procedures",
+      "sha256": "6990391c9f585dd336a5c4e853444d410d60ada8ef0720cdf3b1539330cdaa21"
+    },
+    {
+      "version": "0005",
+      "name": "skill_usage_procs",
+      "sha256": "ff2a6655491b4262afea4e755a354069d36259b8caa92e47f4afe5953308d20b"
+    },
+    {
+      "version": "0006",
+      "name": "fleet_cache_columns",
+      "sha256": "98c66c5e29f50a93b25350400e1fa506bf1f5ee3073abb892601cecf3e2a4a6f"
+    },
+    {
+      "version": "0007",
+      "name": "session_tree_stats_by_model",
+      "sha256": "019fab8f13d3a165041e2b93254124e346177ac35d9ba22fe72ea43e576cf1ac"
+    },
+    {
+      "version": "0008",
+      "name": "session_owner_users",
+      "sha256": "c483b227e665f2e55be48ebc1e22dcd1bc6ba6c1f3297b08746469066067e474"
+    },
+    {
+      "version": "0009",
+      "name": "user_stats_by_model",
+      "sha256": "a545d641bc15a580c0639a1d8dfa618054aa1f000f601da9caa63a177e2050e6"
+    },
+    {
+      "version": "0010",
+      "name": "user_profile_and_copilot_key",
+      "sha256": "37151e6f287331b00a21f8d5475ab371f1a2b52c4aacad1b635eaa1b81e204a1"
+    },
+    {
+      "version": "0011",
+      "name": "session_reasoning_effort",
+      "sha256": "ce247df474b69f2d28e323eb3baad7b2a16e50f96f6997341751dff58ed97bef"
+    },
+    {
+      "version": "0012",
+      "name": "session_reasoning_effort_read_views",
+      "sha256": "dd3c2d65327797d93fc268420154ec81b7baff4dd8694c3f2607a5f894c6110b"
+    },
+    {
+      "version": "0013",
+      "name": "bounded_session_reads_and_emitters",
+      "sha256": "f59f1bc163623a8212a11dbf7db6c840a72c40ea522425946f416727afb52058"
+    },
+    {
+      "version": "0014",
+      "name": "turn_metrics_foundations",
+      "sha256": "8c60bf354805a1620d09aead15c8e52476bde2ed3f313ea3371685627d7c5f0b"
+    },
+    {
+      "version": "0015",
+      "name": "base_infra_state",
+      "sha256": "ccc8420dd49342ec1160e1ff44f6e28b85f5f7eac11f22c979f9cafb6fc462e8"
+    },
+    {
+      "version": "0016",
+      "name": "base_infra_state_compat_fixes",
+      "sha256": "896252232b1dc614e359beef11909de770838bad4dc73c42993d7042f8ec276a"
+    },
+    {
+      "version": "0017",
+      "name": "system_session_restart_archive",
+      "sha256": "ed9206750330ef02b35318b0ca38c38dc13eab4be1bef9e7ea0ec70b2aef9282"
+    },
+    {
+      "version": "0018",
+      "name": "session_group_assignment_update",
+      "sha256": "849e1ab3fe8be7db3d3c61402109082643333adb12808aa8fda4a726f14f6591"
+    },
+    {
+      "version": "0019",
+      "name": "session_group_owner_enforcement",
+      "sha256": "ef19843bc5561995e0a89bd76b476c0e5d9bb9cb5e1dca922d26393f9f783f18"
+    },
+    {
+      "version": "0020",
+      "name": "session_group_owner_adoption",
+      "sha256": "8429232f663376dfd28f7c86e4464d39fcf840bf277ea266ea7be32ebb062ba6"
+    },
+    {
+      "version": "0021",
+      "name": "retrieval_usage_procs",
+      "sha256": "e0cc8cea7ac2a6b9892a3ef6f1a5cdd7eb4452a3a892d003f0d18905d0f8c9d8"
+    },
+    {
+      "version": "0022",
+      "name": "turn_metrics_reasoning_effort",
+      "sha256": "cb6f69b07a41f66c026d9a01394efd5507bb889f0e2c513b298d62bc78f4e583"
+    },
+    {
+      "version": "0023",
+      "name": "turn_metrics_stats_fallbacks_and_group_owner_patch",
+      "sha256": "cb6f69b07a41f66c026d9a01394efd5507bb889f0e2c513b298d62bc78f4e583"
+    },
+    {
+      "version": "0024",
+      "name": "stop_turn_active_turn_index",
+      "sha256": "03cc9ff2063200499b551dff56655eb4a919f628a6bb3b95a4c0c19fc1901c6d"
+    },
+    {
+      "version": "0025",
+      "name": "session_events_type_filter",
+      "sha256": "ea8d2a89566ea2545078d3ea572f4b1f72d75876f284a6f322e126cf0355c648"
+    },
+    {
+      "version": "0026",
+      "name": "session_splash_mobile",
+      "sha256": "c512dcfc572a6108a7d770f83e6943c37ec113a56455e62e3626c4261876383d"
+    },
+    {
+      "version": "0027",
+      "name": "session_raw_size_bytes",
+      "sha256": "696e13805586f43d213b7e668c5fcc35edb0048b9b9cde41b1665dd9caf79620"
+    },
+    {
+      "version": "0028",
+      "name": "list_sessions_page_owner",
+      "sha256": "fd5713a3add1a84e0c1bf33e07cee2a46d817a750ab6e398b371779a27e4f286"
+    },
+    {
+      "version": "0029",
+      "name": "session_visibility_shares",
+      "sha256": "abd4e0ba693e5f7df88093ccc36945d4cd1c4e770bc61031bb905862b2af9a0a"
+    },
+    {
+      "version": "0030",
+      "name": "register_user_update_on_sighting",
+      "sha256": "0367dd7c75185bc88dbf37624d1b76cb1c457c29c65f62039650009078c74f9c"
+    },
+    {
+      "version": "0031",
+      "name": "list_users_directory",
+      "sha256": "ddd6546829308b8aff463e794a34ca71bba307658e8c9875c16ff1d3e190a473"
+    },
+    {
+      "version": "0032",
+      "name": "adopt_email_keyed_grants",
+      "sha256": "f89355098a909ffa8e1c4d7eb560431dac3f3d2d32fb9fa5c97cc00b5f1a4a0b"
+    },
+    {
+      "version": "0033",
+      "name": "grant_share_create_only_grantee",
+      "sha256": "f323eeefc726bdb0f791a70fb6d9fb6ec245db3206936598c49a49cbc40d0b79"
+    },
+    {
+      "version": "0034",
+      "name": "user_session_group_placements",
+      "sha256": "a51df674df0fc8f4cc5371e34fb78f31c4650f5b9e2f28d052bd8496b9988de5"
+    },
+    {
+      "version": "0035",
+      "name": "footprint_stat_procs",
+      "sha256": "63dc192cfb61c1de1040f1f1da06895bd09af3fd7daa38c4c726c94e6de20b6e"
+    },
+    {
+      "version": "0036",
+      "name": "session_regeneration",
+      "sha256": "fcb3c0276147e7184b7094e05235578ce5b291223956467e2edfc407c23e07e5"
+    },
+    {
+      "version": "0037",
+      "name": "service_sessions",
+      "sha256": "e84f883d93598a55e1a4b7822c897564fcfb2dcee772654b1e0f39942b3ea81c"
+    },
+    {
+      "version": "0038",
+      "name": "agent_packages",
+      "sha256": "68125c05b1f7aefe30c079bd5ee85a925cdb02590d329864d3b9984518baff6c"
+    },
+    {
+      "version": "0039",
+      "name": "agent_worker_heartbeat_prune",
+      "sha256": "9edbc459eb2be8a320dc17504bd853017357a13dfca23ca6c580455a9eb16604"
+    },
+    {
+      "version": "0040",
+      "name": "worker_registry",
+      "sha256": "722becf23e8ff5bc4c91fd2a7e85ec0e4822678f0a77896bfdb787098254f052"
+    },
+    {
+      "version": "0041",
+      "name": "agent_package_owner_identity",
+      "sha256": "a558908030edc6a4854c636a662add48bb8ba94621b94323da3125d5d4bef91d"
+    },
+    {
+      "version": "0042",
+      "name": "user_role_from_signin",
+      "sha256": "cfef9457d7d02c0d8ff1d09744d20465114e395789f98f868144a002c58b8871"
+    },
+    {
+      "version": "0043",
+      "name": "agent_package_namespaces",
+      "sha256": "48dc9ce5c7fb1d5a7b1a224a61f348305648129093f91cae5a8ba77e73b4a1ad"
+    },
+    {
+      "version": "0044",
+      "name": "list_sessions_page_ms_cursor",
+      "sha256": "0acecb7eb5960d9c85c9a5fa9a41657837732c4be316199b418e2e17bc997f27"
+    },
+    {
+      "version": "0045",
+      "name": "session_canvases",
+      "sha256": "9739410f55b253c61e26e5777b00df614926c45aee7dd0002b3bba5c8f2ca018"
+    },
+    {
+      "version": "0046",
+      "name": "agent_package_delete_blob_refcount",
+      "sha256": "f3a3168bb0140cc3d5f0c4a63d714c589588207dcf9d1218a9b5113019f5718d"
+    },
+    {
+      "version": "0047",
+      "name": "canvas_live_plane",
+      "sha256": "e8a9279a004c84f157fef98772db5cee64e6c281808c4bdcd3647ce41270f736"
+    },
+    {
+      "version": "0048",
+      "name": "canvas_share_links",
+      "sha256": "00ac1175bdb13ca10ea5079252f7571a7a51ac19286d7586b9a23721a3751ec6"
+    },
+    {
+      "version": "0049",
+      "name": "provider_budgets",
+      "sha256": "50881f45c576e25342b8dc7f1c1d1acc4d64ad815656bd8a0d8f2e3d979eb13f"
+    },
+    {
+      "version": "0050",
+      "name": "provider_budget_procs",
+      "sha256": "dbed24809c3cc95d26c881ff90532bf4c654b28f277b4d104437097b567f4034"
+    },
+    {
+      "version": "0051",
+      "name": "provider_budget_runtime",
+      "sha256": "f77ee42a4b65acad7fd57cc9a5802886c8e3df659362e00109a2509a143be3b9"
+    },
+    {
+      "version": "0052",
+      "name": "provider_pause_liveness",
+      "sha256": "d8b2a9628c82d563f51908cd51bc542990b05a04620cfabcaf7b253552ba38ed"
+    },
+    {
+      "version": "0053",
+      "name": "provider_meters",
+      "sha256": "fc90d1cc560e87320378c33fecf3c02b9542825b2c5e33a5431facb9f463863d"
+    },
+    {
+      "version": "0054",
+      "name": "provider_grid_owner",
+      "sha256": "c080a50daaca4609f6e7d0d01173b4f4dcb25bf78476cc02a4f6954fd4dfd265"
+    },
+    {
+      "version": "0055",
+      "name": "provider_grid_owner_label",
+      "sha256": "45c89d2b7da5067bf420a45e175f6432ebc71cd2ac18d4da4a8d2e26e37e89a1"
+    },
+    {
+      "version": "0056",
+      "name": "provider_admission_defaults",
+      "sha256": "d7a31bf66e70413ab97bc6f6b99516b0fe92b116e0f1924b4deb52d580cca673"
+    },
+    {
+      "version": "0057",
+      "name": "provider_system_routing",
+      "sha256": "a1ce51e01a753181c8149e0eda97667538e6325058bf3504d743f637a277a8fa"
+    },
+    {
+      "version": "0058",
+      "name": "legacy_github_provider_migration",
+      "sha256": "8f116d64712a305ed279c78457594eae32fcd0ef38560530a47d2a2692c5b658"
+    },
+    {
+      "version": "0059",
+      "name": "provider_authoritative_routing",
+      "sha256": "a8f493debad1600f1ee16a4240f0f4eeb8d0f2c8f4ff46a29d332caf1a6c276c"
+    },
+    {
+      "version": "0060",
+      "name": "provider_grid_metered_models",
+      "sha256": "4f74ea04f80db6f17a6b26984fcc8438d15f5ac7140c9bcf01289e0d38ca4263"
+    },
+    {
+      "version": "0061",
+      "name": "provider_correctness_fixes",
+      "sha256": "095492f82aea0fe07cea08f2ae30b74567b7639a1c643dabb1789a2391afa2ff"
+    },
+    {
+      "version": "0062",
+      "name": "provider_ledger_base",
+      "sha256": "5ac823ef3b6f1891e7e375afbad93c288417677cb460ce395da5dfe7c1f52dfb"
+    },
+    {
+      "version": "0063",
+      "name": "agent_package_editors",
+      "sha256": "48cb45b8f05a82d468183bfc4a9f98e6cb0af27f62c8b2963be6666cf244983f"
+    },
+    {
+      "version": "0064",
+      "name": "canvas_kv",
+      "sha256": "1e92932217aff935b7b8f119e9833bc03d21dad7005465805d43d5259e39e2e7"
+    },
+    {
+      "version": "0065",
+      "name": "personal_provider_credential_update",
+      "sha256": "0ed4e9113a19aa9f8ffeea6ce91e1c109099ead45db2f3e5f9b3b8b93e218f74"
+    },
+    {
+      "version": "0066",
+      "name": "personal_credential_update_preserves_api_version",
+      "sha256": "8cf165cdd49294fe70845d0eed586d0f2cde04d0b466f108c1777094a8006405"
+    },
+    {
+      "version": "0067",
+      "name": "shared_provider_credential_update",
+      "sha256": "74d1e8d9de0e50ee4d9f42ee74748ffb25acedc33c6e05c819692a3804dd3470"
+    },
+    {
+      "version": "0068",
+      "name": "provider_usage_summary",
+      "sha256": "688b3dcfbbadc3b9d07f54c0bf352a9462bb4e465d5f5bfa4212e70e02ce19ef"
+    },
+    {
+      "version": "0069",
+      "name": "provider_grid_token_split",
+      "sha256": "86f940282b6b79f4af12a45192d1b0834306f00d7b49d62219fe4bdc87e39ff4"
+    },
+    {
+      "version": "0070",
+      "name": "token_total_is_input_plus_output",
+      "sha256": "a0133f1e352483f15f393a06974b050871a287b6e99678f61cd6f3db213861cd"
+    },
+    {
+      "version": "0071",
+      "name": "provider_usage_agents",
+      "sha256": "6cc70543394200901f6807bcd56b2801f8da35a808c4fc1b5d68f36d2c0bc7cc"
+    },
+    {
+      "version": "0072",
+      "name": "session_creation_config",
+      "sha256": "dfa2d47f5911d6e67b62ad47480219a40478c7c85b3b78f3bd5cdddc09a52f58"
+    },
+    {
+      "version": "0073",
+      "name": "live_state",
+      "sha256": "4ae56ca1ebef8f523f9a0d3d7af6b52ced9425234be70ea6e23370386989e3fc"
+    },
+    {
+      "version": "0074",
+      "name": "live_access",
+      "sha256": "4b50ac9337bb279495d335db8e69f73fdfe0870571778d8190caed8567602aaf"
+    },
+    {
+      "version": "0075",
+      "name": "cluster_admin_accounting",
+      "sha256": "2d8e94780ec9b0b3a293b11cc168d9006622005aabc3d513bdde64f358b5f7f8"
+    },
+    {
+      "version": "0076",
+      "name": "preserve_moa_dashboards",
+      "sha256": "4880f4796e46fd01e60595e1d0dfd4452ae73c9fce2013b2c82cf067ed79c386"
+    },
+    {
+      "version": "0077",
+      "name": "feature_flags",
+      "sha256": "830c7418e959b5164ecba7ce29de5b39426590d8fbf1912b4377f298a754dee5"
+    },
+    {
+      "version": "0078",
+      "name": "native_tasks_default_policy",
+      "sha256": "4066bfab72978c42d76cb1f43aca05bdea4260cae8ecaaa6a850d21c097e7353"
+    },
+    {
+      "version": "0079",
+      "name": "base_agent_v2",
+      "sha256": "8a8507eb0a09cdd0bcff1fa0a9eb91faae153d54c0f794950038bbf97a95b79a"
+    },
+    {
+      "version": "0080",
+      "name": "session_page_system_filter",
+      "sha256": "aaa070000dc7836b328d32d112d4c380592a15c5c54fadddc81274c01c07be2c"
+    },
+    {
+      "version": "0081",
+      "name": "model_event_logging_flag",
+      "sha256": "024b34c65edfb16fc43d0f38a97d3f36347fe558c1d50ba97ede170e854bb853"
+    },
+    {
+      "version": "0082",
+      "name": "turn_control",
+      "sha256": "879a5f2c8361d48914187e662c3c5a69884588314509627cd5d0b98821b8df72"
+    },
+    {
+      "version": "0083",
+      "name": "turn_control_convert",
+      "sha256": "7a4720bb668682d9d029d2e217892915e24af21efcf55282db9ad850818c9d35"
+    },
+    {
+      "version": "0084",
+      "name": "motd",
+      "sha256": "11b2245daa10c12bd9069788f2bdc18299ba672155d85ad9f21642dcf6ffc9e5"
+    },
+    {
+      "version": "0085",
+      "name": "motd_history",
+      "sha256": "868281072a487f0a9d177ec604ee0f7334523ad99edb72070393c87f5052ec87"
+    },
+    {
+      "version": "0086",
+      "name": "motd_scheduling",
+      "sha256": "b0892f01505a53fe9ebb865f645b07b4467eca9f109b8485c4d10e5867a8de9c"
+    },
+    {
+      "version": "0087",
+      "name": "motd_supersession",
+      "sha256": "ca95da145e600888096a19027bfa9a3b61410066956a487030320d3225bf043d"
+    },
+    {
+      "version": "0088",
+      "name": "workflow",
+      "sha256": "79300f9e4e99f3fe1a972ea8af7171325d34b1cf2001ff3fc2715f4a704d752f"
+    },
+    {
+      "version": "0089",
+      "name": "workflow_session_names",
+      "sha256": "227ab28f9b17e998bea460336a0a8a5a98505e75916889e72b0e3adab916e33e"
+    },
+    {
+      "version": "0090",
+      "name": "workflow_carry",
+      "sha256": "307c29d27a4fc221c8850c229ca57b1fa51b0eeb800f97160b2daa6d1fb042ce"
+    },
+    {
+      "version": "0091",
+      "name": "workflow_approvals",
+      "sha256": "d254f1fa0bbed8fd07965beb813ac7577a132f3b5d2f963bb0920f79262251ac"
+    },
+    {
+      "version": "0093",
+      "name": "session_summary_title_guard",
+      "sha256": "274d678a425a8a3dcd50955d8faeae12d81518935fbc7594f1ca9f0136187e96"
+    },
+    {
+      "version": "0094",
+      "name": "session_resurrection",
+      "sha256": "ba79806ab22a42b25b653a0624a079b3c036359bcaae9e2df7578e8c69b63966"
+    },
+    {
+      "version": "0095",
+      "name": "canvas_ten_slots",
+      "sha256": "0c2e195a4c1cae59b22bdb12387cec091b29f944a650395959b7720028089ba8"
+    },
+    {
+      "version": "0096",
+      "name": "workflow_outcome_retention",
+      "sha256": "a2c9edf2b192ebe1f0f8efe7d30c9fd19ab4eb770acde9dbf50e2bcaa901d837"
+    },
+    {
+      "version": "0097",
+      "name": "provider_inference_operations",
+      "sha256": "9a3b1d6ff479c5fc550f134574c15b51901408d89423af9e6cc581322c23feef"
+    },
+    {
+      "version": "0098",
+      "name": "cluster_decision_default",
+      "sha256": "d22b4eee1237f726a3f8eb06136622c2418709c289b7c66c81997be2dadeb44a"
+    },
+    {
+      "version": "0099",
+      "name": "workflow_decision_runtime",
+      "sha256": "47566dabe3bb56e8e5cd5570a246944b890e01dcfc0b5ee02fe494f8b055291b"
+    },
+    {
+      "version": "0100",
+      "name": "decision_provider_identity",
+      "sha256": "27317fc48ef8ca07e26bfffbf8634267faa7db5f7172bbec511033b0be54987f"
+    },
+    {
+      "version": "0101",
+      "name": "provider_inference_latency",
+      "sha256": "c9b3571964f815659461388e1df34971e501d57703d9227adda896a665afe488"
+    },
+    {
+      "version": "0102",
+      "name": "decision_default_provider_routing",
+      "sha256": "6536ff9e3038a1ac2cfb445b732ac836f38c698ee405467a6192e7a3b8d44edb"
+    },
+    {
+      "version": "0103",
+      "name": "workflow_child_workflows",
+      "sha256": "ea23acd2b072fe64df2a1b7e515dd5236e42812898802e7f413fa5530b16eb21"
+    },
+    {
+      "version": "0104",
+      "name": "workflow_rerun",
+      "sha256": "0198dca40fe9724827562c402f885d1314ca4ab1289c81fc6a78253e4a653de6"
+    },
+    {
+      "version": "0105",
+      "name": "session_catalog_perf_and_event_notify",
+      "sha256": "237135e30a024cbd71cea608e22500d10d4d60bab97bad4f48c3a43171cc94b9"
+    },
+    {
+      "version": "0106",
+      "name": "copilot_sdk_v2_flag",
+      "sha256": "7517873028a7bd4d66d1eec74de3f915128c2a7c2ebf713dc4925e7655b36cf9"
+    },
+    {
+      "version": "0107",
+      "name": "turn_control_soft_delete",
+      "sha256": "46df6cb303897b33d332b56aaa7e288160c88bc6e678f9f4d61bb7185bbb67a1"
+    },
+    {
+      "version": "0108",
+      "name": "decision_performance",
+      "sha256": "5d164340d11c72518f6f0de0d9803f91314614064516e4ce9802ff2fcbc6f438"
+    },
+    {
+      "version": "0109",
+      "name": "turn_control_attempt_fence",
+      "sha256": "1ed2a3ee17b6da740402728e8e555206b02e036e0aeb88490d110e8ef2942c30"
+    },
+    {
+      "version": "0110",
+      "name": "session_events_after_seq_zero",
+      "sha256": "f8f48bfe968ef0e37af3b540aa26f7cdefadd3a4c5a28664136700852115f9ba"
+    },
+    {
+      "version": "0111",
+      "name": "provider_delete_moves_sessions",
+      "sha256": "661d5b6a7d661a120b2ffc82b714e7aab8e33c11e5de45c75f7dfaa25dc6d426"
+    },
+    {
+      "version": "0112",
+      "name": "webhooks",
+      "sha256": "a35b530d676490ba017979ee64de65abd474cc5f46b7e7bf885254b2a1f16612"
+    }
+  ]
+}

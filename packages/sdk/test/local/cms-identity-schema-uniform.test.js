@@ -1,14 +1,15 @@
 /**
- * One CMS schema for every deployment: Run-as-me's migrations 0113-0116 run whether PILOTSWARM_IDENTITY_SESSIONS is on
+ * One CMS schema for every deployment: the identity migrations 0114-0116 run whether PILOTSWARM_IDENTITY_SESSIONS is on
  * or off, and they are inert while it is off.
  *
  * 1. Golden: with the flag off, the managed-session results of cms_list_session_groups (both overloads),
  *    cms_list_group_sessions and cms_place_sessions_in_group on the full schema equal those on the pre-Run-as-me schema
  *    (core migrations through 0112 only, byte-identical to main's). Both schemas get the same managed sessions, owners,
- *    shares, groups, placements and deletions; timestamps are then set to the same values so rows compare exactly.
+ *    shares, groups, placements and deletions, written on main; the full schema then takes the identity migrations
+ *    (the one-time main upgrade); timestamps are then set to the same values so rows compare exactly.
  * 2. Empty: after migration and ordinary managed-session activity through the catalog with the flag off, every identity
  *    table exists and holds nothing (the emergency-stop table holds only its seeded "not stopped" row), the token tables
- *    keep forced row security, and every session reads identity_mode 'default' with no identity provider or subject.
+ *    keep forced row security, and every session is bound to "default" with the "ambient" pin and no owner pair.
  * 3. Timing (logs only, never asserts a duration): the listing functions on a few thousand managed sessions, base
  *    against full schema; their results are compared as in 1.
  *
@@ -26,7 +27,7 @@ import { rootBinding } from "../helpers/identity-root-src.js";
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
-const IDENTITY_VERSIONS = ["0113", "0114", "0115", "0116", "0117", "0118", "0119", "0120", "0121"];
+const IDENTITY_VERSIONS = ["0114", "0115", "0116"];
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
 const P = "uniform";
 const USERS = {
@@ -52,8 +53,9 @@ async function migrateBase(pool, schema) {
     await runMigrations(pool, schema, core, SEED);
 }
 
+/** The identity migrations on top: a populated main schema is bound once to the implicit default (ambient pin). */
 async function migrateFull(pool, schema) {
-    await runMigrations(pool, schema, CMS_MIGRATIONS(schema), SEED);
+    await runMigrations(pool, schema, CMS_MIGRATIONS(schema, { identityUpgrade: { identity: "default" } }), SEED);
 }
 
 /** Give every session and group the same timestamps in either schema (a function of its id's rank). */
@@ -194,14 +196,15 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         const base = newSchema("base");
         const full = newSchema("full");
         await migrateBase(pool, base);
+        await migrateBase(pool, full);
+        // The same rows written on main in both; then the full schema takes the identity migrations (the main upgrade).
+        const ids = makeIds(40);
+        await seed(pool, base, ids);
+        await seed(pool, full, ids);
         await migrateFull(pool, full);
         const applied = async (schema) => (await pool.query(`SELECT version FROM "${schema}".schema_migrations ORDER BY version`)).rows.map((r) => r.version);
         expect((await applied(base)).some((v) => IDENTITY_VERSIONS.includes(v))).toBe(false);
         expect((await applied(full)).filter((v) => IDENTITY_VERSIONS.includes(v))).toEqual(IDENTITY_VERSIONS);
-
-        const ids = makeIds(40);
-        await seed(pool, base, ids);
-        await seed(pool, full, ids);
         // Deletions before and after placement: a deleted session is neither placed nor listed, in either schema.
         for (const schema of [base, full]) await pool.query(`SELECT "${schema}".cms_soft_delete_session($1)`, [ids.sessions[6]]);
         const placedBase = await runPlacements(pool, base, ids);
@@ -225,9 +228,9 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         expect(listedBase[`groups:alice:false`].rows.some((g) => g.member_count > 0)).toBe(true);
         expect(listedBase[`members:${ids.g("a")}:alice`].rows.length).toBeGreaterThan(0);
         expect(listedBase[`members:${ids.g("d")}:carol`].rows.length).toBeGreaterThan(0);
-        // Every session of the full schema is managed, with no identity.
-        const { rows } = await pool.query(`SELECT DISTINCT identity_mode, identity_provider, identity_subject FROM "${full}".sessions`);
-        expect(rows).toEqual([{ identity_mode: "default", identity_provider: null, identity_subject: null }]);
+        // Every session of the full schema is an ordinary one bound to the default and the ambient pin, with no owner pair.
+        const { rows } = await pool.query(`SELECT DISTINCT identity, identity_binding, identity_provider, identity_subject FROM "${full}".sessions`);
+        expect(rows).toEqual([{ identity: "default", identity_binding: "ambient", identity_provider: null, identity_subject: null }]);
     });
 
     it("empty: with the flag off the identity tables exist and stay empty through managed-session activity", { timeout: 300_000 }, async () => {
@@ -269,7 +272,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             expect(await catalog.getSessionIdentity(other)).toBeNull();
 
             const tables = ["identity_token_requests", "identity_token_handoffs", "identity_tokens", "identity_token_waiting",
-                "identity_token_generations", "identity_token_owner_generations", "identity_tool_calls", "identity_runasme_eligibility"];
+                "identity_token_generations", "identity_token_owner_generations", "identity_tool_calls", "identity_eligibility"];
             for (const table of tables) {
                 const { rows: [{ present }] } = await pool.query(`SELECT to_regclass($1) IS NOT NULL AS present`, [`${S}.${table}`]);
                 expect(present, table).toBe(true);
@@ -285,8 +288,8 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             expect(fenced.map((r) => [r.relname, r.relrowsecurity, r.relforcerowsecurity])).toEqual([
                 ["identity_token_handoffs", true, true], ["identity_token_requests", true, true],
                 ["identity_token_waiting", true, true], ["identity_tokens", true, true]]);
-            const { rows: modes } = await pool.query(`SELECT DISTINCT identity_mode, identity_provider, identity_subject FROM ${S}.sessions`);
-            expect(modes).toEqual([{ identity_mode: "default", identity_provider: null, identity_subject: null }]);
+            const { rows: modes } = await pool.query(`SELECT DISTINCT identity, identity_binding, identity_provider, identity_subject FROM ${S}.sessions`);
+            expect(modes).toEqual([{ identity: "default", identity_binding: "ambient", identity_provider: null, identity_subject: null }]);
         } finally {
             await catalog.close();
         }
@@ -298,7 +301,8 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
         const base = newSchema("tbase");
         const full = newSchema("tfull");
         await migrateBase(pool, base);
-        await migrateFull(pool, full);
+        // Rows are written on main in both; the full schema then takes the identity migrations (below).
+        await migrateBase(pool, full);
         const prefix = `t${tag()}`;
         const groups = [0, 1, 2, 3, 4].map((k) => `${prefix}-g${k}`);
         const time = async (fn) => {
@@ -326,6 +330,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             await pool.query(`UPDATE ${S}.sessions SET group_id = $1::text || '-g' || (substring(session_id from '[0-9]+$')::int % 5),
                                 state = (ARRAY['running','idle','waiting','completed','failed','cancelled'])[1 + substring(session_id from '[0-9]+$')::int % 6]
                                WHERE session_id LIKE $1::text || '-s%'`, [prefix]);
+            if (schema === full) await migrateFull(pool, full);
             const created = Date.now() - t0;
             const place = [];
             for (let k = 0; k < groups.length; k++) {

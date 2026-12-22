@@ -2,21 +2,22 @@
  * Requirement 2, "Provider pins survive restart", on the real SessionManager, the real PgSessionCatalog and the real
  * migrations. Only the Copilot client (the model) is faked.
  *
- * A session tree is pinned at root creation to the provider binding of its identity (a stable non-secret key: ambient,
- * owner-token broker, or a digest of a custom provider). Children inherit the key unchanged and Workflow runs copy it.
- * A new process whose sealed registry gives the same identity id another provider, with the mode unchanged, refuses the
- * tree with IDENTITY_LOOKUP_UNAVAILABLE before any provider call, client open, event, write or enqueue. Only rows proven
- * to predate the pin (migration 0121) use the historical mode mapping; a NULL key alone is not proof and refuses.
+ * A session tree is pinned at root creation to the provider binding of its identity (a stable non-secret key of a
+ * built-in provider: ambient or owner-token broker; custom provider binding is disabled). Children inherit the key
+ * unchanged and Workflow runs copy it. A new process whose sealed registry gives the same identity id another provider,
+ * with the mode unchanged, refuses the tree with IDENTITY_LOOKUP_UNAVAILABLE before any provider call, client open,
+ * event, write or enqueue. Storage never supplies a key: a root without one is refused (CMS 0114).
  *
  * - B1: same-mode provider swap on resume of a root: ambient -> custom P, and custom A -> custom B.
  * - B2: the same for an existing child, a Workflow agent step and a Workflow run of that tree; a new child or step under
  *   the changed binding is refused at create, before its row, its prompt or any event.
  * - B3: an unchanged binding resumes across a restart, also when only label, sharing or policy changed.
- * - B4: proven legacy rows (written before 0121) behave as today while the provider is the one their mode implies, and
- *   are refused after a change; a named row written after 0121 without a key (unproven NULL) is refused.
- * - B5: a stored key that no registered provider has is refused, never defaulted.
- * - M: migration 0121: the column, inheritance, the writer's request for exactly its session id, immutability and the
- *   Workflow run copy.
+ * - B4: rows of a main 0112 database, bound once by the upgrade to the default and the ambient pin, resume in a new
+ *   process; after a provider change they are refused, never rebound.
+ * - B5: a stored key that the registered identity's provider does not have is refused, never defaulted; a malformed or
+ *   custom key cannot be stored.
+ * - M: migration 0114: the column, inheritance, the writer's request for exactly its session id (none: refused),
+ *   immutability and the Workflow run copy.
  *
  * Synthetic values only. Run: npx vitest run test/local/identity-req-binding.test.js
  */
@@ -187,17 +188,30 @@ describe("Provider pins survive restart", () => {
         const refusedCreate = await caught(() => setup.catalog.createSession(sessionId, { owner: ALICE, ...custom }));
         expect(refusedCreate?.code, String(refusedCreate?.message)).toBe("IDENTITY_BINDING_REQUIRED");
         expect(await storedBinding(db, env.cmsSchema, sessionId)).toBeUndefined();
-        // A row that an earlier build stored with that custom key (written here with the triggers bypassed, as B5 does).
+        // A row that an earlier build stored with that custom key. CMS 0114 cannot store one (the pin check refuses it even
+        // with the triggers bypassed); the check is lifted for this one write and restored for new rows (NOT VALID).
         await setup.catalog.createSession(sessionId, { owner: ALICE, ...rootBinding("default") });
+        const S = `"${env.cmsSchema}"`;
         const c = await db.connect();
         try {
             await c.query("BEGIN");
             await c.query("SET LOCAL session_replication_role = replica");
-            await c.query(`UPDATE "${env.cmsSchema}".sessions SET identity = 'y', identity_binding = $2 WHERE session_id = $1`, [sessionId, custom.identityPin]);
+            await expect(c.query(`UPDATE ${S}.sessions SET identity = 'y', identity_binding = $2 WHERE session_id = $1`, [sessionId, custom.identityPin]))
+                .rejects.toThrow(/sessions_identity_binding_check/);
+            await c.query("ROLLBACK");
+            await c.query("BEGIN");
+            await c.query("SET LOCAL session_replication_role = replica");
+            const { rows: [check] } = await c.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+                WHERE conname = 'sessions_identity_binding_check' AND conrelid = '${S}.sessions'::regclass`);
+            await c.query(`ALTER TABLE ${S}.sessions DROP CONSTRAINT sessions_identity_binding_check`);
+            await c.query(`UPDATE ${S}.sessions SET identity = 'y', identity_binding = $2 WHERE session_id = $1`, [sessionId, custom.identityPin]);
+            await c.query(`ALTER TABLE ${S}.sessions ADD CONSTRAINT sessions_identity_binding_check ${check.def} NOT VALID`);
             await c.query("COMMIT");
         } finally { c.release(); }
-        const pinned = (await setup.catalog.getSessionIdentity(sessionId))?.binding;
+        // The stored pin is the custom key; the catalog reports no identity for it (not a built-in pin: fail closed).
+        const pinned = await storedBinding(db, env.cmsSchema, sessionId);
         expect(pinned).toBe(custom.identityPin);
+        expect(await setup.catalog.getSessionIdentity(sessionId)).toBeNull();
         // 3a-1 (blocker 4): a custom provider binds nothing; its stored custom key never resolves, so even the process
         // that pinned it refuses the turn before any provider call, client open or event.
         providerCalls.length = 0;
@@ -226,7 +240,8 @@ describe("Provider pins survive restart", () => {
         expect(same.opened).toEqual([]);
         expect(providerCalls).toEqual([]);
         expect(pinned).toMatch(CUSTOM_KEY);
-        expect((await same.catalog.getSessionIdentity(sessionId))?.binding).toBe(pinned);
+        expect(await storedBinding(db, env.cmsSchema, sessionId)).toBe(pinned);
+        expect(await same.catalog.getSessionIdentity(sessionId)).toBeNull();
     });
 
     it("B2 a child, a Workflow agent step and a Workflow run of the tree are refused after the swap; a new child or step is refused at create", { timeout: TIMEOUT }, async () => {
@@ -309,58 +324,52 @@ describe("Provider pins survive restart", () => {
         expect(kept.opened).toEqual([["resume", child]]);
     });
 
-    it("B4 proven legacy rows (before 0121) behave as today until the provider changes; an unproven NULL key is refused", { timeout: TIMEOUT }, async () => {
+    it("B4 rows of a main 0112 database are bound once by the upgrade and resume; a later provider change refuses them, never rebinds", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const dir = stateDir("b4");
         const db = getPool();
         const schema = `idb_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
         schemas.push(schema);
         const S = `"${schema}"`;
-        const named = async (db, sessionId, identityId, parent = null) => {
-            const c = await db.connect();
-            try {
-                await c.query("BEGIN");
-                if (identityId) await c.query("SELECT set_config('pilotswarm.identity_id', $1, true)", [`${identityId}\x1f${sessionId}`]);
-                await c.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, [sessionId, parent]);
-                await c.query("COMMIT");
-            } finally { c.release(); }
-        };
-        // Rows written before 0121: a named root, its child, and a sentinel root.
-        await runMigrations(db, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0120"), SEED);
-        await named(db, "leg-root", "x");
-        await named(db, "leg-child", null, "leg-root");
-        await named(db, "leg-sentinel", null);
-        await runMigrations(db, schema, CMS_MIGRATIONS(schema), SEED);
-        for (const id of ["leg-root", "leg-child", "leg-sentinel"]) expect(await storedBinding(db, schema, id)).toBe("legacy:ambient");
-        // After 0121: a named root whose writer did not pin a key (an older writer): NULL, unproven.
-        await named(db, "late-root", "x");
-        expect(await storedBinding(db, schema, "late-root")).toBeNull();
+        // A main 0112 database with a root and its child, written by main's own procedure (no identity of any kind).
+        await db.query(`CREATE SCHEMA ${S}`);
+        await runMigrations(db, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112"), SEED);
+        await db.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["main-root"]);
+        await db.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["main-child", "main-root"]);
 
         sealRegistry(AMBIENT("x"));
         const today = await workerProcess(env, dir, cleanup, schema);
-        // 3a-1 (blocker 4): a legacy key is not a built-in pin; a row that carries one resolves to nothing and is refused
-        // even while the provider is the one its mode implies (the name alone never resolves).
-        for (const id of ["leg-root", "leg-child"]) {
-            const legacy = await caught(() => turn(today.manager, id, 0));
-            expect(legacy?.code, `${id}: ${legacy?.message}`).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
-        }
-        expect(today.opened).toEqual([]);
-        const unproven = await caught(() => turn(today.manager, "late-root", 0));
-        expect(unproven?.code, String(unproven?.message)).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
-        expect(today.opened.map(([, id]) => id)).not.toContain("late-root");
+        const bound = async () => (await db.query(`SELECT session_id, identity, identity_binding FROM ${S}.sessions ORDER BY 1`)).rows;
+        expect(await bound()).toEqual([
+            { session_id: "main-child", identity: "default", identity_binding: "ambient" },
+            { session_id: "main-root", identity: "default", identity_binding: "ambient" },
+        ]);
+        await turn(today.manager, "main-root", 0);
+        await turn(today.manager, "main-child", 0);
+        expect(today.opened).toEqual([["create", "main-root"], ["create", "main-child"]]);
+        for (const id of ["main-root", "main-child"]) await today.manager.dropWarmSession(id);
 
+        // The default identity now has another provider: the bound rows are refused, and nothing rebinds them.
         providerCalls.length = 0;
-        sealRegistry(CUSTOM("x", "provider-p"));
+        resetIdentityRegistryForTests();
+        registerIdentity({ id: "default", label: "Default", provider: customProvider("provider-p"), default: true });
+        registerIdentity(AMBIENT("x"));
+        declareNoInteractionPolicy();
+        sealIdentityRegistry();
         const swapped = await workerProcess(env, dir, cleanup, schema);
-        for (const id of ["leg-root", "leg-child"]) {
+        for (const id of ["main-root", "main-child"]) {
             const refused = await caught(() => turn(swapped.manager, id, 1));
             expect(refused?.code, `${id}: ${refused?.message}`).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
         }
         expect(swapped.opened).toEqual([]);
         expect(providerCalls).toEqual([]);
+        expect(await bound()).toEqual([
+            { session_id: "main-child", identity: "default", identity_binding: "ambient" },
+            { session_id: "main-root", identity: "default", identity_binding: "ambient" },
+        ]);
     });
 
-    it("B5 a stored key no registered provider has is refused, never defaulted; a malformed key cannot be stored", { timeout: TIMEOUT }, async () => {
+    it("B5 a stored key the identity's provider does not have is refused, never defaulted; a malformed or custom key cannot be stored", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const dir = stateDir("b5");
         const db = getPool();
@@ -369,21 +378,25 @@ describe("Provider pins survive restart", () => {
         const sessionId = randomUUID();
         await setup.catalog.createSession(sessionId, { owner: ALICE, ...rootBinding("x") });
         expect(await storedBinding(db, env.cmsSchema, sessionId)).toBe("ambient");
-        // Bypass the triggers as a superuser would; the shape check still holds.
+        // Bypass the triggers as a superuser would: the other built-in key (with the owner pair its shape needs) is
+        // storable, and it is not the provider of x. A malformed or custom key fails the shape check.
         const c = await db.connect();
         try {
             await c.query("BEGIN");
             await c.query("SET LOCAL session_replication_role = replica");
-            await c.query(`UPDATE "${env.cmsSchema}".sessions SET identity_binding = $2 WHERE session_id = $1`, [sessionId, `custom:${"0".repeat(64)}`]);
+            await c.query(`UPDATE "${env.cmsSchema}".sessions SET identity_binding = 'owner-token-broker', identity_provider = 'test', identity_subject = 'alice'
+                WHERE session_id = $1`, [sessionId]);
             await c.query("COMMIT");
         } finally { c.release(); }
-        const c2 = await db.connect();
-        try {
-            await c2.query("BEGIN");
-            await c2.query("SET LOCAL session_replication_role = replica");
-            await expect(c2.query(`UPDATE "${env.cmsSchema}".sessions SET identity_binding = 'whatever' WHERE session_id = $1`, [sessionId]))
-                .rejects.toThrow(/sessions_identity_binding_shape/);
-        } finally { await c2.query("ROLLBACK").catch(() => {}); c2.release(); }
+        for (const key of ["whatever", `custom:${"0".repeat(64)}`, "legacy:ambient"]) {
+            const c2 = await db.connect();
+            try {
+                await c2.query("BEGIN");
+                await c2.query("SET LOCAL session_replication_role = replica");
+                await expect(c2.query(`UPDATE "${env.cmsSchema}".sessions SET identity_binding = $2, identity_provider = NULL, identity_subject = NULL WHERE session_id = $1`, [sessionId, key]))
+                    .rejects.toThrow(/sessions_identity_binding_check/);
+            } finally { await c2.query("ROLLBACK").catch(() => {}); c2.release(); }
+        }
 
         providerCalls.length = 0;
         const worker = await workerProcess(env, dir, cleanup);
@@ -435,7 +448,7 @@ describe("Provider pins survive restart", () => {
         expect(await storedBinding(db, env.cmsSchema, child)).toBe("ambient");
     });
 
-    it("M migration 0121: a root takes the key its writer requested for exactly its id; children inherit; the key and the run copy never change", { timeout: TIMEOUT }, async () => {
+    it("M migration 0114: a root takes the key its writer requested for exactly its id, or is refused; children inherit; the key and the run copy never change", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const db = getPool();
         const S = `"${env.cmsSchema}"`;
@@ -443,11 +456,13 @@ describe("Provider pins survive restart", () => {
         const setup = await workerProcess(env, stateDir("m"), cleanup);
         const cols = (await db.query(`SELECT table_name, column_name FROM information_schema.columns
             WHERE table_schema = $1 AND column_name = 'identity_binding'`, [env.cmsSchema])).rows.map((r) => `${r.table_name}.${r.column_name}`);
-        expect(cols.sort()).toEqual(["sessions.identity_binding", "workflow_runs.identity_binding"]);
+        // The upgrade record (identity_main_upgrade) names the pin it bound main's rows to.
+        expect(cols.sort()).toEqual(["identity_main_upgrade.identity_binding", "sessions.identity_binding", "workflow_runs.identity_binding"]);
         const create = async (sessionId, { request, parent = null } = {}) => {
             const c = await db.connect();
             try {
                 await c.query("BEGIN");
+                if (!parent) await c.query("SELECT set_config('pilotswarm.identity_id', $1, true)", [`x\x1f${sessionId}`]);
                 if (request) await c.query("SELECT set_config('pilotswarm.identity_binding', $1, true)", [request]);
                 await c.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, [sessionId, parent]);
                 await c.query("COMMIT");
@@ -456,20 +471,21 @@ describe("Provider pins survive restart", () => {
         const id = () => `m-${randomUUID()}`;
         const root = id(); const stray = id(); const legacyClaim = id(); const child = id();
         await create(root, { request: `${root}\x1fambient` });
-        await create(stray, { request: `someone-else\x1fambient` });
-        await create(legacyClaim, { request: `${legacyClaim}\x1flegacy:ambient` });
+        // No default at storage: a root whose key request names another session, or a legacy key, is refused, no row.
+        await expect(create(stray, { request: `someone-else\x1fambient` })).rejects.toThrow(/IDENTITY_BINDING_REQUIRED: root session .* has no provider pin/);
+        await expect(create(legacyClaim, { request: `${legacyClaim}\x1flegacy:ambient` })).rejects.toThrow(/IDENTITY_BINDING_REQUIRED: root session .* has no provider pin/);
         await create(child, { parent: root });
         expect(await storedBinding(db, env.cmsSchema, root)).toBe("ambient");
-        expect(await storedBinding(db, env.cmsSchema, stray)).toBeNull();
-        expect(await storedBinding(db, env.cmsSchema, legacyClaim)).toBeNull();
+        expect(await storedBinding(db, env.cmsSchema, stray)).toBeUndefined();
+        expect(await storedBinding(db, env.cmsSchema, legacyClaim)).toBeUndefined();
         expect(await storedBinding(db, env.cmsSchema, child)).toBe("ambient");
         // A child never takes another key than its parent's.
         await expect(create(id(), { parent: root, request: "x" })).resolves.toBeUndefined();
         const other = id();
         await expect(create(other, { parent: root, request: `${other}\x1fowner-token-broker` })).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
-        // Immutable, also from NULL.
+        // Immutable.
         await expect(db.query(`UPDATE ${S}.sessions SET identity_binding = 'owner-token-broker' WHERE session_id = $1`, [root])).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
-        await expect(db.query(`UPDATE ${S}.sessions SET identity_binding = 'ambient' WHERE session_id = $1`, [stray])).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
+        await expect(db.query(`UPDATE ${S}.sessions SET identity_binding = 'owner-token-broker' WHERE session_id = $1`, [child])).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
         // A Workflow run copies its Workflow session's key at insert, whatever the insert supplies, and keeps it.
         const workflowSessionId = randomUUID();
         expect(await setup.catalog.createWorkflowSession(workflowSessionId, { parentSessionId: root, owner: null,

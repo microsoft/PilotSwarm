@@ -86,11 +86,11 @@ async function fixture(env) {
     };
     const wfA = await workflow(s.rootA);
     const wfM = await workflow(s.managedA);
-    const identity = async sessionId => (await q("SELECT identity_mode, COALESCE(root_session_id, session_id) AS root FROM SCHEMA.sessions WHERE session_id = $1", [sessionId]))[0];
-    // The synthetic identities are what the test claims they are.
-    expect(await identity(wfA.workflowSessionId)).toEqual({ identity_mode: "user", root: s.rootA });
-    expect(await identity(s.childA2)).toEqual({ identity_mode: "user", root: s.rootA2 });
-    expect(await identity(wfM.workflowSessionId)).toEqual({ identity_mode: "default", root: s.managedA });
+    const identity = async sessionId => (await q("SELECT identity_binding, COALESCE(root_session_id, session_id) AS root FROM SCHEMA.sessions WHERE session_id = $1", [sessionId]))[0];
+    // The synthetic identities are what the test claims they are: owner-bound trees on the broker pin, managed on ambient.
+    expect(await identity(wfA.workflowSessionId)).toEqual({ identity_binding: "owner-token-broker", root: s.rootA });
+    expect(await identity(s.childA2)).toEqual({ identity_binding: "owner-token-broker", root: s.rootA2 });
+    expect(await identity(wfM.workflowSessionId)).toEqual({ identity_binding: "ambient", root: s.managedA });
     const refusal = (code, winner) => ({ result: { outcome: code, resultKind: "runtime_error",
         valueText: canonicalJson({ code, message: code }), winner } });
     let ordinal = 0;

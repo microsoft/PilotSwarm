@@ -553,7 +553,8 @@ describe("turn control procedures (migration 0082)", () => {
             await q("SELECT SCHEMA.cms_set_active_turn_index($1, 6)", ["legacy"]);
             expect((await q("SELECT to_regproc($1) AS f", [`"${schema}".cms_turn_start`])).rows[0].f).toBe(null);
 
-            await runCmsMigrations(pool, schema);
+            // The row predates the identity migrations: the one-time upgrade binds it to the default, as the catalog does.
+            await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();
             try {

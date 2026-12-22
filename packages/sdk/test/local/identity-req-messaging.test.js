@@ -388,17 +388,15 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
             await expectRefused("unreadable target identity", "d1", "d2");
             // Unreadable sender/replier binding.
             await expectRefused("unreadable sender identity", "d2", "d1");
-            // 3a-1: a legacy sentinel name is no registered identity, whatever its pin (the built-in one it was created
-            // with, or the legacy key migration 0121 backfills): unresolved, so the message is refused both ways.
-            await raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]);
-            await expectRefused("legacy sentinel name (built-in pin)", "d1", "d2");
-            await raw(`UPDATE ${S} SET identity_binding = 'legacy:ambient' WHERE session_id = $1`, [fx.ids.d2]);
-            await expectRefused("legacy sentinel name (legacy pin)", "d1", "d2");
-            await expectRefused("legacy sentinel sender/replier", "d2", "d1");
+            // No sentinel can be stored (CMS 0114 stores exact names only), so no legacy pin can bind.
+            await expect(raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]))
+                .rejects.toThrow(/sessions_identity_name_check/);
 
-            // Missing binding: an older catalog row with no identity mode (the column constraint is lifted for the test).
-            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_mode DROP NOT NULL`);
-            await raw(`UPDATE ${S} SET identity_mode = NULL WHERE session_id = $1`, [fx.ids.d2]);
+            // Missing binding: a row with no provider pin (the column constraint is lifted for the test).
+            await raw(`UPDATE ${S} SET identity = 'default' WHERE session_id = $1`, [fx.ids.d2]);
+            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_binding DROP NOT NULL`);
+            await raw(`ALTER TABLE ${S} DROP CONSTRAINT sessions_identity_owner_check`);
+            await raw(`UPDATE ${S} SET identity_binding = NULL WHERE session_id = $1`, [fx.ids.d2]);
             expect(await fx.catalog.getSessionIdentity(fx.ids.d2)).toBeNull();
             expect(await fx.catalog.getSession(fx.ids.d2)).toBeTruthy();
             await expectRefused("missing target identity", "d1", "d2");
@@ -415,8 +413,8 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
                 { requestId: "r1", fromSessionId: fx.ids.d1, toSessionId: fx.ids.me1, body: "b" })).rejects.toMatchObject({ code: "IDENTITY_LOOKUP_UNAVAILABLE" });
             expect(fx.enqueued.length - before, "lookup unavailable: zero enqueues/wakes").toBe(0);
         } finally {
-            await raw(`DELETE FROM ${S} WHERE identity_mode IS NULL`).catch(() => {});
-            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_mode SET NOT NULL`).catch(() => {});
+            await raw(`DELETE FROM ${S} WHERE identity_binding IS NULL`).catch(() => {});
+            await raw(`ALTER TABLE ${S} ALTER COLUMN identity_binding SET NOT NULL`).catch(() => {});
             await fx.close();
         }
     }, TIMEOUT);

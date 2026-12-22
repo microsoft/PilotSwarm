@@ -10,8 +10,8 @@
  *      session list, the canvas link at the catalog and the portal, and the portal with ownership enforcement off);
  *      no new share, link or shared visibility is taken, also at create; the owner keeps full access.
  *   3. x and y allowed again: the old grants, visibility and links apply again.
- * Controls: the "default" tree keeps everything throughout. A legacy row ('@legacy-default', an old writer's create) is
- * unresolved under 3a-1 (a sentinel name never resolves, whatever its pin): private and unshareable throughout (BC2).
+ * Control: the "default" tree keeps everything throughout. An old writer's create that names no identity is refused (no
+ * row: storage supplies no identity, CMS 0114), so there is no legacy row to keep.
  *
  * Synthetic values only. Nothing is faked but the portal's transport edge: real migrations, catalog, triggers, access
  * predicate, management client listing, agent tool and portal decision.
@@ -89,13 +89,10 @@ describe("row 9: a no-sharing identity hides its grants, shared visibility and p
         await catalog.createSession("x1", { owner: alice, ...rootBinding("x") });
         await catalog.createSession("x1c", { owner: alice, parentSessionId: "x1" });
         await catalog.createSession("y1", { owner: alice, ...rootBinding("y") });
-        // A legacy row: an old writer's create (no identity request) is stored as '@legacy-default'.
-        await pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["L1"]);
-        expect((await pool.query(`SELECT identity FROM ${S}.sessions WHERE session_id = 'L1'`)).rows[0].identity).toBe("@legacy-default");
-        // Its owner is alice (an old writer recorded the owner separately), so the test can tell "private" from "refused to all".
-        await pool.query(`INSERT INTO ${S}.session_owners (session_id, user_id)
-            SELECT 'L1', user_id FROM ${S}.users WHERE provider = $1 AND subject = $2`, [alice.provider, alice.subject]);
-        expect(Number((await pool.query(`SELECT count(*) FROM ${S}.session_owners WHERE session_id = 'L1'`)).rows[0].count)).toBe(1);
+        // An old writer's create (no identity request) is refused at storage: no row, nothing to share.
+        await expect(pool.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["L1"]))
+            .rejects.toThrow(/IDENTITY_BINDING_REQUIRED: root session L1 has no identity name/);
+        expect((await pool.query(`SELECT count(*)::int AS n FROM ${S}.sessions WHERE session_id = 'L1'`)).rows[0].n).toBe(0);
 
         const tokens = {};
         for (const id of ["d1", "x1", "x1c", "y1"]) {
@@ -107,21 +104,6 @@ describe("row 9: a no-sharing identity hides its grants, shared visibility and p
             expect(await read(catalog, id, bob)).toEqual({ allowed: true });
             expect(await read(catalog, id, carol)).toEqual({ allowed: true });
         }
-
-        // 3a-1 (BC2): the legacy row is unresolved, so it is unshareable from the start: no grant, no link is taken
-        // (IDENTITY_UNAVAILABLE, as for any unresolved identity), and no non-owner reads it; its owner alice does (private).
-        const legacyRefused = async (cat) => {
-            await expect(cat.grantSessionShare("L1", bob, "write", alice)).rejects.toMatchObject({ code: "IDENTITY_UNAVAILABLE", status: 409 });
-            await expect(cat.setCanvasShareLink("L1", 1, token("L1"), "alice")).rejects.toMatchObject({ code: "IDENTITY_UNAVAILABLE", status: 409 });
-            expect(await shares("L1")).toEqual([]);
-            expect(await links("L1")).toBe(0);
-            for (const who of [bob, carol]) {
-                expect(await read(cat, "L1", who)).toEqual({ allowed: false, notFound: true, identity: true });
-                expect(await cat.filterVisibleSessionIds(["L1"], who, true)).toEqual([]);
-            }
-            expect(await read(cat, "L1", alice)).toEqual({ allowed: true });
-        };
-        await legacyRefused(catalog);
 
         // Read time: a process whose sealed registry already says x is private, and no longer registers y, refuses
         // their links and old grants before any restart (the rows are still there: only the current policy decides).
@@ -230,15 +212,13 @@ describe("row 9: a no-sharing identity hides its grants, shared visibility and p
         expect(await visibility("x2")).toBe("private");
         expect(await visibility("x1d")).toBe("private");
         for (const id of ["x2", "x1d"]) expect(await read(catalog, id, carol)).toEqual({ allowed: false, notFound: true });
-        // Controls: the allowed identity's tree keeps everything; the legacy row stays refused (unresolved, BC2).
+        // Control: the allowed identity's tree keeps everything.
         await intact(catalog, "d1");
-        await legacyRefused(catalog);
 
         // ── 3. restart: x and y allowed again; the old grants, visibility and links apply again ──
         deploy({ default: "allowed", x: "allowed", y: "allowed" });
         catalog = await startup(schema);
         for (const id of ["x1", "x1c", "y1"]) await intact(catalog, id);
         await intact(catalog, "d1");
-        await legacyRefused(catalog);
     });
 });

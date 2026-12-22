@@ -1,5 +1,5 @@
 /**
- * Run-as-me emergency stop on PostgreSQL (M5-03): migration 0115 and the catalog token store.
+ * Run-as-me emergency stop on PostgreSQL (M5-03): migration 0115 (identity_token_store) and the catalog token store.
  *
  * identity_token_stop holds one row (id 1), seeded not stopped at generation 0. The store's setStop moves the
  * generation on with every change and records who, when and why; getStop reads it back. The dispatch check (isCurrent,
@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
-import { identityTokenStopMigration } from "../../src/migrations/identity-token-stop-0115.ts";
+import { identityTokenStoreMigration } from "../../src/migrations/identity-token-store-0115.ts";
 import { createPgIdentityTokenStore } from "../../src/identity-token-store.ts";
 import { createIdentityTokenBroker } from "../../src/identity-token-broker.ts";
 
@@ -31,7 +31,7 @@ describe("migration 0115: identity_token_stop, the operator's emergency stop of 
         const T = `"${schema}".identity_token_stop`;
         try {
             const names = (list) => list.map((m) => `${m.version}:${m.name}`);
-            expect(names(CMS_MIGRATIONS(schema))).toContain("0115:identity_token_stop");
+            expect(names(CMS_MIGRATIONS(schema))).toContain("0115:identity_token_store");
 
             await runMigrations(pool, schema, CMS_MIGRATIONS(schema), SEED);
             const { rows: applied } = await pool.query(`SELECT version FROM "${schema}".schema_migrations WHERE version = '0115'`);
@@ -50,13 +50,8 @@ describe("migration 0115: identity_token_stop, the operator's emergency stop of 
 
             // Idempotent: a re-run neither duplicates nor resets the row.
             await pool.query(`UPDATE ${T} SET stopped = true, generation = 3, last_stop_generation = 3 WHERE id = 1`);
-            await pool.query(identityTokenStopMigration(schema));
+            await pool.query(`BEGIN; ${identityTokenStoreMigration(schema)} COMMIT;`);
             expect((await seeded()).map((r) => [r.id, r.stopped, r.generation, r.last_stop_generation])).toEqual([[1, true, 3, 3]]);
-
-            // A table made by the first version of 0115 (no last_stop_generation) gains the column on a re-run, at 0.
-            await pool.query(`ALTER TABLE ${T} DROP COLUMN last_stop_generation`);
-            await pool.query(identityTokenStopMigration(schema));
-            expect((await seeded()).map((r) => [r.id, r.stopped, r.generation, r.last_stop_generation])).toEqual([[1, true, 3, 0]]);
 
             // One row only, and the reason is bounded.
             await expect(pool.query(`INSERT INTO ${T} (id, stopped) VALUES (2, true)`)).rejects.toThrow();

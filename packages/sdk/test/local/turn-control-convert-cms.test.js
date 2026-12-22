@@ -256,7 +256,8 @@ describe("upgrade from 0082", () => {
             await q("SELECT SCHEMA.cms_turn_start($1, 3)", ["v4"]);
             await q("SELECT SCHEMA.cms_set_active_turn_index($1, 6)", ["legacy"]);
 
-            await runCmsMigrations(pool, schema);
+            // The rows predate the identity migrations: the one-time upgrade binds them to the default, as the catalog does.
+            await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();
             try {

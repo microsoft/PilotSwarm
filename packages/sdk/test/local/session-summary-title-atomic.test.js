@@ -58,7 +58,8 @@ describe("atomic CMS summary titles", () => {
     it("migration 0093 upgrades an existing catalog and can be reapplied without changing explicit titles", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const db = new pg.Pool({ connectionString: env.store, max: 1 });
-        const entries = CMS_MIGRATIONS(env.cmsSchema);
+        // The row below predates the identity migrations: the one-time upgrade binds it to the default, as the catalog does.
+        const entries = CMS_MIGRATIONS(env.cmsSchema, { identityUpgrade: { identity: "default" } });
         const migration = entries.find(entry => entry.version === "0093");
         try {
             expect(migration?.name).toBe("session_summary_title_guard");

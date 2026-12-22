@@ -78,7 +78,7 @@ describe.skipIf(!DATABASE_URL)("two calls on one expired grant at once (row 12)"
 
     async function newPool() {
         const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
-        // Migration 0113 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
+        // Migration 0115 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
         pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
         pools.push(pool);
         return pool;

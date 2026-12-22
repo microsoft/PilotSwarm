@@ -322,7 +322,7 @@ async function ownersOf(h, ids) {
 async function treeOf(h, root) {
     const sessions = await h.q(`WITH RECURSIVE t AS (SELECT session_id FROM SCHEMA.sessions WHERE session_id = $1
         UNION ALL SELECT s.session_id FROM SCHEMA.sessions s JOIN t ON s.parent_session_id = t.session_id)
-        SELECT s.session_id, s.session_kind, s.identity, s.identity_mode, s.identity_provider, s.identity_subject,
+        SELECT s.session_id, s.session_kind, s.identity, s.identity_binding, s.identity_provider, s.identity_subject,
                COALESCE(s.root_session_id, s.session_id) AS root, s.visibility FROM SCHEMA.sessions s JOIN t USING (session_id)`, [root]);
     const runs = await h.q(`SELECT run_id, workflow_session_id, identity, identity_provider, identity_subject, status
         FROM SCHEMA.workflow_runs WHERE workflow_session_id = ANY($1::text[])`, [sessions.map((s) => s.session_id)]);
@@ -340,8 +340,8 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
             const { sessions, runs } = await treeOf(h, root);
             expect(sessions.filter((s) => s.session_kind === "workflow").length).toBe(3);
             for (const s of sessions) {
-                expect({ id: s.identity, mode: s.identity_mode, p: s.identity_provider, sub: s.identity_subject, root: s.root, vis: s.visibility }, s.session_id)
-                    .toEqual({ id: "user", mode: "user", p: ALICE.provider, sub: ALICE.subject, root, vis: "private" });
+                expect({ id: s.identity, pin: s.identity_binding, p: s.identity_provider, sub: s.identity_subject, root: s.root, vis: s.visibility }, s.session_id)
+                    .toEqual({ id: "user", pin: "owner-token-broker", p: ALICE.provider, sub: ALICE.subject, root, vis: "private" });
             }
             expect(runs.length).toBe(3);
             for (const r of runs) {
@@ -366,7 +366,7 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
             const end = await h.waitRun(started.runId, undefined, 120_000);
             expect(end.status, JSON.stringify(end.terminalOutput ?? end.terminalError)).toBe("completed");
             const { sessions, runs } = await treeOf(h, root);
-            for (const s of sessions) expect([s.identity_mode, s.identity_provider], s.session_id).toEqual(["default", null]);
+            for (const s of sessions) expect([s.identity_binding, s.identity_provider], s.session_id).toEqual(["ambient", null]);
             expect(runs.every((r) => r.status === "completed")).toBe(true);
             expect(h.providers.calls).toEqual({ userprov: 0, shared: 2 });
         } finally { await h.stop(); }
@@ -404,10 +404,10 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
                 const owners = await ownersOf(h, sessions.map((s) => s.session_id));
                 const rootRow = sessions.find((s) => s.session_id === root);
                 expect(rootRow.identity).toBe(identity);
-                const tuple = (s) => [s.identity, s.identity_mode, s.identity_provider, s.identity_subject];
+                const tuple = (s) => [s.identity, s.identity_binding, s.identity_provider, s.identity_subject];
                 for (const s of sessions) {
                     expect({ owner: owners[s.session_id] ?? null, root: s.root }, s.session_id).toEqual({ owner: ALICE, root });
-                    expect(tuple(s), s.session_id).toEqual(identity === "user" ? ["user", "user", ALICE.provider, ALICE.subject] : tuple(rootRow));
+                    expect(tuple(s), s.session_id).toEqual(identity === "user" ? ["user", "owner-token-broker", ALICE.provider, ALICE.subject] : tuple(rootRow));
                 }
                 expect(runs.length).toBe(3);
                 for (const r of runs) {
