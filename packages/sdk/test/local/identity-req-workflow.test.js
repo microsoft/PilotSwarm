@@ -118,11 +118,11 @@ async function startWorker(env, edge, modelProvidersPath) {
             try {
                 await sessions.createSession(config);
             } catch (error) {
-                edge.refusals.push({ sessionId: config.sessionId, code: error?.code ?? null });
+                edge.refusals.push({ sessionId: config.sessionId, code: error?.code ?? null, at: Date.now() });
                 throw error;
             }
             return { send: async (prompt, opts) => {
-                edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId });
+                edge.sent.push({ sessionId: config.sessionId, parentSessionId: config.parentSessionId, prompt });
                 const instanceId = `session-${config.sessionId}`;
                 await client.startOrchestrationVersioned(instanceId, AGENT_CHILD, {}, "1.0.0");
                 await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt, clientMessageIds: opts.clientMessageIds }));
@@ -262,6 +262,21 @@ ${decisionState("route", "spawn_child")}
     transition: { next: { received: done, elapsed: failed, failure: failed } }
 ${TERMINALS}`;
 
+/** One agent step in the default session mode (the step's session continues across visits): the legitimate reuse path. */
+const CONTINUE_YAML = `apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: r13-continue, version: "1.0.0" }
+initial: ask
+states:
+  ask:
+    type: agent
+    invoke: { prompt: "Check the item; answer again to be asked once more, or ok." }
+    outcomes: [again, ok]
+    maxVisits: 3
+    timeoutSeconds: 300
+    transition: { next: { again: ask, ok: done, exhausted: failed, failure: failed } }
+${TERMINALS}`;
+
 /** One agent step only: the target of the squatted-session conflict. */
 const AGENT_ONLY_YAML = `apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -351,7 +366,7 @@ const complete = async (h, childSessionId, outcome, operationId) => JSON.parse(a
 
 /** Save the definitions every case uses under `root`. */
 async function saveAll(h, root) {
-    for (const [name, yaml] of [["r13-child", CHILD_YAML], ["r13-parent", PARENT_YAML], ["r13-agent-only", AGENT_ONLY_YAML],
+    for (const [name, yaml] of [["r13-child", CHILD_YAML], ["r13-parent", PARENT_YAML], ["r13-agent-only", AGENT_ONLY_YAML], ["r13-continue", CONTINUE_YAML],
         ...Object.keys(STEP_AFTER_PAUSE).map((kind) => [`r13-after-pause-${kind}`, afterPauseYaml(kind)])]) {
         await save(h, root, name, yaml);
     }
@@ -369,13 +384,17 @@ async function squatState(h, sessionId) {
 /** The visits of one state of a run: outcome and the stored error text. */
 const visitsOf = (h, runId, nodeId) => h.q(`SELECT outcome, error FROM SCHEMA.workflow_node_executions WHERE run_id = $1 AND node_id = $2`, [runId, nodeId]);
 
-/** Change a run row's identity subject with the database's triggers bypassed (the fault a changed run stands for). */
-async function changeRunSubject(h, env, runId) {
+/** Change one identity column of a run row with the database's triggers bypassed (the fault a changed run stands for). */
+async function changeRun(h, env, runId, field) {
     const db = await h.pool.connect();
     try {
         await db.query("BEGIN");
         await db.query("SET LOCAL session_replication_role = replica");
-        await db.query(`UPDATE "${env.cmsSchema}".workflow_runs SET identity_subject = $2 WHERE run_id = $1`, [runId, `someone-${randomUUID()}`]);
+        // A default run's binding moves to the other built-in key (the table's check allows that pair with no owner).
+        const changed = field === "binding"
+            ? await db.query(`UPDATE "${env.cmsSchema}".workflow_runs SET identity_binding = 'owner-token-broker' WHERE run_id = $1 AND identity_binding = 'ambient'`, [runId])
+            : await db.query(`UPDATE "${env.cmsSchema}".workflow_runs SET identity_subject = $2 WHERE run_id = $1 AND identity_subject IS NOT NULL`, [runId, `someone-${randomUUID()}`]);
+        if (changed.rowCount !== 1) throw new Error(`the fault did not change run ${runId} (${field})`);
         await db.query("COMMIT");
     } finally { db.release(); }
 }
@@ -465,27 +484,71 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
 
             // (a) An agent step whose session id another tree's Run-as-me session already holds, in a Run-as-me Workflow and in a
             //     default-identity Workflow: refused with IDENTITY_STEP_MISMATCH on every attempt, and before anything is written
-            //     to that session (row, creation config, events) or sent to it.
-            for (const [label, owningRoot] of [["Run-as-me Workflow", root], ["default Workflow", plainRoot]]) {
+            //     to that session (row, creation config, model columns, events) or sent to it. "existing": the row is there
+            //     before the step's create. "concurrent": another create inserts it while the step's create runs (its
+            //     transaction is still open when the step checks for a row, and commits while the step's insert waits on it).
+            for (const [label, owningRoot, mode] of [["Run-as-me Workflow, existing", root, "existing"], ["default Workflow, existing", plainRoot, "existing"],
+                ["Run-as-me Workflow, concurrent", root, "concurrent"], ["default Workflow, concurrent", plainRoot, "concurrent"]]) {
                 let squatted = null;
                 let before = null;
+                let committedAt = null;
+                let blockedSeen = false;
+                const perAttempt = [];
                 h.edge.squat = async (sessionId, catalog) => {
                     if (squatted && squatted !== sessionId) return;
-                    if (!squatted) {
-                        await catalog.createSession(sessionId, { parentSessionId: other, owner: ALICE, creationConfig: { squat: true } });
-                        squatted = sessionId;
-                        before = await squatState(h, sessionId);
+                    if (squatted) {
+                        // Every later attempt starts here: what earlier attempts left behind is checked each time.
+                        if (committedAt !== null) perAttempt.push(await squatState(h, sessionId));
+                        return;
                     }
+                    squatted = sessionId;
+                    if (mode === "existing") {
+                        await catalog.createSession(sessionId, { parentSessionId: other, owner: ALICE, creationConfig: { squat: true } });
+                        before = await squatState(h, sessionId);
+                        committedAt = Date.now();
+                        return;
+                    }
+                    const racer = await h.pool.connect();
+                    await racer.query("BEGIN");
+                    await racer.query(`INSERT INTO "${env.cmsSchema}".sessions (session_id, parent_session_id, creation_config) VALUES ($1, $2, '{"squat": true}'::jsonb)`,
+                        [sessionId, other]);
+                    const [row] = (await racer.query(`SELECT parent_session_id, identity, identity_binding, identity_provider, identity_subject, root_session_id,
+                            creation_config::text AS creation_config, context_tier, model_resolution_source, model
+                       FROM "${env.cmsSchema}".sessions WHERE session_id = $1`, [sessionId])).rows;
+                    before = { row, events: 0 };
+                    const [{ pid }] = (await racer.query("SELECT pg_backend_pid() AS pid")).rows;
+                    // Commit only once the step's own create is waiting on this uncommitted insert (it found no row to lock).
+                    (async () => {
+                        try {
+                            await until(async () => Number((await h.pool.query(
+                                "SELECT count(*) AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rows[0].n) > 0 ? true : null,
+                            `${label}: the step's insert waiting on the concurrent one`, 20_000);
+                            blockedSeen = true;
+                        } finally {
+                            committedAt = Date.now();
+                            try { await racer.query("COMMIT"); } finally { racer.release(); }
+                        }
+                    })().catch(() => {});
                 };
                 const sentBefore = h.edge.sent.length;
                 const run = await start(h, owningRoot, "r13-agent-only", `squat-${label}`);
-                await until(async () => (squatted && (h.edge.refusals.filter((x) => x.sessionId === squatted).length >= 2
-                    || h.edge.sent.some((x) => x.sessionId === squatted)) ? true : null), `${label}: a retried attempt at the squatted agent step`, 60_000);
+                await until(async () => (squatted && (h.edge.refusals.filter((x) => x.sessionId === squatted).length >= 3
+                    || h.edge.sent.some((x) => x.sessionId === squatted)) ? true : null), `${label}: retried attempts at the squatted agent step`, 60_000);
                 h.edge.squat = null;
                 expect.soft(h.edge.sent.slice(sentBefore), `${label}: no prompt was sent or enqueued to the conflicting step`).toEqual([]);
-                const codes = h.edge.refusals.filter((x) => x.sessionId === squatted).map((x) => x.code);
-                expect.soft({ attempts: codes.length >= 2, codes: [...new Set(codes)] }, `${label}: each attempt refused`)
+                const refusals = h.edge.refusals.filter((x) => x.sessionId === squatted);
+                expect.soft({ attempts: refusals.length >= 3, codes: [...new Set(refusals.map((x) => x.code))] }, `${label}: each attempt refused`)
                     .toEqual({ attempts: true, codes: ["IDENTITY_STEP_MISMATCH"] });
+                if (mode === "concurrent") {
+                    // The first attempt found no row, waited on the other create's insert and was refused only after it committed.
+                    expect.soft({ blockedSeen, refusedAfterCommit: refusals.length > 0 && refusals[0].at >= committedAt },
+                        `${label}: the first attempt found no row, waited on the concurrent insert and was refused after it committed`)
+                        .toEqual({ blockedSeen: true, refusedAfterCommit: true });
+                }
+                expect.soft(perAttempt.length >= 2, `${label}: checked at every later attempt`).toBe(true);
+                for (const [index, state] of perAttempt.entries()) {
+                    expect.soft(state, `${label}: the other tree's session is unchanged at attempt ${index + 2}`).toEqual(before);
+                }
                 expect.soft(await squatState(h, squatted), `${label}: the other tree's session is left exactly as it was`).toEqual(before);
                 expect.soft((await h.store.readRun(run.runId)).status, `${label}: the run did not advance`).toBe("running");
             }
@@ -493,26 +556,67 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
             // (b) A run whose stored binding is no longer its Workflow's (the fault: the run row changed with triggers bypassed):
             //     its next step, of any kind, is refused (forbidden, IDENTITY_STEP_MISMATCH) before its effect: no child session,
             //     no Duroxide start, no script result, no provider call, no agent session create or prompt.
-            for (const kind of ["spawn", "script", "decision", "agent"]) {
-                const run = await start(h, root, `r13-after-pause-${kind}`, `drift-${kind}`, kind === "decision" ? { agentModels: { step: { model: USER_MODEL } } } : {});
+            //     "subject": a Run-as-me run's owner subject differs. "binding": only a default run's provider binding differs
+            //     (ambient -> owner-token-broker, no owner), read through the run store's real reader.
+            for (const [kind, field] of ["spawn", "script", "decision", "agent"].flatMap((k) => [[k, "subject"], [k, "binding"]])) {
+                const run = await start(h, field === "binding" ? plainRoot : root, `r13-after-pause-${kind}`, `drift-${kind}-${field}`, kind === "decision" ? { agentModels: { step: { model: USER_MODEL } } } : {});
                 const counts = { starts: h.edge.starts.length, calls: { ...h.edge.calls } };
-                await changeRunSubject(h, env, run.runId);
+                await changeRun(h, env, run.runId, field);
                 // The run ends, or (a step that is not refused) its effect happens: an agent step's prompt waits for an answer.
                 await until(async () => {
                     const r = await h.store.readRun(run.runId);
                     return ["completed", "failed", "cancelled"].includes(r?.status) || h.edge.sent.some((x) => x.parentSessionId === run.workflowId) ? true : null;
-                }, `${kind}: the run's end or its step's effect`, 120_000);
+                }, `${kind} (${field}): the run's end or its step's effect`, 120_000);
                 const end = await h.store.readRun(run.runId);
                 const [visit] = await visitsOf(h, run.runId, "step");
                 // Soft: every step kind is reported in one run.
-                expect.soft({ status: end.status, outcome: visit?.outcome ?? null }, `${kind}: ${visit?.error}`).toEqual({ status: "failed", outcome: "forbidden" });
-                if (kind !== "spawn") expect.soft(String(visit?.error), `${kind}: the refusal names the mismatch`).toMatch(/IDENTITY_STEP_MISMATCH/);
-                expect.soft((await h.q(`SELECT session_id FROM SCHEMA.sessions WHERE parent_session_id = $1`, [run.workflowId])).length, `${kind}: no child session`).toBe(0);
+                expect.soft({ status: end.status, outcome: visit?.outcome ?? null }, `${kind} (${field}): ${visit?.error}`).toEqual({ status: "failed", outcome: "forbidden" });
+                if (kind !== "spawn") expect.soft(String(visit?.error), `${kind} (${field}): the refusal names the mismatch`).toMatch(/IDENTITY_STEP_MISMATCH/);
+                expect.soft((await h.q(`SELECT session_id FROM SCHEMA.sessions WHERE parent_session_id = $1`, [run.workflowId])).length, `${kind} (${field}): no child session`).toBe(0);
                 // This run's own effects only (the squatted steps of (a) are still being retried in the background).
                 expect.soft({ starts: h.edge.starts.length, calls: h.edge.calls,
                     creates: h.edge.creates.filter((x) => x.parentSessionId === run.workflowId).length,
-                    sent: h.edge.sent.filter((x) => x.parentSessionId === run.workflowId).length }, `${kind}: no effect`)
+                    sent: h.edge.sent.filter((x) => x.parentSessionId === run.workflowId).length }, `${kind} (${field}): no effect`)
                     .toEqual({ ...counts, creates: 0, sent: 0 });
+            }
+        } finally { await h.stop(); }
+    });
+
+    it("A legitimate agent step's session is reused and resumed in default-only and Run-as-me modes", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await harness(env);
+        try {
+            // Three trees: Run-as-me and default with Run-as-me registered, then default with only the default identity.
+            const cases = [["Run-as-me", "user"], ["default", "default"], ["default-only", "default-only"]];
+            for (const [label, kind] of cases) {
+                if (kind === "default-only") resetIdentityRegistryForTests();
+                try {
+                    const root = randomUUID();
+                    await h.catalog.createSession(root, kind === "user" ? admittedUserRoot(root, { owner: ALICE }) : { owner: ALICE, ...rootBinding() });
+                    await save(h, root, "r13-continue", CONTINUE_YAML);
+                    const run = await start(h, root, "r13-continue", `continue-${label}`);
+                    const mine = () => h.edge.sent.filter((x) => x.parentSessionId === run.workflowId);
+                    const first = await until(async () => mine()[0] ?? null, `${label}: the first visit's prompt`);
+                    const expected = await boundOf(h, first.sessionId);
+                    expect(expected.parent, label).toBe(run.workflowId);
+                    // Resume: the worker restarts between the visits; the next visit reuses the same stored step session.
+                    await h.restartWorker();
+                    const nx = (prompt) => /nx-[0-9a-f]{40}/.exec(String(prompt))?.[0];
+                    const answered = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "again", operation_id: `${label}-1`, node_execution_id: nx(first.prompt) },
+                        { callerSessionId: first.sessionId, store: h.store, client: h.client }));
+                    expect(answered, `${label}: ${JSON.stringify(answered)}`).toMatchObject({ ok: true });
+                    const second = await until(async () => mine()[1] ?? null, `${label}: the second visit's prompt (after the restart)`);
+                    expect(second.sessionId, `${label}: the step's session continues`).toBe(first.sessionId);
+                    expect(await boundOf(h, second.sessionId), `${label}: the reused step session is unchanged`).toEqual(expected);
+                    const done = JSON.parse(await completeWorkflowNodeFromTool({ outcome: "ok", operation_id: `${label}-2`, node_execution_id: nx(second.prompt) },
+                        { callerSessionId: second.sessionId, store: h.store, client: h.client }));
+                    expect(done, `${label}: ${JSON.stringify(done)}`).toMatchObject({ ok: true });
+                    const end = await h.waitRun(run.runId);
+                    expect(end.status, `${label}: ${JSON.stringify(end.terminalOutput ?? end.terminalError)}`).toBe("completed");
+                    expect(h.edge.refusals.filter((x) => x.sessionId === first.sessionId), `${label}: no attempt was refused`).toEqual([]);
+                } finally {
+                    if (kind === "default-only") { resetIdentityRegistryForTests(); registerRunAsMeIdentities(); }
+                }
             }
         } finally { await h.stop(); }
     });
