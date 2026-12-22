@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
+import { turnWorkflowsOn } from "../helpers/workflows-on.js";
 import { PilotSwarmWorker, defineTool } from "../helpers/local-workers.js";
 import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { createRuntimeFactStore } from "../helpers/fact-store-helpers.js";
@@ -1412,14 +1413,15 @@ states:
 
     /**
      * W4S (plan asme-4-tr2 revision 2, Q3): main's two skill mechanisms for a Workflow session (PRIOR.roles.w1.skillMechanisms),
-     * on the migrated store. (1) This seed's w1 captured no tool binding, before and after the upgrade, so its scripts have no
-     * tool grant and cannot call load_skill at all (workflow/runtime.ts NO_TOOL_GRANT_MESSAGE); by-name loading is not
-     * observed. (2) A Workflow script's load_skill with path or unload is refused by the Workflow argument check; by name
-     * passes it. (3) This build opens no Workflow tool session for this w1: the real authority check refuses it. (4) With that
-     * check replaced (the only stub besides the CLI transport), the Workflow tool session's config that getOrCreate hands the
-     * CLI has no skill directories, while the migrated r1 on the same manager gets the worker's.
+     * on the migrated store, the negative side. (1) This seed's w1 captured no tool binding, before and after the upgrade, so
+     * its scripts have no tool grant and cannot call load_skill at all (workflow/runtime.ts NO_TOOL_GRANT_MESSAGE); by-name
+     * loading is not observed for it. (2) The Workflow argument check alone (validateWorkflowToolArguments, called directly)
+     * refuses load_skill with path or unload and lets a by-name call through; this is not a dispatch: W4P drives the real
+     * executor. (3) This build opens no Workflow tool session for this w1: the real authority check refuses it before anything
+     * reaches the CLI, while the migrated r1 on the same manager gets the worker's skill directories. Only the CLI transport
+     * is replaced (ensureClient); no authority check is.
      */
-    it("W4S: the migrated Workflow session has no captured tool binding, its scripts cannot load a skill by path or unload one, and its tool session gets no skill directories", { timeout: TIMEOUT }, async () => {
+    it("W4S: the migrated Workflow session has no captured tool binding, the Workflow argument check refuses load_skill by path or unload, and the real authority check opens no tool session for it", { timeout: TIMEOUT }, async () => {
         sealImplicit();
         const schema = await newSchema();
         await migrateMain(schema);
@@ -1444,7 +1446,7 @@ states:
             expect(() => validateWorkflowToolArguments("load_skill", { name: "w4s-skill", path: join(skillRoot, "w4s-skill") }))
                 .toThrow("Workflow scripts cannot change loaded capabilities.");
             expect(() => validateWorkflowToolArguments("load_skill", { unload: "w4s-skill" })).toThrow("Workflow scripts cannot change loaded capabilities.");
-            expect(() => validateWorkflowToolArguments("load_skill", { name: "w4s-skill" })).not.toThrow();
+            expect(() => validateWorkflowToolArguments("load_skill", { name: "w4s-skill" }), "the argument check alone; not a load").not.toThrow();
 
             manager.workflowScriptsEnabled = true;
             manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
@@ -1468,15 +1470,152 @@ states:
             const refused = await caught(() => manager.getOrCreate(migrated.ids.w1, { workflowInsideWorkflow: true }, { turnIndex: 0, workflowTools: binding }));
             expect(refused?.message, "this build opens no Workflow tool session for the seed's w1").toBe("Workflow parent authority is no longer available.");
             expect(configs.length, "nothing was handed to the CLI").toBe(opened);
-            manager.authorizeWorkflowTools = async () => null;
-            await manager.getOrCreate(migrated.ids.w1, { workflowInsideWorkflow: true }, { turnIndex: 0, workflowTools: binding });
-            const toolSession = configs.at(-1);
-            expect(toolSession.sessionId).toBe(migrated.ids.w1);
-            expect(toolSession.skillDirectories, "the Workflow tool session gets no skill directories").toEqual([]);
         } finally {
             for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id).catch(() => {});
             await catalog.close();
         }
+    });
+
+    /**
+     * W4P (Security return on a58a34128, W4S-authorized-skill-path): the positive control on the migrated store, through the
+     * real paths only. The migrated r1 (main-era root, unrestricted) resumes on a real worker (PilotSwarmWorker, Duroxide,
+     * PostgreSQL, the bundled Copilot CLI) with a scripted model, Workflows on, and the worker's skill directory. Its model saves
+     * and starts a Workflow with workflow_definition, so the Workflow session's binding is captured from r1's live tool catalog
+     * (captureWorkflowToolBinding) and recorded with the session; nothing in the test writes or replaces it, and the authority
+     * check (authorizeWorkflowTools) is the product's. The Workflow's script state, through the real executor
+     * (openWorkflowToolExecutor, tool-executor.ts), loads the skill by name (the load_skill handler returns its body) and is
+     * refused load_skill with path and with unload. The configs the manager hands the CLI are recorded unchanged: r1's has the
+     * worker's skill directory, the Workflow tool session's has none.
+     *
+     * Scope: this Workflow is started after the upgrade by a migrated parent; it is not a main-era Workflow row (w1 has no
+     * binding: W4S). The controller's own dispatch is exercised only as far as a script state's tool calls. r1 declares the
+     * workspace tools, so the load_skill it captures (name, path, unload) is the one the Workflow tool session offers. Observed
+     * during development, not asserted here: a parent without them captures the name-only load_skill, and the executor
+     * refuses a by-name call with "Tool 'load_skill' is unavailable or its contract changed since workflow admission."
+     */
+    it("W4P: on the migrated store, a Workflow the migrated r1 starts gets a captured, recorded binding; its script loads a skill by name through the real executor, is refused path and unload, and its tool session gets no skill directories while r1 gets the worker's", { timeout: 600_000 }, async () => {
+        const W4P_TURN = 300_000;
+        sealImplicit();
+        const schema = await newSchema();
+        await migrateMain(schema);
+        const migrated = await seedMain(schema);
+        await upgrade(schema);
+        const companion = companions.get(schema);
+        const env = { ...getEnv(), cmsSchema: schema, factsSchema: companion.facts, duroxideSchema: companion.queue, ready: async () => {} };
+        const home = join(env.baseDir, `w4p-${tag()}`);
+        const skillRoot = join(home, "skills");
+        const skillDir = join(skillRoot, "w4p-skill");
+        mkdirSync(skillDir, { recursive: true });
+        writeFileSync(join(skillDir, "SKILL.md"), "---\nname: w4p-skill\ndescription: W4P fixture skill.\n---\nW4P_SKILL_BODY\n");
+
+        const PROMPT = "W4P: save the skill probe Workflow and start it.";
+        const YAML = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: w4p-skill-probe, version: "1.0.0" }
+initial: probe
+states:
+  probe:
+    type: script
+    source: |
+      const loaded = await callTool("load_skill", { name: "w4p-skill" });
+      const refusals = {};
+      for (const [kind, args] of [["path", { name: "w4p-skill", path: ${JSON.stringify(skillDir)} }], ["unload", { unload: "w4p-skill" }]]) {
+        try { await callTool("load_skill", args); refusals[kind] = "ran"; } catch (error) { refusals[kind] = String(error?.message ?? error); }
+      }
+      await setResult("ok", { loaded: typeof loaded === "string" ? loaded : JSON.stringify(loaded), refusals });
+    transition: { next: { ok: done } }
+  done: { type: terminal, outcome: succeeded, output: "\${input}" }
+`;
+        const respond = (_body, position) => {
+            if (!position.lastUserText.includes(PROMPT)) return { content: "Noted." };
+            const previous = position.step >= 1 ? JSON.parse(position.toolResults[0] ?? "{}") : null;
+            if (position.step >= 1 && !previous?.ok) return { content: `W4P_STOPPED ${position.toolResults[0]}` };
+            if (position.step === 0) return { tools: [{ name: "workflow_definition", args: { operation: "save", name: "w4p-skill-probe", yaml: YAML } }] };
+            if (position.step === 1) return { tools: [{ name: "workflow_definition", args: { operation: "start", definition_id: previous.definitionId, inputs: {} } }] };
+            return { content: "W4P_STARTED" };
+        };
+        const worker = { workflowScripts: { enabled: true }, skillDirectories: [skillRoot] };
+        await withScriptedModel(env, { respond, worker }, async ({ client, worker: live, model }) => {
+            const manager = live.sessionManager;
+            expect(manager.authorizeWorkflowTools, "the product's authority check").toBe(SessionManager.prototype.authorizeWorkflowTools);
+            const handed = [];
+            const record = (sessionId, config) => handed.push({ sessionId, skillDirectories: config?.skillDirectories ?? null,
+                workflowTool: config?.enableFileHooks === false && Array.isArray(config?.customAgents) && config.customAgents.length === 0,
+                loadSkillArgs: Object.keys((config?.tools ?? []).find((t) => t?.name === "load_skill")?.parameters?.properties ?? {}).sort() });
+            const create = manager._createCopilotSession.bind(manager);
+            const resume = manager._resumeCopilotSession.bind(manager);
+            manager._createCopilotSession = (cli, config) => { record(config?.sessionId, config); return create(cli, config); };
+            manager._resumeCopilotSession = (cli, id, config, ...rest) => { record(id, config); return resume(cli, id, config, ...rest); };
+
+            await turnWorkflowsOn(client._catalog, migrated.ids.r1);
+            // r1 declares the workspace tools (set_session_workspace), so its load_skill takes path and unload: the contract the
+            // Workflow tool session offers (see the scope note).
+            const r1 = await client.resumeSession(migrated.ids.r1, { toolNames: ["set_session_workspace"] });
+            await r1.sendAndWait(PROMPT, W4P_TURN);
+            const last = model.sessionRequests(PROMPT).find((entry) => entry.position.step === 2 && entry.position.lastUserText.includes(PROMPT));
+            expect(last, "r1's model reached its last step").toBeTruthy();
+            const results = last.body.messages.filter((message) => message.role === "tool")
+                .map((message) => typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join(""));
+            const [saved, started] = results.map((text) => JSON.parse(text));
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, operation: "save", valid: true });
+            expect(started, JSON.stringify(started)).toMatchObject({ ok: true, operation: "start" });
+
+            const store = client._catalog.workflowStore();
+            let ended = null;
+            for (const deadline = Date.now() + W4P_TURN; !ended && Date.now() < deadline;) {
+                const row = await store.readRun(started.runId);
+                if (row && ["completed", "failed", "cancelled"].includes(row.status)) ended = row;
+                else await new Promise((resolve) => setTimeout(resolve, 250));
+            }
+            const catalog = await catalogFor(schema);
+            let creation;
+            let row;
+            try {
+                await catalog.initialize();
+                creation = await catalog.getSessionCreationConfig(started.workflowId);
+                row = await catalog.getSession(started.workflowId);
+            } finally {
+                await catalog.close();
+            }
+            const binding = readWorkflowToolBinding(creation?.workflowToolBinding);
+            const events = (await client._catalog.getSessionEvents(started.workflowId, 0, 2_000)).filter((event) => event.eventType === "workflow.tool_call_ended");
+            const result = {
+                run: ended && { status: ended.status, outcome: ended.terminalOutcome, error: ended.terminalError ?? null },
+                workflow: { parent: row?.parentSessionId ?? null, kind: row?.sessionKind ?? null, owner: row?.owner ?? null },
+                binding: binding && { policy: binding.policy, parent: binding.parentSessionId, owner: binding.owner,
+                    loadSkill: binding.tools.some((tool) => tool.name === "load_skill"), tools: binding.tools.length },
+                calls: events.map((event) => [event.data.stateId, event.data.tool, event.data.ok]),
+                callErrors: events.map((event) => event.data.error ?? null),
+                output: ended?.terminalOutput ?? null,
+                handed: handed.filter((entry) => entry.sessionId === migrated.ids.r1 || entry.sessionId === started.workflowId),
+            };
+            console.info("W4P_RESULT", JSON.stringify(result));
+
+            expect(result.run, JSON.stringify(result.run)).toMatchObject({ status: "completed", outcome: "succeeded" });
+            expect(result.workflow, "the Workflow session is r1's child, owned by r1's owner").toMatchObject({ parent: migrated.ids.r1, kind: "workflow" });
+            expect(result.binding, "the binding the start captured and recorded").toMatchObject({ policy: WORKFLOW_TOOL_POLICY, parent: migrated.ids.r1,
+                owner: { provider: ALICE.provider, subject: ALICE.subject }, loadSkill: true });
+            expect(result.calls, "three load_skill calls through the executor: by name ran, path and unload refused")
+                .toEqual([["probe", "load_skill", true], ["probe", "load_skill", false], ["probe", "load_skill", false]]);
+            expect(result.output.loaded, "the load_skill handler returned the skill by name").toMatch(/^\[SKILL: w4p-skill\][\s\S]*W4P_SKILL_BODY/);
+            expect(result.output.refusals.path, "load_skill with path is refused").toContain("Workflow scripts cannot change loaded capabilities.");
+            expect(result.output.refusals.unload, "load_skill with unload is refused").toContain("Workflow scripts cannot change loaded capabilities.");
+            const regular = result.handed.filter((entry) => entry.sessionId === migrated.ids.r1);
+            const toolSession = result.handed.filter((entry) => entry.sessionId === started.workflowId);
+            expect(regular.length, "r1's config was handed to the CLI").toBeGreaterThan(0);
+            for (const entry of regular) {
+                expect(entry.skillDirectories, "the migrated r1 gets the worker's skill directory").toContain(skillRoot);
+                expect(entry.loadSkillArgs, "r1's load_skill, the contract its binding captured").toEqual(["name", "path", "unload"]);
+            }
+            expect(toolSession.length, "the Workflow tool session's config was handed to the CLI").toBeGreaterThan(0);
+            for (const entry of toolSession) {
+                expect(entry.workflowTool, "it is the Workflow tool session's config").toBe(true);
+                expect(entry.skillDirectories ?? [], "the Workflow tool session gets no skill directories").toEqual([]);
+                expect(entry.loadSkillArgs, "its load_skill declares path and unload; the Workflow argument check refuses them")
+                    .toEqual(["name", "path", "unload"]);
+            }
+        });
     });
 });
 
