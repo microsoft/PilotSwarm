@@ -27,6 +27,7 @@ import { saveSessionWorkflowDefinition } from "../../src/workflow/session-defini
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { readWorkflowToolBinding, WORKFLOW_TOOL_POLICY } from "../../src/workflow/tool-policy.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -106,7 +107,7 @@ async function harness(env, docs = [LOOP, CONTROL]) {
     await runtime.start();
     const host = { catalog, store, duroxideClient: client, scripts: true };
     const session = randomUUID();
-    await catalog.createSession(session, { owner: OWNER });
+    await catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     for (const doc of docs) {
         const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: doc.metadata.name, yaml: yamlOf(doc), expected: null,
             actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;

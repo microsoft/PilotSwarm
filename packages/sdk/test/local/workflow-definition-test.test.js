@@ -31,6 +31,7 @@ import { applyDecisionPolicy } from "../../src/decision-provider.ts";
 import { AVAILABLE_DECISION, DECISION_DEFAULT, DECISION_OVERRIDE, UNSET_DECISION, decisionWorkflowYaml }
     from "../helpers/workflow-decision-models.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -112,7 +113,7 @@ async function harness(env, options = {}) {
             modelQualified: model,
         }])),
     } : {}) };    const session = randomUUID();
-    await catalog.createSession(session, { owner: OWNER });
+    await catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     const name = options.name ?? "build-watch";
     const yaml = options.yaml ?? yamlOf(DOC);
     const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name, yaml, expected: null,
@@ -526,7 +527,7 @@ describe("an agent's test of a revision, on request (stage 2.2)", () => {
             expect(read, JSON.stringify(read)).toMatchObject({ status: "passed", testId: first.testId });
             // Another session's test id is not this session's.
             const other = randomUUID();
-            await h.catalog.createSession(other, { owner: OWNER });
+            await h.catalog.createSession(other, { owner: OWNER, ...rootBinding() });
             const foreign = JSON.parse(await workflowDefinitionFromTool({ operation: "test", test_id: first.testId },
                 { callerSessionId: other, host: h.host, toolCallId: "x", owner: OWNER, binding: async () => null }));
             expect(foreign.error.code).toBe("TEST_NOT_FOUND");

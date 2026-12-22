@@ -51,9 +51,9 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, storedIdentityBinding, SESSION_IDENTITY_ROW, assertSignalTarget } from "./identity-sessions.js";
+import { identityParentMissing, identityParentUnavailable, parentReadWithin, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode, legacyIdentityPins, resolveSessionIdentityId, rowCompatIdentityMode, storedIdentityBinding, SESSION_IDENTITY_ROW, assertSignalTarget } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, systemSessionIdentityId, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
+import { admitIdentityRoot, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_BINDING_REQUIRED, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, rootIdentityBinding, systemRootBinding, rootBindRecord, type IdentityBindContext, type RootBindRecord } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
 import { userSessionSettings, WORKFLOWS_NOT_AS_YOU } from "./user-session-settings.js";
 import type { ProviderCredential, ProviderStore } from "./provider-store.js";
@@ -96,6 +96,13 @@ function sleepWithAbort(ms: number, signal: AbortSignal | undefined, message: st
 }
 
 /** A workflow session runs a workflow graph; it has no conversation to send to. */
+/** A system root's exact name and pin (systemRootBinding), or IDENTITY_BINDING_REQUIRED before any write. */
+function requireSystemRootBinding(): { identityId: string; identityPin: string } {
+    const binding = systemRootBinding();
+    if (!binding) throw identityBindError(IDENTITY_BINDING_REQUIRED);
+    return { identityId: binding.identityId, identityPin: binding.identityPin };
+}
+
 function workflowNotConversationalError(sessionId: string): Error {
     return Object.assign(
         new Error(`Session ${sessionId.slice(0, 8)} is a workflow session; it runs a workflow graph and does not accept prompts.`),
@@ -463,6 +470,8 @@ export class PilotSwarmClient {
                     ? "private" : (config?.visibility ?? null),
                 ...(identityMode === "user" ? { identityMode: "user" as const } : {}),
                 ...(identityId ? { identityId } : {}),
+                // BC14: the boundary's verified pin goes to storage with the name; storage never defaults either.
+                ...(identityId && !isSubAgent ? { identityPin: rootIdentityBinding(identityId)?.identityPin ?? null } : {}),
                 ...(identityId && !isSubAgent ? { identityAdmission: admitIdentityRoot(sessionId, identityId) } : {}),
                 ...(rootBindContext && !isSubAgent ? { identityBindContext: rootBindContext } : {}),
                 creationConfig: configForRow
@@ -669,7 +678,8 @@ export class PilotSwarmClient {
             contextTier: resolved.context ?? undefined,
             modelResolutionSource: resolved.source,
             isSystem: true,
-            identityId: systemSessionIdentityId(),
+            // A system root resolves its binding deliberately (never an implicit default); none refuses the create.
+            ...requireSystemRootBinding(),
         });
         await this._catalog.recordEvents(sessionId, [{
             eventType: "session.model_resolved",
@@ -857,10 +867,10 @@ export class PilotSwarmClient {
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
             rootSessionId: row.rootSessionId ?? row.sessionId,
-            identityMode: row.identityMode === "user" ? "user" as const : "default" as const,
+            identityMode: rowCompatIdentityMode(row),
         } as PilotSwarmSessionInfo, SESSION_IDENTITY_ROW, {
             // The stored name and binding, for the identity filter only (a hidden symbol: never serialized or copied).
-            value: Object.freeze({ identityId: row.identityId ?? null, identity: row.identity ?? null }),
+            value: Object.freeze({ identityId: row.identityId ?? null, binding: row.identityBinding ?? null, identity: row.identity ?? null }),
             enumerable: false,
         }));
     }

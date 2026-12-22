@@ -15,6 +15,7 @@ import { WORKFLOW_STEP_PARENT } from "../../src/identity-sessions.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -39,7 +40,7 @@ async function fixture(env) {
     const managed = randomUUID();
     await catalog.createSession(root, admittedUserRoot(root, { owner: ALICE }));
     await catalog.createSession(other, admittedUserRoot(other, { owner: ALICE }));
-    await catalog.createSession(managed, { owner: ALICE });
+    await catalog.createSession(managed, { owner: ALICE, ...rootBinding() });
     const workflow = async parentSessionId => {
         const id = randomUUID();
         expect(await catalog.createWorkflowSession(id, { parentSessionId, owner: ALICE,
@@ -89,7 +90,7 @@ describe("a Run-as-me Workflow's agent step on the real client", () => {
             // 2. A row with the step's id that is not this step (a managed session, and a child of another tree): refused
             //    before anything is sent, and the row is left as it was.
             const squatManaged = randomUUID();
-            await f.catalog.createSession(squatManaged, { owner: f.ALICE });
+            await f.catalog.createSession(squatManaged, { owner: f.ALICE, ...rootBinding() });
             const squatOther = randomUUID();
             await f.catalog.createSession(squatOther, { parentSessionId: f.other, owner: f.ALICE });
             for (const id of [squatManaged, squatOther]) {

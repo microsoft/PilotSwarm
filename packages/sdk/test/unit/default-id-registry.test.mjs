@@ -88,12 +88,16 @@ test("DID-01 no deployment registration: the sealed registry is exactly { defaul
 test("DID-02 with { default } every session resolves default and ambient; a user binding resolves to nothing", (t) => {
     fresh(t);
     sealIdentityRegistry();
-    for (const [stored, mode] of [[null, "default"], ["default", "default"], ["@legacy-default", "default"], [null, undefined]]) {
-        if (mode === undefined) continue;
-        assert.equal(sessions.resolveSessionIdentityId(stored, mode), "default", `${stored} ${mode}`);
+    // Only the registered name under its own provider's pin resolves; a nameless or sentinel row, or a missing or legacy
+    // pin, resolves to nothing (the stored mode decides nothing).
+    assert.equal(sessions.resolveSessionIdentityId("default", "default", "ambient"), "default", "default ambient");
+    for (const [stored, mode, pin] of [[null, "default", "ambient"], [null, "default", "legacy:ambient"], ["@legacy-default", "default", "legacy:ambient"],
+        ["@legacy-default", "default", "ambient"], ["default", "default", null], ["default", "default", undefined], ["default", "default", "legacy:ambient"]]) {
+        assert.equal(sessions.resolveSessionIdentityId(stored, mode, pin), null, `${stored} ${mode} ${pin}`);
     }
-    for (const [stored, mode] of [[null, "user"], ["user", "user"], ["@legacy-user", "user"], ["other", "default"]]) {
-        assert.equal(sessions.resolveSessionIdentityId(stored, mode), null, `${stored} ${mode}`);
+    for (const [stored, mode, pin] of [[null, "user", "owner-token-broker"], ["user", "user", "owner-token-broker"],
+        ["@legacy-user", "user", "legacy:owner-token-broker"], ["other", "default", "ambient"]]) {
+        assert.equal(sessions.resolveSessionIdentityId(stored, mode, pin), null, `${stored} ${mode} ${pin}`);
     }
     assert.equal(registryModule.systemSessionIdentityId(), "default");
 });
@@ -164,7 +168,10 @@ test("DID-05 mode default | user via DEFAULT_IDENTITY_MODE; sentinel @legacy-def
     fresh(t);
     sealIdentityRegistry();
     sessions.setLegacyIdentityPins({ "@legacy-default": "default" });
-    assert.equal(sessions.resolveSessionIdentityId("@legacy-default", "default"), "default");
+    // A sentinel never resolves, under its legacy pin or any other: the recorded legacy pins no longer bind a row.
+    for (const pin of ["legacy:ambient", "ambient", null]) {
+        assert.equal(sessions.resolveSessionIdentityId("@legacy-default", "default", pin), null, `@legacy-default ${pin}`);
+    }
     assert.equal(sessions.resolveSessionIdentityId("@legacy-default", "managed"), null, "the old mode is no alias");
     assert.equal(sessions.resolveSessionIdentityId(null, "managed"), null);
     assert.equal(sessions.resolveSessionIdentityId("@legacy-managed", null), null, "the old sentinel is no alias");
@@ -277,7 +284,7 @@ test("DID-09 an omitted mode still means default; identityMode default is accept
         async createSession(id, opts) { writes.push(opts); },
         async getSession(id) { return { sessionId: id, sessionKind: "agent", parentSessionId: null, state: "pending", isSystem: false, owner: ANDREW, identityMode: "default" }; },
         async getSessionCreationConfig() { return null; },
-        async getSessionIdentity(id) { return { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default" }; },
+        async getSessionIdentity(id) { return { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }; },
         async updateSession() {},
         async recordEvents() {},
     };
@@ -328,7 +335,7 @@ test("DID-11 the memo keeps only an authoritative mode: no row, then no mode, th
     assert.equal(m.sessionIdentityModes.has("s1"), false, "nothing is remembered for no mode");
     await assert.rejects(m._identityRestrictedSession("s1"), { code: "IDENTITY_LOOKUP_UNAVAILABLE" },
         "the catalog now reports a user row; { default } does not list user: refused");
-    const authoritative = manager({ getSessionIdentity: async () => ({ mode: "default", identity: "default" }) });
+    const authoritative = manager({ getSessionIdentity: async () => ({ mode: "default", identity: "default", binding: "ambient" }) });
     assert.equal(await authoritative._identityRestrictedSession("s1"), false);
     assert.equal(authoritative.sessionIdentityModes.get("s1"), "default", "an authoritative answer is remembered");
     const unreadable = manager({ getSessionIdentity: async () => ({ get mode() { throw new Error("x"); } }) });
@@ -436,7 +443,7 @@ test("DID-14 workflowStepKindRefusal: an admitted Decision or spawn of a session
     sealIdentityRegistry();
     const all = stepKinds.parseWorkflowStepKindPolicy("default=agent,script,decision,spawn");
     const unlisted = [
-        ["user row under { default }", { mode: "user", provider: "p", subject: "s", rootSessionId: "w1", identity: "user" }],
+        ["user row under { default }", { mode: "user", provider: "p", subject: "s", rootSessionId: "w1", identity: "user", binding: "owner-token-broker" }],
         ["unknown stored identity", { mode: "default", provider: null, subject: null, rootSessionId: "w1", identity: "ghost" }],
     ];
     for (const [label, policy] of [["no policy", null], ["a policy allowing every kind", all]]) {
@@ -447,7 +454,7 @@ test("DID-14 workflowStepKindRefusal: an admitted Decision or spawn of a session
                 assert.equal(refused.details?.code, "WORKFLOW_STEP_KIND_NOT_ALLOWED", `${label} ${activity} ${what}`);
                 assert.equal(refused.details?.kind, kind);
             }
-            const ran = await admittedEffect(yaml, activity, { mode: "default", provider: null, subject: null, rootSessionId: "w1", identity: "default" }, { stepKinds: policy });
+            const ran = await admittedEffect(yaml, activity, { mode: "default", provider: null, subject: null, rootSessionId: "w1", identity: "default", binding: "ambient" }, { stepKinds: policy });
             assert.ok(ran.reached.length > 0, `${label} ${activity}: a default row goes on to its effect`);
             assert.equal(ran.details, null);
         }

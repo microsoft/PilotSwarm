@@ -38,6 +38,7 @@ import { workflowStepKindRefusal } from "../../src/workflow/step-kind-policy.ts"
 import {
     ambientProvider, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -173,18 +174,38 @@ describe("Provider pins survive restart", () => {
         expect(await kept.manager.toolCallerIdentityId(sessionId)).toBe("x");
     });
 
-    it("B1 custom A -> custom B refuses the resumed root; the same custom provider in a new process resumes (B3)", { timeout: TIMEOUT }, async () => {
+    it("B1 custom A -> custom B refuses the resumed root; the same custom provider in a new process is still refused (blocker 4: custom binds nothing)", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const dir = stateDir("b1c");
-        // The SDK client does not bind a custom provider at create in this version; the catalog's create path pins it.
+        const db = getPool();
         sealRegistry(CUSTOM("y", "provider-a"));
         const setup = await workerProcess(env, dir, cleanup);
         const sessionId = randomUUID();
-        await setup.catalog.createSession(sessionId, { owner: ALICE, identityId: "y" });
+        // BC14 (blocker 4): storage refuses a root under a custom provider (its key binds nothing): no row.
+        const custom = rootBinding("y");
+        expect(custom.identityPin).toMatch(CUSTOM_KEY);
+        const refusedCreate = await caught(() => setup.catalog.createSession(sessionId, { owner: ALICE, ...custom }));
+        expect(refusedCreate?.code, String(refusedCreate?.message)).toBe("IDENTITY_BINDING_REQUIRED");
+        expect(await storedBinding(db, env.cmsSchema, sessionId)).toBeUndefined();
+        // A row that an earlier build stored with that custom key (written here with the triggers bypassed, as B5 does).
+        await setup.catalog.createSession(sessionId, { owner: ALICE, ...rootBinding("default") });
+        const c = await db.connect();
+        try {
+            await c.query("BEGIN");
+            await c.query("SET LOCAL session_replication_role = replica");
+            await c.query(`UPDATE "${env.cmsSchema}".sessions SET identity = 'y', identity_binding = $2 WHERE session_id = $1`, [sessionId, custom.identityPin]);
+            await c.query("COMMIT");
+        } finally { c.release(); }
         const pinned = (await setup.catalog.getSessionIdentity(sessionId))?.binding;
-        await turn(setup.manager, sessionId, 0);
-        expect(setup.opened).toEqual([["create", sessionId]]);
-        await setup.manager.dropWarmSession(sessionId);
+        expect(pinned).toBe(custom.identityPin);
+        // 3a-1 (blocker 4): a custom provider binds nothing; its stored custom key never resolves, so even the process
+        // that pinned it refuses the turn before any provider call, client open or event.
+        providerCalls.length = 0;
+        const unbound = await caught(() => turn(setup.manager, sessionId, 0));
+        expect(unbound?.code, String(unbound?.message)).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
+        expect(setup.opened).toEqual([]);
+        expect(await setup.manager.toolCallerIdentityId(sessionId)).toBeNull();
+        expect(providerCalls).toEqual([]);
 
         const before = await eventCount(setup.catalog, sessionId);
         providerCalls.length = 0;
@@ -197,10 +218,13 @@ describe("Provider pins survive restart", () => {
         expect(await swapped.manager.toolCallerIdentityId(sessionId)).toBeNull();
         expect(providerCalls).toEqual([]);
 
+        // The same custom provider in a new process: still a custom key, still refused (blocker 4); the pin never changes.
         sealRegistry(CUSTOM("y", "provider-a"));
         const same = await workerProcess(env, dir, cleanup);
-        await turn(same.manager, sessionId, 1);
-        expect(same.opened).toEqual([["resume", sessionId]]);
+        const again = await caught(() => turn(same.manager, sessionId, 1));
+        expect(again?.code, String(again?.message)).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
+        expect(same.opened).toEqual([]);
+        expect(providerCalls).toEqual([]);
         expect(pinned).toMatch(CUSTOM_KEY);
         expect((await same.catalog.getSessionIdentity(sessionId))?.binding).toBe(pinned);
     });
@@ -314,13 +338,16 @@ describe("Provider pins survive restart", () => {
 
         sealRegistry(AMBIENT("x"));
         const today = await workerProcess(env, dir, cleanup, schema);
-        await turn(today.manager, "leg-root", 0);
-        await turn(today.manager, "leg-child", 0);
-        expect(today.opened).toEqual([["create", "leg-root"], ["create", "leg-child"]]);
+        // 3a-1 (blocker 4): a legacy key is not a built-in pin; a row that carries one resolves to nothing and is refused
+        // even while the provider is the one its mode implies (the name alone never resolves).
+        for (const id of ["leg-root", "leg-child"]) {
+            const legacy = await caught(() => turn(today.manager, id, 0));
+            expect(legacy?.code, `${id}: ${legacy?.message}`).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
+        }
+        expect(today.opened).toEqual([]);
         const unproven = await caught(() => turn(today.manager, "late-root", 0));
         expect(unproven?.code, String(unproven?.message)).toBe("IDENTITY_LOOKUP_UNAVAILABLE");
         expect(today.opened.map(([, id]) => id)).not.toContain("late-root");
-        for (const id of ["leg-root", "leg-child"]) await today.manager.dropWarmSession(id);
 
         providerCalls.length = 0;
         sealRegistry(CUSTOM("x", "provider-p"));
@@ -340,7 +367,7 @@ describe("Provider pins survive restart", () => {
         sealRegistry(AMBIENT("x"));
         const setup = await workerProcess(env, dir, cleanup);
         const sessionId = randomUUID();
-        await setup.catalog.createSession(sessionId, { owner: ALICE, identityId: "x" });
+        await setup.catalog.createSession(sessionId, { owner: ALICE, ...rootBinding("x") });
         expect(await storedBinding(db, env.cmsSchema, sessionId)).toBe("ambient");
         // Bypass the triggers as a superuser would; the shape check still holds.
         const c = await db.connect();
@@ -365,6 +392,47 @@ describe("Provider pins survive restart", () => {
         expect(worker.opened).toEqual([]);
         expect(await worker.manager.toolCallerIdentityId(sessionId)).toBeNull();
         expect(providerCalls).toEqual([]);
+    });
+
+    it("3a-1 a spawn's claim compares the pin: a proposed binding with another built-in pin, no pin or a custom key creates no child; the parent's own pin does", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const db = getPool();
+        const S = `"${env.cmsSchema}"`;
+        sealRegistry(AMBIENT("x"));
+        const setup = await workerProcess(env, stateDir("pin-claim"), cleanup);
+        const root = randomUUID();
+        await setup.catalog.createSession(root, { owner: ALICE, ...rootBinding("x") });
+        const parent = randomUUID();
+        const config = (tag) => ({ workflow: { requestSha256: `pin-claim-${tag}` } });
+        expect(await setup.catalog.createWorkflowSession(parent, { parentSessionId: root, owner: ALICE, creationConfig: config("parent") }))
+            .toEqual({ created: true });
+        const runId = await insertRun(db, env.cmsSchema, parent, root);
+        const identity = await setup.catalog.getSessionIdentity(parent);
+        const [run] = (await db.query(`SELECT identity, identity_provider, identity_subject, identity_binding FROM ${S}.workflow_runs WHERE run_id = $1`, [runId])).rows;
+        expect([identity.identity, identity.binding, run.identity_binding]).toEqual(["x", "ambient", "ambient"]);
+        const binding = { runId, identity: run.identity, identityMode: identity.mode, identityProvider: run.identity_provider,
+            identitySubject: run.identity_subject, identityBinding: identity.binding, rootSessionId: identity.rootSessionId ?? root,
+            owner: { provider: ALICE.provider, subject: ALICE.subject } };
+        const counts = async () => (await db.query(`SELECT (SELECT count(*) FROM ${S}.sessions)::int AS sessions,
+            (SELECT count(*) FROM ${S}.workflow_runs)::int AS runs, (SELECT count(*) FROM ${S}.workflow_outbox)::int AS outbox`)).rows[0];
+        for (const [label, proposed] of [
+            ["another built-in pin", { ...binding, identityBinding: "owner-token-broker" }],
+            ["no pin", { ...binding, identityBinding: null }],
+            ["a custom key", { ...binding, identityBinding: `custom:${"a".repeat(64)}` }],
+        ]) {
+            const before = await counts();
+            const child = randomUUID();
+            const refused = await caught(() => setup.catalog.createWorkflowSession(child, { parentSessionId: parent, owner: ALICE,
+                creationConfig: config(label), expectedParent: proposed }));
+            expect(refused?.code, `${label}: ${refused?.message}`).toBe("IDENTITY_STEP_MISMATCH");
+            expect(await counts(), `${label}: no child, run or queued work`).toEqual(before);
+            expect(await storedBinding(db, env.cmsSchema, child)).toBeUndefined();
+        }
+        // Control: the parent's own binding creates the child, which inherits the pin.
+        const child = randomUUID();
+        expect(await setup.catalog.createWorkflowSession(child, { parentSessionId: parent, owner: ALICE, creationConfig: config("ok"),
+            expectedParent: binding })).toEqual({ created: true });
+        expect(await storedBinding(db, env.cmsSchema, child)).toBe("ambient");
     });
 
     it("M migration 0121: a root takes the key its writer requested for exactly its id; children inherit; the key and the run copy never change", { timeout: TIMEOUT }, async () => {
@@ -411,5 +479,127 @@ describe("Provider pins survive restart", () => {
         expect(await runBinding()).toBe("ambient");
         await expect(db.query(`UPDATE ${S}.workflow_runs SET identity_binding = 'owner-token-broker' WHERE run_id = $1`, [runId])).rejects.toThrow(/IDENTITY_SESSION_IMMUTABLE/);
         expect(await runBinding()).toBe("ambient");
+    });
+});
+
+/**
+ * BC14 (Architect and Security rulings): the default applies only at a validated new independent root request with a
+ * genuine omission, at the create boundary and through its normal bind check. Storage (PgSessionCatalog) never defaults:
+ * a root without its exact registered name and matching built-in pin, a lost named selection included, is refused before
+ * any write. A system root binds explicitly. Children inherit. Recovery reads the stored pair and never reselects.
+ */
+describe("BC14: root binding at the boundary, never at storage", () => {
+    const cleanup = [];
+    const stateDirs = [];
+    let pool;
+    const stateDir = (name) => { const dir = mkdtempSync(join(tmpdir(), `ps-bc14-${name}-`)); stateDirs.push(dir); return dir; };
+    const getPool = () => (pool ??= new pg.Pool({ connectionString: getEnv().store, max: 4 }));
+    afterAll(async () => {
+        while (cleanup.length) await cleanup.pop()();
+        for (const dir of stateDirs) rmSync(dir, { recursive: true, force: true });
+        if (pool) await pool.end();
+    });
+    const stored = async (db, schema, sessionId) => (await db.query(
+        `SELECT identity, identity_binding FROM "${schema}".sessions WHERE session_id = $1`, [sessionId])).rows[0] ?? null;
+
+    it("BC14-1 genuine omission at the SDK root boundary stores the default by name and pin; a named selection stores its own", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const db = getPool();
+        sealRegistry(AMBIENT("x"));
+        const client = await sdkClient(env);
+        cleanup.push(() => client.stop());
+        const omitted = randomUUID();
+        await client.createSession({ sessionId: omitted, owner: ALICE });
+        expect(await stored(db, env.cmsSchema, omitted)).toEqual({ identity: "default", identity_binding: "ambient" });
+        const named = randomUUID();
+        await client.createSession({ sessionId: named, owner: ALICE, identityId: "x" });
+        expect(await stored(db, env.cmsSchema, named)).toEqual({ identity: "x", identity_binding: "ambient" });
+    });
+
+    it("BC14-2 storage refuses a root without a valid name and pin (a lost named selection included): IDENTITY_BINDING_REQUIRED, no row, no owner", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const db = getPool();
+        const S = `"${env.cmsSchema}"`;
+        sealRegistry(AMBIENT("x"));
+        const { catalog } = await workerProcess(env, stateDir("bc14-2"), cleanup);
+        const owners = async () => Number((await db.query(`SELECT count(*) AS n FROM ${S}.session_owners`)).rows[0].n);
+        for (const [label, selection] of [
+            ["no selection", {}],
+            ["a lost pin (name only)", { identityId: "x" }],
+            ["a lost name (pin only)", { identityPin: "ambient" }],
+            ["another provider's pin", { identityId: "x", identityPin: "owner-token-broker" }],
+            ["an unregistered name", { identityId: "gone", identityPin: "ambient" }],
+            ["a legacy pin", { identityId: "default", identityPin: "legacy:ambient" }],
+            ["a custom key", { identityId: "x", identityPin: `custom:${"d".repeat(64)}` }],
+            ["a malformed pin", { identityId: "x", identityPin: "Ambient" }],
+        ]) {
+            const sessionId = randomUUID();
+            const before = await owners();
+            const refused = await caught(() => catalog.createSession(sessionId, { owner: ALICE, ...selection }));
+            expect(refused?.code, `${label}: ${refused?.message}`).toBe("IDENTITY_BINDING_REQUIRED");
+            expect(refused?.status, label).toBe(409);
+            expect(await stored(db, env.cmsSchema, sessionId), `${label}: no row`).toBeNull();
+            expect(await owners(), `${label}: no owner row`).toBe(before);
+        }
+        // A parentless Workflow session: the same rule at its storage call.
+        for (const [label, identity] of [["no identity", undefined], ["a lost pin", { identityId: "x", identityPin: null }],
+            ["another provider's pin", { identityId: "x", identityPin: "owner-token-broker" }]]) {
+            const sessionId = randomUUID();
+            const refused = await caught(() => catalog.createWorkflowSession(sessionId, { parentSessionId: null, owner: ALICE,
+                creationConfig: { workflow: { requestSha256: `bc14-${label}` } }, ...(identity !== undefined ? { identity } : {}) }));
+            expect(refused?.code, `workflow ${label}: ${refused?.message}`).toBe("IDENTITY_BINDING_REQUIRED");
+            expect(await stored(db, env.cmsSchema, sessionId), `workflow ${label}: no row`).toBeNull();
+        }
+        // Control: the exact pair stores exactly that pair, for both kinds.
+        const ok = randomUUID();
+        await catalog.createSession(ok, { owner: ALICE, identityId: "x", identityPin: "ambient" });
+        expect(await stored(db, env.cmsSchema, ok)).toEqual({ identity: "x", identity_binding: "ambient" });
+        const okWf = randomUUID();
+        expect(await catalog.createWorkflowSession(okWf, { parentSessionId: null, owner: ALICE,
+            creationConfig: { workflow: { requestSha256: "bc14-ok" } }, identity: { identityId: "x", identityPin: "ambient" } })).toEqual({ created: true });
+        expect(await stored(db, env.cmsSchema, okWf)).toEqual({ identity: "x", identity_binding: "ambient" });
+    });
+
+    it("BC14-3 a child inherits its root's pair; a child that names another pair is refused with no row; recovery after a default change never reselects", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const db = getPool();
+        sealRegistry(AMBIENT("x"));
+        const dir = stateDir("bc14-3");
+        const setup = await workerProcess(env, dir, cleanup);
+        const root = randomUUID();
+        await setup.catalog.createSession(root, { owner: ALICE, identityId: "x", identityPin: "ambient" });
+        const child = randomUUID();
+        await setup.catalog.createSession(child, { owner: ALICE, parentSessionId: root });
+        expect(await stored(db, env.cmsSchema, child)).toEqual({ identity: "x", identity_binding: "ambient" });
+        const wfChild = randomUUID();
+        expect(await setup.catalog.createWorkflowSession(wfChild, { parentSessionId: root, owner: ALICE,
+            creationConfig: { workflow: { requestSha256: "bc14-child" } } })).toEqual({ created: true });
+        expect(await stored(db, env.cmsSchema, wfChild)).toEqual({ identity: "x", identity_binding: "ambient" });
+        for (const [label, selection] of [["another name", { identityId: "default", identityPin: "ambient" }],
+            ["another pin", { identityId: "x", identityPin: "owner-token-broker" }]]) {
+            const other = randomUUID();
+            const refused = await caught(() => setup.catalog.createSession(other, { owner: ALICE, parentSessionId: root, ...selection }));
+            expect(refused, label).not.toBeNull();
+            expect(String(refused?.message), label).toMatch(/IDENTITY_SESSION_IMMUTABLE|IDENTITY_BINDING_IMMUTABLE/);
+            expect(await stored(db, env.cmsSchema, other), `${label}: no row`).toBeNull();
+        }
+        await turn(setup.manager, root, 0);
+        await setup.manager.dropWarmSession(root);
+
+        // A new process whose default is another ambient identity ("y"); "x" is still registered as it was.
+        resetIdentityRegistryForTests();
+        registerIdentity({ ...DEFAULT, default: false });
+        registerIdentity(AMBIENT("x"));
+        registerIdentity(AMBIENT("y", { default: true }));
+        declareNoInteractionPolicy();
+        sealIdentityRegistry();
+        const later = await workerProcess(env, dir, cleanup);
+        await turn(later.manager, root, 1);
+        expect(later.opened).toEqual([["resume", root]]);
+        expect(await later.manager.toolCallerIdentityId(root)).toBe("x");
+        // The replayed Workflow claim keeps its row; nothing is reselected or rewritten.
+        expect(await later.catalog.createWorkflowSession(wfChild, { parentSessionId: root, owner: ALICE,
+            creationConfig: { workflow: { requestSha256: "bc14-child" } } })).toEqual({ created: false });
+        for (const id of [root, child, wfChild]) expect(await stored(db, env.cmsSchema, id)).toEqual({ identity: "x", identity_binding: "ambient" });
     });
 });

@@ -12,7 +12,7 @@ function fixture(records) {
         getSession: async id => { reads.push(id); return rows.get(id) ?? null; },
         // As the real catalog: a live row has an identity (default here); a row that is not there has none.
         getSessionIdentity: async id => rows.has(id)
-            ? { mode: "default", provider: null, subject: null, rootSessionId: id, incarnation: null, identity: null } : null,
+            ? { mode: "default", provider: null, subject: null, rootSessionId: id, incarnation: null, identity: "default", binding: "ambient" } : null,
         getSessionCreationConfig: async () => ({ boundAgentName: "analyst", boundAgentPackageId: "pkg-selected", toolNames: ["catalog"] }),
         updateSession: async (id, changes) => { updates.push({ id, changes }); },
     };

@@ -69,7 +69,7 @@ async function worker(shared = {}) {
     const userFetch = createIdentityUserFetch({
         broker,
         env,
-        resolveIdentity: async (sessionId) => ({ mode: "user", rootSessionId: TREE, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+        resolveIdentity: async (sessionId) => ({ mode: "user", rootSessionId: TREE, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
         fetch: async (url, init) => {
             sends.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
             return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });

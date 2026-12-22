@@ -574,13 +574,15 @@ function authoritySessionFrom(row: Row): AuthoritySession {
     };
 }
 /** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
-function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "identity" | "rootSessionId"> {
+function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identityId" | "binding" | "identity" | "rootSessionId"> {
     const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "default" ? "default" as const : null;
     const provider = strOrNull(row, "identity_provider");
     const subject = strOrNull(row, "identity_subject");
     return {
         identityMode: mode,
         identityId: strOrNull(row, "identity"),
+        // The tree's provider pin (CMS 0121): resolved with the name; a row read without it is unresolved (refused).
+        binding: strOrNull(row, "identity_binding"),
         identity: mode === "user" && provider && subject ? { provider, subject } : null,
         rootSessionId: strOrNull(row, "root_session_id"),
     };
@@ -2168,6 +2170,7 @@ export class WorkflowStore {
                     to_jsonb(s) ->> 'identity_provider' AS identity_provider,
                     to_jsonb(s) ->> 'identity_subject' AS identity_subject,
                     to_jsonb(s) ->> 'identity' AS identity,
+                    to_jsonb(s) ->> 'identity_binding' AS identity_binding,
                     COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
@@ -7178,6 +7181,7 @@ export class WorkflowStore {
                     to_jsonb(s) ->> 'identity_provider' AS identity_provider,
                     to_jsonb(s) ->> 'identity_subject' AS identity_subject,
                     to_jsonb(s) ->> 'identity' AS identity,
+                    to_jsonb(s) ->> 'identity_binding' AS identity_binding,
                     COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     NULL::text AS owner_provider, NULL::text AS owner_subject
                FROM ${this.t.sessions} s WHERE s.session_id = ANY($1::text[])`, [sessionIds]);

@@ -60,9 +60,9 @@ const YAML = `apiVersion: pilotswarm.dev/v1\nkind: Workflow\nmetadata: { name: p
     + "  done: { type: terminal, outcome: succeeded }\n";
 
 const AS = {
-    user: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: "root-1", identity: "user" },
-    default: { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: "default" },
-    reader: { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: "reader" },
+    user: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: "root-1", identity: "user", binding: "owner-token-broker" },
+    default: { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: "default", binding: "ambient" },
+    reader: { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: "reader", binding: "ambient" },
 };
 const pin = (model, instanceId) => ({ providerInstanceId: instanceId, providerName: model.slice(0, model.indexOf(":")), providerTypeId: "foundry-type", modelQualified: model });
 
@@ -258,7 +258,7 @@ test("U5 spawn: a missing parent identity, or an owner-bound parent whose owner 
 test("U5 a spawned create names its parent and its parent's binding, or nothing is written (INVALID_REQUEST)", async () => {
     const untouched = (what) => new Proxy({}, { get: (_t, name) => { throw new Error(`${what}.${String(name)} was used`); } });
     const host = { catalog: untouched("catalog"), store: untouched("store"), duroxideClient: untouched("duroxide") };
-    const binding = { runId: "run-1", identity: "user", identityMode: "user", identityProvider: "test", identitySubject: "alice", rootSessionId: "root-1", owner: ALICE };
+    const binding = { runId: "run-1", identity: "user", identityMode: "user", identityProvider: "test", identitySubject: "alice", identityBinding: "owner-token-broker", rootSessionId: "root-1", owner: ALICE };
     for (const request of [
         { parentSessionId: null, spawnBinding: binding },
         { parentSessionId: undefined, spawnBinding: binding },

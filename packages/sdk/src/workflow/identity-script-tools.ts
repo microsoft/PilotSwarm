@@ -28,7 +28,7 @@ import { userSessionSettings } from "../user-session-settings.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, sessionIsOwnerBound, storedIdentityBinding, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, boundSessionIdentity, sessionIsOwnerBound, storedIdentityBinding, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { evaluateToolIdentity, toolIdentityBinding } from "../tool-identity-check.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-user-fetch.js";
 import {
@@ -90,6 +90,7 @@ function asAuthority(identity: SessionIdentity) {
     return {
         identityMode: identity.mode === "user" || identity.mode === "default" ? identity.mode : null,
         identityId: identity.identity ?? null,
+        binding: identity.binding ?? null,
         identity: { provider: identity.provider, subject: identity.subject },
         rootSessionId: identity.rootSessionId,
     } as const;
@@ -172,13 +173,13 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             if (!owned || typeof owned.handler !== "function") throw mismatch("this worker has no owner-token path for the tool");
             // The tool's current row decides the Workflow's caller, before any consent, credential or send.
             const binding = toolIdentityBinding(owned);
-            const decision = evaluateToolIdentity({ binding, callerIdentityId: resolveSessionIdentityId(wf.identity ?? null, wf.mode ?? null, storedIdentityBinding(wf)),
+            const decision = evaluateToolIdentity({ binding, callerIdentityId: resolveSessionIdentityId(wf.identity ?? null, null, storedIdentityBinding(wf)),
                 tool: name, undeclared: binding === null });
             if (!decision.ok) throw new Refusal(decision.code, `${decision.code}: ${decision.message}`);
             tool = owned;
         } catch (error) {
             const code = error instanceof Refusal ? error.code : IDENTITY_TREE_MISMATCH;
-            await Promise.resolve(refuse(wf?.mode === "user" ? wf : null, name, code)).catch(() => undefined);
+            await Promise.resolve(refuse(wf && boundSessionIdentity(wf)?.ownerBound === true ? wf : null, name, code)).catch(() => undefined);
             throw scriptToolError(error instanceof Refusal ? error.message : `${code}: tool ${name} was not called${MISMATCH_TAIL}`);
         }
         calls += 1;

@@ -144,7 +144,9 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     const rows = new Map([[row.sessionId, row], [child.sessionId, child]]);
     const catalog = {
         getSessionIdentity: async id => rows.has(id)
-            ? { mode, provider: mode === "user" ? "test" : null, subject: mode === "user" ? "alice" : null, rootSessionId: row.sessionId } : null,
+            ? { mode, provider: mode === "user" ? "test" : null, subject: mode === "user" ? "alice" : null, rootSessionId: row.sessionId,
+                // The tree's registered name and its built-in pin: user on the owner-token broker, default ambient.
+                identity: mode, binding: mode === "user" ? "owner-token-broker" : "ambient" } : null,
         getSession: async id => rows.get(id) ?? null,
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},

@@ -19,6 +19,7 @@ import { declareToolIdentity } from "../../src/identity-registry.ts";
 // deployment declares for the startup agent's tool.
 declareToolIdentity("tool:startup_lookup", { runAs: "inherit" });
 import { workflowAgentChildSessionId, workflowAgentClientMessageId, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -125,7 +126,7 @@ describe("FB-020: named Workflow startup tool uses the ordinary spawn contract",
         const store = await openWorkflowStore(getEnv());
         try {
             const childSessionId = randomUUID();
-            await store.catalog.createSession(childSessionId, { owner: OWNER });
+            await store.catalog.createSession(childSessionId, { owner: OWNER, ...rootBinding() });
             const f = fixture();
             const get = f.catalog.getSession;
             f.catalog.getSession = id => id === childSessionId ? store.catalog.getSession(id) : get(id);
@@ -299,7 +300,7 @@ states:
 `;
             const compiled = compileWorkflow(yaml);
             expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
-            await db.catalog.createSession(parent, { owner: OWNER });
+            await db.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             // A pre-upgrade Start has neither a composition binding nor startup prompt metadata.
             await db.catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner: OWNER,
                 creationConfig: { workflow: { requestSha256: "legacy-startup" } } });

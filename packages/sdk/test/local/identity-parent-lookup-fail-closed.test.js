@@ -30,6 +30,7 @@ import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
     sealIdentityRegistry, admitIdentityRoot,
 } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -148,11 +149,11 @@ for (const runAsMe of [false, true]) {
             const root = randomUUID();
             const ownChild = randomUUID();
             const ownerlessChild = randomUUID();
-            await setup.real.createSession(root, { model: "gpt-test", owner: ALICE });
+            await setup.real.createSession(root, { model: "gpt-test", owner: ALICE, ...rootBinding() });
             await setup.real.createSession(ownChild, { model: "gpt-test", owner: ALICE, parentSessionId: root });
             // An ownerless child walks to its parent for its owner: a child of a system session (the SYSTEM principal).
             const systemRoot = randomUUID();
-            await setup.real.createSession(systemRoot, { model: "gpt-test", isSystem: true });
+            await setup.real.createSession(systemRoot, { model: "gpt-test", isSystem: true, ...rootBinding() });
             await setup.real.createSession(ownerlessChild, { model: "gpt-test", parentSessionId: systemRoot });
             expect((await setup.real.getSession(ownerlessChild))?.owner ?? null).toBe(null);
             return { env, stateDir, root, systemRoot, ownChild, ownerlessChild };
@@ -227,7 +228,7 @@ describe("a child of an As Me root never resolves to default", () => {
         const setup = await workerProcess(env, stateDir, cleanup);
         const root = randomUUID();
         const child = randomUUID();
-        await setup.real.createSession(root, { model: "gpt-test", owner: ALICE, identityMode: "user", identityId: "me",
+        await setup.real.createSession(root, { model: "gpt-test", owner: ALICE, identityMode: "user", ...rootBinding("me"),
             identityAdmission: admitIdentityRoot(root, "me") });
         await setup.real.createSession(child, { model: "gpt-test", owner: ALICE, parentSessionId: root });
         expect(await setup.real.getSessionIdentity(child)).toMatchObject({ mode: "user" });
@@ -282,7 +283,7 @@ describe("an As Me child never runs model inference on the worker's default Copi
         const root = randomUUID();
         const child = randomUUID();
         const model = `github-copilot:${GITHUB_MODEL}`;
-        await setup.real.createSession(root, { model, owner: ALICE, identityMode: "user", identityId: "me",
+        await setup.real.createSession(root, { model, owner: ALICE, identityMode: "user", ...rootBinding("me"),
             identityAdmission: admitIdentityRoot(root, "me") });
         await setup.real.createSession(child, { model, owner: ALICE, parentSessionId: root });
         return { env, stateDir, root, child, model };
@@ -360,7 +361,7 @@ describe("an As Me child never runs model inference on the worker's default Copi
         sealRegistry(true);
         const setup = await workerProcess(env, stateDir, cleanup);
         const root = randomUUID();
-        await setup.real.createSession(root, { model: `github-copilot:${GITHUB_MODEL}`, owner: ALICE });
+        await setup.real.createSession(root, { model: `github-copilot:${GITHUB_MODEL}`, owner: ALICE, ...rootBinding() });
         const worker = await workerProcess(env, stateDir, cleanup, { githubModels: true, keyFault: "NULL" });
         const error = await caught(() => worker.manager.getOrCreate(root, { model: `github-copilot:${GITHUB_MODEL}` }, { turnIndex: 0 }));
         expect(error, String(error?.message)).toBe(null);
@@ -399,9 +400,9 @@ for (const runAsMe of [false, true]) {
             const systemChild = randomUUID();
             const ownedRoot = randomUUID();
             const ownedChild = randomUUID();
-            await setup.real.createSession(systemRoot, { model: "gpt-test", isSystem: true });
+            await setup.real.createSession(systemRoot, { model: "gpt-test", isSystem: true, ...rootBinding() });
             await setup.real.createSession(systemChild, { model: "gpt-test", isSystem: true, parentSessionId: systemRoot });
-            await setup.real.createSession(ownedRoot, { model: "gpt-test", owner: ALICE });
+            await setup.real.createSession(ownedRoot, { model: "gpt-test", owner: ALICE, ...rootBinding() });
             await setup.real.createSession(ownedChild, { model: "gpt-test", owner: ALICE, parentSessionId: ownedRoot });
             expect((await setup.real.getSession(systemChild))?.isSystem).toBe(true);
             return { env, stateDir, systemRoot, systemChild, ownedRoot, ownedChild };

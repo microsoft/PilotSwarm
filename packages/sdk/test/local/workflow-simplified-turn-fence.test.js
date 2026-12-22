@@ -468,9 +468,9 @@ describe("the turn-to-visit fence of a session that continues", () => {
         beforeAll(() => { resetIdentityRegistryForTests(); registerRunAsMeIdentities(); });
         afterAll(() => resetIdentityRegistryForTests());
         const tightened = parseWorkflowStepKindPolicy("default=script");
-        const regular = () => ({ identity: "default", mode: "default", provider: null, subject: null, rootSessionId: "root" });
+        const regular = () => ({ identity: "default", binding: "ambient", mode: "default", provider: null, subject: null, rootSessionId: "root" });
         // An As Me tree with its owner: the identity the registry lists, bound to the signed-in owner of the root.
-        const asMe = () => ({ identity: "user", mode: "user", provider: "test", subject: "alice-owner", rootSessionId: "root" });
+        const asMe = () => ({ identity: "user", binding: "owner-token-broker", mode: "user", provider: "test", subject: "alice-owner", rootSessionId: "root" });
         function restarted({ policy = tightened, identity = regular, distance = 0 } = {}) {
             const built = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false } });
             built.h.sessionManager.workflowStepKinds = policy;

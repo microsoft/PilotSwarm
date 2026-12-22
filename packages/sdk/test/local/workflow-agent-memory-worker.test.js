@@ -40,6 +40,7 @@ import { parseApprovalCommand } from "../../src/workflow/approval.ts";
 import { WORKFLOW_AGENT_REPLY_SETTLE } from "../../src/workflow/agent-node-service.ts";
 import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 300_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -147,7 +148,7 @@ async function withFixture(respond, fn) {
 /** Start `yaml` under a new parent session, or under `delegate.parentSessionId` with its captured tool binding. */
 async function startStep({ catalog, duroxide }, yaml, delegate = null) {
     const parent = delegate?.parentSessionId ?? randomUUID();
-    if (!delegate) await catalog.createSession(parent, { owner: OWNER });
+    if (!delegate) await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow({ catalog, store: catalog.workflowStore(), duroxideClient: duroxide,
         ...(delegate ? { describeAgentTools: delegate.describeAgentTools } : {}) }, {

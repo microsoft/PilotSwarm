@@ -3981,21 +3981,18 @@ export class SessionManager {
         const refuse = () => new IdentitySessionError(
             `Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`, IDENTITY_LOOKUP_UNAVAILABLE, 503);
         let name: unknown;
-        let storedMode: unknown;
         let binding: string | null | undefined;
         try {
             if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return;
             const stored = await catalog.getSessionIdentity(sessionId);
             if (!stored) return;
             name = (stored as { identity?: unknown }).identity;
-            storedMode = (stored as { mode?: unknown }).mode;
             binding = storedIdentityBinding(stored);
         } catch {
             throw refuse();
         }
-        if (name === undefined || name === null || name === "") return;
-        if (typeof name !== "string"
-            || resolveSessionIdentityId(name, typeof storedMode === "string" ? storedMode : DEFAULT_IDENTITY_MODE, binding) === null) {
+        // A row without a name (a legacy sentinel or none) or without its pin resolves to nothing: refused, never default.
+        if (typeof name !== "string" || resolveSessionIdentityId(name, null, binding) === null) {
             throw refuse();
         }
     }

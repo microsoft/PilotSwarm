@@ -40,7 +40,8 @@ function deployment(rows) {
 function fixture(identities = {}) {
     const h = toolBindingHarness();
     fixtures.push(h);
-    h.catalog.getSessionIdentity = async id => ({ mode: "default", ...(identities[id] ? { identity: identities[id] } : {}) });
+    // Each row carries its registered name and that identity's built-in pin (default and reader are both ambient).
+    h.catalog.getSessionIdentity = async id => ({ mode: "default", identity: identities[id] ?? "default", binding: "ambient" });
     return h;
 }
 

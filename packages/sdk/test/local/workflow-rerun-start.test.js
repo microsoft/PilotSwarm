@@ -8,6 +8,7 @@ import { WORKFLOW_TOOL_POLICY } from "../../src/workflow/tool-policy.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WorkflowStoreError, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { branchScopeId } from "../../src/workflow/parallel.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "entra", subject: "owner-sub-4d", displayName: "Owner" };
@@ -252,6 +253,7 @@ async function seedEndedSessionWorkflow(host, opts = {}) {
             await host.catalog.createSession(ownerSessionId, {
                 owner: OWNER,
                 ...(opts.ownerCreationConfig ? { creationConfig: opts.ownerCreationConfig } : {}),
+                ...rootBinding(),
             });
             if (opts.ownerCapabilities && host.catalog.saveSessionCapabilities) {
                 await host.catalog.saveSessionCapabilities(ownerSessionId, 0, opts.ownerCapabilities);

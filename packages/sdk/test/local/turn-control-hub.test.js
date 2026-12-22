@@ -14,6 +14,7 @@ import pg from "pg";
 import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { LiveTurnControl, TurnControlHub } from "../../src/turn-control.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 
@@ -425,7 +426,7 @@ describe("turn control hub: real PostgreSQL", () => {
 
     async function runningTurn(turn = 1) {
         const sessionId = `hub-${randomUUID()}`;
-        await catalog.createSession(sessionId, { model: "m" });
+        await catalog.createSession(sessionId, { model: "m", ...rootBinding() });
         await catalog.turnStart(sessionId, turn);
         return sessionId;
     }

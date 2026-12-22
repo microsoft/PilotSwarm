@@ -16,6 +16,7 @@ import { PortalRuntime } from "../../../app/web/runtime.js";
 import { PilotSwarmClient } from "../../dist/index.js";
 import { WebhookRuntime } from "../../dist/webhook-runtime.js";
 import * as registry from "../../dist/identity-registry.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const TIMEOUT = 180_000;
 const persona = (id) => ({ provider: "dev", subject: id, email: `${id}@dev.local`, displayName: id });
@@ -72,10 +73,10 @@ describe("signals and webhooks never target an owner-bound session", () => {
         webhooks = catalog.webhooks;
         pool = catalog.pool;
 
-        await catalog.createSession("i-root", { model: "test:model", owner: ALICE, identityMode: "user", identityId: "sig-me",
+        await catalog.createSession("i-root", { model: "test:model", owner: ALICE, identityMode: "user", ...rootBinding("sig-me"),
             identityAdmission: registry.admitIdentityRoot("i-root", "sig-me") });
         await catalog.createSession("i-child", { model: "test:model", owner: ALICE, parentSessionId: "i-root" });
-        await catalog.createSession("d-root", { model: "test:model", owner: ALICE });
+        await catalog.createSession("d-root", { model: "test:model", owner: ALICE, ...rootBinding() });
 
         client = new PilotSwarmClient({ store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema });
         await client.start();
@@ -92,10 +93,10 @@ describe("signals and webhooks never target an owner-bound session", () => {
     it("the rule: owner-bound and unknown identities are refused, the default identity is not", async () => {
         const { signalTargetRefusal } = await import("../../dist/identity-sessions.js");
         expect(typeof signalTargetRefusal).toBe("function");
-        expect(signalTargetRefusal({ mode: "user", provider: "dev", subject: "alice", rootSessionId: "x", incarnation: null, identity: "sig-me" }, "x", "Raise signal"))
+        expect(signalTargetRefusal({ mode: "user", provider: "dev", subject: "alice", rootSessionId: "x", incarnation: null, identity: "sig-me", binding: "owner-token-broker" }, "x", "Raise signal"))
             .toMatchObject(DENIED);
         expect(signalTargetRefusal(null, "x", "Raise signal")).toMatchObject(DENIED);
-        expect(signalTargetRefusal({ mode: "managed", provider: null, subject: null, rootSessionId: "x", incarnation: null, identity: "default" }, "x", "Raise signal")).toBeNull();
+        expect(signalTargetRefusal({ mode: "managed", provider: null, subject: null, rootSessionId: "x", incarnation: null, identity: "default", binding: "ambient" }, "x", "Raise signal")).toBeNull();
     });
 
     it("portal: the owner and an admin are refused on the owner-bound root and its child; nothing is created, queued or woken", { timeout: TIMEOUT }, async () => {

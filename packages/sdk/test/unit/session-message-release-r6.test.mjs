@@ -29,7 +29,7 @@ const B = "22222222-2222-2222-2222-222222222222";
 const C = "44444444-4444-4444-4444-444444444444";
 const WF = "33333333-3333-3333-3333-333333333333";
 const SELF = B;
-const managed = id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, incarnation: null, identity: "default" });
+const managed = id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, incarnation: null, identity: "default", binding: "ambient" });
 const header = (from, body) => `[SESSION_MESSAGE request_id=${"a".repeat(8)}-bbbb-cccc-dddd-${"e".repeat(12)} from=${from} subject=x]\nRequest body:\n${body}`;
 const agent = id => ({ kind: "agent", sessionId: id, display: id.slice(0, 4) });
 const WF_ID = `workflow:${WF}:run-1:send:node-1`;

@@ -5,10 +5,11 @@
  * - The key names only the credential provider: "ambient", "owner-token-broker", or "custom:" plus a sha256 of the
  *   custom provider's id and its getToken source. It holds no secret and no label, sharing or policy, so only a
  *   provider change changes it. It is the same for equal providers, in this process and in a new one.
- * - resolveSessionIdentityId with a stored binding: a key equal to the registered identity's key resolves; another key,
- *   an unknown or malformed key, or NULL (unproven) refuses even when the mode matches. A proven legacy key
- *   ("legacy:" plus the kind the migration derived from the stored mode) compares that kind. A caller that has no
- *   binding to pass (undefined) keeps the id and mode check only.
+ * - resolveSessionIdentityId with a stored binding: only the exact key of the registered identity's own built-in
+ *   provider ("ambient" or "owner-token-broker") resolves; another key, an unknown or malformed key, or NULL (unproven)
+ *   refuses even when the mode matches. A custom provider never binds, under its own key included. A legacy key
+ *   ("legacy:" plus the kind the migration derived from the stored mode) never binds. A caller with no binding to pass
+ *   (undefined) resolves nothing: every caller resolves with the pin (ASME-DELEAK).
  *
  * Run: node --test test/unit/identity-binding-key.test.mjs
  */
@@ -74,7 +75,8 @@ test("BK-4 resolve with a stored binding: equal resolves; another, unknown, malf
     const registry = seal({ id: "x", label: "X", provider: ambientProvider() }, { id: "p", label: "P", provider: custom("provider-p") });
     const pKey = identityProviderBindingKey(registry.get("p"));
     assert.equal(resolveSessionIdentityId("x", "default", "ambient"), "x");
-    assert.equal(resolveSessionIdentityId("p", "default", pKey), "p");
+    // Custom provider binding is disabled: its own key does not bind it.
+    assert.equal(resolveSessionIdentityId("p", "default", pKey), null);
     // Same mode ("default"), other provider: refused.
     assert.equal(resolveSessionIdentityId("x", "default", pKey), null);
     assert.equal(resolveSessionIdentityId("p", "default", "ambient"), null);
@@ -90,8 +92,9 @@ test("BK-4 resolve with a stored binding: equal resolves; another, unknown, malf
 test("BK-5 a proven legacy key compares the kind the migration derived; it never matches a custom provider", () => {
     seal({ id: "x", label: "X", provider: ambientProvider() },
         { id: "me", label: "Me", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } });
-    assert.equal(resolveSessionIdentityId("x", "default", "legacy:ambient"), "x");
-    assert.equal(resolveSessionIdentityId("me", "user", "legacy:owner-token-broker"), "me");
+    // A legacy key never binds, even the kind the migration derived for the identity's own provider.
+    assert.equal(resolveSessionIdentityId("x", "default", "legacy:ambient"), null);
+    assert.equal(resolveSessionIdentityId("me", "user", "legacy:owner-token-broker"), null);
     assert.equal(resolveSessionIdentityId("x", "default", "legacy:owner-token-broker"), null);
     seal({ id: "x", label: "X", provider: custom("provider-p") });
     assert.equal(resolveSessionIdentityId("x", "default", "legacy:ambient"), null);
@@ -100,7 +103,9 @@ test("BK-5 a proven legacy key compares the kind the migration derived; it never
 
 test("BK-6 a caller with no binding to pass keeps the id and mode check only (unchanged)", () => {
     seal({ id: "x", label: "X", provider: custom("provider-p") });
-    assert.equal(resolveSessionIdentityId("x", "default"), "x");
+    // No binding to pass resolves nothing: every caller resolves with the pin (a built-in identity included).
+    assert.equal(resolveSessionIdentityId("x", "default"), null);
+    assert.equal(resolveSessionIdentityId("default", "default"), null);
     assert.equal(resolveSessionIdentityId("x", "user"), null);
     assert.equal(resolveSessionIdentityId("gone", "default"), null);
 });

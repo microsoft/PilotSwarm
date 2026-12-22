@@ -75,6 +75,7 @@ import {
     nodeExecutionIdFor, WORKFLOW_MAX_REQUEST_OPERATIONS, WORKFLOW_MAX_RESPONSE_BYTES, WorkflowStore,
 } from "../../src/workflow/store.ts";
 import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-request-test" };
@@ -426,7 +427,7 @@ async function requestHarness(env) {
     const bob = { provider: "test", subject: `bob-${randomUUID()}` };
     const session = async (owner, opts = {}) => {
         const sessionId = randomUUID();
-        await catalog.createSession(sessionId, { ...(owner ? { owner } : {}), ...opts });
+        await catalog.createSession(sessionId, { ...(owner ? { owner } : {}), ...opts, ...rootBinding() });
         return sessionId;
     };
     const parent = await session(alice);

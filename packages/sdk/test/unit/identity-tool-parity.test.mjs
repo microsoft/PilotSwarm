@@ -143,8 +143,8 @@ function managerFixture(t, mode, flags) {
     const results = [];
     const calls = { mi: [], broker: [], fetch: [] };
     const identityOf = (id) => (id in PARENT
-        ? (mode === "user" ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT }
-            : { mode: "default", provider: null, subject: null, rootSessionId: ROOT })
+        ? (mode === "user" ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" }
+            : { mode: "default", provider: null, subject: null, rootSessionId: ROOT, identity: "default", binding: "ambient" })
         : null);
     const rowOf = (id) => (id in PARENT ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
         ...(PARENT[id] ? { parentSessionId: PARENT[id] } : {}), ...(id === WORKFLOW ? { sessionKind: "workflow" } : {}) } : null);
@@ -371,7 +371,7 @@ for (const flags of flagSets()) {
         configureUserSessionSettings(parseUserSessionSettings(sharedDataSettings(flags)));
         t.after(resetUserSessionSettingsForTests);
         const universe = await regularToolUniverse(t);
-        const identity = { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT };
+        const identity = { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" };
         const hostCanvas = []; const ownerRuns = []; const ownerAsked = [];
         const call = createIdentityScriptToolCaller({
             ownerTool: (name) => { ownerAsked.push(name); return flags.delegatedApp

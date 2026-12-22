@@ -21,6 +21,7 @@ import { WORKFLOW_INBOX_LIMITS, WorkflowStore, nodeExecutionIdFor } from "../../
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -67,8 +68,8 @@ async function fixture(env) {
     await catalog.createSession(s.childA, { parentSessionId: s.rootA, owner: ALICE });
     await catalog.createSession(s.rootA2, admittedUserRoot(s.rootA2, { owner: ALICE }));
     await catalog.createSession(s.childA2, { parentSessionId: s.rootA2, owner: ALICE });
-    await catalog.createSession(s.managedA, { owner: ALICE });
-    await catalog.createSession(s.managedA2, { owner: ALICE });
+    await catalog.createSession(s.managedA, { owner: ALICE, ...rootBinding() });
+    await catalog.createSession(s.managedA2, { owner: ALICE, ...rootBinding() });
     const compiled = compileWorkflow(SENDS);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
     const workflow = async parentSessionId => {

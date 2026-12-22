@@ -25,6 +25,7 @@ import { canonicalJson, utf8ByteLength } from "../../src/workflow/json.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { resolveEffectiveSpawnOwner } from "../../src/cms.ts";
 import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool } from "../../src/workflow/tools.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -119,7 +120,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
 
             // top → W1 (batch) → W2 (child Workflow) → W3 (grandchild Workflow, an agent state) → C (its agent step) → G (C's sub-agent).
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const w1 = await workflowOf(h, top, OWNER_A);
             const w2 = await workflowOf(h, w1.workflowSessionId, OWNER_A);
             const w3 = await workflowOf(h, w2.workflowSessionId, OWNER_A, AGENT_YAML);
@@ -130,7 +131,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
             const sibling = randomUUID();
             await h.catalog.createSession(sibling, { parentSessionId: top, owner: OWNER_A });
             const stranger = randomUUID();
-            await h.catalog.createSession(stranger, { owner: OWNER_B });
+            await h.catalog.createSession(stranger, { owner: OWNER_B, ...rootBinding() });
 
             // Reads: the parent (top of W1), the grandparent (top of W2), the great-grandparent (top of W3, three nested Workflows).
             for (const [label, workflow] of [["parent", w1], ["grandparent", w2], ["great-grandparent", w3]]) {
@@ -242,7 +243,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
 
             // top → s1 → s2 → W: deleting s1 (an ordinary session, as a cleanup without cascade does) breaks the chain above s2.
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const s1 = randomUUID();
             await h.catalog.createSession(s1, { parentSessionId: top, owner: OWNER_A });
             const s2 = randomUUID();
@@ -263,7 +264,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
 
             // bob's session → alice's sub-agent → alice's Workflow: bob is above the Workflow but is another owner.
             const bobTop = randomUUID();
-            await h.catalog.createSession(bobTop, { owner: OWNER_B });
+            await h.catalog.createSession(bobTop, { owner: OWNER_B, ...rootBinding() });
             const aliceSub = randomUUID();
             await h.catalog.createSession(aliceSub, { parentSessionId: bobTop, owner: OWNER_A });
             const aliceWorkflow = await workflowOf(h, aliceSub, OWNER_A);
@@ -291,7 +292,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
 
             // Unowned: top → W1 → W2, no session with an owner.
             const top = randomUUID();
-            await h.catalog.createSession(top, {});
+            await h.catalog.createSession(top, { ...rootBinding() });
             const w1 = await workflowOf(h, top, null);
             const w2 = await workflowOf(h, w1.workflowSessionId, null);
             for (const id of [top, w1.workflowSessionId, w2.workflowSessionId]) expect((await h.catalog.getSession(id)).owner ?? null, id).toBeNull();
@@ -308,14 +309,14 @@ describe("I2: nested Workflows are read and controlled by every session above th
             expect((await h.store.readRun(w2.runId)).status).toBe("cancelled");
             // An ownerless session outside the tree is not above W1: refused.
             const outsider = randomUUID();
-            await h.catalog.createSession(outsider, {});
+            await h.catalog.createSession(outsider, { ...rootBinding() });
             const outside = await read(outsider, w1.workflowSessionId);
             expect([outside.ok, outside.error?.code]).toEqual([false, "FORBIDDEN"]);
             expect(outside.error.message).toMatch(PARENT_RULE);
 
             // System: root (is_system) → its sub-agent → W3 → W4, owners as spawning gives them (the System user below the root).
             const root = randomUUID();
-            await h.catalog.createSession(root, { isSystem: true });
+            await h.catalog.createSession(root, { isSystem: true, ...rootBinding() });
             const spawnOwner = parent => resolveEffectiveSpawnOwner(id => h.catalog.getSession(id), parent);
             const system = await spawnOwner(root);
             expect(system).toMatchObject({ provider: "system", subject: "system" });
@@ -353,11 +354,11 @@ describe("I2: nested Workflows are read and controlled by every session above th
             const host = hostOf(h);
             const read = async (caller, workflowId) => JSON.parse(await readWorkflowFromTool({ workflow_id: workflowId }, { callerSessionId: caller, host }));
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const w1 = await workflowOf(h, top, OWNER_A);
             const w2 = await workflowOf(h, w1.workflowSessionId, OWNER_A);
             const stranger = randomUUID();
-            await h.catalog.createSession(stranger, { owner: OWNER_B });
+            await h.catalog.createSession(stranger, { owner: OWNER_B, ...rootBinding() });
             await h.q(`UPDATE SCHEMA.workflow_runs SET status = 'completed', terminal_outcome = 'succeeded', terminal_node_id = 'done',
                 terminal_output = '{"summary":"kept"}', finished_at = now() WHERE run_id = $1`, [w2.runId]);
             await h.q("SELECT SCHEMA.workflow_record_terminal_outcome($1)", [w2.runId]);
@@ -381,7 +382,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
                 { callerSessionId: caller, host }));
             const read = async (caller, workflowId) => JSON.parse(await readWorkflowFromTool({ workflow_id: workflowId }, { callerSessionId: caller, host }));
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const w = await workflowOf(h, top, OWNER_A, AGENT_YAML);
             const step = await agentStepOf(h, w, top, OWNER_A);
             expect((await read(step, w.workflowSessionId)).ok, "the step reads its Workflow").toBe(true);
@@ -405,7 +406,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
             const update = async (caller, workflowId, args) => JSON.parse(await updateWorkflowFromTool({ workflow_id: workflowId, ...args },
                 { callerSessionId: caller, host }));
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const sub = randomUUID();
             await h.catalog.createSession(sub, { parentSessionId: top, owner: OWNER_A });
             const w = await workflowOf(h, sub, OWNER_A, RECEIVER_YAML, { draft: true });
@@ -434,7 +435,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
         const h = await openWorkflowStore(getEnv());
         try {
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const parent = await workflowOf(h, top, OWNER_A);
             const child = await workflowOf(h, parent.workflowSessionId, OWNER_A);
             // The child ends right after the read's first look at its run, as a terminal write commits all its fields at once.
@@ -479,7 +480,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
         try {
             const host = hostOf(h);
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const w1 = await workflowOf(h, top, OWNER_A);
             const w2 = await workflowOf(h, w1.workflowSessionId, OWNER_A);
             const w3 = await workflowOf(h, w2.workflowSessionId, OWNER_A);
@@ -519,7 +520,7 @@ describe("I2: nested Workflows are read and controlled by every session above th
             const host = hostOf(h);
             const child = async (callerWorkflowSessionId, args) => JSON.parse(await childWorkflowsFromTool(args, { callerWorkflowSessionId, host }));
             const top = randomUUID();
-            await h.catalog.createSession(top, { owner: OWNER_A });
+            await h.catalog.createSession(top, { owner: OWNER_A, ...rootBinding() });
             const parentA = await workflowOf(h, top, OWNER_A);
             const parentB = await workflowOf(h, top, OWNER_A);
             // A child whose session row names parent A but whose definition names parent B (inconsistent records).

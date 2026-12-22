@@ -77,8 +77,11 @@ const ACTOR = { kind: "system", name: "step-kind-test" };
 const SCRIPTS_ONLY = "default=script";
 
 const untouchable = what => new Proxy({}, { get: (_target, name) => { throw new Error(`${what}.${String(name)} was used`); } });
+/** The stored identity of a `mode` session: the identity that mode stood for, with its built-in provider pin. */
+const PIN = { default: "ambient", user: "owner-token-broker" };
+const storedIdentity = mode => ({ mode, identity: mode, binding: PIN[mode] });
 /** A catalog that answers only the identity read, with `mode` for every session. */
-const identityCatalog = mode => new Proxy({ getSessionIdentity: async () => (mode ? { mode } : null) },
+const identityCatalog = mode => new Proxy({ getSessionIdentity: async () => (mode ? storedIdentity(mode) : null) },
     { get: (target, name) => { if (name in target) return target[name]; throw new Error(`catalog.${String(name)} was used`); } });
 async function refusal(promise) {
     try { await promise; } catch (error) { return error; }
@@ -218,7 +221,7 @@ async function enterFirstState(yaml, mode, stepKinds) {
     }, { get: (target, name) => { if (name in target) return target[name]; throw new Error(`store.${String(name)} was used`); } });
     const activities = new Map();
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-        store, catalog: { getSession: async () => null, getSessionEvents: async () => [], getSessionIdentity: async () => ({ mode }) },
+        store, catalog: { getSession: async () => null, getSessionEvents: async () => [], getSessionIdentity: async () => storedIdentity(mode) },
         enabled: () => true, ...(stepKinds !== undefined ? { stepKinds: () => stepKinds } : {}),
         resolveToolBinding: async () => null, openToolExecutor: async () => { throw new Error("no tools"); },
         authorizeParentNotification: async () => true, notifyParent: async () => {}, deleteSession: async () => {},
@@ -314,7 +317,7 @@ async function runAdmittedEffect(yaml, activity, mode, stepKinds, beginAction = 
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
         store, catalog: { getSession: async () => { reached.push("catalog.getSession"); return null; }, getSessionEvents: async () => [],
             getSessionCreationConfig: async () => { reached.push("catalog.getSessionCreationConfig"); return null; },
-            getSessionIdentity: async () => ({ mode }) },
+            getSessionIdentity: async () => storedIdentity(mode) },
         enabled: () => true, ...(stepKinds !== undefined ? { stepKinds: () => stepKinds } : {}),
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("no tools"); },

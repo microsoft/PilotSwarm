@@ -100,6 +100,7 @@ import {
     BRANCH_ROUTE, branchScopeId, registerWorkflow, sessionQueueTransport, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION, workflowEffectInstanceId, workflowLiveControllerInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const R = WORKFLOW_ACTIVITIES;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -119,7 +120,7 @@ const decisionOf = row => ({ outcome: row.outcome, value: canonicalJson(row.outp
 /** A published workflow of `doc` with an admitted live run (no controller), as the join tests' storedRun. */
 async function storedRun(h, doc) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const yaml = yamlOf(doc);
     const compiled = compileWorkflow(yaml);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);

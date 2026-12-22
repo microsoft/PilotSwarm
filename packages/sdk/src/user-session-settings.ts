@@ -193,6 +193,8 @@ export interface InteractionParty {
     identityMode?: string | null;
     /** The stored identity name (CMS 0117), when the row has one; resolved through the identity registry. */
     identityId?: string | null;
+    /** The stored provider pin (CMS 0121), resolved with the name; missing or wrong: the party is unknown. */
+    binding?: string | null;
     identity?: { provider?: string | null; subject?: string | null } | null;
     rootSessionId?: string | null;
 }

@@ -15,6 +15,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { admittedUserRootCreates, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsec8_${Date.now().toString(36)}`;
@@ -47,8 +48,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
         mBob = sid("m-bob");
         await catalog.createSession(idRoot, { model: "m", owner: ALICE, identityMode: "user" });
         await catalog.createSession(idChild, { model: "m", parentSessionId: idRoot, owner: ALICE });
-        await catalog.createSession(mAlice, { model: "m", owner: ALICE });
-        await catalog.createSession(mBob, { model: "m", owner: BOB });
+        await catalog.createSession(mAlice, { model: "m", owner: ALICE, ...rootBinding() });
+        await catalog.createSession(mBob, { model: "m", owner: BOB, ...rootBinding() });
 
         gDirect = sid("g-direct");
         gBob = sid("g-bob");

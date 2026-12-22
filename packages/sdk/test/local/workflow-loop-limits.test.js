@@ -13,6 +13,7 @@ import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from ".
 import { sendTypedWorkflowInput } from "../../src/workflow/service.ts";
 import { startSessionWorkflowTest, definitionTestBench, waitSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const require = createRequire(import.meta.url);
 const { PostgresProvider, Client, Runtime } = require("duroxide");
@@ -78,7 +79,7 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
 
             const s1 = await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, name: "max-visits-loop", yaml: MAX_VISITS_YAML, expected: null,

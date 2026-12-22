@@ -106,7 +106,7 @@ function sessionMessageRuntime() {
         runtime: {
             catalog: { getSession: async id => rows[id] ?? null,
                 // Session messaging needs both parties' stored identities: each session here is a default-mode root.
-                getSessionIdentity: async id => (rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: null } : null) },
+                getSessionIdentity: async id => (rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" } : null) },
             duroxideClient: {
                 getStatus: async () => ({ status: "Running" }),
                 getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),

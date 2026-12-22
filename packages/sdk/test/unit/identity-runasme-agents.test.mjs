@@ -59,7 +59,8 @@ function managerFixture(t, { check = true } = {}) {
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
-            subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id === "id-child" ? "id-root" : id } : null,
+            subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id === "id-child" ? "id-root" : id,
+            identity: ROWS[id], binding: ROWS[id] === "user" ? "owner-token-broker" : "ambient" } : null,
         getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
         recordEvents: async () => {},
     });

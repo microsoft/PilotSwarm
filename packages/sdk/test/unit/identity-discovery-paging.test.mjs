@@ -28,6 +28,7 @@ function catalogRows(plan) {
             sessionId, state: "idle", createdAt: new Date(0), updatedAt: new Date((t -= 1000)),
             ...(kind === "b" ? { serviceKind: "workflow-test" } : {}),
             identityMode: identity ? "user" : "default",
+            identityId: identity ? "user" : "default", identityBinding: identity ? "owner-token-broker" : "ambient",
             identity,
         };
     });
@@ -97,7 +98,7 @@ test("IDR-PAGE-1 opposing policies of two identities on one provider decide befo
     let at = 1_700_000_100_000;
     const row = (sessionId, identityId, owner, extra = {}) => ({
         sessionId, state: "idle", createdAt: new Date(0), updatedAt: new Date((at -= 1000)), identityMode: "default", identity: null,
-        identityId, owner: { ...owner }, identityRootAgrees: true, ...extra,
+        identityId, identityBinding: "ambient", owner: { ...owner }, identityRootAgrees: true, ...extra,
     });
     const rows = [
         row("alice-team-1", "team", ALICE),

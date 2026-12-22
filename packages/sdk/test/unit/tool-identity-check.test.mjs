@@ -257,7 +257,7 @@ function sessionFixture(t, storedIdentity, plan) {
     manager.setSessionCatalog({
         cmsSchema: "cms_tic",
         getSessionIdentity: async (id) => { lookups++; return id === SESSION
-            ? { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: storedIdentity } : null; },
+            ? { mode: "default", provider: null, subject: null, rootSessionId: SESSION, identity: storedIdentity, binding: "ambient" } : null; },
         getSession: async (id) => (id === SESSION ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null),
         getSessionCreationConfig: async () => null,
     });

@@ -39,8 +39,8 @@ const identityOf = (id) => {
     const s = SESSIONS[id];
     if (!s) return null;
     return s.identity
-        ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
-        : { mode: "default", provider: null, subject: null, rootSessionId: s.root };
+        ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root, identity: "user", binding: "owner-token-broker" }
+        : { mode: "default", provider: null, subject: null, rootSessionId: s.root, identity: "default", binding: "ambient" };
 };
 const rowOf = (id) => {
     const s = SESSIONS[id];
@@ -48,6 +48,8 @@ const rowOf = (id) => {
         sessionId: id, rootSessionId: s.root, parentSessionId: id === "ida-child" ? "ida" : null, state: "idle",
         owner: { ...s.owner }, visibility: s.visibility, isSystem: false,
         identityMode: s.identity ? "user" : "default",
+        identityId: s.identity ? "user" : "default",
+        identityBinding: s.identity ? "owner-token-broker" : "ambient",
         identity: s.identity ? { ...s.identity } : null,
         identityOwner: s.identity ? { ...s.identity } : null,
     };

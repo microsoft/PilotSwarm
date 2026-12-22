@@ -40,6 +40,7 @@ import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
 import { buildPgPoolConfig } from "../../src/pg-pool-factory.ts";
 import { assertNoLeaks, census } from "../helpers/workflow-leak-census.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -639,7 +640,7 @@ async function startRuntimeHarness(env, { wrapStore = null } = {}) {
 
         const createLiveOwner = async () => {
             const ownerId = randomUUID();
-            await catalog.createSession(ownerId, { owner: OWNER });
+            await catalog.createSession(ownerId, { owner: OWNER, ...rootBinding() });
             await client.startOrchestration(`session-${ownerId}`, OWNER_STAND_IN, {});
             await until(`owner ${ownerId} running`, async () => (await client.getStatus(`session-${ownerId}`)).status === "Running");
             return ownerId;

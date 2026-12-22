@@ -48,8 +48,8 @@ const ME_PATH = "v1/profile/me";
 const ALICE = { provider: "test", subject: "alice" };
 const ROOT = "st-root";
 const WF = "st-wf";
-const USER = (root = ROOT, who = ALICE) => ({ mode: "user", provider: who.provider, subject: who.subject, rootSessionId: root });
-const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "managed-root" };
+const USER = (root = ROOT, who = ALICE) => ({ mode: "user", provider: who.provider, subject: who.subject, rootSessionId: root, identity: "user", binding: "owner-token-broker" });
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "managed-root", identity: "default", binding: "ambient" };
 const IR = "ir-sha-1";
 
 useRunAsMeRegistry();

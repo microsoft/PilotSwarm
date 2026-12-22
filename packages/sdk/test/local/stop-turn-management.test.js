@@ -25,7 +25,7 @@ function createMgmtHarness({ row, response } = {}) {
     };
     const controls = [];
     mgmt._catalog = {
-        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async () => row ?? null,
         turnControlAdd: async (sessionId, kind, text, requestId) => {
             controls.push({ sessionId, kind, text, requestId });

@@ -67,6 +67,7 @@ import {
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -355,7 +356,7 @@ describe("workflow parallel joins: the store's one count for the join and the ti
 /** A published workflow of `doc` with an admitted live run (no controller), and its parallel state's node execution id. */
 async function storedRun(h, doc) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const yaml = yamlOf(doc);
     const compiled = compileWorkflow(yaml);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
@@ -759,7 +760,7 @@ async function harness(env, { wakeBackstopMs = 500, workerConcurrency = WORKER_S
 /** A parent session and a started live run of `doc` it created, with the ids of its parallel state and its branches' states. */
 async function started(h, doc) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
         workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR, operationId: "start", start: { inputs: {} },
@@ -1004,7 +1005,7 @@ describe("workflow parallel time limits: the controller", () => {
         const h = await harness(getEnv());
         try {
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const created = await createWorkflow(h.host, { workflowSessionId, parentSessionId: parentId,
                 yaml: yamlOf(joinDoc({ items: [{ seconds: 60 }], timeoutSeconds: 60 })), actor: ACTOR, operationId: "create" });
@@ -1139,7 +1140,7 @@ describe("workflow parallel time limits: a worker restart across the deadline", 
         const workers = [await restartRuntimeOn(base)];
         try {
             const parent = randomUUID();
-            await base.catalog.createSession(parent, {});
+            await base.catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const created = await createWorkflow(base.host, { workflowSessionId, parentSessionId: parent,
                 yaml: yamlOf(joinDoc({ items: [{ seconds: 600 }, { seconds: 600 }], timeoutSeconds: testTime.seconds(6) })), actor: ACTOR, operationId: "start",
@@ -1285,7 +1286,7 @@ describe("workflow parallel joins and time limits, J1b: the controller", () => {
         const workers = [await restartRuntimeOn(base)];
         try {
             const parent = randomUUID();
-            await base.catalog.createSession(parent, {});
+            await base.catalog.createSession(parent, { ...rootBinding() });
             const start = async doc => {
                 const workflowSessionId = randomUUID();
                 const created = await createWorkflow(base.host, { workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR,

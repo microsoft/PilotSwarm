@@ -8,6 +8,7 @@ import {
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { WORKFLOW_INTAKE_ACTIVITIES } from "../../src/workflow/intake.ts";
 import { DURABLE_SESSION_ORCHESTRATION_NAME } from "../../src/orchestration-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -76,7 +77,7 @@ describe("workflow activation first native slice (no activation)", () => {
         try {
             const sessionId = randomUUID();
             const instanceId = `session-${sessionId}`;
-            await h.catalog.createSession(sessionId, { model: "activation-replay-fixture" });
+            await h.catalog.createSession(sessionId, { model: "activation-replay-fixture", ...rootBinding() });
             const first = h.historical82Worker("first");
             await first.start();
             await h.client.startOrchestrationVersioned(instanceId, DURABLE_SESSION_ORCHESTRATION_NAME, {

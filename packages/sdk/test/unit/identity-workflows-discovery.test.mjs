@@ -49,8 +49,8 @@ const COMPILED = compileWorkflow(SCRIPT_YAML);
 assert.equal(COMPILED.valid, true, JSON.stringify(COMPILED.diagnostics));
 
 const ACTOR = { kind: "system", name: "identity-workflows-discovery" };
-const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user" };
-const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed" };
+const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user", identity: "user", binding: "owner-token-broker" };
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed", identity: "default", binding: "ambient" };
 
 const SANDBOX_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE:/;
 const LOOKUP_FAILED = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: IDENTITY_LOOKUP_FAILED: /;

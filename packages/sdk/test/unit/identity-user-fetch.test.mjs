@@ -63,8 +63,8 @@ function setup({ broker, response } = {}) {
         return new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
     };
     s.resolveIdentity = async (sessionId) => (USER_SESSIONS.has(sessionId)
-        ? { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject }
-        : { mode: "default", rootSessionId: sessionId, provider: null, subject: null });
+        ? { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" }
+        : { mode: "default", rootSessionId: sessionId, provider: null, subject: null, identity: "default", binding: "ambient" });
     return s;
 }
 
@@ -401,7 +401,7 @@ function wiringCatalog(resolveIdentity) {
         events,
         identityTokenStore: () => ({}),
         recordEvents: async (sessionId, evs) => { events.push({ sessionId, evs }); },
-        getSessionIdentity: resolveIdentity ?? (async () => ({ mode: "user", rootSessionId: "root", provider: OWNER.provider, subject: OWNER.subject })),
+        getSessionIdentity: resolveIdentity ?? (async () => ({ mode: "user", rootSessionId: "root", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" })),
     };
 }
 /** The full trusted-worker settings: the live switch, the pinned key, the dedicated vault identity and the resources (synthetic). */
@@ -905,7 +905,10 @@ test("UF-RATE a per-session rate limit refuses before the token is asked, with t
 test("UF-STEPA the owner's token is used only while the session's stored identity resolves to a registered owner-bound broker identity", async (t) => {
     const reg = await import("../../dist/identity-registry.js");
     t.after(() => useRunAsMeRegistry());
-    const tree = (identity) => async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity });
+    // Each registered name carries its own provider's built-in pin; an unregistered or custom-provider name has none.
+    const PINS = { cluster: "ambient", me: "owner-token-broker" };
+    const tree = (identity) => async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity,
+        ...(PINS[identity] ? { binding: PINS[identity] } : {}) });
     // A deployment whose owner-bound identity is "me": a removed name, an unregistered name, or a re-providered one
     // refuses with no broker or transport call; the current name proceeds.
     reg.resetIdentityRegistryForTests();
@@ -919,6 +922,14 @@ test("UF-STEPA the owner's token is used only while the session's stored identit
         await rejectsWith((await userFetchFor(s, { resolveIdentity: tree(stale) }))(REQ, ITEM_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
         nothing(s, stale);
     }
+    // BC13 (3a-1): the pinned provider decides. The right name with another pin, no pin, a legacy or a custom key refuses
+    // before any broker or transport call; the broker is never replaced by an ambient credential.
+    for (const pin of ["ambient", null, "legacy:owner-token-broker", `custom:${"b".repeat(64)}`]) {
+        const s = setup();
+        const pinned = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "me", binding: pin });
+        await rejectsWith((await userFetchFor(s, { resolveIdentity: pinned }))(REQ, ITEM_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        nothing(s, `me with pin ${pin}`);
+    }
     const s = setup();
     await (await userFetchFor(s, { resolveIdentity: tree("me") }))(REQ, ITEM_URL);
     assert.equal(s.calls.broker.length, 1, "the current registered owner-bound identity proceeds");
@@ -931,7 +942,7 @@ test("UF-STEPA-2 a session deleted (or rebound) after admission sends nothing: t
         let reads = 0;
         const resolveIdentity = async () => {
             reads++;
-            if (reads === 1) return { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject };
+            if (reads === 1) return { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" };
             if (change === "deleted") return null;
             if (change === "other-root") return { mode: "user", rootSessionId: "root-2", provider: OWNER.provider, subject: OWNER.subject };
             return { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "someone-else" };

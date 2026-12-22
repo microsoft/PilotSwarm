@@ -16,7 +16,8 @@ import {
 
 const D = "dddddddd-0000-4000-8000-000000000001";
 const X = "xxxxxxxx-0000-4000-8000-000000000002";
-const row = (identity, root) => ({ mode: "default", provider: null, subject: null, rootSessionId: root, identity });
+// Every identity these tests register is on the ambient provider: a row stores its built-in pin "ambient".
+const row = (identity, root, binding = "ambient") => ({ mode: "default", provider: null, subject: null, rootSessionId: root, identity, binding });
 
 test("Direction matters on replies", async (t) => {
     resetIdentityRegistryForTests();
@@ -125,25 +126,26 @@ test("Session-backed messaging resolves both identities before any enqueue or wa
         ["missing sender/replier identity", A, B, { live: { [B]: row("x", B) } }],
         ["unreadable sender/replier identity", A, B, { live: { [A]: row("removed", A), [B]: row("x", B) } }],
         ["sender lookup throws", A, B, { failFor: A }],
+        // A legacy sentinel row resolves to nothing, even with the CMS's recorded legacy pins set.
+        ["legacy pin", A, B, { live: { [A]: row("@legacy-default", A, "legacy:ambient"), [B]: row("x", B) } }],
     ];
     for (const op of ["send", "request", "reply"]) {
         for (const [label, from, to, opts] of refusedCases) {
+            if (label === "legacy pin") setLegacyIdentityPins({ "@legacy-default": "default" });
             const out = await run(op, from, to, opts);
+            setLegacyIdentityPins(null);
             assert.ok(out.error, `${op}: ${label}: refused`);
             assert.match(String(out.error?.message), /refused/, `${op}: ${label}: an identity refusal, got ${out.error?.message}`);
             const code = label === "lookup support unavailable" ? "IDENTITY_LOOKUP_UNAVAILABLE" : "IDENTITY_SESSION_DENIED";
             assert.equal(out.error?.code, code, `${op}: ${label}: refusal code`);
             assert.deepEqual([out.enqueue, out.beforeEnqueue, out.events], [0, 0, 0], `${op}: ${label}: zero queue writes and zero wakes`);
         }
-        // Positive controls: valid cross-tree (permissive rule), valid same-tree, and a valid legacy pin.
+        // Positive controls: valid cross-tree (permissive rule) and valid same-tree.
         for (const [label, from, to, opts] of [
             ["valid default -> x across trees", A, B, {}],
             ["valid same tree", A, C, {}],
-            ["valid legacy pin", A, B, { live: { [A]: row("@legacy-default", A), [B]: row("x", B) } }],
         ]) {
-            if (label === "valid legacy pin") setLegacyIdentityPins({ "@legacy-default": "default" });
             const out = await run(op, from, to, opts);
-            setLegacyIdentityPins(null);
             assert.equal(out.error, null, `${op}: ${label}: ${out.error?.message}`);
             assert.equal(out.enqueue, 1, `${op}: ${label}: queued once`);
         }

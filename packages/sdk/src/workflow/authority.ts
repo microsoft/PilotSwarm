@@ -1,6 +1,6 @@
 import type { SessionCatalog, SessionRow } from "../cms.js";
 import type { WorkflowStore } from "./store.js";
-import { interactionAllowed } from "../identity-sessions.js";
+import { interactionAllowed, rowCompatIdentityMode } from "../identity-sessions.js";
 
 /**
  * Who may give a workflow run typed input (send_workflow_input), and who
@@ -43,6 +43,8 @@ export interface AuthoritySession {
     identityMode?: "default" | "user" | null;
     /** The stored identity name (CMS 0117), when the row carries one. */
     identityId?: string | null;
+    /** The tree's provider pin (CMS 0121), resolved with identityId. */
+    binding?: string | null;
     /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
     identity?: { provider?: string | null; subject?: string | null } | null;
     /** The session's tree root (itself for a root); null when unknown. */
@@ -133,7 +135,8 @@ function authoritySessionOf(row: SessionRow | null): AuthoritySession | null {
         owner: row.owner ? { provider: row.owner.provider, subject: row.owner.subject } : null,
         // The catalog reads a missing mode as managed (PgSessionCatalog always sets it); the store decides again on the raw column.
         identityId: row.identityId ?? null,
-        ...(row.identityMode === "user"
+        binding: row.identityBinding ?? null,
+        ...(rowCompatIdentityMode(row) === "user"
             ? { identityMode: "user" as const, identity: row.identity ?? null, rootSessionId: row.rootSessionId ?? row.sessionId }
             : { identityMode: "default" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),
     };

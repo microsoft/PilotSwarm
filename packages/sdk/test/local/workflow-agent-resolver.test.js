@@ -43,6 +43,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { workflowInterfaceDigest } from "../../src/workflow/package-interface.ts";
 import { INTAKE_NATIVE_VARIANTS, INTAKE_NATIVE_TIMEOUT } from "../helpers/workflow-intake-native-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -127,7 +128,7 @@ describe("workflow: a person's publication pins named agents from the agent regi
             const ownV1 = await catalog.publishAgentPackage(packageInput(own, "0.1.0", A1, [{ name: "reviewer" }], { owner: PERSON }));
             await catalog.publishAgentPackage(packageInput(foreign, "2.0.0", hex(), [{ name: "secret-agent" }], { owner: OTHER }));
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: PERSON });
+            await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
             const publish = (draft, operationId) => mgmt.updateWorkflow(draft.workflowSessionId, { operation: "publish", operation_id: operationId,
                 expected_revision: 1, definition_hash: draft.definitionHash }, { principal: PERSON });
 
@@ -211,7 +212,7 @@ describe("workflow: a person's publication matches a state's contract against it
                 { name: "loose-reviewer", workflowInterface: exportOf(["accepted"], { type: "object" }) },
             ], { scope: "shared" }));
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: PERSON });
+            await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
             const publish = (draft, operationId) => mgmt.updateWorkflow(draft.workflowSessionId, { operation: "publish", operation_id: operationId,
                 expected_revision: 1, definition_hash: draft.definitionHash }, { principal: PERSON });
             const contracted = (agent, iface = "review_change@1") => naming({ only: { name: agent, package: kit, interface: iface } });

@@ -24,7 +24,8 @@ function deploy(privateId) {
     return sealIdentityRegistry({ env: {} });
 }
 
-const row = (identity) => ({ mode: "default", provider: null, subject: null, rootSessionId: "r1", incarnation: null, identity });
+// Every identity these suites register for a row is on the ambient provider: its built-in pin is "ambient".
+const row = (identity, binding = "ambient") => ({ mode: "default", provider: null, subject: null, rootSessionId: "r1", incarnation: null, identity, binding });
 
 /** The catalog's raw snapshot (DB facts) for a viewer, before the identity's sharing policy is applied. */
 const raw = (over) => ({
@@ -38,16 +39,17 @@ const share = (snapshot) => evaluateSessionAccess("session:share", snapshot, { i
 test("identitySharingFor follows each identity's registered policy and swaps on a reseal", (t) => {
     t.after(resetIdentityRegistryForTests);
     deploy("x");
-    assert.equal(identitySharingFor("default", "default"), "allowed");
-    assert.equal(identitySharingFor("x", "default"), "private");
-    // A named identity this registry does not know is fail-closed private; a legacy row follows its pinned identity.
-    assert.equal(identitySharingFor("gone", "default"), "private");
-    assert.equal(identitySharingFor(null, "default"), "allowed");
-    assert.equal(identitySharingFor("@legacy-default", "default"), "allowed");
-    assert.equal(identitySharingFor("@legacy-user", "user"), null);
+    assert.equal(identitySharingFor("default", "default", "ambient"), "allowed");
+    assert.equal(identitySharingFor("x", "default", "ambient"), "private");
+    // A named identity this registry does not know is fail-closed private; so is a legacy row (no name, or a sentinel
+    // under its legacy pin): it resolves to no identity and keeps no share permissions.
+    assert.equal(identitySharingFor("gone", "default", "ambient"), "private");
+    assert.equal(identitySharingFor(null, "default", "ambient"), "private");
+    assert.equal(identitySharingFor("@legacy-default", "default", "legacy:ambient"), "private");
+    assert.equal(identitySharingFor("@legacy-user", "user", "legacy:owner-token-broker"), "private");
     deploy("default");
-    assert.equal(identitySharingFor("default", "default"), "private");
-    assert.equal(identitySharingFor("x", "default"), "allowed");
+    assert.equal(identitySharingFor("default", "default", "ambient"), "private");
+    assert.equal(identitySharingFor("x", "default", "ambient"), "allowed");
 });
 
 test("share and visibility changes are refused for the private identity only, whatever the stored mode", (t) => {
@@ -64,24 +66,24 @@ test("a private identity's old grant and shared visibility give no read or write
     t.after(resetIdentityRegistryForTests);
     deploy("x");
     // Allowed identity: an existing grant and shared visibility work.
-    const granted = applyIdentitySharing(raw({ viewerShareAccess: "write" }), "default", "default");
+    const granted = applyIdentitySharing(raw({ viewerShareAccess: "write" }), "default", "default", "ambient");
     assert.equal(granted.sharing, "allowed");
     assert.equal(granted.viewerShareAccess, "write");
     assert.deepEqual(read(granted), { allowed: true });
     assert.equal(evaluateSessionAccess("session:write", granted, { isAdmin: false }).allowed, true);
-    assert.deepEqual(read(applyIdentitySharing(raw({ visibility: "shared_read" }), "default", "default")), { allowed: true });
+    assert.deepEqual(read(applyIdentitySharing(raw({ visibility: "shared_read" }), "default", "default", "ambient")), { allowed: true });
     // Authorized share (the owner) works; an unauthorized one is refused without disclosing the session.
-    assert.equal(share(applyIdentitySharing(raw({ viewerIsOwner: true }), "default", "default")).allowed, true);
-    assert.deepEqual(share(applyIdentitySharing(raw({}), "default", "default")), { allowed: false, notFound: true });
+    assert.equal(share(applyIdentitySharing(raw({ viewerIsOwner: true }), "default", "default", "ambient")).allowed, true);
+    assert.deepEqual(share(applyIdentitySharing(raw({}), "default", "default", "ambient")), { allowed: false, notFound: true });
 
     // Private identity: the same facts no longer reach anyone but the owner.
-    const old = applyIdentitySharing(raw({ viewerShareAccess: "write", visibility: "shared_write" }), "x", "default");
+    const old = applyIdentitySharing(raw({ viewerShareAccess: "write", visibility: "shared_write" }), "x", "default", "ambient");
     assert.equal(old.sharing, "private");
     assert.equal(old.viewerShareAccess, null);
     assert.equal(old.visibility, "private");
     assert.deepEqual(read(old), { allowed: false, notFound: true });
     assert.equal(evaluateSessionAccess("session:write", old, { isAdmin: false }).allowed, false);
-    const owner = applyIdentitySharing(raw({ viewerIsOwner: true, visibility: "shared_read" }), "x", "default");
+    const owner = applyIdentitySharing(raw({ viewerIsOwner: true, visibility: "shared_read" }), "x", "default", "ambient");
     assert.deepEqual(read(owner), { allowed: true });
     assert.equal(evaluateSessionAccess("session:write", owner, { isAdmin: false }).allowed, true);
     // Even the owner cannot share it.
@@ -94,11 +96,11 @@ test("after the swap the old grants follow the new settings", (t) => {
     t.after(resetIdentityRegistryForTests);
     deploy("x");
     const facts = raw({ viewerShareAccess: "read" });
-    assert.deepEqual(read(applyIdentitySharing(facts, "default", "default")), { allowed: true });
-    assert.deepEqual(read(applyIdentitySharing(facts, "x", "default")), { allowed: false, notFound: true });
+    assert.deepEqual(read(applyIdentitySharing(facts, "default", "default", "ambient")), { allowed: true });
+    assert.deepEqual(read(applyIdentitySharing(facts, "x", "default", "ambient")), { allowed: false, notFound: true });
     deploy("default");
-    assert.deepEqual(read(applyIdentitySharing(facts, "default", "default")), { allowed: false, notFound: true });
-    assert.deepEqual(read(applyIdentitySharing(facts, "x", "default")), { allowed: true });
+    assert.deepEqual(read(applyIdentitySharing(facts, "default", "default", "ambient")), { allowed: false, notFound: true });
+    assert.deepEqual(read(applyIdentitySharing(facts, "x", "default", "ambient")), { allowed: true });
 });
 
 test("an unresolved named identity gives no share access, the owner keeps access; legacy rows and user-mode rows keep their rules", (t) => {
@@ -111,12 +113,12 @@ test("an unresolved named identity gives no share access, the owner keeps access
     assert.deepEqual(read(unknown), { allowed: false, notFound: true });
     assert.deepEqual(read(applyIdentitySharing(raw({ viewerIsOwner: true }), "gone", "default")), { allowed: true });
     assert.match(String(identityDenialFor(row("gone"), null, { isShareOrVisibility: true })), /cannot be shared/);
-    // Legacy rows (no named id, or a sentinel) follow their pinned identity: "default" is allowed here.
-    const legacy = applyIdentitySharing(raw({ viewerShareAccess: "read" }), null, "default");
-    assert.equal(legacy.sharing, "allowed");
-    assert.deepEqual(read(legacy), { allowed: true });
-    assert.equal(identityDenialFor(row("@legacy-default"), null, { isShareOrVisibility: true }), null);
-    assert.equal(identityDenialFor(row(null), null, { isShareOrVisibility: true }), null);
+    // Legacy rows (no named id, or a sentinel under its legacy pin) resolve to no identity: private, no share access.
+    const legacy = applyIdentitySharing(raw({ viewerShareAccess: "read" }), null, "default", "ambient");
+    assert.equal(legacy.sharing, "private");
+    assert.deepEqual(read(legacy), { allowed: false, notFound: true });
+    assert.match(String(identityDenialFor(row("@legacy-default", "legacy:ambient"), null, { isShareOrVisibility: true })), /cannot be shared/);
+    assert.match(String(identityDenialFor(row(null), null, { isShareOrVisibility: true })), /cannot be shared/);
     const user = raw({ identityMode: "user", identityOwner: { provider: "test", subject: "alice" }, viewerIsIdentityOwner: false, viewerShareAccess: "read" });
     assert.deepEqual(read(applyIdentitySharing(user, null, "user")), { allowed: false, notFound: true, identity: true });
 });
@@ -142,18 +144,20 @@ test("row 9b: sessionSharingFor decides from the exact identity's policy, never 
     const { sessionSharingFor, SHARING_DISABLED_BY_IDENTITY_POLICY } = await import("../../dist/identity-sessions.js");
     await deployInverted();
     assert.equal(SHARING_DISABLED_BY_IDENTITY_POLICY, "SHARING_DISABLED_BY_IDENTITY_POLICY");
-    assert.deepEqual(sessionSharingFor("default", "default"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON });
-    assert.deepEqual(sessionSharingFor("as-me", "default"), { allowed: true });
-    assert.deepEqual(sessionSharingFor("owner", "user"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: "This session\u2019s identity policy does not allow sharing." });
-    // A legacy default row follows the identity its sentinel resolves to (the private default here).
-    assert.deepEqual(sessionSharingFor(null, "default"), sessionSharingFor("default", "default"));
+    assert.deepEqual(sessionSharingFor("default", "default", "ambient"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON });
+    assert.deepEqual(sessionSharingFor("as-me", "default", "ambient"), { allowed: true });
+    assert.deepEqual(sessionSharingFor("owner", "user", "owner-token-broker"), { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: "This session\u2019s identity policy does not allow sharing." });
+    // A legacy default row (no name) resolves to no identity: no decision, never the default's.
+    assert.equal(sessionSharingFor(null, "default", "ambient"), null);
     // Unresolved: no decision at all, never another identity's.
     assert.equal(sessionSharingFor("gone", "default"), null);
-    assert.equal(sessionSharingFor("owner", "default"), null, "a name whose mode disagrees does not resolve");
-    assert.ok(Object.isFrozen(sessionSharingFor("default", "default")));
+    // The stored mode decides nothing: the name and its own provider's pin resolve; another provider's pin does not.
+    assert.deepEqual(sessionSharingFor("owner", "default", "owner-token-broker"), sessionSharingFor("owner", "user", "owner-token-broker"));
+    assert.equal(sessionSharingFor("owner", "user", "ambient"), null, "a name under another provider's pin does not resolve");
+    assert.ok(Object.isFrozen(sessionSharingFor("default", "default", "ambient")));
     // The boolean answers agree with the typed one.
-    assert.equal(identitySharingFor("default", "default"), "private");
-    assert.equal(identitySharingFor("as-me", "default"), "allowed");
+    assert.equal(identitySharingFor("default", "default", "ambient"), "private");
+    assert.equal(identitySharingFor("as-me", "default", "ambient"), "allowed");
 });
 
 test("row 9b: sharingRefusalFor: a known private policy is the typed 403; an unresolved identity is IDENTITY_UNAVAILABLE, never a reason", async (t) => {
@@ -185,11 +189,11 @@ test("row 9b: sharingRefusalFor: a known private policy is the typed 403; an unr
 test("row 9b: the access snapshot carries the typed decision and the identity of a resolved row only", async (t) => {
     t.after(resetIdentityRegistryForTests);
     await deployInverted();
-    const priv = applyIdentitySharing(raw({ viewerIsOwner: true }), "default", "default");
+    const priv = applyIdentitySharing(raw({ viewerIsOwner: true }), "default", "default", "ambient");
     assert.deepEqual(priv.sharingDecision, { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON });
     assert.equal(priv.identityId, "default");
     assert.equal(priv.identityLabel, "Shared Workspace");
-    const open = applyIdentitySharing(raw({ viewerIsOwner: true }), "as-me", "default");
+    const open = applyIdentitySharing(raw({ viewerIsOwner: true }), "as-me", "default", "ambient");
     assert.deepEqual(open.sharingDecision, { allowed: true });
     const gone = applyIdentitySharing(raw({ viewerIsOwner: true }), "gone", "default");
     assert.equal(gone.sharingDecision, undefined);

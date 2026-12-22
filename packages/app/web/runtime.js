@@ -3337,7 +3337,7 @@ export class PortalRuntime {
             const identities = await this._sessionIdentities([String(scope.sessionId)]);
             const identity = identities?.get(String(scope.sessionId));
             if (identity?.mode === "user") return null;
-            if (identity && identitySharingFor(identity.identity ?? null, identity.mode) === "private") return null;
+            if (identity && identitySharingFor(identity.identity ?? null, null, identity.binding ?? null) === "private") return null;
             return scope;
         } catch {
             return null;

@@ -89,6 +89,7 @@ import { nodeExecutionIdFor, WorkflowStore } from "../../src/workflow/store.ts";
 import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { runWorkflowIntakeSettle } from "../../src/workflow/intake-activities.ts";
 import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-intake-store-test" };
@@ -166,9 +167,9 @@ async function intakeHarness(env) {
     const q = async (text, params = []) => (await direct.query(text.replaceAll("SCHEMA.", `"${env.cmsSchema}".`), params)).rows;
     const owner = { provider: "test", subject: `intake-${randomUUID()}` };
     const recipient = randomUUID();
-    await catalog.createSession(recipient, { owner });
+    await catalog.createSession(recipient, { owner, ...rootBinding() });
     const stranger = randomUUID();
-    await catalog.createSession(stranger, { owner });
+    await catalog.createSession(stranger, { owner, ...rootBinding() });
     const compiled = compileWorkflow(SENDS);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
     /** A live workflow whose parent is the recipient, with an admitted run. */

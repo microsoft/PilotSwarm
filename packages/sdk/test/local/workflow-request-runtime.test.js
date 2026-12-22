@@ -36,6 +36,7 @@ import { RESPOND_SESSION_REQUEST_TOOL, respondSessionRequestFromTool, WorkflowRe
 import { WORKFLOW_WAKE_MAX_ATTEMPTS } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { REQUEST_TIMEOUT, requestClock, requestFixture } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -114,7 +115,7 @@ describe("workflow request runtime: the store", () => {
             expect((await h.store.observeRequestResponder(id, { ...results, ended: refusal("unavailable") })).result).toBe("decided");
             // A deleted responder (a peer of the same user): unavailable, decided under the locks.
             const peer = randomUUID();
-            await h.catalog.createSession(peer, { owner: h.owner });
+            await h.catalog.createSession(peer, { owner: h.owner, ...rootBinding() });
             const entry = h.entry(await h.workflow());
             entry.request = { ...entry.request, recipient: peer };
             expect(await h.store.enterNode(entry)).toMatchObject({ admitted: true, node: { state: "pending" } });
@@ -356,7 +357,7 @@ async function harness(env, { version = "1.0.90", enabled = () => true } = {}) {
 /** A parent session whose responder test double reads up to two messages, and a started run of `yaml` it created. */
 async function requested(h, yaml) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     await h.client.startOrchestrationVersioned(`session-${parent}`, INBOX, { count: 2 }, "1.0.0");
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
@@ -418,7 +419,7 @@ describe("workflow request runtime: the controller", () => {
                 .toMatchObject({ ok: false, error: { code: "RESPONSE_CONFLICT" } });
             // Anyone else learns nothing.
             const stranger = randomUUID();
-            await h.catalog.createSession(stranger, {});
+            await h.catalog.createSession(stranger, { ...rootBinding() });
             expect(await answer(h, stranger, { request_id: request.requestId, operation_id: "op-1", response: { approved: true } }))
                 .toMatchObject({ ok: false, error: { code: "REQUEST_NOT_FOUND" } });
 

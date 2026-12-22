@@ -32,6 +32,7 @@ import { updateWorkflowFromTool } from "../../src/workflow/tools.ts";
 import { branchScopeId, registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -128,7 +129,7 @@ async function runtimeOn(base) {
 /** A parent and a started run of `doc`, with ids of its parallel state's branch states. */
 async function started(base, doc) {
     const parent = randomUUID();
-    await base.catalog.createSession(parent, {});
+    await base.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(base.host, {
         workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR, operationId: "start", start: { inputs: {} },
@@ -359,7 +360,7 @@ describe("named branches: the controller", () => {
         await withRuntime(async base => {
             // A test run: the fork's time limit is 60 virtual seconds; each branch waits 600.
             const parent = randomUUID();
-            await base.catalog.createSession(parent, {});
+            await base.catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const doc = branchesDoc({ timeoutSeconds: 60, quick: { wait: true }, careful: { wait: true } });
             const created = await createWorkflow(base.host, { workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR, operationId: "create" });
@@ -422,7 +423,7 @@ describe("named branches: the controller", () => {
                 },
             };
             const parent = randomUUID();
-            await base.catalog.createSession(parent, {});
+            await base.catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const created = await createWorkflow(base.host, {
                 workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR, operationId: "start", start: { inputs: {} },

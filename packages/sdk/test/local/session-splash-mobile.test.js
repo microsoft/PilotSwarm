@@ -21,6 +21,7 @@ import { selectChatLines, selectActiveChat } from "../../../app/ui/core/src/sele
 import { appReducer } from "../../../app/ui/core/src/reducer.js";
 import { createInitialState } from "../../../app/ui/core/src/state.js";
 import { createStore } from "../../../app/ui/core/src/store.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -55,6 +56,7 @@ describe("session splashMobile", () => {
                 model: "gpt-5.4",
                 splash: WIDE_ART,
                 splashMobile: MOBILE_ART,
+                ...rootBinding(),
             });
 
             const row = await catalog.getSession(sessionId);
@@ -99,6 +101,7 @@ describe("session splashMobile", () => {
                     model: "gpt-5.4",
                     splash: WIDE_ART,
                     splashMobile: MOBILE_ART,
+                    ...rootBinding(),
                 });
                 const row = await freshCatalog.getSession(sessionId);
                 assertEqual(row.splash, WIDE_ART, "fallback create persists the main splash");

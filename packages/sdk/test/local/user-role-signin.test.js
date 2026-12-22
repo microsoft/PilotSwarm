@@ -24,6 +24,7 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `t0042_${Date.now().toString(36)}`;
@@ -146,7 +147,7 @@ describe.skipIf(!DATABASE_URL)("sign-in role persistence (0042)", () => {
         // Creating a session stamps the owner, which routes through
         // cms_register_user — a sighting carrying no role at all.
         const sessionId = `sess-role-${Date.now()}`;
-        await catalog.createSession(sessionId, { model: "m", owner: carol });
+        await catalog.createSession(sessionId, { model: "m", owner: carol, ...rootBinding() });
         expect((await catalog.getUserRole(carol)).role).toBe("admin");
 
         // So does being granted a share, and that one carries no email or

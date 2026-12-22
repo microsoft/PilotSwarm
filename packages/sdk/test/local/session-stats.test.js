@@ -17,6 +17,7 @@ import { assert, assertEqual } from "../helpers/assertions.js";
 import {
     PgSessionCatalogProvider,
 } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -184,7 +185,7 @@ describe("Suite 2: Summary row lifecycle", () => {
         await catalog.initialize();
 
         const sid = `test-seed-${Date.now()}`;
-        await catalog.createSession(sid, { model: "gpt-5.4", agentId: "test-agent" });
+        await catalog.createSession(sid, { model: "gpt-5.4", agentId: "test-agent", ...rootBinding() });
 
         const summary = await catalog.getSessionMetricSummary(sid);
         assert(summary !== null, "Summary row should exist");
@@ -208,7 +209,7 @@ describe("Suite 2: Summary row lifecycle", () => {
         await catalog.initialize();
 
         const sid = `test-delete-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         // Add some token usage
         await catalog.upsertSessionMetricSummary(sid, {
@@ -238,7 +239,7 @@ describe("Suite 3: Persistence upserts", () => {
         await catalog.initialize();
 
         const sid = `test-dehydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             snapshotSizeBytes: 12345,
             dehydrationCountIncrement: 1,
@@ -260,7 +261,7 @@ describe("Suite 3: Persistence upserts", () => {
         await catalog.initialize();
 
         const sid = `test-hydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             hydrationCountIncrement: 1,
             lastHydratedAt: true,
@@ -280,7 +281,7 @@ describe("Suite 3: Persistence upserts", () => {
         await catalog.initialize();
 
         const sid = `test-multi-dehydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         for (let i = 0; i < 3; i++) {
             await catalog.upsertSessionMetricSummary(sid, {
                 dehydrationCountIncrement: 1,
@@ -309,7 +310,7 @@ describe("Suite 3: Persistence upserts", () => {
         await catalog.initialize();
 
         const sid = `test-lossy-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             lossyHandoffCountIncrement: 1,
         });
@@ -331,7 +332,7 @@ describe("Suite 4: Token usage upserts", () => {
         await catalog.initialize();
 
         const sid = `test-tokens-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(sid, {
             tokensInputIncrement: 100,
@@ -356,7 +357,7 @@ describe("Suite 4: Token usage upserts", () => {
         await catalog.initialize();
 
         const sid = `test-independence-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(sid, {
             dehydrationCountIncrement: 1,
@@ -388,9 +389,9 @@ describe("Suite 5: Fleet aggregate reads", () => {
         await catalog.initialize();
 
         const ts = Date.now();
-        await catalog.createSession(`fleet-a1-${ts}`, { agentId: "agent-a", model: "model-x" });
-        await catalog.createSession(`fleet-a2-${ts}`, { agentId: "agent-a", model: "model-y" });
-        await catalog.createSession(`fleet-b1-${ts}`, { agentId: "agent-b", model: "model-x" });
+        await catalog.createSession(`fleet-a1-${ts}`, { agentId: "agent-a", model: "model-x", ...rootBinding() });
+        await catalog.createSession(`fleet-a2-${ts}`, { agentId: "agent-a", model: "model-y", ...rootBinding() });
+        await catalog.createSession(`fleet-b1-${ts}`, { agentId: "agent-b", model: "model-x", ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(`fleet-a1-${ts}`, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(`fleet-a2-${ts}`, { tokensInputIncrement: 200 });
@@ -413,8 +414,8 @@ describe("Suite 5: Fleet aggregate reads", () => {
         const ts = Date.now();
         const sidLive = `fleet-live-${ts}`;
         const sidDead = `fleet-dead-${ts}`;
-        await catalog.createSession(sidLive, { agentId: "unique-agent-14", model: "unique-model-14" });
-        await catalog.createSession(sidDead, { agentId: "unique-agent-14", model: "unique-model-14" });
+        await catalog.createSession(sidLive, { agentId: "unique-agent-14", model: "unique-model-14", ...rootBinding() });
+        await catalog.createSession(sidDead, { agentId: "unique-agent-14", model: "unique-model-14", ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sidLive, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(sidDead, { tokensInputIncrement: 200 });
         await catalog.softDeleteSession(sidDead);
@@ -442,8 +443,8 @@ describe("Suite 5: Fleet aggregate reads", () => {
         const ts = Date.now();
         const sidOld = `fleet-old-${ts}`;
         const sidNew = `fleet-new-${ts}`;
-        await catalog.createSession(sidOld, { agentId: "tw-agent", model: "tw-model" });
-        await catalog.createSession(sidNew, { agentId: "tw-agent", model: "tw-model" });
+        await catalog.createSession(sidOld, { agentId: "tw-agent", model: "tw-model", ...rootBinding() });
+        await catalog.createSession(sidNew, { agentId: "tw-agent", model: "tw-model", ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sidOld, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(sidNew, { tokensInputIncrement: 200 });
 
@@ -495,7 +496,7 @@ describe("Suite 5b: Pruning", () => {
         const ts = Date.now();
         const sids = [`prune-a-${ts}`, `prune-b-${ts}`, `prune-c-${ts}`];
         for (const sid of sids) {
-            await catalog.createSession(sid);
+            await catalog.createSession(sid, { ...rootBinding() });
             await catalog.upsertSessionMetricSummary(sid, { tokensInputIncrement: 100 });
             await catalog.softDeleteSession(sid);
         }
@@ -527,7 +528,7 @@ describe("Suite 5b: Pruning", () => {
 
         const ts = Date.now();
         const sid = `prune-live-${ts}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         const pruned = await catalog.pruneDeletedSummaries(new Date());
         // May be non-zero from other tests' rows; just check our row survives
@@ -551,7 +552,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         const parentId = `tree-parent-${ts}`;
         const child1Id = `tree-child1-${ts}`;
         const child2Id = `tree-child2-${ts}`;
-        await catalog.createSession(parentId, { agentId: "parent" });
+        await catalog.createSession(parentId, { agentId: "parent", ...rootBinding() });
         await catalog.createSession(child1Id, { agentId: "child1", parentSessionId: parentId });
         await catalog.createSession(child2Id, { agentId: "child2", parentSessionId: parentId });
 
@@ -578,7 +579,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         const parentId = `gc-parent-${ts}`;
         const childId = `gc-child-${ts}`;
         const grandchildId = `gc-grandchild-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
         await catalog.createSession(grandchildId, { parentSessionId: childId });
 
@@ -602,7 +603,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         const ts = Date.now();
         const parentId = `del-tree-parent-${ts}`;
         const childId = `del-tree-child-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         await catalog.upsertSessionMetricSummary(parentId, { tokensInputIncrement: 100 });
@@ -623,7 +624,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         await catalog.initialize();
 
         const sid = `solo-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, { tokensInputIncrement: 42 });
 
         const tree = await catalog.getSessionTreeStats(sid);
@@ -645,7 +646,7 @@ describe("Suite 7: Denormalization correctness", () => {
         await catalog.initialize();
 
         const sid = `denorm-${Date.now()}`;
-        await catalog.createSession(sid, { agentId: "test-agent", model: "gpt-5.4" });
+        await catalog.createSession(sid, { agentId: "test-agent", model: "gpt-5.4", ...rootBinding() });
 
         const summary = await catalog.getSessionMetricSummary(sid);
         assertEqual(summary.agentId, "test-agent", "agent_id should match");
@@ -663,7 +664,7 @@ describe("Suite 7: Denormalization correctness", () => {
         const ts = Date.now();
         const parentId = `denorm-parent-${ts}`;
         const childId = `denorm-child-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         const summary = await catalog.getSessionMetricSummary(childId);

@@ -104,7 +104,7 @@ function recordingCatalog() {
         async createSession(id, opts) { writes.push({ id, opts }); },
         async getSession(id) { reads.push(id); return id === "root" ? { ...root } : null; },
         async getSessionCreationConfig() { return null; },
-        async getSessionIdentity(id) { reads.push(id); return id === "root" ? { mode: "default", provider: null, subject: null, rootSessionId: "root", identity: "cluster" } : null; },
+        async getSessionIdentity(id) { reads.push(id); return id === "root" ? { mode: "default", provider: null, subject: null, rootSessionId: "root", identity: "cluster", binding: "ambient" } : null; },
         async updateSession() {},
         async recordEvents() {},
     };

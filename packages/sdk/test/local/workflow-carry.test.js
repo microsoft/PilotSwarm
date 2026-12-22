@@ -8,6 +8,7 @@ import { carryArrival, carrySnapshotText, readCarrySnapshot } from "../../src/wo
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { branchScopeId } from "../../src/workflow/parallel.ts";
 import { registerWorkflow, WORKFLOW_ACTIVITIES, BRANCH_ROUTE } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-carry-test" };
@@ -53,7 +54,7 @@ async function fixture(yaml = yamlOf(), { version = "1.1.0", inputs = { loop: 7,
         const parent = randomUUID();
         const workflowSessionId = randomUUID();
         const runId = randomUUID();
-        await h.catalog.createSession(parent, { owner });
+        await h.catalog.createSession(parent, { owner, ...rootBinding() });
         await h.catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner,
             creationConfig: { workflow: { requestSha256: "carry" } } });
         await h.store.createDefinition({ workflowSessionId, parentSessionId: parent, notifyParent: false, yaml, compiled,

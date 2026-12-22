@@ -23,11 +23,11 @@ const BOB = { provider: "test", subject: "bob" };
 
 function managed(owner = ALICE, extra = {}) {
     return { deleted: false, isSystem: false, sessionKind: null, parentSessionId: null, owner, identityMode: "default",
-        identity: null, rootSessionId: null, ...extra };
+        identityId: "default", binding: "ambient", identity: null, rootSessionId: null, ...extra };
 }
 function user(principal, root, extra = {}) {
     return { deleted: false, isSystem: false, sessionKind: null, parentSessionId: null, owner: principal, identityMode: "user",
-        identity: principal, rootSessionId: root, ...extra };
+        identityId: "user", binding: "owner-token-broker", identity: principal, rootSessionId: root, ...extra };
 }
 const wf = (session, parentSessionId) => ({ ...session, sessionKind: "workflow", parentSessionId });
 const decide = (workflow, sender, senderSessionId = "sender", parent = workflow.parentSessionId) =>
@@ -61,9 +61,15 @@ test("another principal, a system session, or a mismatched principal and owner i
 });
 
 test("an unknown or missing identity mode fails closed", () => {
-    for (const mode of [null, undefined, "", "regular", "USER"]) {
-        assert.equal(decide(wf(managed(ALICE), "m1"), managed(ALICE, { identityMode: mode })), "forbidden", `sender mode ${mode}`);
-        assert.equal(decide(wf(managed(ALICE, { identityMode: mode }), "m1"), managed(ALICE)), "forbidden", `workflow mode ${mode}`);
+    // The stored mode decides nothing (ASME-DELEAK): a party resolves only by its stored name and its provider pin, so an
+    // unknown or missing name, or a missing, legacy or another provider's pin, is what fails closed.
+    for (const name of [null, undefined, "", "regular", "USER", "@legacy-default"]) {
+        assert.equal(decide(wf(managed(ALICE), "m1"), managed(ALICE, { identityId: name })), "forbidden", `sender name ${name}`);
+        assert.equal(decide(wf(managed(ALICE, { identityId: name }), "m1"), managed(ALICE)), "forbidden", `workflow name ${name}`);
+    }
+    for (const binding of [null, undefined, "", "legacy:ambient", "owner-token-broker"]) {
+        assert.equal(decide(wf(managed(ALICE), "m1"), managed(ALICE, { binding })), "forbidden", `sender pin ${binding}`);
+        assert.equal(decide(wf(managed(ALICE, { binding }), "m1"), managed(ALICE)), "forbidden", `workflow pin ${binding}`);
     }
 });
 
@@ -88,10 +94,10 @@ test("the catalog pre-check applies the same rule to catalog rows", async () => 
     const row = (id, extra) => ({ sessionId: id, deletedAt: null, isSystem: false, sessionKind: null, parentSessionId: null,
         owner: { ...ALICE, email: null, displayName: null }, rootSessionId: id, ...extra });
     const rows = {
-        wf: row("wf", { sessionKind: "workflow", parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identity: ALICE }),
-        same: row("same", { parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identity: ALICE }),
-        other: row("other", { rootSessionId: "other", identityMode: "user", identity: ALICE }),
-        managedAlice: row("managedAlice", { identityMode: "default", identity: null }),
+        wf: row("wf", { sessionKind: "workflow", parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identityId: "user", identityBinding: "owner-token-broker", identity: ALICE }),
+        same: row("same", { parentSessionId: "r1", rootSessionId: "r1", identityMode: "user", identityId: "user", identityBinding: "owner-token-broker", identity: ALICE }),
+        other: row("other", { rootSessionId: "other", identityMode: "user", identityId: "user", identityBinding: "owner-token-broker", identity: ALICE }),
+        managedAlice: row("managedAlice", { identityMode: "default", identityId: "default", identityBinding: "ambient", identity: null }),
     };
     const catalog = { getSession: async id => rows[id] ?? null };
     const store = { readDefinition: async () => ({ parentSessionId: "r1" }) };

@@ -66,6 +66,7 @@ import {
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { ambientProvider, registerIdentity, registerInteractionPolicy, resetIdentityRegistryForTests, sealIdentityRegistry } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -298,7 +299,7 @@ async function harness(env, { queue = null, wrapStore = null, wakeBackstopMs = 5
 /** A session (parent, peer or stranger) and the tool calls it makes. */
 async function sessionOf(h, owner = null) {
     const sessionId = randomUUID();
-    await h.catalog.createSession(sessionId, owner ? { owner } : {});
+    await h.catalog.createSession(sessionId, owner ? { owner, ...rootBinding() } : { ...rootBinding() });
     const context = { callerSessionId: sessionId, host: h.host };
     return {
         sessionId,

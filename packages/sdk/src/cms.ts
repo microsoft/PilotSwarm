@@ -46,23 +46,31 @@ import {
     isIdentitySessionRefusal,
     rethrowIdentityError,
     resolveSessionIdentityId,
+    compatIdentityMode,
     sessionIdentityFromRow,
     type SessionIdentity,
     type SessionIdentityMode,
 } from "./identity-sessions.js";
 import {
     IDENTITY_BINDING_IMMUTABLE,
+    IDENTITY_BINDING_REQUIRED,
     IDENTITY_ID_PATTERN,
     IDENTITY_SELECTOR_INVALID,
     LEGACY_IDENTITY_SENTINELS,
     identityBindError,
-    identityProviderBindingKey,
+    IDENTITY_BINDING_KEY_PATTERN,
     identityRegistry,
     isAdmittedIdentityRoot,
     type IdentityBindContext,
     type LegacyIdentityPins,
 } from "./identity-registry.js";
 import { storedPickerContext } from "./logical-identity-catalog.js";
+
+/** The registered identity of a persisted name and pin (one registry lookup), or null when it does not resolve. */
+function registeredByPin(name: unknown, binding: unknown) {
+    const bound = identityRegistry().bindingOf(name, binding);
+    return bound ? identityRegistry().get(bound.id) ?? null : null;
+}
 
 /** Transaction-local request for the identity name of one new root (read by the 0117 BEFORE INSERT trigger). */
 const IDENTITY_NAME_GUC = "pilotswarm.identity_id";
@@ -92,6 +100,8 @@ export interface WorkflowSpawnBinding {
     identityMode: string | null;
     identityProvider: string | null;
     identitySubject: string | null;
+    /** The parent's persisted provider pin (CMS 0121); the live parent, its run and the child must carry the same one. */
+    identityBinding: string | null;
     rootSessionId: string;
     owner: { provider: string; subject: string } | null;
 }
@@ -276,6 +286,8 @@ export interface SessionRow {
     identity?: { provider: string; subject: string } | null;
     /** The stored identity name (migration 0117): a registered id, or a legacy sentinel for rows written before it. */
     identityId?: string | null;
+    /** The tree's provider pin (migration 0121), when the row was read with it; resolved together with identityId. */
+    identityBinding?: string | null;
     /** Paged listing only: whether the row agrees with its canonical root (a root row with the same identity binding). */
     identityRootAgrees?: boolean;
 }
@@ -1318,6 +1330,8 @@ export interface SessionCatalog {
         identityMode?: SessionIdentityMode;
         /** The registered identity a new ROOT binds to (migration 0117), already bind-checked; children inherit. */
         identityId?: string | null;
+        /** The verified provider pin of `identityId` (migration 0121). A ROOT needs both; storage never defaults (BC14). */
+        identityPin?: string | null;
         /** The create boundary's admission of an owner-bound root (admitIdentityRoot); required with an explicit registry. */
         identityAdmission?: unknown;
         /** An explicit trusted bootstrap of an owner-bound root by a platform-owned writer; never from a request. */
@@ -1388,6 +1402,8 @@ export interface SessionCatalog {
          * parent's lock, before anything is inserted (WorkflowSpawnBinding).
          */
         expectedParent?: WorkflowSpawnBinding | null;
+        /** BC14: a parentless Workflow root's exact name and verified pin from its create boundary; a child passes none. */
+        identity?: { identityId: string; identityPin: string } | null;
     }): Promise<{ created: boolean }>;
 
     /** Stamp a session as a service session post-create (migration 0037). */
@@ -2007,9 +2023,11 @@ export class PgSessionCatalog implements SessionCatalog {
     async recordIdentitySharing(): Promise<void> {
         const names: string[] = [];
         const values: string[] = [];
-        for (const name of [...identityRegistry().ids(), ...LEGACY_IDENTITY_SENTINELS]) {
-            const sharing = identitySharingFor(name, null);
-            if (sharing === null) continue;
+        // Registered names only: a legacy sentinel gets no row, so the guards keep the owner-bound rule for it (fail closed).
+        const registry = identityRegistry();
+        for (const name of registry.ids()) {
+            const entry = registry.get(name)!;
+            const sharing = !entry.ownerBound && entry.sharing !== "private" ? "allowed" : "private";
             names.push(name);
             values.push(sharing);
         }
@@ -2178,10 +2196,11 @@ export class PgSessionCatalog implements SessionCatalog {
     private async requireSpawnBindingLocked(client: import("pg").PoolClient, parentSessionId: string, expected: WorkflowSpawnBinding): Promise<void> {
         const s = `"${this.sql.schema}"`;
         const { rows } = await client.query(
-            `SELECT p.identity, p.identity_mode, p.identity_provider, p.identity_subject, COALESCE(p.root_session_id, p.session_id) AS root,
+            `SELECT p.identity, p.identity_mode, p.identity_provider, p.identity_subject, p.identity_binding,
+                    COALESCE(p.root_session_id, p.session_id) AS root,
                     u.provider AS owner_provider, u.subject AS owner_subject,
                     r.workflow_session_id AS run_session, r.identity AS run_identity,
-                    r.identity_provider AS run_provider, r.identity_subject AS run_subject
+                    r.identity_provider AS run_provider, r.identity_subject AS run_subject, r.identity_binding AS run_binding
                FROM ${s}.sessions p
                LEFT JOIN ${s}.session_owners so ON so.session_id = p.session_id
                LEFT JOIN ${s}.users u ON u.user_id = so.user_id
@@ -2190,10 +2209,13 @@ export class PgSessionCatalog implements SessionCatalog {
         const live = rows[0];
         const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
         const liveOwner = live?.owner_provider && live?.owner_subject ? { provider: live.owner_provider, subject: live.owner_subject } : null;
-        const ownerBound = live?.identity_mode === "user";
-        const mismatch = !live
+        // One lookup by the persisted name and pin: an unresolved parent is refused, never treated as reachable.
+        const bound = live ? registeredByPin(live.identity, live.identity_binding) : null;
+        const ownerBound = bound?.ownerBound === true;
+        const mismatch = !live || !bound
             || live.run_session !== parentSessionId
             || !same(live.run_identity, live.identity) || !same(live.run_provider, live.identity_provider) || !same(live.run_subject, live.identity_subject)
+            || !same(live.run_binding, live.identity_binding) || !same(live.identity_binding, expected.identityBinding)
             || !same(live.identity, expected.identity) || !same(live.identity_mode, expected.identityMode)
             || !same(live.identity_provider, expected.identityProvider) || !same(live.identity_subject, expected.identitySubject)
             || live.root !== expected.rootSessionId
@@ -2209,7 +2231,7 @@ export class PgSessionCatalog implements SessionCatalog {
         expected: WorkflowSpawnBinding): Promise<void> {
         const s = `"${this.sql.schema}"`;
         const { rows } = await client.query(
-            `SELECT c.parent_session_id, c.identity, c.identity_mode, c.identity_provider, c.identity_subject,
+            `SELECT c.parent_session_id, c.identity, c.identity_mode, c.identity_provider, c.identity_subject, c.identity_binding,
                     COALESCE(c.root_session_id, c.session_id) AS root, u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${s}.sessions c
                LEFT JOIN ${s}.session_owners so ON so.session_id = c.session_id
@@ -2217,9 +2239,11 @@ export class PgSessionCatalog implements SessionCatalog {
               WHERE c.session_id = $1`, [sessionId]);
         const row = rows[0];
         const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
-        const ownerBound = row?.identity_mode === "user";
-        const mismatch = !row
+        const bound = row ? registeredByPin(row.identity, row.identity_binding) : null;
+        const ownerBound = bound?.ownerBound === true;
+        const mismatch = !row || !bound
             || row.parent_session_id !== parentSessionId
+            || !same(row.identity_binding, expected.identityBinding)
             || !same(row.identity, expected.identity) || !same(row.identity_mode, expected.identityMode)
             || !same(row.identity_provider, expected.identityProvider) || !same(row.identity_subject, expected.identitySubject)
             || (ownerBound && (row.root !== expected.rootSessionId || !expected.owner
@@ -2237,11 +2261,18 @@ export class PgSessionCatalog implements SessionCatalog {
         afterClaim?: (client: import("pg").PoolClient) => Promise<void>;
         service?: { kind: string; of: string | null } | null;
         expectedParent?: WorkflowSpawnBinding | null;
+        /** A parentless Workflow root's exact name and verified pin from its create boundary; a child passes none. */
+        identity?: { identityId: string; identityPin: string } | null;
     }): Promise<{ created: boolean }> {
         // A spawn without its parent is never a root: no bind check admitted one.
         if (opts.expectedParent && !opts.parentSessionId) {
             throw Object.assign(new Error("A spawned Workflow names no parent; no session is created."), { code: SPAWN_IDENTITY_MISMATCH, status: 409 });
         }
+        const rootName = typeof opts.identity?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identity.identityId) ? opts.identity.identityId : null;
+        const rootKey = typeof opts.identity?.identityPin === "string" && opts.identity.identityPin ? opts.identity.identityPin : null;
+        if (opts.identity != null && !rootName) throw identityBindError(IDENTITY_SELECTOR_INVALID);
+        // BC14: no default at storage; a root without a binding that binds in the sealed registry is refused before BEGIN.
+        requireStoredBinding(opts.parentSessionId ? null : sessionId, rootName, rootKey, opts.identity?.identityPin);
         const client = await this.pool.connect();
         let released = false;
         try {
@@ -2251,10 +2282,16 @@ export class PgSessionCatalog implements SessionCatalog {
             // Review DR-02: the parent first, as createSession does (FOR NO KEY UPDATE when afterClaim may take that lock).
             if (opts.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.afterClaim) || Boolean(opts.expectedParent));
             if (opts.expectedParent && opts.parentSessionId) await this.requireSpawnBindingLocked(client, opts.parentSessionId, opts.expectedParent);
+            // The root's name and pin from its boundary, read by the 0117 and 0121 triggers for exactly this id. A child
+            // inherits; a child that names a pair is compared with its parent's in the triggers.
+            if (rootName) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${rootName}\x1f${sessionId}`]);
+            if (rootKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${rootKey}`]);
             const { rows } = await client.query(
                 `SELECT "${this.sql.schema}".cms_create_workflow_session($1, $2, $3::jsonb) AS created`,
                 [sessionId, opts.parentSessionId, JSON.stringify(opts.creationConfig)],
             );
+            if (rootName) await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
+            if (rootKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
             if (rows[0]?.created !== true) {
                 await client.query("ROLLBACK");
                 return { created: false };
@@ -2333,6 +2370,12 @@ export class PgSessionCatalog implements SessionCatalog {
         identityMode?: SessionIdentityMode;
         /** The registered identity a new root binds to (migration 0117); resolved and bind-checked by the caller. */
         identityId?: string | null;
+        /**
+         * The verified provider pin of `identityId` (migration 0121), from the create boundary (rootIdentityBinding). A
+         * root needs both, and they must bind in the sealed registry; storage never defaults either. A child passes
+         * neither (it inherits); a child that passes a pair must match its parent's (the triggers refuse otherwise).
+         */
+        identityPin?: string | null;
         /** The create boundary's proof that it bind-checked `identityId` for this root (admitIdentityRoot). */
         identityAdmission?: unknown;
         /**
@@ -2347,6 +2390,12 @@ export class PgSessionCatalog implements SessionCatalog {
         const identityName = typeof opts?.identityId === "string" && IDENTITY_ID_PATTERN.test(opts.identityId) ? opts.identityId : null;
         if (opts?.identityId != null && !identityName) throw identityBindError(IDENTITY_SELECTOR_INVALID);
         assertAdmittedRoot(sessionId, opts ?? {}, identityName);
+        // BC14 (Architect/Security ruling): storage never defaults. A root carries its exact registered name and the matching
+        // built-in pin from its create boundary, or it is refused here, before any write or enqueue (a lost or wrong named
+        // selection included). Children inherit their root's in the triggers.
+        const identityPin = typeof opts?.identityPin === "string" && opts.identityPin ? opts.identityPin : null;
+        requireStoredBinding(opts?.parentSessionId ? null : sessionId, identityName, identityPin, opts?.identityPin);
+        const writeName = identityName;
         const bindContext = !opts?.parentSessionId && opts?.identityBindContext ? storedPickerContext(opts.identityBindContext) : null;
         if (!opts?.parentSessionId && opts?.identityBindContext && !bindContext) throw identityBindError(IDENTITY_SELECTOR_INVALID);
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
@@ -2378,10 +2427,11 @@ export class PgSessionCatalog implements SessionCatalog {
             if (opts?.parentSessionId && opts.owner?.provider && opts.owner?.subject) {
                 // A child of an identity session inherits that identity (trigger); a different owner is refused.
                 const { rows } = await client.query(
-                    `SELECT identity_mode, identity_provider, identity_subject FROM "${this.sql.schema}".sessions WHERE session_id = $1`,
+                    `SELECT identity, identity_binding, identity_provider, identity_subject FROM "${this.sql.schema}".sessions WHERE session_id = $1`,
                     [opts.parentSessionId]);
                 const parent = rows[0];
-                if (parent?.identity_mode === "user"
+                // Owner-bound by the registry's entry for the persisted name and pin; an unresolved parent is private.
+                if (parent && (registeredByPin(parent.identity, parent.identity_binding)?.ownerBound ?? true)
                     && (parent.identity_provider !== String(opts.owner.provider).trim()
                         || parent.identity_subject !== String(opts.owner.subject).trim())) {
                     throw new IdentitySessionError(
@@ -2414,9 +2464,9 @@ export class PgSessionCatalog implements SessionCatalog {
                 await client.query("SELECT set_config($1, $2, true)",
                     [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
             }
-            if (identityName) {
+            if (writeName) {
                 // Read by the 0117 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
-                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${identityName}\x1f${sessionId}`]);
+                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${writeName}\x1f${sessionId}`]);
             }
             if (bindContext) {
                 // Read by the 0120 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
@@ -2425,7 +2475,7 @@ export class PgSessionCatalog implements SessionCatalog {
             // Requirement 2: a root is pinned to the provider binding of its identity as the sealed registry has it now.
             // Read by the 0121 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below. A child
             // inherits its parent's key in the trigger.
-            const bindingKey = identityName && !opts?.parentSessionId ? rootBindingKey(identityName) : null;
+            const bindingKey = identityPin;
             if (bindingKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${bindingKey}`]);
             if (useVisibilityCreate) {
                 await client.query(
@@ -2446,23 +2496,23 @@ export class PgSessionCatalog implements SessionCatalog {
 
             if (bindContext) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BIND_CONTEXT_GUC]);
             if (bindingKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
-            if (identityName) {
+            if (writeName) {
                 await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
                 // An existing row with this id keeps its identity: a retry of the same binding is accepted, any other refused.
                 const { rows } = await client.query(
                     `SELECT identity FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`, [sessionId]);
-                if (rows[0] && rows[0].identity !== identityName) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
+                if (rows[0] && rows[0].identity !== writeName) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
             }
             if (identityOwner) {
                 await client.query("SELECT set_config($1, '', true)", [IDENTITY_REQUEST_GUC]);
                 // An existing row with this id (live or revived) keeps its identity: only the same owner's identity
                 // session is accepted (an idempotent retry); a managed row is never converted.
                 const { rows } = await client.query(
-                    `SELECT identity_mode, identity_provider, identity_subject FROM "${this.sql.schema}".sessions
+                    `SELECT identity, identity_binding, identity_provider, identity_subject FROM "${this.sql.schema}".sessions
                       WHERE session_id = $1 FOR UPDATE`,
                     [sessionId]);
                 const row = rows[0];
-                if (row?.identity_mode !== "user"
+                if (!row || registeredByPin(row.identity, row.identity_binding)?.ownerBound !== true
                     || row.identity_provider !== identityOwner.provider || row.identity_subject !== identityOwner.subject) {
                     throw new IdentitySessionError(
                         `Create refused: session ${sessionId} already exists and is not this owner's identity session.`);
@@ -2834,7 +2884,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // never widen a shared proc's RETURNS TABLE).
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
@@ -2854,7 +2904,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity,
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding,
                     -- The row agrees with its canonical root: a live (or, with deleted rows, any) root row under the same
                     -- identity name and binding. A row of an orphaned or malformed tree is never shown to a viewer.
                     (r.session_id IS NOT NULL AND r.parent_session_id IS NULL
@@ -2890,7 +2940,7 @@ export class PgSessionCatalog implements SessionCatalog {
     ): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding
                FROM ${this.sql.fn.listSessionsVisible}($1, $2, $3, $4, $5) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [viewer.provider, viewer.subject, viewer.systemVisible ?? true, placement?.provider ?? null, placement?.subject ?? null],
@@ -2919,7 +2969,7 @@ export class PgSessionCatalog implements SessionCatalog {
         const { rows } = await this.pool.query(
                 `SELECT g.*, s.transcript_epoch, s.last_regenerated_at, s.session_kind, s.service_kind, s.service_of,
                     s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high,
-                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                    1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding
                FROM ${this.sql.fn.getSession}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
@@ -3165,7 +3215,7 @@ export class PgSessionCatalog implements SessionCatalog {
         if (!visible.length) return visible;
         // A private identity's tree is visible only to its owner: its grants and shared visibility do not apply.
         const { rows: identities } = await this.pool.query(
-            `SELECT x.session_id, x.identity_mode, x.identity,
+            `SELECT x.session_id, x.identity_mode, x.identity, x.identity_binding,
                     EXISTS (SELECT 1 FROM "${this.sql.schema}".session_owners so
                               JOIN "${this.sql.schema}".users u ON u.user_id = so.user_id
                              WHERE so.session_id = COALESCE(x.root_session_id, x.session_id)
@@ -3174,7 +3224,7 @@ export class PgSessionCatalog implements SessionCatalog {
             [visible, viewer.provider ?? "", viewer.subject ?? ""],
         );
         const hidden = new Set(identities
-            .filter((r: any) => !r.viewer_is_owner && identitySharingFor(r.identity ?? null, r.identity_mode) === "private")
+            .filter((r: any) => !r.viewer_is_owner && identitySharingFor(r.identity ?? null, null, r.identity_binding ?? null) === "private")
             .map((r: any) => String(r.session_id)));
         return visible.filter((id: string) => !hidden.has(id));
     }
@@ -3186,7 +3236,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // Identity columns join the raw session row (children carry their root's identity) rather than
         // widening the shared access proc's RETURNS TABLE.
         const { rows } = await this.pool.query(
-            `SELECT a.*, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+            `SELECT a.*, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding
                FROM ${this.sql.fn.getSessionAccess}($1, $2, $3) a
                LEFT JOIN "${this.sql.schema}".sessions s ON s.session_id = $1`,
             [sessionId, viewer.provider ?? "", viewer.subject ?? ""],
@@ -3201,10 +3251,15 @@ export class PgSessionCatalog implements SessionCatalog {
                 displayName: row.owner_display_name ?? null,
             }
             : null;
-        const identityMode: SessionIdentityMode = row.identity_mode === "user" ? "user" : DEFAULT_IDENTITY_MODE;
-        const identityOwner = identityMode === "user" && row.identity_provider && row.identity_subject
-            ? { provider: String(row.identity_provider), subject: String(row.identity_subject) }
-            : null;
+        // The compatibility projection from the bound identity (name and pin): owner-bound or unresolved is "user"
+        // (private, fail closed); the stored mode decides nothing. Removed with the wire field (commit 5b).
+        const identityMode: SessionIdentityMode = compatIdentityMode(row.identity ?? null, row.identity_binding ?? null);
+        // An unresolved row is private: with no identity principal of its own, its session owner is the one who reaches it.
+        const unresolved = registeredByPin(row.identity ?? null, row.identity_binding ?? null) === null;
+        const identityOwner = identityMode !== "user" ? null
+            : row.identity_provider && row.identity_subject
+                ? { provider: String(row.identity_provider), subject: String(row.identity_subject) }
+                : unresolved && owner ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
         const access: SessionAccessSnapshot = {
             rootSessionId: row.root_session_id,
             isSystem: row.is_system ?? false,
@@ -3219,7 +3274,7 @@ export class PgSessionCatalog implements SessionCatalog {
             && identityOwner.provider === String(viewer.provider ?? "").trim()
             && identityOwner.subject === String(viewer.subject ?? "").trim();
         // Each registered identity's own sharing policy decides whether grants and shared visibility apply.
-        return applyIdentitySharing(access, row.identity ?? null, identityMode);
+        return applyIdentitySharing(access, row.identity ?? null, null, row.identity_binding ?? null);
     }
 
     async recordAuthzAudit(entry: {
@@ -3338,7 +3393,7 @@ export class PgSessionCatalog implements SessionCatalog {
             await client.query("BEGIN");
             await client.query(`SELECT set_config('pilotswarm.identity_visibility', $1, true)`, [JSON.stringify(identityListingVisibility())]);
             const { rows } = await client.query(
-                `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity
+                `SELECT g.*, s.session_kind, 1 AS _row_marker, s.identity_mode, s.identity_provider, s.identity_subject, s.identity, s.identity_binding
                    FROM ${this.sql.fn.listGroupSessions}($1, $2, $3) g
                    JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
                 [groupId, placement?.provider ?? null, placement?.subject ?? null],
@@ -3862,7 +3917,8 @@ export class PgSessionCatalog implements SessionCatalog {
         // settings the database guards follow. A private or unresolved named identity's link is dead.
         const { rows } = await this.pool.query(
             `SELECT l.session_id, l.slot, COALESCE(r.identity, s.identity) AS identity,
-                    COALESCE(r.identity_mode, s.identity_mode) AS identity_mode
+                    COALESCE(r.identity_mode, s.identity_mode) AS identity_mode,
+                    COALESCE(r.identity_binding, s.identity_binding) AS identity_binding
                FROM "${this.sql.schema}".canvas_share_links l
                JOIN "${this.sql.schema}".sessions s ON s.session_id = l.session_id
                LEFT JOIN "${this.sql.schema}".sessions r ON r.session_id = s.root_session_id
@@ -3871,7 +3927,7 @@ export class PgSessionCatalog implements SessionCatalog {
             [hash],
         );
         if (rows.length === 0) return null;
-        if (identitySharingFor(rows[0].identity ?? null, rows[0].identity_mode) === "private") return null;
+        if (identitySharingFor(rows[0].identity ?? null, null, rows[0].identity_binding ?? null) === "private") return null;
         return { sessionId: String(rows[0].session_id), slot: Number(rows[0].slot) };
     }
 
@@ -5135,18 +5191,27 @@ function identityListingVisibility(): { open: string[]; private: string[] } {
     const registry = identityRegistry();
     const open: string[] = [];
     const privateNames: string[] = [];
-    for (const name of [...registry.ids(), ...LEGACY_IDENTITY_SENTINELS]) {
-        const entry = registry.get(resolveSessionIdentityId(name, DEFAULT_IDENTITY_MODE));
+    // Registered names only: a legacy sentinel is in neither list (hidden, fail closed).
+    for (const name of registry.ids()) {
+        const entry = registry.get(name);
         if (!entry) continue;
         (!entry.ownerBound && entry.sharing !== "private" ? open : privateNames).push(name);
     }
     return { open, private: privateNames };
 }
 
-/** The provider binding key a new root under `identityName` is pinned to, or null when the name is not registered. */
-function rootBindingKey(identityName: string): string | null {
-    const identity = identityRegistry().get(identityName);
-    return identity ? identityProviderBindingKey(identity) : null;
+/**
+ * BC14: a root (rootSessionId set) is stored only with its exact registered name and the matching built-in pin, as one
+ * bindingOf lookup in the sealed registry accepts them. A missing, unregistered, custom, legacy or mismatched pair is
+ * refused (IDENTITY_BINDING_REQUIRED, 409) before any connection, write or enqueue. A child (null) passes a pair only to
+ * have the triggers compare it; a malformed pin is refused for both.
+ */
+function requireStoredBinding(rootSessionId: string | null, name: string | null, pin: string | null, rawPin: unknown): void {
+    if (rawPin !== undefined && rawPin !== null && (typeof rawPin !== "string" || !IDENTITY_BINDING_KEY_PATTERN.test(rawPin))) {
+        throw identityBindError(IDENTITY_BINDING_REQUIRED);
+    }
+    if (rootSessionId === null) return;
+    if (!name || !pin || !identityRegistry().bindingOf(name, pin)) throw identityBindError(IDENTITY_BINDING_REQUIRED);
 }
 
 function rowToSessionIdentity(row: any): SessionIdentity | null {
@@ -5203,8 +5268,10 @@ function rowToSessionRow(row: any): SessionRow {
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
     };
     if (Object.hasOwn(row, "identity_mode")) {
-        session.identityMode = row.identity_mode === "user" ? "user" : DEFAULT_IDENTITY_MODE;
-        session.identity = row.identity_mode === "user" && row.identity_provider && row.identity_subject
+        // From the bound identity (name and pin), never the stored mode: owner-bound or unresolved is "user" (fail closed).
+        session.identityMode = compatIdentityMode(row.identity ?? null, row.identity_binding ?? null);
+        if (Object.hasOwn(row, "identity_binding")) session.identityBinding = typeof row.identity_binding === "string" ? row.identity_binding : null;
+        session.identity = session.identityMode === "user" && row.identity_provider && row.identity_subject
             ? { provider: row.identity_provider, subject: row.identity_subject }
             : null;
     }

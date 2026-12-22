@@ -275,7 +275,7 @@ test("send_session_message from a script is one-way, and workflow sessions accep
     };
     // Session messaging needs both parties' stored identities: each session here is a default-mode root.
     const catalog = { ...sessionCatalog(rows),
-        async getSessionIdentity(id) { return rows.some((r) => r.sessionId === id) ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: null } : null; } };
+        async getSessionIdentity(id) { return rows.some((r) => r.sessionId === id) ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" } : null; } };
     const tools = createScriptSessionTools({ sessionId: "wf", catalog, duroxideClient });
     await assert.rejects(() => tools.get("send_session_message")({ session_id: "agent", subject: "s", body: "b", expects_response: true }), /cannot receive replies/);
     const sent = await tools.get("send_session_message")({ session_id: "session-agent", subject: "Report", body: "3 rows", reason: "handoff" });

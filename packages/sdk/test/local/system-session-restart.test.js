@@ -6,6 +6,7 @@ import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 function makeRow(sessionId, overrides = {}) {
     return {
@@ -624,7 +625,7 @@ describe("system session refusals", () => {
 
     it("PilotSwarmClient.deleteSession refuses with 409 SYSTEM_SESSION_PROTECTED", async () => {
         const client = Object.create(PilotSwarmClient.prototype);
-        client._catalog = { getSession: async (id) => makeRow(id), getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }) };
+        client._catalog = { getSession: async (id) => makeRow(id), getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) };
 
         const error = await expectCodedRefusal(client.deleteSession("system-1"), "SYSTEM_SESSION_PROTECTED", 409);
         assertIncludes(error.message, "Cannot delete system session", "message keeps its prefix");
@@ -635,7 +636,7 @@ describe("system session refusals", () => {
         const catalog = await createCatalog(env);
         try {
             const id = systemAgentUUID(`refusal-${env.runId}`);
-            await catalog.createSession(id, { isSystem: true, agentId: "refusal", model: "test:model" });
+            await catalog.createSession(id, { isSystem: true, agentId: "refusal", model: "test:model", ...rootBinding() });
 
             const error = await expectCodedRefusal(catalog.softDeleteSession(id), "SYSTEM_SESSION_PROTECTED", 409);
             assertIncludes(error.message, "Cannot delete system session", "message keeps the prefix the SQL raises");

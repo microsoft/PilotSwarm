@@ -41,13 +41,17 @@ const ROWS = {
     "m-carol": { parent: null, root: "m-carol", mode: "default", owner: CAROL },
 };
 
+// Each tree is stored by its registered name and that identity's built-in pin: user on the owner-token broker, default ambient.
+const PIN = { user: "owner-token-broker", default: "ambient" };
 const identityOf = (id) => {
     const r = ROWS[id];
-    return r ? { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root } : null;
+    return r ? { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: PIN[r.mode] } : null;
 };
 const rowOf = (id) => {
     const r = ROWS[id];
-    return r ? { sessionId: id, parentSessionId: r.parent, rootSessionId: r.root, owner: r.owner, state: "running", sessionKind: "agent", isSystem: false, identityMode: r.mode } : null;
+    return r ? { sessionId: id, parentSessionId: r.parent, rootSessionId: r.root, owner: r.owner, state: "running", sessionKind: "agent", isSystem: false, identityMode: r.mode,
+        identityId: r.mode, identityBinding: PIN[r.mode] } : null;
 };
 const catalogFake = () => ({
     getSession: vi.fn(async (id) => rowOf(id)),

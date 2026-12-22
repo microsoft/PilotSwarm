@@ -17,6 +17,7 @@ import {
     saveSessionWorkflowDefinition,
     startSessionWorkflowDefinition,
 } from "../../src/workflow/session-definitions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -44,7 +45,7 @@ describe("Issue #515: in-turn child budget counts every non-ended child up to 10
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             for (let i = 0; i < 100; i += 1) {
                 await createChildInState(h, parent, "idle");
             }
@@ -82,7 +83,7 @@ describe("Issue #515: in-turn child budget counts every non-ended child up to 10
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
 
             for (const state of ["pending", "running", "waiting", "idle", "input_required", "error"]) {
                 await createChildInState(h, parent, state);
@@ -106,7 +107,7 @@ describe("Issue #515: in-turn child budget counts every non-ended child up to 10
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             const children = [];
             for (let i = 0; i < 105; i += 1) {
                 children.push(await createChildInState(h, parent, "idle"));
@@ -154,7 +155,7 @@ describe("Issue #515: in-turn child budget counts every non-ended child up to 10
                 },
             };
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             const defId = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: parent,
                 name: "waiter",

@@ -28,6 +28,7 @@ import { evaluateSessionAccess } from "../../api/src/session-authz.js";
 import { readCanvasKv, writeCanvasKv } from "../../src/canvas-kv.ts";
 import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import { PortalRuntime } from "../../../app/web/runtime.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
@@ -103,8 +104,8 @@ describe("row 9: the share lifecycle across a no-sharing period, and every non-o
         // ── A0. x allowed ────────────────────────────────────────────
         deploy({ default: "allowed", x: "allowed" });
         let catalog = await startup(schema);
-        await catalog.createSession("x1", { owner: alice, identityId: "x" });
-        await catalog.createSession("d1", { owner: alice, identityId: "default" });
+        await catalog.createSession("x1", { owner: alice, ...rootBinding("x") });
+        await catalog.createSession("d1", { owner: alice, ...rootBinding("default") });
         await catalog.grantSessionShare("x1", bob, "read", alice);
         await catalog.grantSessionShare("x1", carol, "read", alice);
         await catalog.grantSessionShare("d1", bob, "read", alice);

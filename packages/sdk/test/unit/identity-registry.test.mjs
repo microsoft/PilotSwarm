@@ -476,7 +476,7 @@ test("cross-tree messaging: canMessage must be a function and is part of the sea
 test("cross-tree messaging, Workflow paths: typed input, send, request and response across trees follow the same step", () => {
     fresh(); registerDefaultAndX(); sealIdentityRegistry({ env: {} });
     const row = (identityId, root, extra = {}) => ({ deleted: false, isSystem: false, sessionKind: "session", parentSessionId: null,
-        owner: { provider: "entra:tenant-a", subject: "andrew" }, identityMode: "default", identity: null, identityId, rootSessionId: root, ...extra });
+        owner: { provider: "entra:tenant-a", subject: "andrew" }, identityMode: "default", identity: null, identityId, binding: "ambient", rootSessionId: root, ...extra });
     const workflow = (identityId, root) => row(identityId, root, { sessionKind: "workflow", parentSessionId: root });
     for (const direction of ["input", "send", "request", "response"]) {
         // Same owner (so the relationship rule would allow), different trees.
@@ -562,7 +562,7 @@ test("Workflow messaging is judged in its real direction and kind: an asymmetric
     // Each identity in its own valid tree (alpha's Workflow under alpha-root, beta-1 its own root): the messages cross
     // trees, so the deployment's cross-tree grant applies, given explicitly.
     const session = (identityId, parent, root) => ({ deleted: false, isSystem: false, sessionKind: identityId === "alpha" ? "workflow" : "agent",
-        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, identity: null, rootSessionId: root });
+        parentSessionId: parent, owner: { provider: "p", subject: "same" }, identityMode: "default", identityId, binding: "ambient", identity: null, rootSessionId: root });
     const workflow = session("alpha", "beta-1", "alpha-root");
     const other = session("beta", null, "beta-1");
     const decide = (direction) => decideTypedInputAuthority({ workflow, definition: { parentSessionId: "beta-1" }, sender: other, senderSessionId: "beta-1", direction });
@@ -585,9 +585,9 @@ test("Workflow messaging is judged in its real direction and kind: an asymmetric
 test("listing decides from each row's stored identity: opposite see rules for two identities of one provider kind; unknown names are excluded", () => {
     twoAmbient((caller, target, kind) => kind === "see" && caller.identity !== target.identity ? { refuse: "EXAMPLE_REFUSED" } : "allow");
     const row = (sessionId, identityId) => Object.defineProperty({ sessionId, rootSessionId: sessionId, identityMode: "default" },
-        SESSION_IDENTITY_ROW, { value: { identityId, identity: null }, enumerable: false });
+        SESSION_IDENTITY_ROW, { value: { identityId, binding: "ambient", identity: null }, enumerable: false });
     const rows = [row("a1", "alpha"), row("b1", "beta"), row("x1", "gone"), row("o1", "@legacy-unbound-orphan")];
-    const as = (identity) => filterIdentityVisibleSessions(rows, { mode: "default", provider: null, subject: null, rootSessionId: `${identity}-r`, identity })
+    const as = (identity) => filterIdentityVisibleSessions(rows, { mode: "default", provider: null, subject: null, rootSessionId: `${identity}-r`, identity, binding: "ambient" })
         .map((r) => r.sessionId);
     assert.deepEqual(as("alpha"), ["a1"]);
     assert.deepEqual(as("beta"), ["b1"]);

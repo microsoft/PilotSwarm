@@ -114,7 +114,7 @@ async function sessionDatabase() {
         // Every session is a Run-as-me row, except one whose identity names nothing registered.
         async getSessionIdentity(sessionId) {
             return { rootSessionId: ROOT, sessionId, provider: OWNER.provider, subject: OWNER.subject, mode: "user",
-                ...(sessionId === "s-unregistered" ? { identity: "nobody-registered" } : {}) };
+                ...(sessionId === "s-unregistered" ? { identity: "nobody-registered" } : { identity: "user", binding: "owner-token-broker" }) };
         },
     };
     return { catalog, lookups, hold };

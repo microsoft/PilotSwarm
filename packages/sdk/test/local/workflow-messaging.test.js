@@ -63,6 +63,7 @@ import {
     registerWorkflow, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_NAME, WORKFLOW_CONTROLLER_VERSION, workflowEffectInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -293,7 +294,7 @@ async function finished(store, runId, timeoutMs = 60_000) {
 /** A session (parent, peer or stranger) and the tool calls it makes; `system` makes a system session. */
 async function sessionOf(h, owner = null, { system = false } = {}) {
     const sessionId = randomUUID();
-    await h.catalog.createSession(sessionId, { ...(owner ? { owner } : {}), ...(system ? { isSystem: true } : {}) });
+    await h.catalog.createSession(sessionId, { ...(owner ? { owner } : {}), ...(system ? { isSystem: true } : {}), ...rootBinding() });
     const context = { callerSessionId: sessionId, host: h.host };
     return {
         sessionId,

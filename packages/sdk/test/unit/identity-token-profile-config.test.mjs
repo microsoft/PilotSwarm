@@ -155,7 +155,7 @@ function wiringCatalog(store) {
         events,
         identityTokenStore: () => store,
         recordEvents: async (sessionId, evs) => { events.push({ sessionId, evs }); },
-        getSessionIdentity: async () => ({ mode: "user", rootSessionId: TREE, provider: OWNER.provider, subject: OWNER.subject }),
+        getSessionIdentity: async () => ({ mode: "user", rootSessionId: TREE, provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" }),
     };
 }
 

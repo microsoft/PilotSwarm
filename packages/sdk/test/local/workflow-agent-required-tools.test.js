@@ -7,6 +7,7 @@ import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { workflowAgentSelections } from "../../src/workflow/agent-tools.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const definition = extra => `apiVersion: pilotswarm.dev/v1
@@ -70,7 +71,7 @@ describe("FB-020 agent required-call contract", () => {
         try {
             const parent = randomUUID(), workflowSessionId = randomUUID(), runId = randomUUID(), child = randomUUID();
             const owner = { provider: "test", subject: `required-tools-${randomUUID()}` };
-            await h.catalog.createSession(parent, { owner });
+            await h.catalog.createSession(parent, { owner, ...rootBinding() });
             await h.catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner });
             await h.catalog.createSession(child, { parentSessionId: workflowSessionId, owner });
             const yaml = definition("tools: [fixture_lookup, notes-read_note]");

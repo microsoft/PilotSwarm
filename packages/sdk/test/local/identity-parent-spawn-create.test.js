@@ -24,6 +24,7 @@ import { registerActivities } from "../../src/session-proxy.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -58,7 +59,7 @@ describe("no child under an unreadable or missing parent", () => {
         await catalog.initialize();
         cleanup.push(() => catalog.close());
         const parent = randomUUID();
-        await catalog.createSession(parent, { model: "gpt-test", owner: ALICE });
+        await catalog.createSession(parent, { model: "gpt-test", owner: ALICE, ...rootBinding() });
         return { env, catalog, parent };
     }
 

@@ -94,7 +94,7 @@ async function fixture(t) {
     };
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     manager.setSessionCatalog({
-        getSessionIdentity: async (id) => id === ROOT ? { mode: "user", provider: "test", subject: "alice", rootSessionId: id } : null,
+        getSessionIdentity: async (id) => id === ROOT ? { mode: "user", provider: "test", subject: "alice", rootSessionId: id, identity: "user", binding: "owner-token-broker" } : null,
         getSession: async (id) => id === ROOT ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
     });
     t.after(async () => {

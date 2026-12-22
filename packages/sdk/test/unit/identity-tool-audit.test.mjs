@@ -115,7 +115,7 @@ async function wire({ setting, withAuditStore = true } = {}) {
     const catalog = {
         identityTokenStore: () => tokens,
         recordEvents: async () => {},
-        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
         ...(withAuditStore ? { identityToolCallStore: () => auditStore } : {}),
     };
     const env = baseEnv();

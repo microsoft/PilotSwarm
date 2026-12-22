@@ -49,6 +49,7 @@ import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_TEST_NOTICE, WORKFLOW_TEST_REAL_AGENT_NOTICE } from "../../src/workflow/test-mode.ts";
 import { authorizeWorkflowTestNotice, workflowTestAgentScope, workflowTestAgentToolCall } from "../../src/workflow/test-agent-tools.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -148,7 +149,7 @@ async function harness(env) {
     });
     await runtime.start();
     const parent = randomUUID();
-    await catalog.createSession(parent, { owner: OWNER });
+    await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const host = { catalog, store, duroxideClient: client, resolveAgent };
     const notices = [];
     const context = { callerSessionId: parent, host };

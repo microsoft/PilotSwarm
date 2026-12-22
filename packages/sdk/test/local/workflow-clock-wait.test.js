@@ -21,6 +21,7 @@ import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow
 import { registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor, WORKFLOW_TEST_EPOCH } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -80,7 +81,7 @@ async function harness(env) {
 
 async function draftOf(h, yaml) {
     const parentId = randomUUID();
-    await h.catalog.createSession(parentId, {});
+    await h.catalog.createSession(parentId, { ...rootBinding() });
     const workflowId = randomUUID();
     const created = await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml, actor: ACTOR, operationId: "create" });
     expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);

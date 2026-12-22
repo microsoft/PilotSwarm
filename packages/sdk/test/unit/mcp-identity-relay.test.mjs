@@ -75,7 +75,7 @@ async function wire(t, { tokensOverride = null, envExtra = {} } = {}) {
     const catalog = {
         identityTokenStore: () => tokens,
         recordEvents: async () => {},
-        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
         identityToolCallStore: () => auditStore,
     };
     const env = { ...baseEnv(), ...envExtra };
@@ -313,7 +313,8 @@ function managerFixture(t, relay) {
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
-            subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id } : null,
+            subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id,
+            identity: ROWS[id], binding: ROWS[id] === "user" ? "owner-token-broker" : "ambient" } : null,
         getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
     });
     t.after(async () => {

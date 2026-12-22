@@ -1462,6 +1462,7 @@ async function spawnBindingOfVisit(host: WorkflowHost, parentSessionId: string, 
         identityMode: identity?.mode ?? null,
         identityProvider: stored ? run.identityProvider ?? null : identity?.provider ?? null,
         identitySubject: stored ? run.identitySubject ?? null : identity?.subject ?? null,
+        identityBinding: identity?.binding ?? null,
         rootSessionId: identity?.rootSessionId ?? parentSessionId,
         owner: owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null,
     };

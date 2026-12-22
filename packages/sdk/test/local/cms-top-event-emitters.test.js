@@ -7,6 +7,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertGreaterOrEqual, assertThrows } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -28,11 +29,11 @@ describe("Management top event emitters", () => {
             await catalog.initialize();
 
             const hotSession = `emit-hot-${Date.now()}`;
-            await catalog.createSession(hotSession);
+            await catalog.createSession(hotSession, { ...rootBinding() });
             await catalog.recordEvents(hotSession, makeEvents(12, "tool.hot"), "worker-hot");
 
             const noisySession = `emit-noisy-${Date.now()}`;
-            await catalog.createSession(noisySession);
+            await catalog.createSession(noisySession, { ...rootBinding() });
             for (let i = 0; i < 110; i += 1) {
                 await catalog.recordEvents(
                     noisySession,

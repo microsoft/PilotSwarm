@@ -18,6 +18,7 @@ import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
 } from "../../src/identity-registry.ts";
 import { evaluateSessionAccess } from "../../api/src/session-authz.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
@@ -80,9 +81,9 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         for (const who of [bob, carol]) {
             await pool.query(`INSERT INTO ${S}.users (provider, subject) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who.provider, who.subject]);
         }
-        await catalog.createSession("d1", { owner: alice, identityId: "default" });
+        await catalog.createSession("d1", { owner: alice, ...rootBinding("default") });
         await catalog.createSession("d1c", { owner: alice, parentSessionId: "d1" });
-        await catalog.createSession("x1", { owner: alice, identityId: "x" });
+        await catalog.createSession("x1", { owner: alice, ...rootBinding("x") });
         await catalog.createSession("x1c", { owner: alice, parentSessionId: "x1" });
 
         // Allowed: an authorized share works and gives a read.

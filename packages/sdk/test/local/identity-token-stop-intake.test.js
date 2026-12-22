@@ -21,6 +21,7 @@ import { createPgIdentityTokenStore } from "../../src/identity-token-store.ts";
 import { createIdentityTokenBroker } from "../../src/identity-token-broker.ts";
 import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const STOPPED = "IDENTITY_TOKEN_STOPPED";
@@ -56,7 +57,8 @@ async function withIntake(run) {
         catalog = await PgSessionCatalog.create(url, schema);
         await catalog.initialize();
         const tree = `stop-intake-${randomUUID()}`;
-        await catalog.createSession(tree, { model: "m", owner: { ...ALICE, email: "alice@example.test", displayName: "alice" }, identityMode: "user", trustedBootstrap: true });
+        await catalog.createSession(tree, { model: "m", owner: { ...ALICE, email: "alice@example.test", displayName: "alice" },
+            identityMode: "user", ...rootBinding("user"), trustedBootstrap: true });
 
         let nextCommit = null;
         const holdNextCommit = () => {

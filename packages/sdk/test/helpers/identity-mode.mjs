@@ -25,7 +25,7 @@ const INJECTED = Symbol("identity-mode lookup");
 const DECLARED_NONE = Symbol("identity-mode: catalog declares no lookup");
 /** A catalog with no lookup that a test needs as such (identityFixture and the manager hook leave it alone). */
 const injectable = (catalog) => catalog && typeof catalog.getSessionIdentity !== "function" && !catalog[DECLARED_NONE];
-const identityOf = (catalog) => async (id) => ({ mode: "user", ...IDENTITY_MODE_PRINCIPAL, rootSessionId: await rootOf(catalog, id) });
+const identityOf = (catalog) => async (id) => ({ mode: "user", ...IDENTITY_MODE_PRINCIPAL, rootSessionId: await rootOf(catalog, id), identity: "user", binding: "owner-token-broker" });
 
 /**
  * A fixture catalog with the identity lookup every production catalog has. In identity mode a catalog with no lookup

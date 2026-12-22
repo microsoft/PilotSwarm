@@ -17,6 +17,7 @@ import {
 } from "../../src/identity-registry.ts";
 import { SharingDisabledError } from "../../src/identity-sessions.ts";
 import { PilotSwarmManagementClient } from "../../src/management-client.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
@@ -111,9 +112,9 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
     it("A1: detail, every list item and every refusal carry the byte-identical decision; a reason-only change updates all", { timeout: 180_000 }, async () => {
         deploy({ x: "private", reason: R1 });
         const f = await fixture();
-        await f.catalog.createSession("x1", { owner: f.alice, identityId: "x" });
+        await f.catalog.createSession("x1", { owner: f.alice, ...rootBinding("x") });
         await f.catalog.createSession("x1c", { owner: f.alice, parentSessionId: "x1" });
-        await f.catalog.createSession("d1", { owner: f.alice, identityId: "default" });
+        await f.catalog.createSession("d1", { owner: f.alice, ...rootBinding("default") });
 
         for (const id of ["x1", "x1c"]) {
             const views = await f.reads(id);
@@ -143,7 +144,7 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
     it("A1: a manually private session of a shareable identity is { allowed: true }: visibility is not policy", { timeout: 120_000 }, async () => {
         deploy({ x: "allowed" });
         const f = await fixture();
-        await f.catalog.createSession("x1", { owner: f.alice, identityId: "x" });
+        await f.catalog.createSession("x1", { owner: f.alice, ...rootBinding("x") });
         expect((await f.state("x1")).visibility).toBe("private");
         const views = await f.reads("x1");
         // The list items carry visibility (the detail view does not); it stays private.
@@ -161,7 +162,7 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
     it("A1: an unresolved stored identity is IDENTITY_UNAVAILABLE with no reason, and its reads carry no decision", { timeout: 120_000 }, async () => {
         deploy({ x: "allowed" });
         const f = await fixture();
-        await f.catalog.createSession("y1", { owner: f.alice, identityId: "y" });
+        await f.catalog.createSession("y1", { owner: f.alice, ...rootBinding("y") });
         deploy({ x: "allowed", y: false });
         const before = await f.state("y1");
         for (const op of [
@@ -185,7 +186,7 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
     it("A2/A3: tightened after the list was read: the click gets the current reason, nothing is written; narrowing and revocation stay open", { timeout: 180_000 }, async () => {
         deploy({ x: "allowed" });
         const f = await fixture();
-        await f.catalog.createSession("x1", { owner: f.alice, identityId: "x" });
+        await f.catalog.createSession("x1", { owner: f.alice, ...rootBinding("x") });
         await f.catalog.grantSessionShare("x1", f.bob, "read", f.alice);
         await f.catalog.setSessionVisibility("x1", "shared_read");
         await f.catalog.setCanvasShareLink("x1", 1, `hash-old-${tag()}`, "alice");
@@ -211,7 +212,7 @@ describe("row 9b: one typed sharing decision across detail, lists and refusals",
         resetIdentityRegistryForTests();
         sealIdentityRegistry({ env: {} });
         const f = await fixture();
-        await f.catalog.createSession("d1", { owner: f.alice });
+        await f.catalog.createSession("d1", { owner: f.alice, ...rootBinding() });
         for (const view of await f.reads("d1")) expect(view.sharing).toEqual({ allowed: true });
         await f.catalog.setSessionVisibility("d1", "shared_read");
         await f.catalog.grantSessionShare("d1", f.bob, "read", f.alice);

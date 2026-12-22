@@ -4,6 +4,8 @@ import { requireWorkflowScripts } from "./scripts-gate.js";
 import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "./test-bench.js";
 import { PARENT_DELETED, resolveEffectiveSpawnOwner, SPAWN_IDENTITY_MISMATCH, type SessionCatalog, type WorkflowSpawnBinding } from "../cms.js";
+import { boundSessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_BINDING_REQUIRED, IDENTITY_NOT_BINDABLE, identityBindError, identityRegistry, rootIdentityBinding, type RootIdentityBinding } from "../identity-registry.js";
 import type { SessionOwnerInfo, WorkflowWorkspace } from "../types.js";
 import type { ClusterDecisionCapability, RuntimeDecisionProviderBinding } from "../provider-catalog.js";
 import { CapabilityGrantError } from "../tool-grant.js";
@@ -965,13 +967,29 @@ async function requireSpawnedRow(host: Pick<WorkflowHost, "catalog">, sessionId:
         row = null;
     }
     const root = identity?.rootSessionId ?? sessionId;
-    if (!row || row.parentSessionId !== parentSessionId || !identity
+    const bound = identity ? boundSessionIdentity(identity) : null;
+    if (!row || row.parentSessionId !== parentSessionId || !identity || !bound
         || (identity.identity ?? null) !== expected.identity || identity.mode !== expected.identityMode
+        || (identity.binding ?? null) !== (expected.identityBinding ?? null)
         || (identity.provider ?? null) !== expected.identityProvider || (identity.subject ?? null) !== expected.identitySubject
-        || (identity.mode === "user" && root !== expected.rootSessionId)) {
+        || (bound.ownerBound && root !== expected.rootSessionId)) {
         throw new WorkflowStoreError(SPAWN_IDENTITY_MISMATCH,
             `Session ${sessionId} is not a child Workflow of ${parentSessionId} in its identity tree; nothing was started.`);
     }
+}
+
+/**
+ * The identity of a parentless Workflow root on a genuine omission (a create request has no selector): the registry's
+ * default through the normal bind check, with its verified pin. An owner-bound result is not bindable here (an owner-bound
+ * Workflow root is created through the SDK client's admitted create); a custom default has no pin storage accepts.
+ */
+function workflowRootIdentity(owner: SessionOwnerInfo | null): RootIdentityBinding {
+    const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
+    const chosen = identityRegistry().resolveCreate({}, principal, { surface: "sdk", route: "workflow" });
+    if (chosen.ownerBound) throw identityBindError(IDENTITY_NOT_BINDABLE);
+    const binding = rootIdentityBinding(chosen.id);
+    if (!binding || !identityRegistry().bindingOf(binding.identityId, binding.identityPin)) throw identityBindError(IDENTITY_BINDING_REQUIRED);
+    return binding;
 }
 
 /** Create a workflow child: a draft by default; optionally published and started atomically. */
@@ -983,6 +1001,9 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     if (request.spawn && (typeof request.parentSessionId !== "string" || !request.parentSessionId || !request.spawnBinding)) {
         throw new WorkflowStoreError("INVALID_REQUEST", "A spawned Workflow must name its parent Workflow and that parent's run binding. Nothing was created.");
     }
+    // BC14: a parentless Workflow is a new independent root request; its identity is resolved here, at the boundary, before
+    // anything is read or written. A child passes none (it inherits).
+    const rootIdentity = request.parentSessionId ? null : workflowRootIdentity(request.owner ?? null);
     const structuralCompiled = compileWorkflow(request.yaml);
     // Keep fresh refusals ahead of receipt lookup and model parsing.
     requireWorkflowScripts(host, structuralCompiled.ir, request.start ? "start" : "save");
@@ -1081,6 +1102,7 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     const claimed = host.catalog.createWorkflowSession(request.workflowSessionId, {
         parentSessionId: request.parentSessionId,
         ...(request.spawn && request.spawnBinding ? { expectedParent: request.spawnBinding } : {}),
+        ...(rootIdentity ? { identity: { identityId: rootIdentity.identityId, identityPin: rootIdentity.identityPin } } : {}),
         owner: request.owner ?? null,
         creationConfig: {
             // The name, version and hashes are what a concurrent creation's version check reads until the definition is stored.

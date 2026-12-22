@@ -43,7 +43,8 @@ const ROWS = {
 const identityOf = (id) => {
     const r = ROWS[id];
     if (!r) return null;
-    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root };
+    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: r.mode === "user" ? "owner-token-broker" : "ambient" };
 };
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ROWS[id].owner, rootSessionId: ROWS[id].root, state: "running", status: "running", isSystem: false } : null);
 const catalog = (overrides = {}) => ({
@@ -299,7 +300,8 @@ const CANVAS_ROWS = {
 const canvasIdentity = (id) => {
     const r = CANVAS_ROWS[id];
     if (!r) return null;
-    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root };
+    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: r.mode === "user" ? "owner-token-broker" : "ambient" };
 };
 const PAGE = "<!doctype html><p>status</p>";
 const manifestPage = (manifest) => `<!doctype html>\n<!-- CANVAS-APP-MANIFEST\n${JSON.stringify({ name: "app", description: "d", ...manifest })}\n-->\n<html><p>x</p></html>`;

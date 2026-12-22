@@ -33,7 +33,8 @@ const ROWS = {
 const OWNER = { provider: "test", subject: "alice" };
 const catalog = {
     getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id].mode, provider: ROWS[id].mode === "user" ? "test" : null,
-        subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].root } : null,
+        subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].root,
+        identity: ROWS[id].mode, binding: ROWS[id].mode === "user" ? "owner-token-broker" : "ambient" } : null,
     getSession: async (id) => ROWS[id] ? { sessionId: id, owner: OWNER, state: "running", status: "running", isSystem: false,
         ...(ROWS[id].parent ? { parentSessionId: ROWS[id].parent } : {}) } : null,
 };

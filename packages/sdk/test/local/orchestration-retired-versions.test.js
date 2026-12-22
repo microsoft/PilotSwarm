@@ -26,6 +26,7 @@ import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     ORCHESTRATION_VERSION_RETIRED_CODE,
 } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { PostgresProvider, Runtime } = createRequire(import.meta.url)("duroxide");
 
@@ -90,7 +91,7 @@ async function seedRetiredSession({
 }) {
     const sessionId = randomUUID();
     const orchId = `session-${sessionId}`;
-    await catalog.createSession(sessionId, { model, owner });
+    await catalog.createSession(sessionId, { model, owner, ...rootBinding() });
     await catalog.updateSession(sessionId, {
         orchestrationId: orchId,
         state: "idle",
@@ -548,7 +549,7 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
             // a row that was already soft-deleted before the sentinel ran.
             const deletedSessionId = randomUUID();
             const deletedOrchId = `session-${deletedSessionId}`;
-            await catalog.createSession(deletedSessionId, { model: FIXTURE_QUALIFIED_MODEL, owner: ALICE });
+            await catalog.createSession(deletedSessionId, { model: FIXTURE_QUALIFIED_MODEL, owner: ALICE, ...rootBinding() });
             await catalog.updateSession(deletedSessionId, { orchestrationId: deletedOrchId, state: "idle" });
             await catalog.softDeleteSession(deletedSessionId);
             await duroxideClient.startOrchestrationVersioned(

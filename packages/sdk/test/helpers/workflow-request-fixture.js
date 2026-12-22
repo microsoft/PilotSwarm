@@ -6,6 +6,7 @@ import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "./identity-root-src.js";
 
 export const REQUEST_ACTOR = { kind: "system", name: "workflow-request-regressions" };
 export const REQUEST_TIMEOUT = 120_000;
@@ -78,7 +79,7 @@ export async function requestFixture(env) {
         const { q } = h;
         const owner = { provider: "test", subject: `request-owner-${randomUUID()}` };
         const parent = randomUUID();
-        await h.catalog.createSession(parent, { owner });
+        await h.catalog.createSession(parent, { owner, ...rootBinding() });
         const compiled = compileWorkflow(REQUESTS);
         expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
         const workflow = async () => {

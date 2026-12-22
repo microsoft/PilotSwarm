@@ -41,6 +41,7 @@ import {
     workflowEffectInstanceId, workflowLiveControllerInstanceId, workflowNotifyInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -487,7 +488,7 @@ states:
         const h = await harness(getEnv(), {});
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             const context = { callerSessionId: parentId, host: h.host };
             const read = async (id) => JSON.parse(await readWorkflowFromTool({ workflow_id: id }, context));
             const recover = async (id, operationId) => JSON.parse(await updateWorkflowFromTool({ workflow_id: id, operation: "recover", operation_id: operationId }, context));
@@ -604,7 +605,7 @@ states:
         });
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             const id = randomUUID();
             const created = await createWorkflow(h.host, { workflowSessionId: id, parentSessionId: parentId, yaml: TWO_STEPS,
                 actor: ACTOR, operationId: "start", start: { inputs: {} } });
@@ -714,7 +715,7 @@ states:
         });
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             const id = randomUUID();
             const context = { callerSessionId: parentId, host: h.host };
             const recover = async (operationId) => JSON.parse(await updateWorkflowFromTool({ workflow_id: id, operation: "recover", operation_id: operationId }, context));
@@ -762,7 +763,7 @@ states:
         const skip = runId => ({ runId, reason: "parent is gone" });
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             revoked.add(parentId);
             // The controller's own report: the run completes; the delivery records a skip and returns; the controller
             // completes; the run stays as it ended.
@@ -829,7 +830,7 @@ states:
                 },
             });
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             // The controller's report runs out: ten batches of five attempts. Its failure path keeps the completed run
             // (the finish returns the run as it ended) and delivers once more, ten batches again: the controller fails.
             const done = await notifying(h, parentId, TWO_STEPS);
@@ -894,7 +895,7 @@ states:
                 },
             });
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             /**
              * A run that a system actor's cancel ended before it began, whose request stopped before it started the notifier;
              * then its controller starts late, and its begin cannot start the notifier. With `deliveryFails`, every delivery
@@ -962,7 +963,7 @@ states:
         const h = await harness(getEnv(), {});
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             const context = { callerSessionId: parentId, host: h.host };
             // Two admitted runs whose dispatch was lost: any start of their controllers would show.
             const undispatched = { ...h.host, duroxideClient: { ...h.host.duroxideClient, startOrchestrationVersioned: async () => undefined } };
@@ -995,7 +996,7 @@ states:
         const h = await harness(getEnv(), {});
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             /** Every controller start that a recover made, through any host below. */
             const starts = [];
             const hostWith = ({ store = h.store, beforeStart = async () => undefined, afterStart = async () => undefined } = {}) => {
@@ -1233,7 +1234,7 @@ states:
                 },
             });
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, {});
+            await h.host.catalog.createSession(parentId, { ...rootBinding() });
             const recover = async (id, operationId) => JSON.parse(await updateWorkflowFromTool({ workflow_id: id, operation: "recover", operation_id: operationId },
                 { callerSessionId: parentId, host: h.host }));
             /** A completed run whose controller ends while its report waits: the run is stored as ended, and its notice is owed. */

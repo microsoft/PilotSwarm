@@ -19,6 +19,7 @@ import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from ".
 import { sendTypedWorkflowInput } from "../../src/workflow/service.ts";
 import { WORKFLOW_JSON_MAX_DEPTH, WORKFLOW_PAYLOAD_MAX_BYTES } from "../../src/workflow/json.ts";
 import { startSessionWorkflowTest, definitionTestBench, waitSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const require = createRequire(import.meta.url);
 const { PostgresProvider, Client, Runtime } = require("duroxide");
@@ -210,7 +211,7 @@ describe("Multi-contract receive (Change A)", () => {
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const saved = {};
             for (const [name, yaml] of [
                 ["multi-direct", MULTI_DIRECT_YAML],

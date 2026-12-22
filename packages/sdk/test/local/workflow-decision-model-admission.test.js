@@ -16,6 +16,7 @@ import { startSessionWorkflowTest } from "../../src/workflow/definition-test.ts"
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { parseUpdateWorkflowArgs } from "../../src/workflow/tools.ts";
 import { workflowRunCommandArgs, workflowRunCommandWire } from "../../../app/ui/core/src/workflow-commands.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -27,7 +28,7 @@ async function withHost(options, body) {
     const h = await openWorkflowStore(getEnv());
     try {
         const session = randomUUID();
-        await h.catalog.createSession(session, { owner: OWNER, model: "chat:inherited", reasoningEffort: "high", contextTier: "long_context" });
+        await h.catalog.createSession(session, { owner: OWNER, model: "chat:inherited", reasoningEffort: "high", contextTier: "long_context", ...rootBinding() });
         let current = structuredClone(options.capability ?? AVAILABLE_DECISION);
         const claims = [], createdClaims = [], dispatched = [], agentChecks = [], resolutions = [], snapshots = [], ownerReads = [];
         let capabilityReads = 0;

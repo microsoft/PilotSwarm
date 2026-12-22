@@ -16,6 +16,7 @@ import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { childWorkflowsFromTool, WORKFLOW_CHILD_WORKFLOWS_TOOL } from "../../src/workflow/tools.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -129,8 +130,8 @@ describe("child_workflows tool (T19, T20, T21)", () => {
         try {
             const chatA = randomUUID();
             const chatB = randomUUID();
-            await catalog.createSession(chatA, { owner: OWNER_A });
-            await catalog.createSession(chatB, { owner: OWNER_B });
+            await catalog.createSession(chatA, { owner: OWNER_A, ...rootBinding() });
+            await catalog.createSession(chatB, { owner: OWNER_B, ...rootBinding() });
             for (const [ownerId, name, yaml] of [
                 [chatA, "sleep-worker", SLEEP_CHILD_YAML],
                 [chatA, "parent-script-tool", PARENT_SCRIPT_YAML],

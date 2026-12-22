@@ -70,8 +70,8 @@ const identityOf = (id) => {
     const which = Object.entries(SESSION).find(([, sid]) => sid === id)?.[0];
     if (!which) return null;
     return which === "user"
-        ? { identity: "user", mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: id }
-        : { identity: which, mode: "default", provider: null, subject: null, rootSessionId: id };
+        ? { identity: "user", binding: "owner-token-broker", mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: id }
+        : { identity: which, binding: "ambient", mode: "default", provider: null, subject: null, rootSessionId: id };
 };
 
 /**

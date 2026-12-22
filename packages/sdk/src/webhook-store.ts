@@ -425,7 +425,7 @@ export class WebhookStore {
         let row: any;
         try {
             const res = await this.pool.query(
-                `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity
+                `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation, identity, identity_binding
                    FROM ${this.s}.sessions WHERE session_id = $1 AND deleted_at IS NULL`,
                 [sessionId],
             );

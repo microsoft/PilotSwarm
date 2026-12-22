@@ -57,6 +57,7 @@ import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
 import { buildPgPoolConfig } from "../../src/pg-pool-factory.ts";
 import { assertNoLeaks, census } from "../helpers/workflow-leak-census.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -565,7 +566,7 @@ async function startRuntimeHarness(env, { wrapStore = null, skipParentEndCleanup
 
         const createLiveOwner = async () => {
             const ownerId = randomUUID();
-            await catalog.createSession(ownerId, { owner: OWNER });
+            await catalog.createSession(ownerId, { owner: OWNER, ...rootBinding() });
             await client.startOrchestration(`session-${ownerId}`, OWNER_STAND_IN, {});
             await until(`owner ${ownerId} running`, async () => (await client.getStatus(`session-${ownerId}`)).status === "Running");
             return ownerId;
@@ -844,7 +845,7 @@ describe("Workflow resource-leak census baseline (B1–B11 + Sweeper/Prune + Con
             const q = async (sql, params = []) => (await pool.query(sql.replaceAll("SCHEMA", `"${env.cmsSchema}"`), params)).rows;
 
             const ownerId = randomUUID();
-            await catalog.createSession(ownerId, { owner: OWNER });
+            await catalog.createSession(ownerId, { owner: OWNER, ...rootBinding() });
 
             const continuedYaml = JSON.stringify({
                 apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "b6-continued", version: "1.0.0" }, initial: "talk",

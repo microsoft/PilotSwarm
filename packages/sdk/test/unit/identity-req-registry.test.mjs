@@ -54,6 +54,8 @@ const REGISTRATIONS = {
     x: { id: "x", label: "X", provider: customProvider("notes") },
 };
 const KIND = { default: "ambient", reader: "ambient", writer: "custom", user: "owner-token-broker", x: "custom" };
+/** The provider pin a root of `id` stores at creation: its built-in provider's key; a custom provider has no binding pin. */
+const PIN = (id) => (KIND[id] === "ambient" || KIND[id] === "owner-token-broker" ? KIND[id] : null);
 
 /** Seal a registry of exactly `ids`; ["default"] alone is the implicit registry (nothing registered). */
 function sealOf(ids, overrides = {}) {
@@ -81,14 +83,16 @@ function recordingCatalog() {
         async getSession(id) {
             const row = rows.get(id);
             return { sessionId: id, sessionKind: "agent", parentSessionId: row?.parentSessionId ?? null, state: "pending", isSystem: false,
-                owner: row?.owner ?? null, identityMode: row?.identityMode ?? "default" };
+                owner: row?.owner ?? null, identityMode: row?.identityMode ?? "default",
+                ...(row?.identityId ? { identityId: row.identityId, identityBinding: PIN(row.identityId) } : {}) };
         },
         async getSessionCreationConfig() { return null; },
         async getSessionIdentity(id) {
             const row = rows.get(id);
             if (!row) return null;
             return { mode: row.identityMode ?? "default", provider: row.identityMode === "user" ? OWNER.provider : null,
-                subject: row.identityMode === "user" ? OWNER.subject : null, rootSessionId: id, identity: row.identityId ?? null };
+                subject: row.identityMode === "user" ? OWNER.subject : null, rootSessionId: id, identity: row.identityId ?? null,
+                binding: row.identityId ? PIN(row.identityId) : null };
         },
         async updateSession() {},
         async recordEvents() {},
@@ -124,7 +128,7 @@ test("REQ-REG-01 table 1/2/5: discovery lists exactly the registered ids; no sel
         const { catalog, rows } = recordingCatalog();
         const session = await client(catalog).createSession({ owner: OWNER });
         assert.equal(rows.get(session.sessionId).identityId, "default", `${row.name}: omitted selector stores default`);
-        assert.equal(sessions.resolveSessionIdentityId("default", "default"), "default");
+        assert.equal(sessions.resolveSessionIdentityId("default", "default", "ambient"), "default");
     }
 });
 
@@ -138,7 +142,9 @@ test("REQ-REG-02 table 1/2/5: an explicit id round-trips create -> stored row ->
                 // A custom provider issues no tokens through the registry in this version: listed, never created.
                 assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, identityId: id })), "IDENTITY_UNAVAILABLE", `${row.name}: ${id}`);
                 assert.equal(rows.size, 0, `${row.name}: ${id} nothing written`);
-                assert.equal(sessions.resolveSessionIdentityId(id, "default"), id, `${row.name}: a stored ${id} row still resolves to ${id}`);
+                // Custom provider binding is disabled: a stored custom row resolves to nothing, even under its own provider's key.
+                const ownKey = registryModule.identityProviderBindingKey(registryModule.identityRegistry().get(id));
+                assert.equal(sessions.resolveSessionIdentityId(id, "default", ownKey), null, `${row.name}: a stored ${id} row resolves to nothing`);
                 continue;
             }
             const session = await client(catalog).createSession({ owner: OWNER, identityId: id });
@@ -147,7 +153,7 @@ test("REQ-REG-02 table 1/2/5: an explicit id round-trips create -> stored row ->
             const wantMode = KIND[id] === "owner-token-broker" ? "user" : undefined;
             assert.equal(written.identityMode, wantMode, `${row.name}: ${id} mode projection`);
             const stored = await catalog.getSessionIdentity(session.sessionId);
-            assert.equal(sessions.resolveSessionIdentityId(stored.identity, stored.mode), id, `${row.name}: ${id} resolves back`);
+            assert.equal(sessions.resolveSessionIdentityId(stored.identity, stored.mode, stored.binding), id, `${row.name}: ${id} resolves back`);
             // A child inherits: it names no selector (START-ID R2 = A); any selector, even an equal one, refuses before it is written.
             // The parent session spawns (its owner, inside its own tree), so an owner-bound parent admits the spawn.
             const access = { owner: OWNER, sessionId: session.sessionId };
@@ -173,7 +179,7 @@ test("REQ-REG-03 a literal \"user\" selector binds only where user is registered
         const { catalog, touched } = touchCatalog();
         assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, identityId: "user" })), "IDENTITY_NOT_BINDABLE");
         assert.deepEqual(touched, [], `${ids}: refused before the catalog`);
-        assert.equal(sessions.resolveSessionIdentityId("user", "user"), null, `${ids}: a stored user row resolves to nothing`);
+        assert.equal(sessions.resolveSessionIdentityId("user", "user", "owner-token-broker"), null, `${ids}: a stored user row resolves to nothing`);
         assert.equal(sdk.identitySessionsEnabled({}), false, `${ids}: Run-as-me is off`);
     }
     for (const ids of [["default", "user"], ["default", "reader", "writer", "user", "x"]]) {
@@ -243,7 +249,13 @@ test("REQ-REG-06 rejects removed or mode-incompatible identity ids: the stored r
     fresh(t);
     sealOf(["default", "reader", "writer", "user", "x"]);
     const rows = { reader: "default", writer: "default", user: "user", x: "default" };
-    for (const [id, mode] of Object.entries(rows)) assert.equal(sessions.resolveSessionIdentityId(id, mode), id, `${id} resolves while registered`);
+    // A built-in provider's identity resolves by its name and its own provider's pin; a custom provider's never binds,
+    // even under its own key.
+    for (const [id, mode] of Object.entries(rows)) {
+        const want = PIN(id) ? id : null;
+        const pin = PIN(id) ?? registryModule.identityProviderBindingKey(registryModule.identityRegistry().get(id));
+        assert.equal(sessions.resolveSessionIdentityId(id, mode, pin), want, `${id} ${want ? "resolves" : "does not resolve"} while registered`);
+    }
     sealOf(["default", "reader", "user"]);
     assert.equal(sessions.resolveSessionIdentityId("writer", "default"), null, "removed writer");
     assert.equal(sessions.resolveSessionIdentityId("x", "default"), null, "removed x");
@@ -251,19 +263,21 @@ test("REQ-REG-06 rejects removed or mode-incompatible identity ids: the stored r
         reader: { provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } },
         user: { provider: ambientProvider(), policy: { sharing: "allowed" } },
     });
-    assert.equal(sessions.resolveSessionIdentityId("reader", "default"), null, "reader rebound ambient -> owner-token broker");
-    assert.equal(sessions.resolveSessionIdentityId("user", "user"), null, "user rebound owner-token broker -> ambient");
+    assert.equal(sessions.resolveSessionIdentityId("reader", "default", "ambient"), null, "reader rebound ambient -> owner-token broker");
+    assert.equal(sessions.resolveSessionIdentityId("user", "user", "owner-token-broker"), null, "user rebound owner-token broker -> ambient");
 });
 
 test("REQ-REG-07 turn start resolves the stored id of every session: rejects removed or mode-incompatible identity ids of default-mode sessions", async (t) => {
     fresh(t);
     sealOf(["default", "reader", "user"]);
-    const row = (identity, mode = "default") => ({ mode, provider: null, subject: null, rootSessionId: "s1", identity });
+    // The pin each row stored at creation: its identity's built-in provider key under the registry it was created in.
+    const row = (identity, binding = PIN(identity)) => ({ mode: "default", provider: null, subject: null, rootSessionId: "s1", identity, binding });
     let reads = 0;
     const at = (answer) => manager({ identitySchemaAvailable: () => true, getSessionIdentity: async () => { reads += 1; return answer; } });
     assert.equal(await at(row("default"))._identityRestrictedSession("s1"), false, "default runs unrestricted");
     assert.equal(await at(row("reader"))._identityRestrictedSession("s1"), false, "a registered reader runs unrestricted");
-    assert.equal(await at(row(null))._identityRestrictedSession("s1"), false, "a legacy row without a name resolves through the sentinel");
+    await assert.rejects(at(row(null, "legacy:ambient"))._identityRestrictedSession("s1"), { code: "IDENTITY_LOOKUP_UNAVAILABLE" },
+        "a legacy row without a name resolves to nothing: refused");
     await assert.rejects(at(row("writer"))._identityRestrictedSession("s1"), { code: "IDENTITY_LOOKUP_UNAVAILABLE" }, "writer was removed");
     await assert.rejects(at(row("x"))._identityRestrictedSession("s1"), { code: "IDENTITY_LOOKUP_UNAVAILABLE" }, "x was removed");
     sealOf(["default", "reader", "user"], { reader: { provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private" } } });

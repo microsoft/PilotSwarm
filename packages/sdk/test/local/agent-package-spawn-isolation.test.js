@@ -29,6 +29,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { registerActivities } from "../../dist/session-proxy.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tspawniso_${Date.now().toString(36)}`;
@@ -59,9 +60,9 @@ describe.skipIf(!DATABASE_URL)("agent package privacy at resolution", () => {
         aliceSession = `sess-alice-${Date.now()}`;
         bobSession = `sess-bob-${Date.now()}`;
         ownerlessSession = `sess-none-${Date.now()}`;
-        await catalog.createSession(aliceSession, { model: "m", owner: ALICE });
-        await catalog.createSession(bobSession, { model: "m", owner: BOB });
-        await catalog.createSession(ownerlessSession, { model: "m" });
+        await catalog.createSession(aliceSession, { model: "m", owner: ALICE, ...rootBinding() });
+        await catalog.createSession(bobSession, { model: "m", owner: BOB, ...rootBinding() });
+        await catalog.createSession(ownerlessSession, { model: "m", ...rootBinding() });
 
         // Three agents, exactly as the worker would have loaded them:
         //  - one from ALICE's user-scope package

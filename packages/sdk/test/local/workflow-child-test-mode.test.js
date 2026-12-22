@@ -15,6 +15,7 @@ import { saveSessionWorkflowDefinition } from "../../src/workflow/session-defini
 import { startSessionWorkflowTest, waitSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -83,7 +84,7 @@ describe("Child Workflows test mode (T22)", () => {
         await runtime.start();
         try {
             const chat = randomUUID();
-            await catalog.createSession(chat, { owner: OWNER });
+            await catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: chat, name: "monitor-parent", yaml: PARENT_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat }, operationId: "save-parent", by: "session",

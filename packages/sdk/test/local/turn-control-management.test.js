@@ -25,6 +25,7 @@ import { createApiRouter } from "../../../app/web/api/router.js";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const STEERING = "sessions.steering";
 const ALICE = { provider: "test", subject: "alice", displayName: "Alice" };
@@ -56,7 +57,7 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
     const calls = { add: [], eventReads: [], enqueues: [] };
     let outcomeReads = 0;
     const catalog = {
-        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async () => row,
         updateSession: async () => {},
         getSessionAccess: async (sessionId, viewer) => ({
@@ -530,7 +531,7 @@ describe("turn control against real PostgreSQL", () => {
     }, 180_000);
 
     async function runningSession(sessionId, opts = {}) {
-        await catalog.createSession(sessionId, { model: "test:model", owner: ALICE, ...opts });
+        await catalog.createSession(sessionId, { model: "test:model", owner: ALICE, ...opts, ...rootBinding() });
         const started = await catalog.turnStart(sessionId, 0);
         expect(started).toEqual({ stopped: false, controls: [] });
         return sessionId;

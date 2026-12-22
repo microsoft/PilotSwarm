@@ -44,6 +44,7 @@ import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { ambientProvider, registerIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { resetUserSessionSettingsForTests } from "../../src/user-session-settings.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -290,7 +291,7 @@ ${pauseSeconds ? `  pause:
 /** A root of `identity` (user: owner-bound, ALICE) with the three definitions saved under it. */
 async function rootWithDefinitions(h, identity, model, opts) {
     const root = randomUUID();
-    await h.catalog.createSession(root, identity === "user" ? admittedUserRoot(root, { owner: ALICE }) : { owner: ALICE, identityId: identity });
+    await h.catalog.createSession(root, identity === "user" ? admittedUserRoot(root, { owner: ALICE }) : { owner: ALICE, ...rootBinding(identity) });
     for (const [name, yaml] of [["w6-grandchild", GRANDCHILD_YAML], ["w6-child", childYaml(model)], ["w6-parent", parentYaml(model, opts)]]) {
         const saved = await saveSessionWorkflowDefinition(h.host, { ownerSessionId: root, name, yaml, expected: null,
             actor: { kind: "session", sessionId: root }, operationId: `save-${name}`, by: "session" });
@@ -428,8 +429,9 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
             await until(async () => (await h.q(`SELECT 1 FROM SCHEMA.workflow_node_executions WHERE run_id = $1 AND node_id = 'pause'`, [started.runId])).length > 0,
                 "the parent reached its pause", 60_000);
             const identity = await h.catalog.getSessionIdentity(parent);
+            expect(identity.binding, "the owner-bound parent carries its built-in pin").toBe("owner-token-broker");
             const binding = { runId: started.runId, identity: "user", identityMode: "user", identityProvider: ALICE.provider, identitySubject: ALICE.subject,
-                rootSessionId: identity.rootSessionId ?? parent, owner: { provider: ALICE.provider, subject: ALICE.subject } };
+                identityBinding: identity.binding, rootSessionId: identity.rootSessionId ?? parent, owner: { provider: ALICE.provider, subject: ALICE.subject } };
             const counts = async () => ({
                 sessions: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.sessions`))[0].n),
                 runs: Number((await h.q(`SELECT count(*) AS n FROM SCHEMA.workflow_runs`))[0].n),
@@ -462,12 +464,15 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
             const [dOwner] = await h.q(`SELECT u.provider, u.subject FROM SCHEMA.session_owners so JOIN SCHEMA.users u USING (user_id) WHERE so.session_id = $1`, [defaultParent]);
             expect(dOwner, "the default parent has an owner the claim compares").toEqual({ provider: ALICE.provider, subject: ALICE.subject });
             const defaultBinding = { runId: defaultStarted.runId, identity: dRun.identity, identityMode: dIdentity.mode, identityProvider: dRun.identity_provider,
-                identitySubject: dRun.identity_subject, rootSessionId: dIdentity.rootSessionId ?? defaultParent, owner: dOwner };
+                identitySubject: dRun.identity_subject, identityBinding: dIdentity.binding, rootSessionId: dIdentity.rootSessionId ?? defaultParent, owner: dOwner };
             const cases = [
                 ["(a) the default parent's owner changed between the read and the claim", raced(() => moveOwner(defaultParent, otherUser)),
                     { parentSessionId: defaultParent, spawnBinding: defaultBinding }, "IDENTITY_STEP_MISMATCH", () => moveOwner(defaultParent, ALICE.subject)],
                 ["(c) a proposed binding that is not the stored run's", h.catalog, { spawnBinding: { ...binding, identitySubject: "someone-else" } }, "IDENTITY_STEP_MISMATCH"],
                 ["(c) a proposed run that is not the parent's", h.catalog, { spawnBinding: { ...binding, runId: "run-of-another" } }, "IDENTITY_STEP_MISMATCH"],
+                // 3a-1: the same name with another provider pin (the default's ambient key) is not the parent's binding.
+                ["(c) a proposed pin that is not the parent's", h.catalog, { spawnBinding: { ...binding, identityBinding: "ambient" } }, "IDENTITY_STEP_MISMATCH"],
+                ["(c) a proposed binding with no pin", h.catalog, { spawnBinding: { ...binding, identityBinding: null } }, "IDENTITY_STEP_MISMATCH"],
                 ["(d) a spawn with no parent", h.catalog, { parentSessionId: null }, "INVALID_REQUEST"],
             ];
             for (const [label, catalog, request, code, undo] of cases) {
@@ -520,8 +525,9 @@ describe("W6: every Workflow step runs under its tree's one identity", () => {
             await until(async () => (await h.q(`SELECT 1 FROM SCHEMA.workflow_node_executions WHERE run_id = $1 AND node_id = 'pause'`, [started.runId])).length > 0,
                 "the parent reached its pause", 60_000);
             const identity = await h.catalog.getSessionIdentity(parent);
+            expect(identity.binding, "the owner-bound parent carries its built-in pin").toBe("owner-token-broker");
             const binding = { runId: started.runId, identity: "user", identityMode: "user", identityProvider: ALICE.provider, identitySubject: ALICE.subject,
-                rootSessionId: identity.rootSessionId ?? parent, owner: { provider: ALICE.provider, subject: ALICE.subject } };
+                identityBinding: identity.binding, rootSessionId: identity.rootSessionId ?? parent, owner: { provider: ALICE.provider, subject: ALICE.subject } };
             const child = randomUUID();
             // The fault, in the database: a BEFORE INSERT trigger that runs after the catalog's own (trigger names fire in
             // order) stores this one child row under the root instead of the parent the claim locked and checked.

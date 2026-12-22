@@ -37,9 +37,11 @@ const ROWS = {
     "m-child": { parent: "m-root", root: "m-root", mode: "default", provider: null, subject: null },
     "m-alice": { parent: null, root: "m-alice", mode: "default", provider: "dev", subject: "alice" },
 };
+// Each row names the identity its mode stood for, with that identity's built-in provider pin.
+const PIN = { user: "owner-token-broker", default: "ambient" };
 const identityOf = (id) => {
     const r = ROWS[id];
-    return r ? { mode: r.mode, provider: r.provider, subject: r.subject, rootSessionId: r.root } : null;
+    return r ? { mode: r.mode, provider: r.provider, subject: r.subject, rootSessionId: r.root, identity: r.mode, binding: PIN[r.mode] } : null;
 };
 function fakeCatalog() {
     const calls = [];
@@ -53,7 +55,7 @@ function fakeCatalog() {
             return {
                 sessionId: id, parentSessionId: r.parent, rootSessionId: r.root, state: "running", sessionKind: "agent",
                 isSystem: false, agentId: null, owner: r.subject ? { provider: r.provider, subject: r.subject } : null,
-                identityMode: r.mode,
+                identityMode: r.mode, identityId: r.mode, identityBinding: PIN[r.mode],
             };
         },
         async getDescendantSessionIds(id) { return Object.keys(ROWS).filter((k) => ROWS[k].parent === id); },
@@ -281,7 +283,8 @@ test("U09 artifacts, facts, canvas and inspect across trees: refused when isolat
 });
 
 test("U10 list_sessions visibility follows the setting", async () => {
-    const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode }));
+    const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode,
+        identityId: ROWS[id].mode, identityBinding: PIN[ROWS[id].mode] }));
     // The registered rule reads the process setting (the per-call settings override went with the transitional rule).
     const ids = (caller, s) => withSettings(s, () => filterIdentityVisibleSessions(rows, caller).map((r) => r.sessionId).sort());
     assert.deepEqual(await ids(identityOf("m-root"), ISOLATED), ["m-alice", "m-child", "m-root"]);

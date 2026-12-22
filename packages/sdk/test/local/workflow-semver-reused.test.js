@@ -12,6 +12,7 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow, applyWorkflowUpdate } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -44,8 +45,8 @@ describe("workflow: one name and version is one definition among a session's Wor
             const host = { catalog, store: catalog.workflowStore(), duroxideClient: {} };
             const session = randomUUID();
             const otherSession = randomUUID();
-            await catalog.createSession(session, { owner: PERSON });
-            await catalog.createSession(otherSession, { owner: PERSON });
+            await catalog.createSession(session, { owner: PERSON, ...rootBinding() });
+            await catalog.createSession(otherSession, { owner: PERSON, ...rootBinding() });
             const create = (parentSessionId, yaml, extra = {}) => {
                 const workflowSessionId = extra.workflowSessionId ?? randomUUID();
                 return createWorkflow(host, { workflowSessionId, parentSessionId, yaml, actor: ACTOR, operationId: extra.operationId ?? `create-${workflowSessionId}`,
@@ -117,7 +118,7 @@ describe("workflow: one name and version is one definition among a session's Wor
                 yaml, actor: ACTOR, operationId, publish: true, refuseVersionReuse: true });
             for (let round = 0; round < 5; round += 1) {
                 const session = randomUUID();
-                await catalog.createSession(session, { owner: PERSON });
+                await catalog.createSession(session, { owner: PERSON, ...rootBinding() });
                 const ids = [randomUUID(), randomUUID()];
                 const yamls = [YAML("2.0.0", 30), YAML("2.0.0", 45)];
                 const results = await Promise.allSettled([spawn(session, ids[0], yamls[0]), spawn(session, ids[1], yamls[1])]);
@@ -197,7 +198,7 @@ describe("workflow: one name and version is one definition among a session's Wor
                     operationId: `create-${id}`, publish: true, refuseVersionReuse: true });
                 for (let round = 0; round < 5; round += 1) {
                     const session = randomUUID();
-                    await catalog.createSession(session, { owner: PERSON });
+                    await catalog.createSession(session, { owner: PERSON, ...rootBinding() });
                     meeting = { arrived: [], waited: false };
                     const ids = [randomUUID(), randomUUID()];
                     const results = await Promise.allSettled([spawn(session, ids[0], YAML("3.0.0", 30)), spawn(session, ids[1], YAML("3.0.0", 45))]);
@@ -239,7 +240,7 @@ describe("workflow: one name and version is one definition among a session's Wor
         try {
             const host = { catalog, store: catalog.workflowStore(), duroxideClient: {} };
             const session = randomUUID();
-            await catalog.createSession(session, { owner: PERSON });
+            await catalog.createSession(session, { owner: PERSON, ...rootBinding() });
             const create = (id, yaml, operationId = `create-${id}`) => createWorkflow(host, { workflowSessionId: id, parentSessionId: session, yaml,
                 actor: ACTOR, operationId, publish: true, refuseVersionReuse: true });
             // As an earlier build wrote it: the claim's marker without the name, version and hashes.

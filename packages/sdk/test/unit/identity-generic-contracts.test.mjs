@@ -154,3 +154,22 @@ test("the eligibility contracts have generic names beside the old ones", async (
         assert.equal(await eligibility.publishIdentityEligibility({ write: async () => { throw new Error("down"); } }, snapshot), false);
     } finally { console.warn = warn; }
 });
+
+test("BC14: a system root resolves its binding explicitly (name and built-in pin); a create boundary passes the verified pin; none for a custom default", () => {
+    fresh();
+    registerFour();
+    assert.deepEqual({ ...sdk.systemRootBinding() }, { identityId: "cluster", identityPin: "ambient" });
+    assert.deepEqual({ ...sdk.rootIdentityBinding("personal") }, { identityId: "personal", identityPin: "owner-token-broker" });
+    assert.equal(sdk.rootIdentityBinding("no-such"), null);
+    // A custom identity's key is returned as is; it does not bind (custom binding disabled), so storage refuses it.
+    const customPin = sdk.rootIdentityBinding("svc-reports").identityPin;
+    assert.match(customPin, /^custom:[0-9a-f]{64}$/);
+    assert.equal(sdk.identityRegistry().bindingOf("svc-reports", customPin), null);
+    // A deployment whose default is a custom provider has no ambient identity for a system root: no binding, never a default.
+    fresh();
+    registerIdentity({ id: "svc", label: "Svc", provider: custom("svc"), default: true });
+    declareNoInteractionPolicy();
+    sealIdentityRegistry({ env: {} });
+    assert.equal(sdk.systemRootBinding(), null);
+    fresh();
+});

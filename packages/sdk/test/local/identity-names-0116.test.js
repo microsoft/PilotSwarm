@@ -24,6 +24,7 @@ import {
     ambientProvider, ownerTokenBrokerProvider,
 } from "../../src/identity-registry.ts";
 import { legacyIdentityPins, resolveSessionIdentityId, interactionAllowed } from "../../src/identity-sessions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
@@ -153,7 +154,11 @@ describe("migration 0117: identity names, legacy pins and Workflow runs", () => 
             { sentinel: "@legacy-default", identity_id: "cluster", provider_kind: "ambient" },
             { sentinel: "@legacy-user", identity_id: "user", provider_kind: "owner-token-broker" },
         ]);
-        expect(resolveSessionIdentityId("@legacy-user", "user")).toBe("user");
+        // 3a-1: the pins are recorded, but a sentinel name is never a registered identity: a sentinel row resolves to
+        // nothing under any pin (none, its pinned identity's own built-in key, or the legacy key 0121 backfilled).
+        expect(resolveSessionIdentityId("@legacy-user", "user")).toBe(null);
+        expect(resolveSessionIdentityId("@legacy-user", "user", "owner-token-broker")).toBe(null);
+        expect(resolveSessionIdentityId("@legacy-user", "user", "legacy:owner-token-broker")).toBe(null);
 
         // Moving the default to another ambient identity changes only new roots: the pin stays.
         deployment({ extraAmbient: "cluster-b", defaultId: "cluster-b" });
@@ -208,9 +213,9 @@ describe("migration 0117: identity names, legacy pins and Workflow runs", () => 
             const bob = { provider: "test", subject: `bob-${tag()}` };
             // Every row is ACL-readable (shared_read) and placed: open (t1), private (s1), and a name that is no longer
             // registered (g1, written while "ghost" was registered).
-            await catalog.createSession("t1", { owner: alice, identityId: "team", visibility: "shared_read" });
-            await catalog.createSession("s1", { owner: alice, identityId: "solo", visibility: "shared_read" });
-            await catalog.createSession("g1", { owner: alice, identityId: "ghost", visibility: "shared_read" });
+            await catalog.createSession("t1", { owner: alice, ...rootBinding("team"), visibility: "shared_read" });
+            await catalog.createSession("s1", { owner: alice, ...rootBinding("solo"), visibility: "shared_read" });
+            await catalog.createSession("g1", { owner: alice, ...rootBinding("ghost"), visibility: "shared_read" });
             configure(false);
             const mgmt = Object.create(PilotSwarmManagementClient.prototype);
             mgmt._started = true;

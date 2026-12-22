@@ -12,6 +12,7 @@ import { authenticateToken } from "../../../app/web/auth/index.js";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const ALICE = { provider: "dev", subject: "alice", email: "alice@dev.local", displayName: "Alice" };
 const ADMIN = { provider: "dev", subject: "admin", email: "admin@dev.local", displayName: "Admin" };
@@ -55,7 +56,7 @@ describe("admin-scope catalog and portal integration", () => {
             ["own", { owner: ADMIN }],
             ["shared", { owner: ALICE, visibility: "shared_read" }],
             ["system", { isSystem: true }],
-        ]) await catalog.createSession(id, { model: "test:model", ...opts });
+        ]) await catalog.createSession(id, { model: "test:model", ...opts, ...(opts.parentSessionId ? {} : rootBinding()) });
         await catalog.updateSession("foreign", { title: CANARY });
         adminId = await catalog.providers.lookupUserId(ADMIN);
         aliceId = await catalog.providers.lookupUserId(ALICE);

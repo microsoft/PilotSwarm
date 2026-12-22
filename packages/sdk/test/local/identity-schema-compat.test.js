@@ -15,6 +15,8 @@ import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 // The stock host and portal load the SDK package (dist): the shared helper sets that registry.
 import { useRunAsMeRegistry as useHostRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { rootBinding as distRootBinding } from "../helpers/identity-root.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 // The deployment registers user (Run-as-me). This suite runs the SDK from src, so it sets src's registry (the shared
@@ -65,8 +67,8 @@ async function verifyWorkflowRoundTrip(env, catalog) {
     const operationId = randomUUID();
     const compiled = compileWorkflow(SENDS);
     try {
-        await catalog.createSession(parentSessionId, { owner: OWNER });
-        await catalog.createSession(recipientSessionId, { owner: OWNER });
+        await catalog.createSession(parentSessionId, { owner: OWNER, ...rootBinding() });
+        await catalog.createSession(recipientSessionId, { owner: OWNER, ...rootBinding() });
         await catalog.createWorkflowSession(workflowSessionId, { parentSessionId, owner: OWNER,
             creationConfig: { workflow: { requestSha256: operationId } } });
         await store.createDefinition({
@@ -126,7 +128,8 @@ describe("identity schema compatibility", () => {
         try {
             await transport.start();
             const sessionId = randomUUID();
-            await transport.mgmt._catalog.createSession(sessionId, { owner: OWNER });
+            // The transport's catalog is the dist build's: its own registry gives the default's name and pin.
+            await transport.mgmt._catalog.createSession(sessionId, { owner: OWNER, ...distRootBinding() });
             const auth = { principal: OWNER, authorization: { role: "user" } };
 
             await expect(runtime.call("getSessionEvents", { sessionId }, auth)).resolves.toEqual([]);
@@ -160,7 +163,12 @@ describe("identity schema compatibility", () => {
         const userSessionId = randomUUID();
         try {
             await migrated.initialize();
-            await migrated.createSession(userSessionId, { owner: OWNER, identityMode: "user", trustedBootstrap: true });
+            await migrated.createSession(userSessionId, { owner: OWNER, identityMode: "user", identityId: "user", identityPin: "owner-token-broker", trustedBootstrap: true });
+            // A nameless owner-bound create would store an unresolved sentinel: it is refused and leaves no row.
+            const nameless = randomUUID();
+            await expect(migrated.createSession(nameless, { owner: OWNER, identityMode: "user", trustedBootstrap: true }))
+                .rejects.toMatchObject({ code: "IDENTITY_BINDING_REQUIRED", status: 409 });
+            await expect(migrated.getSession(nameless)).resolves.toBeNull();
         } finally {
             await migrated.close();
         }
@@ -172,11 +180,10 @@ describe("identity schema compatibility", () => {
             await expect(reopened.getSessionIdentity(userSessionId)).resolves.toEqual({
                 mode: "user", provider: OWNER.provider, subject: OWNER.subject, rootSessionId: userSessionId,
                 incarnation: expect.any(String),
-                // Migration 0117: a create that names no identity (here, the catalog directly) stores the legacy sentinel.
-                identity: "@legacy-user",
-                // Migration 0121: a root whose writer names no identity is pinned to no provider key; its sentinel pins
-                // the provider kind (owner-token broker).
-                binding: null,
+                // 3a-1: the owner-bound root is stored by its exact registered name (0117) and built-in pin (0121); both
+                // stay after identity creation is turned off (a nameless owner-bound create is unresolved and refused).
+                identity: "user",
+                binding: "owner-token-broker",
             });
             await verifyWorkflowRoundTrip(env, reopened);
         } finally {

@@ -234,7 +234,8 @@ export interface IdentityTreeInfo {
  * owner-bound identity on the owner-token broker. A removed, renamed or re-providered identity refuses.
  */
 function ownerTokenIdentityValid(identity: IdentityTreeInfo): boolean {
-    const id = resolveSessionIdentityId(identity.identity ?? null, identity.mode, storedIdentityBinding(identity));
+    // The pinned provider decides: only an owner-bound identity on the owner-token broker, resolved by name and pin.
+    const id = resolveSessionIdentityId(identity.identity ?? null, null, storedIdentityBinding(identity));
     const registered = id ? identityRegistry().get(id) : null;
     return Boolean(registered && registered.ownerBound && registered.providerKind === "owner-token-broker");
 }
@@ -495,7 +496,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             }
         }
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
-        if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject
+        if (!identity || !identity.rootSessionId || !identity.provider || !identity.subject
             || !ownerTokenIdentityValid(identity)) {
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
         }
@@ -585,7 +586,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         // same registered owner-bound identity. A session deleted or changed since admission sends nothing.
         let now: IdentityTreeInfo | null = null;
         try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
-        if (!now || now.mode !== "user" || now.rootSessionId !== identity.rootSessionId || now.provider !== identity.provider
+        if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
             || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
             release();
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
@@ -657,7 +658,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         }
         if (opts.signal?.aborted) throw cancelled();
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
-        if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject
+        if (!identity || !identity.rootSessionId || !identity.provider || !identity.subject
             || !ownerTokenIdentityValid(identity)) {
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
         }
@@ -719,7 +720,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             }
             let now: IdentityTreeInfo | null = null;
             try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
-            if (!now || now.mode !== "user" || now.rootSessionId !== identity.rootSessionId || now.provider !== identity.provider
+            if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
                 || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
                 throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
             }

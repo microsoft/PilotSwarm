@@ -37,7 +37,7 @@ async function withArtifactScript(artifact, check) {
     manager.setToolRegistry(new Map([[read.name, read]]));
     let binding, discovery, executor;
     manager.setSessionCatalog({
-        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => ({ sessionId: id, owner, parentSessionId: id === workflowId ? parentId : null,
             sessionKind: id === workflowId ? "workflow" : "agent", state: "idle", deletedAt: null }),
         getSessionCreationConfig: async () => ({ workflowToolBinding: binding }),

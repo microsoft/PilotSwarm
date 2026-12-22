@@ -57,8 +57,10 @@ function harness(t, { realGetOrCreate = false } = {}) {
         upsertSessionMetricSummary: async () => {},
         updateSession: async () => {},
         setActiveTurnIndex: async () => {},
+        // Every row is stored as the registered default by its name and built-in pin, so a turn that reaches getOrCreate
+        // (FLAKY) resolves its identity on the first read and the only failure left is the row read itself.
         getSessionIdentity: async sessionId => ({ sessionId, mode: "default", provider: null, subject: null, rootSessionId: sessionId,
-            incarnation: 1, identity: null }),
+            incarnation: 1, identity: "default", binding: "ambient" }),
     };
     const manager = new SessionManager(undefined, null, { copilotClientIdleStopMs: 0, frameworkBasePrompt: "base" }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });

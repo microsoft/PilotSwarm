@@ -11,6 +11,7 @@ import { workflowAgentSelections } from "../../src/workflow/agent-tools.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "fb020-contract-fixture" };
@@ -124,7 +125,7 @@ describe("capability activation and Workflow delegation collision contracts", ()
             try {
                 const parent = randomUUID();
                 const child = randomUUID();
-                await h.catalog.createSession(parent, { owner: OWNER });
+                await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 await h.catalog.createSession(child, { parentSessionId: parent, owner: OWNER });
                 const managed = await manager.getOrCreate(child, {
                     model: `fixture:${model}`, workingDirectory: home, boundAgentName: "fixture_events",

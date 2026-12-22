@@ -36,8 +36,8 @@ const ROWS = {
     [AGENT_STEP]: { parent: WORKFLOW },
 };
 const identityOf = (id) => (ROWS[id]
-    ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT }
-    : { mode: "default", provider: null, subject: null, rootSessionId: id });
+    ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" }
+    : { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" });
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
     ...(ROWS[id].parent ? { parentSessionId: ROWS[id].parent } : {}) } : null);
 
@@ -269,8 +269,8 @@ test("E2E-WF-04 a regular session's Workflow tools and guard are unchanged", asy
 });
 
 test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fails closed", async () => {
-    const tree = (root) => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: root });
-    const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "default", rootSessionId: "m" } };
+    const tree = (root) => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: root, identity: "user", binding: "owner-token-broker" });
+    const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "default", rootSessionId: "m", identity: "default", binding: "ambient" } };
     const catalog = { getSessionIdentity: async (id) => { if (id === "boom") throw new Error("db down"); return ids[id] ?? null; } };
     const isolated = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
     const open = parseUserSessionSettings({});

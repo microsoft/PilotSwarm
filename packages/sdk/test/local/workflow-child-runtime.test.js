@@ -17,6 +17,7 @@ import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from ".
 import { applyOperatorCommandToWorkflow, sendTypedWorkflowInput } from "../../src/workflow/service.ts";
 import { childWorkflowsFromTool, updateWorkflowFromTool } from "../../src/workflow/tools.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -298,7 +299,7 @@ describe("Child Workflows end-to-end runtime (T11-T16, A1, A5, C2-C4)", () => {
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             for (const [name, yaml] of [
                 ["sleep-child", SLEEP_CHILD_YAML],
                 ["parent-three", PARENT_THREE_YAML],
@@ -388,7 +389,7 @@ describe("Child Workflows end-to-end runtime (T11-T16, A1, A5, C2-C4)", () => {
         });
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const oneSpawnYaml = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -476,7 +477,7 @@ states:
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const blockedChild = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -555,7 +556,7 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, name: "sleep-child", yaml: SLEEP_CHILD_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat }, operationId: "save-sleep", by: "session",
@@ -632,7 +633,7 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
 
             // C4 / T15: real chat-end trigger (ONLY SQL UPDATE on chat session, NO manual enqueue!) ends parent + both children!
             const chat2 = randomUUID();
-            await h.catalog.createSession(chat2, { owner: OWNER });
+            await h.catalog.createSession(chat2, { owner: OWNER, ...rootBinding() });
             await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat2, name: "sleep-child", yaml: SLEEP_CHILD_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat2 }, operationId: "save-c2", by: "session",
@@ -686,7 +687,7 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
         });
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const r9ParentYaml = JSON.stringify({
                 apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "r9-cw1", version: "1.0.0" },
                 contracts: { "Go@1": { schema: { type: "object" } } },

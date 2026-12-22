@@ -277,7 +277,7 @@ test("GUARD-03 options left out follow the configured settings: the defaults run
 // ── Script steps ─────────────────────────────────────────────
 
 function scriptCaller() {
-    const identity = { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" };
+    const identity = { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root", identity: "user", binding: "owner-token-broker" };
     const hostCanvas = [];
     const call = createIdentityScriptToolCaller({
         ownerTool: () => null, audit: null, canvas: async (name) => { hostCanvas.push(name); return { ok: true }; },
@@ -310,10 +310,10 @@ test("SCRIPT-01 a script's canvas KV, canvas app and facts calls: off keeps the 
 // ── Handlers ─────────────────────────────────────────────────
 
 const IDENTITIES = {
-    "ida-root": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
-    "ida-x": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root" },
-    "idb-root": { mode: "user", provider: "test", subject: "bob", rootSessionId: "idb-root" },
-    "m-alice": { mode: "default", provider: null, subject: null, rootSessionId: "m-alice" },
+    "ida-root": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root", identity: "user", binding: "owner-token-broker" },
+    "ida-x": { mode: "user", provider: "test", subject: "alice", rootSessionId: "ida-root", identity: "user", binding: "owner-token-broker" },
+    "idb-root": { mode: "user", provider: "test", subject: "bob", rootSessionId: "idb-root", identity: "user", binding: "owner-token-broker" },
+    "m-alice": { mode: "default", provider: null, subject: null, rootSessionId: "m-alice", identity: "default", binding: "ambient" },
 };
 const PARENTS = { "ida-x": "idb-root" };
 
@@ -460,8 +460,8 @@ function managerFixture(t) {
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     manager.setSessionCatalog({
         cmsSchema: "cms_settings",
-        getSessionIdentity: async (id) => (ROWS[id] ? { mode: "user", ...ALICE, rootSessionId: ROWS[id].root } : null),
-        getSessionIdentities: async (ids) => new Map(ids.filter((id) => ROWS[id]).map((id) => [id, { mode: "user", ...ALICE, rootSessionId: ROWS[id].root }])),
+        getSessionIdentity: async (id) => (ROWS[id] ? { mode: "user", ...ALICE, rootSessionId: ROWS[id].root, identity: "user", binding: "owner-token-broker" } : null),
+        getSessionIdentities: async (ids) => new Map(ids.filter((id) => ROWS[id]).map((id) => [id, { mode: "user", ...ALICE, rootSessionId: ROWS[id].root, identity: "user", binding: "owner-token-broker" }])),
         getSession: async (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, rootSessionId: ROWS[id].root, state: "running", status: "running", isSystem: false } : null),
     });
     t.after(async () => {

@@ -17,6 +17,7 @@ import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../src/workflow/runtim
 import { WORKFLOW_ENDED_CONTRACT } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import { nodeExecutionIdFor, typedInputRequestSha256, WORKFLOW_INBOX_LIMITS, WORKFLOW_INPUT_TTL_SECONDS } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -79,7 +80,7 @@ describe("Child Workflows WorkflowEnded@1 inbox delivery, A6, A7 & T9/T17", () =
             const actx = { getClient: () => duroxideClient, isCancelled: () => false, traceWarn: () => {} };
 
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
 
             await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: chat, name: "parent-recv", yaml: PARENT_YAML, expected: null,
@@ -207,7 +208,7 @@ describe("Child Workflows WorkflowEnded@1 inbox delivery, A6, A7 & T9/T17", () =
             // T10: Fill parent inbox with 100 waiting regular Ping@1 messages (5 senders x 20 each).
             for (let s = 0; s < 5; s += 1) {
                 const sender = randomUUID();
-                await h.catalog.createSession(sender, { owner: OWNER });
+                await h.catalog.createSession(sender, { owner: OWNER, ...rootBinding() });
                 for (let m = 0; m < 20; m += 1) {
                     const p = canonicalJson({ s, m });
                     const op = `ping-${s}-${m}`;
@@ -221,7 +222,7 @@ describe("Child Workflows WorkflowEnded@1 inbox delivery, A6, A7 & T9/T17", () =
                 }
             }
             const extraSender = randomUUID();
-            await h.catalog.createSession(extraSender, { owner: OWNER });
+            await h.catalog.createSession(extraSender, { owner: OWNER, ...rootBinding() });
             await expect(h.store.acceptInput({
                 workflowSessionId: parent.workflowId, runId: parent.runId, messageId: randomUUID(),
                 senderSessionId: extraSender, operationId: "ping-overflow",
@@ -273,7 +274,7 @@ describe("Child Workflows WorkflowEnded@1 inbox delivery, A6, A7 & T9/T17", () =
             const actx = { getClient: () => duroxideClient, isCancelled: () => false, traceWarn: () => {} };
 
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const forkParentYaml = `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow

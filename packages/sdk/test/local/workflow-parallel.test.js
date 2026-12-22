@@ -47,6 +47,7 @@ import {
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -268,7 +269,7 @@ describe("workflow parallel states: the store", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, {});
+            await h.catalog.createSession(parent, { ...rootBinding() });
             const yaml = yamlOf(holdOut([1, 2]));
             const compiled = compileWorkflow(yaml);
             expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
@@ -374,7 +375,7 @@ async function harness(env) {
 /** A parent session and a started run of `doc` it created, with the ids of its parallel state and its branches' states. */
 async function started(h, doc) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
         workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: ACTOR, operationId: "start", start: { inputs: {} },
@@ -666,7 +667,7 @@ describe("workflow parallel states: a worker restart while every branch waits", 
         const workers = [await restartRuntimeOn(base)];
         try {
             const parent = randomUUID();
-            await base.catalog.createSession(parent, {});
+            await base.catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const created = await createWorkflow(base.host, {
                 workflowSessionId, parentSessionId: parent, yaml: yamlOf(restartHoldOut()), actor: ACTOR, operationId: "start", start: { inputs: {} },

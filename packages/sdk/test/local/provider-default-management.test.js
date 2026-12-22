@@ -7,6 +7,7 @@ import { PilotSwarmClient } from "../../dist/client.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { buildRuntimeRegistry } from "../../dist/provider-catalog.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-provider-defaults-"));
@@ -141,6 +142,7 @@ describe("provider and model default management", () => {
                     model: "alice-ghcp:claude-test",
                     modelResolutionSource: "explicit",
                     owner: bob,
+                    ...rootBinding(),
                 })).rejects.toThrow(/PROVIDER_NOT_FOUND/);
             } finally {
                 await client.stop();
@@ -162,6 +164,7 @@ describe("provider and model default management", () => {
             await mgmt._catalog.createSession("system-model-summary", {
                 model: "alice-ghcp:claude-test",
                 isSystem: true,
+                ...rootBinding(),
             });
             const registry = buildRuntimeRegistry(
                 mgmt._modelProviders,
@@ -213,6 +216,7 @@ describe("provider and model default management", () => {
                 model: "alice-ghcp-a:claude-test",
                 modelResolutionSource: "explicit",
                 owner: alice,
+                ...rootBinding(),
             });
             const commands = [];
             mgmt.sendCommand = async (_sessionId, command) => commands.push(command);
@@ -254,6 +258,7 @@ describe("provider and model default management", () => {
                     model: "team-azure:gpt-test",
                     isSystem: true,
                     agentId: plan.agent.id,
+                    ...rootBinding(),
                 });
             }
             const restarted = [];

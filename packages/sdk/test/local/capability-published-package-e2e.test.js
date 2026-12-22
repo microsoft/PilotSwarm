@@ -10,6 +10,7 @@ import { FeatureFlagCache } from "../../src/feature-flag-cache.ts";
 import { FEATURE_FLAGS } from "../../src/feature-flags.ts";
 import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index.ts";
 import { declareMcpToolIdentities, declareToolIdentity } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "generic-base-v2-owner", email: null, displayName: "Base V2 owner" };
@@ -174,7 +175,7 @@ async function exercisePublishedCapabilities(env, storedBaseV2) {
             const policy = await featurePolicy(storedBaseV2);
             worker.sessionManager.setFeatureFlagCache(policy);
             const sessionId = randomUUID();
-            await catalog.createSession(sessionId, { owner: OWNER, model: "fixture-provider:fixture-model" });
+            await catalog.createSession(sessionId, { owner: OWNER, model: "fixture-provider:fixture-model", ...rootBinding() });
             const opened = [];
             const open = config => {
                 fs.mkdirSync(path.join(env.sessionStateDir, config.sessionId), { recursive: true });

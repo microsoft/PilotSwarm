@@ -21,6 +21,7 @@ import {
 } from "../../dist/identity-sessions.js";
 import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
 import { admittedUserRootCreates, useRunAsMeRegistry, withIdentityRegistry } from "../helpers/identity-registry.mjs";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 // These cases cover the isolated interaction setting; the unconfigured default is open.
 configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
@@ -75,8 +76,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0113)", () => {
         managedOther = sid("managed-other");
         await catalog.createSession(root, { model: "m", owner: ALICE, identityMode: "user", visibility: "shared_read" });
         await catalog.createSession(child, { model: "m", parentSessionId: root, owner: ALICE });
-        await catalog.createSession(managed, { model: "m", owner: ALICE });
-        await catalog.createSession(managedOther, { model: "m", owner: BOB }); // also registers bob in users
+        await catalog.createSession(managed, { model: "m", owner: ALICE, ...rootBinding() });
+        await catalog.createSession(managedOther, { model: "m", owner: BOB, ...rootBinding() }); // also registers bob in users
     });
 
     afterAll(async () => {

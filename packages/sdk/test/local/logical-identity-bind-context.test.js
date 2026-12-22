@@ -24,6 +24,7 @@ import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
     sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -126,7 +127,7 @@ describe("the root's stored identity picker context", () => {
         }
         // A legacy root cannot be given one later either.
         const legacy = randomUUID();
-        await catalog.createSession(legacy, { model: "gpt-test", owner: ALICE });
+        await catalog.createSession(legacy, { model: "gpt-test", owner: ALICE, ...rootBinding() });
         expect(String((await caught(() => catalog.pool.query(
             `UPDATE "${env.cmsSchema}".sessions SET identity_bind_context = $2::jsonb WHERE session_id = $1`,
             [legacy, JSON.stringify({ surface: "portal", personSignedIn: true })])))?.message)).toMatch(/IDENTITY_SESSION_IMMUTABLE/);
@@ -138,7 +139,7 @@ describe("the root's stored identity picker context", () => {
     it("a legacy root without a stored context answers null, for itself and its children", { timeout: TIMEOUT }, async () => {
         const { catalog, column } = await setup();
         const legacy = randomUUID();
-        await catalog.createSession(legacy, { model: "gpt-test", owner: ALICE });
+        await catalog.createSession(legacy, { model: "gpt-test", owner: ALICE, ...rootBinding() });
         const child = randomUUID();
         await catalog.createSession(child, { model: "gpt-test", owner: ALICE, parentSessionId: legacy });
         expect(await column(legacy)).toBeNull();

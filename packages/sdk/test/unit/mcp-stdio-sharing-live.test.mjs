@@ -165,11 +165,11 @@ async function upstream(t) {
 function sessionRows() {
     const row = (caller, identity, owner) => ({ id: randomUUID(), caller, identity, owner });
     return [
-        row("default", { mode: "default", provider: null, subject: null, identity: "default" }, { provider: "test", subject: "ops" }),
-        row("ops", { mode: "default", provider: null, subject: null, identity: "default" }, { provider: "test", subject: "ops-2" }),
-        row("alice", { mode: "user", provider: "entra", subject: "oid-alice", identity: "user" }, { provider: "entra", subject: "oid-alice" }),
-        row("bob", { mode: "user", provider: "entra", subject: "oid-bob", identity: "user" }, { provider: "entra", subject: "oid-bob" }),
-        row("reviewer", { mode: "default", provider: null, subject: null, identity: "reviewer" }, { provider: "test", subject: "rev" }),
+        row("default", { mode: "default", provider: null, subject: null, identity: "default", binding: "ambient" }, { provider: "test", subject: "ops" }),
+        row("ops", { mode: "default", provider: null, subject: null, identity: "default", binding: "ambient" }, { provider: "test", subject: "ops-2" }),
+        row("alice", { mode: "user", provider: "entra", subject: "oid-alice", identity: "user", binding: "owner-token-broker" }, { provider: "entra", subject: "oid-alice" }),
+        row("bob", { mode: "user", provider: "entra", subject: "oid-bob", identity: "user", binding: "owner-token-broker" }, { provider: "entra", subject: "oid-bob" }),
+        row("reviewer", { mode: "default", provider: null, subject: null, identity: "reviewer", binding: "ambient" }, { provider: "test", subject: "rev" }),
     ];
 }
 

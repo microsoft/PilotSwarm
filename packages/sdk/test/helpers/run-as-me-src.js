@@ -1,7 +1,7 @@
 // The { default, user } registry for the local (vitest, src) suites, as an ordinary deployment registers it with
 // registerIdentity(). Same as registerRunAsMeIdentities() in identity-registry.mjs, on the src modules.
 import {
-    registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider, identityRegistry, admitIdentityRoot,
+    registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider, identityRegistry, admitIdentityRoot, rootIdentityBinding,
 } from "../../src/identity-registry.ts";
 import { legacyIdentityPins } from "../../src/identity-sessions.ts";
 import { identityPlatformRefusal } from "../../src/identity-base.ts";
@@ -38,5 +38,6 @@ export function admittedUserRoot(sessionId, opts) {
     const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
     const bound = identityRegistry().resolveCreate({ identityMode: "user" }, principal, { surface: "sdk", route: "generic" },
         { legacyPins: legacyIdentityPins() });
-    return { ...opts, identityMode: "user", identityId: bound.id, identityAdmission: admitIdentityRoot(sessionId, bound.id) };
+    return { ...opts, identityMode: "user", identityId: bound.id, identityPin: rootIdentityBinding(bound.id)?.identityPin ?? null,
+        identityAdmission: admitIdentityRoot(sessionId, bound.id) };
 }

@@ -28,6 +28,7 @@ import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, workflowParentContextUnavailable, workflowToolGrant } from "../../src/workflow/tool-policy.ts";
 import { spawnWorkflowCompatFromTool, workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 240_000;
@@ -230,7 +231,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: "hold", yaml: WAIT_YAML,
                 expected: null, actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
             const firstWorkspace = { schema: 1, root: "repos", folder: "first", extra: { logs: { root: "logs", required: false } } };
@@ -302,7 +303,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const base = { schema: 1, root: "repos", folder: "parent", extra: { logs: { root: "logs" } } };
             const moved = { schema: 1, root: "repos", folder: "moved" };
             const defaults = { workingFolder: null, extra: [{ name: "shared", root: "shared", required: false }] };
@@ -377,7 +378,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const defaults = { workingFolder: { root: "home", folder: "people/alice" }, extra: [{ name: "shared", root: "shared" }] };
             const extra = defaults.extra;
             const raw = "/ws/preturn-person";
-            await h.catalog.createSession(session, { owner: OWNER, creationConfig: { workspaceDefaults: defaults, workingDirectory: raw } });
+            await h.catalog.createSession(session, { owner: OWNER, creationConfig: { workspaceDefaults: defaults, workingDirectory: raw }, ...rootBinding() });
             const moved = { root: "repos", folder: "person" };
             const modes = [
                 ["omitted", undefined, { workspace: null, defaults, workingDirectory: raw }],
@@ -402,7 +403,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const currentDefaults = { workingFolder: { root: "home", folder: "people/current" }, extra };
             await h.catalog.createSession(cleared, { owner: OWNER, creationConfig: {
                 workspace: moved, workspaceDefaults: staleDefaults, workingDirectory: "/ws/cleared-before-start",
-            } });
+            }, ...rootBinding() });
             await h.catalog.recordEvents(cleared, [
                 { eventType: "session.workspace_changed", data: { workspace: null, revision: 1, path: null, source: "external" } },
                 ...Array.from({ length: 1_001 }, () => ({ eventType: "session.workspace_defaults", data: staleDefaults })),
@@ -420,7 +421,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             });
 
             const uncaptured = randomUUID();
-            await h.catalog.createSession(uncaptured, { owner: OWNER, creationConfig: { workingDirectory: "/ws/no-default-snapshot" } });
+            await h.catalog.createSession(uncaptured, { owner: OWNER, creationConfig: { workingDirectory: "/ws/no-default-snapshot" }, ...rootBinding() });
             const uncapturedSave = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: uncaptured, name: "person-uncaptured", yaml: WAIT_YAML.replace("name: hold", "name: person-uncaptured"),
                 expected: null, actor: { kind: "session", sessionId: uncaptured }, operationId: "person-save-uncaptured", by: "session",
@@ -471,7 +472,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
                 },
             };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const save = async (name, yaml) => (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name, yaml, expected: null,
                 actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
             const grant = { value: null };

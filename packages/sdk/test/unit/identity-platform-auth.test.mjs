@@ -41,7 +41,8 @@ const ROWS = {
 const identityOf = (id) => {
     const r = ROWS[id];
     if (!r) return null;
-    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root };
+    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: r.mode === "user" ? "owner-token-broker" : "ambient" };
 };
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ROWS[id].owner, state: "running", status: "running", isSystem: false } : null);
 

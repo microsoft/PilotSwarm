@@ -47,8 +47,8 @@ const COMPILED = compileWorkflow(SCRIPT_YAML);
 assert.equal(COMPILED.valid, true, JSON.stringify(COMPILED.diagnostics));
 
 const ACTOR = { kind: "system", name: "identity-workflows-idtest7" };
-const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user" };
-const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed" };
+const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user", identity: "user", binding: "owner-token-broker" };
+const MANAGED = { mode: "default", provider: null, subject: null, rootSessionId: "chat-managed", identity: "default", binding: "ambient" };
 
 const SANDBOX_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE:/;
 const NETWORK_UNAVAILABLE = /^IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: cannot guarantee the script has no route to credential endpoints \(network namespace isolation unavailable\)/;

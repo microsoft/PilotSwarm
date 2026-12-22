@@ -7,6 +7,7 @@ import { runMigrations } from "../../src/pg-migrator.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
 import * as copilotClient from "../../src/copilot-client.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -26,7 +27,7 @@ describe("atomic CMS summary titles", () => {
                 ["system", { title: "System", isSystem: true }],
                 ["deleted", { title: "Deleted" }],
             ]) {
-                await catalog.createSession(id);
+                await catalog.createSession(id, { ...rootBinding() });
                 await catalog.updateSession(id, patch);
             }
             await db.query(`UPDATE "${env.cmsSchema}".sessions SET deleted_at = now() WHERE session_id = 'deleted'`);
@@ -85,7 +86,7 @@ describe("atomic CMS summary titles", () => {
         try {
             await catalog.initialize();
             const id = randomUUID();
-            await catalog.createSession(id);
+            await catalog.createSession(id, { ...rootBinding() });
             await catalog.updateSession(id, { title: "Old" });
             await first.connect();
             await second.connect();

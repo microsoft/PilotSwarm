@@ -25,7 +25,7 @@ const ROWS = {
     "ida-child": { root: "ida-root", mode: "user" },
 };
 const identityOf = (id) => (ROWS[id]
-    ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROWS[id].root } : null);
+    ? { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROWS[id].root, identity: "user", binding: "owner-token-broker" } : null);
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false } : null);
 
 function withFlag(t) {

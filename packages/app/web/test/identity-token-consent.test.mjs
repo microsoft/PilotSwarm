@@ -104,7 +104,7 @@ function memoryStore() {
     };
 }
 
-const IDENTITY = { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" };
+const IDENTITY = { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida", identity: "user", binding: "owner-token-broker" };
 const state = { store: memoryStore(), transportFault: null };
 
 function transport() {

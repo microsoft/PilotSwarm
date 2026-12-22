@@ -58,6 +58,7 @@ import {
 import { nodeExecutionIdFor, WORKFLOW_AGENT_MAX_INVALID_COMPLETIONS } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -262,7 +263,7 @@ describe("workflow agent states: compiler and IR", () => {
 async function agentFixture(env) {
     const h = await openWorkflowStore(env);
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     return Object.assign(h, {
         parent,
         async workflow(yaml = AGENT_YAML()) {
@@ -833,7 +834,7 @@ async function harness(env, { host = true } = {}) {
 /** A parent session and a started run of `yaml` it created (with `agentModels`, OF-S2-7, when given). */
 async function started(h, yaml, agentModels = null) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
         workflowSessionId, parentSessionId: parent, yaml, actor: ACTOR, operationId: "start", start: { inputs: {}, ...(agentModels ? { agentModels } : {}) },

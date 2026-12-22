@@ -2,6 +2,7 @@ import { describe, it, beforeAll } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -61,7 +62,7 @@ describe("CMS turn metrics integration", () => {
 
         try {
             const sid = `turn-metrics-limit-${Date.now()}`;
-            await catalog.createSession(sid, { agentId: "ag-1", model: "claude-sonnet-4-6" });
+            await catalog.createSession(sid, { agentId: "ag-1", model: "claude-sonnet-4-6", ...rootBinding() });
 
             await directQuery(
                 env,
@@ -100,7 +101,7 @@ describe("CMS turn metrics integration", () => {
 
         try {
             const sid = `turn-hourly-${Date.now()}`;
-            await catalog.createSession(sid, { agentId: "ag-hourly", model: "claude-opus-4-7" });
+            await catalog.createSession(sid, { agentId: "ag-hourly", model: "claude-opus-4-7", ...rootBinding() });
 
             const now = new Date();
             await catalog.insertTurnMetric({
@@ -144,7 +145,7 @@ describe("CMS turn metrics integration", () => {
         await catalog.initialize();
         try {
             const sid = `turn-bymodel-${Date.now()}`;
-            await catalog.createSession(sid, { agentId: "ag", model: "model-a" });
+            await catalog.createSession(sid, { agentId: "ag", model: "model-a", ...rootBinding() });
             const base = { sessionId: sid, agentId: "ag", durationMs: 100, tokensOutput: 0, tokensCacheRead: 0, tokensCacheWrite: 0, toolCalls: 0, toolErrors: 0, resultType: "completed", errorMessage: null, workerNodeId: "wk" };
             const t0 = new Date(Date.now() - 60_000), t1 = new Date(Date.now() - 30_000), t2 = new Date();
             await catalog.insertTurnMetric({ ...base, model: "model-a", reasoningEffort: "high", turnIndex: 1, startedAt: t0, endedAt: t0, tokensInput: 100 });
@@ -173,7 +174,7 @@ describe("CMS turn metrics integration", () => {
         await catalog.initialize();
         try {
             const sid = `turn-writeback-${Date.now()}`;
-            await catalog.createSession(sid, { agentId: "ag-writeback", model: "model-a", reasoningEffort: "medium" });
+            await catalog.createSession(sid, { agentId: "ag-writeback", model: "model-a", reasoningEffort: "medium", ...rootBinding() });
             const startedAt = new Date(Date.now() - 1_250);
             const endedAt = new Date();
             // Migration 0082: the write reports whether the turn has open controls.

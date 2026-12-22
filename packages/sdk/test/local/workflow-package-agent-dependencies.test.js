@@ -20,6 +20,7 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { waitForSessionState } from "../helpers/cms-helpers.js";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TOOL = "fb020_fixture_lookup";
@@ -152,7 +153,7 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
         let delegatedHandler;
         try {
             const parentSessionId = randomUUID();
-            await h.catalog.createSession(parentSessionId, { owner: OWNER, model: "gpt-test" });
+            await h.catalog.createSession(parentSessionId, { owner: OWNER, model: "gpt-test", ...rootBinding() });
             const first = await manager.getOrCreate(parentSessionId, { model: "gpt-test" }, { turnIndex: 0 });
             expect(opened.get(parentSessionId).tools.map(tool => tool.name)).not.toContain(TOOL);
             const sourceRef = capabilityRef(source.id, source.revision, "source");
@@ -244,7 +245,7 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
             lookup.fixture_agent = { ...originalDefinition, toolNames: [OWN_TOOL, TOOL] };
             for (const parent of [null, workflowSessionId]) {
                 const invalidId = randomUUID();
-                await h.catalog.createSession(invalidId, { owner: OWNER, ...(parent ? { parentSessionId: parent } : {}) });
+                await h.catalog.createSession(invalidId, { owner: OWNER, ...(parent ? { parentSessionId: parent } : {}), ...(parent ? {} : rootBinding()) });
                 await expect(manager.getOrCreate(invalidId, {
                     model: "gpt-test", boundAgentName: "fixture_agent", boundAgentPackageId: "fb020-fixture-agents",
                     toolNames: [OWN_TOOL, TOOL], detachedPackageToolPolicy: "reject",

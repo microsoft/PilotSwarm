@@ -21,6 +21,7 @@ import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { armFaultHold, resetFaultHolds } from "../../src/fault-injection.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 
@@ -97,7 +98,7 @@ afterAll(async () => {
 describe("issue #386: runTurnV4 attempt-scoped CMS writeback fence on PG16", () => {
     it("late writeback from cancelled attempt A leaves retry attempt B active and open to Steer and Stop", { timeout: TIMEOUT }, async () => {
         const sessionId = `tc-386-${randomUUID()}`;
-        await catalog.createSession(sessionId, { model: "m" });
+        await catalog.createSession(sessionId, { model: "m", ...rootBinding() });
         await catalog.updateSession(sessionId, { state: "running" });
 
         const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-tc-386-"));

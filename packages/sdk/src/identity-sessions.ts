@@ -15,9 +15,9 @@ import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import {
-    identityBindError, identityProviderBindingKey, identityRegistry, IDENTITY_BINDING_KEY_PATTERN, IDENTITY_LEGACY_BINDING_KEY_PATTERN,
-    IDENTITY_UNAVAILABLE, LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY, runAsMeRegistered,
-    type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins, type LegacyIdentitySentinel,
+    identityBindError, identityRegistry, IDENTITY_UNAVAILABLE, runAsMeRegistered,
+    type InteractionDecision, type InteractionKind, type InteractionPartyRef, type LegacyIdentityPins,
+    type RegisteredIdentity,
 } from "./identity-registry.js";
 import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
@@ -57,57 +57,55 @@ export function legacyIdentityPins(): LegacyIdentityPins | null {
     return legacyPins;
 }
 
-function isSentinel(value: string): value is LegacyIdentitySentinel {
-    return value === LEGACY_DEFAULT_IDENTITY || value === LEGACY_USER_IDENTITY;
+/**
+ * The registered identity a stored row runs under: one lookup of its persisted name plus its immutable provider pin
+ * (SealedIdentityRegistry.bindingOf). Null when it cannot be established: an unknown, malformed or sentinel name, a
+ * custom provider (binding disabled), or a pin that is missing, NULL, legacy or another provider's. The stored mode
+ * decides nothing (ASME-DELEAK); `mode` is accepted only so existing callers compile. Never falls back.
+ */
+export function resolveSessionIdentityId(stored: string | null | undefined, mode?: string | null, binding?: string | null): string | null {
+    void mode;
+    return identityRegistry().bindingOf(stored, binding)?.id ?? null;
 }
 
 /**
- * Whether a registered identity's provider is the one a stored binding key pins (requirement 2). A key equal to the
- * identity's key matches. A proven legacy key (migration 0121, from the stored mode of a row that predates it) matches
- * the built-in provider of that kind. NULL (no key: not proof of anything), an unknown or a malformed key never matches.
+ * The compatibility mode projection of a stored row (wire field, removed in commit 5b), from its bound identity only:
+ * "user" for an owner-bound identity and for a row whose name and pin do not resolve (private, fail closed), else
+ * "default". The stored mode is never read.
  */
-function bindingMatches(identity: { provider: unknown; providerKind: string }, binding: string | null): boolean {
-    if (typeof binding !== "string") return false;
-    const key = identityProviderBindingKey(identity as Parameters<typeof identityProviderBindingKey>[0]);
-    if (IDENTITY_BINDING_KEY_PATTERN.test(binding)) return binding === key;
-    const legacy = IDENTITY_LEGACY_BINDING_KEY_PATTERN.exec(binding);
-    return legacy !== null && legacy[1] === key;
+export function compatIdentityMode(stored: unknown, binding: unknown): SessionIdentityMode {
+    const bound = identityRegistry().bindingOf(stored, binding);
+    const entry = bound ? identityRegistry().get(bound.id) : null;
+    return entry && !entry.ownerBound ? DEFAULT_IDENTITY_MODE : "user";
 }
 
 /**
- * The registered identity a stored row runs under, or null when it cannot be established (an unknown name, a sentinel
- * whose pinned identity is gone or changed provider, or a name that disagrees with the stored mode). A sentinel resolves
- * only through the CMS pin (or, with no pin read, the registry's single compatible identity); it never rebinds.
- *
- * `binding` is the tree's stored provider binding key (CMS 0121). When the caller passes it (null included), a named
- * row's registered identity must still have the pinned provider: a provider change refuses even when the mode matches,
- * and a missing (NULL), unknown or malformed key refuses. A sentinel row is pinned by its sentinel's provider kind; a key
- * it carries must agree too. Execution and credential paths pass it; a caller without the stored key (undefined) keeps
- * the id and mode check.
+ * The compatibility mode of a catalog SessionRow (wire field, removed in commit 5b). A catalog without the identity
+ * schema reports neither field and holds only regular sessions: "default". Otherwise only an explicit "default"
+ * projection (a resolved identity that is not owner-bound) is "default"; anything else, NULL included, is "user"
+ * (private, fail closed).
  */
-export function resolveSessionIdentityId(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): string | null {
-    const registry = identityRegistry();
-    const name = typeof stored === "string" && stored
-        ? stored
-        : mode === "user" ? LEGACY_USER_IDENTITY : mode === DEFAULT_IDENTITY_MODE ? LEGACY_DEFAULT_IDENTITY : null;
-    if (!name) return null;
-    if (isSentinel(name)) {
-        const pinned = legacyPins && Object.hasOwn(legacyPins, name) ? legacyPins[name] : undefined;
-        const target = pinned !== undefined ? (pinned ? registry.get(pinned) : null) : registry.legacyCandidate(name);
-        if (!target) return null;
-        const wanted = name === LEGACY_USER_IDENTITY ? "owner-token-broker" : "ambient";
-        if (target.providerKind !== wanted) return null;
-        if (mode && registry.projectedMode(target.id) !== mode) return null;
-        // A sentinel row's provider kind is pinned by the sentinel itself (checked above). A key it carries must agree;
-        // a sentinel row without one (a writer that named no identity) keeps that rule.
-        if (typeof binding === "string" && !bindingMatches(target, binding)) return null;
-        return target.id;
-    }
-    const found = registry.get(name);
-    if (!found) return null;
-    if (mode && registry.projectedMode(found.id) !== mode) return null;
-    if (binding !== undefined && !bindingMatches(found, binding)) return null;
-    return found.id;
+export function rowCompatIdentityMode(row: { identityMode?: unknown; identityId?: unknown } | null | undefined): SessionIdentityMode {
+    if (row?.identityMode === undefined && row?.identityId === undefined) return DEFAULT_IDENTITY_MODE;
+    return row.identityMode === DEFAULT_IDENTITY_MODE ? DEFAULT_IDENTITY_MODE : "user";
+}
+
+/**
+ * The party of an act with no calling session: the registry default by its exact name and its own built-in pin (a
+ * custom-provider default binds nothing, so such an act resolves to no identity and is refused).
+ */
+function sessionlessParty(): InteractionParty {
+    const fallback = identityRegistry().defaultIdentity();
+    return { identityMode: null, identityId: fallback.id, binding: fallback.providerKind === "custom" ? null : fallback.providerKind };
+}
+
+/** The registered identity of a stored session identity (its name and pin), or null when it does not resolve. */
+export function boundSessionIdentity(stored: Pick<SessionIdentity, "identity" | "binding"> | null | undefined): RegisteredIdentity | null {
+    if (!stored) return null;
+    let name: unknown; let binding: unknown;
+    try { name = stored.identity; binding = stored.binding; } catch { return null; }
+    const bound = identityRegistry().bindingOf(name, binding);
+    return bound ? identityRegistry().get(bound.id) : null;
 }
 
 /**
@@ -135,7 +133,7 @@ function principalOf(value: { provider?: string | null; subject?: string | null 
 
 /** A party as the registry's interaction rule sees it; the principal is the owner binding of an owner-bound session. */
 export function interactionPartyRef(party: InteractionParty | null | undefined, sessionId?: string | null): InteractionPartyRef {
-    const id = party ? resolveSessionIdentityId(party.identityId, party.identityMode) : null;
+    const id = party ? resolveSessionIdentityId(party.identityId, null, party.binding) : null;
     const ownerBound = id ? identityRegistry().get(id)?.ownerBound === true : false;
     return {
         identity: id,
@@ -170,10 +168,9 @@ export function interactionAllowed(
 /** True when the stored identity of a session is owner-bound (today: a Run-as-me session). */
 export function sessionIsOwnerBound(identity: SessionIdentity | null | undefined): boolean {
     if (!identity) return false;
-    const id = resolveSessionIdentityId(identity.identity, identity.mode);
-    // An owner-bound mode whose identity cannot be resolved stays private (fail closed).
-    if (!id) return identity.mode === "user";
-    return identityRegistry().get(id)?.ownerBound === true;
+    // A row whose name and pin do not resolve is private and refused (fail closed), whatever its stored mode.
+    const bound = boundSessionIdentity(identity);
+    return bound ? bound.ownerBound === true : true;
 }
 
 /** A session's stored identity from its catalog row (identity_mode, identity_provider, identity_subject, root_session_id,
@@ -303,8 +300,9 @@ export async function dropIdentitySessionFacts<T>(
     return rows.filter((row) => {
         const sid = sessionOf(row);
         if (!sid) return true;
-        const identity = identities.get(sid);
-        return identity?.mode === DEFAULT_IDENTITY_MODE;
+        // Only a session whose name and pin resolve to a shareable identity that is not owner-bound keeps its facts.
+        const bound = boundSessionIdentity(identities.get(sid) ?? null);
+        return bound !== null && !bound.ownerBound && bound.sharing !== "private";
     });
 }
 
@@ -313,7 +311,8 @@ export function principalMatchesIdentity(
     identity: SessionIdentity | null | undefined,
     principal: { provider?: string | null; subject?: string | null } | null | undefined,
 ): boolean {
-    if (!identity || identity.mode !== "user") return false;
+    // Only a resolved owner-bound identity has an owner to match; an unresolved row matches nobody (fail closed).
+    if (!identity || boundSessionIdentity(identity)?.ownerBound !== true) return false;
     const provider = String(principal?.provider ?? "").trim();
     const subject = String(principal?.subject ?? "").trim();
     if (!provider || !subject) return false;
@@ -329,6 +328,7 @@ export function interactionParty(identity: SessionIdentity | null | undefined, s
     return {
         identityMode: identity.mode,
         identityId: identity.identity ?? null,
+        binding: identity.binding ?? null,
         identity: { provider: identity.provider, subject: identity.subject },
         rootSessionId: treeRoot(identity, sessionId),
     };
@@ -381,6 +381,10 @@ export async function checkSessionInteraction(
     const refuse = (message: string, code: string = IDENTITY_SESSION_DENIED): never => {
         throw new IdentitySessionError(message, code);
     };
+    /** A party that exists but whose stored name and pin do not resolve: 503, as at turn start. */
+    const unestablished = (message: string): never => {
+        throw new IdentitySessionError(message, IDENTITY_LOOKUP_UNAVAILABLE, 503);
+    };
     const sourceSessionId = accessForm
         ? (typeof (source as { access: IdentityAccess | null | undefined }).access?.sessionId === "string"
             ? (source as { access: IdentityAccess }).access.sessionId || null : null)
@@ -419,7 +423,7 @@ export async function checkSessionInteraction(
     // For a session message: an identity is established only when its stored binding resolves to a registered identity
     // (a legacy sentinel through its pin). A row the lookup does not report is a missing binding when the session exists;
     // a session that does not exist is left to the caller's not-found path. An existence check that cannot answer refuses.
-    const unresolved = (identity: SessionIdentity | null): boolean => !identity || !resolveSessionIdentityId(identity.identity, identity.mode);
+    const unresolved = (identity: SessionIdentity | null): boolean => !identity || !resolveSessionIdentityId(identity.identity, null, identity.binding ?? null);
     const sessionExists = async (sessionId: string): Promise<boolean> => {
         // The catalog's own session read (SessionCatalog.getSession): any row means the session exists.
         let get: ((sessionId: string) => Promise<unknown>) | undefined;
@@ -432,7 +436,7 @@ export async function checkSessionInteraction(
         const denied = (why: string): never => refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: ${why}. Nothing was read or changed.`);
         let caller: SessionIdentity | null = null;
         try { caller = callerSessionId ? await lookup!.call(catalog, callerSessionId) : null; } catch { caller = null; }
-        const callerId = caller ? resolveSessionIdentityId(caller.identity, caller.mode) : null;
+        const callerId = caller ? resolveSessionIdentityId(caller.identity, null, caller.binding ?? null) : null;
         if (!caller || !callerId) denied("this session's identity could not be established");
         const callerOwnerBound = sessionIsOwnerBound(caller);
         if (!targetSessionId) {
@@ -467,6 +471,8 @@ export async function checkSessionInteraction(
         }
     }
     if (!target) return;
+    // A target whose stored name and pin do not resolve cannot be established: refused before any rule (fail closed).
+    if (unresolved(target)) unestablished(`${action} refused: the identity of session ${targetSessionId} could not be established.`);
     if (accessForm && access?.owner && principalMatchesIdentity(target, access.owner)) return;
     const targetIsUser = sessionIsOwnerBound(target);
     if (accessForm && !callerSessionId) {
@@ -479,11 +485,13 @@ export async function checkSessionInteraction(
     if (callerSessionId && !caller && SESSION_MESSAGE_KINDS.has(kind)) {
         refuse(`${action} refused: the identity of session ${callerSessionId} could not be established.`);
     }
+    // A calling session the catalog knows whose stored name and pin do not resolve: refused, never a sessionless default.
+    if (caller && unresolved(caller)) unestablished(`${action} refused: the identity of session ${callerSessionId} could not be established.`);
     // No calling session (or, for a kind that is not a message, none the catalog knows) acts as a session of the default
     // identity, with no principal.
     const callerParty: InteractionParty = caller
         ? interactionParty(caller, callerSessionId!)
-        : { identityMode: null, identityId: identityRegistry().defaultIdentity().id };
+        : sessionlessParty();
     if (interactionAllowed(callerParty, interactionParty(target, targetSessionId), kind, opts.settings)) return;
     if (targetIsUser) {
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
@@ -503,12 +511,14 @@ export async function checkSessionInteraction(
 export const SESSION_IDENTITY_ROW: unique symbol = Symbol("pilotswarm.sessionIdentityRow");
 export interface SessionIdentityRow {
     identityId: string | null;
+    /** The tree's provider pin (CMS 0121); resolved with identityId, never the mode. */
+    binding?: string | null;
     identity: { provider: string; subject: string } | null;
 }
 
 export function filterIdentityVisibleSessions<T extends {
     sessionId: string; rootSessionId?: string | null; identityMode?: string | null; identityId?: string | null;
-    identity?: { provider?: string | null; subject?: string | null } | null;
+    identityBinding?: string | null; identity?: { provider?: string | null; subject?: string | null } | null;
 }>(
     rows: T[],
     callerIdentity: SessionIdentity | null | undefined,
@@ -516,7 +526,7 @@ export function filterIdentityVisibleSessions<T extends {
 ): T[] {
     const caller: InteractionParty = callerIdentity
         ? interactionParty(callerIdentity, callerIdentity.rootSessionId || "")
-        : { identityMode: null, identityId: identityRegistry().defaultIdentity().id };
+        : sessionlessParty();
     const callerRoot = callerIdentity?.rootSessionId || null;
     return rows.filter((row) => {
         const root = row.rootSessionId || row.sessionId;
@@ -526,6 +536,8 @@ export function filterIdentityVisibleSessions<T extends {
         return interactionAllowed(caller, {
             identityMode: row.identityMode ?? null,
             identityId: stored ? stored.identityId : row.identityId ?? (ownTree ? callerIdentity!.identity ?? null : null),
+            // The row's own pin; a row of the caller's tree shares the caller's (one binding per tree). No pin: unresolved.
+            binding: stored ? stored.binding ?? null : row.identityBinding ?? (ownTree ? callerIdentity!.binding ?? null : null),
             // Without the stored binding, a row of another tree is still another principal's tree.
             identity: stored ? stored.identity : row.identity ?? (ownTree
                 ? { provider: callerIdentity!.provider, subject: callerIdentity!.subject }
@@ -546,15 +558,10 @@ export function identityDenialFor(
     opts?: { isShareOrVisibility?: boolean },
 ): string | null {
     if (!identity) return null;
-    const id = resolveSessionIdentityId(identity.identity, identity.mode);
-    const registered = id ? identityRegistry().get(id) : null;
-    const decision = sessionSharingFor(identity.identity, identity.mode);
-    // A row whose identity cannot be established: a named identity is private (fail closed); a legacy row is private
-    // and owner-bound when its mode says so.
-    const privateTree = decision
-        ? !decision.allowed
-        : identity.mode === "user" || !isLegacyIdentityName(identity.identity);
-    const ownerBound = registered ? registered.ownerBound : identity.mode === "user";
+    const registered = boundSessionIdentity(identity);
+    // A row whose name and pin do not resolve is private and owner-bound (fail closed): nobody shares or reaches it.
+    const privateTree = registered ? registered.ownerBound || registered.sharing === "private" : true;
+    const ownerBound = registered ? registered.ownerBound : true;
     if (opts?.isShareOrVisibility && privateTree) return "Identity sessions cannot be shared.";
     if (!ownerBound) return null;
     if (opts?.isShareOrVisibility) return "Identity sessions cannot be shared.";
@@ -568,24 +575,22 @@ export function isLegacyIdentityName(stored: string | null | undefined): boolean
 }
 
 /**
- * The sharing policy of a stored identity name under this process's sealed registry: "private" for an owner-bound or
- * private identity, "allowed" otherwise. A named identity that does not resolve (not registered here, or its mode
- * disagrees) is "private": it keeps no share permissions. A legacy row that does not resolve returns null (its
- * mode-based rules apply); one whose pin resolves follows the pinned identity.
+ * The sharing policy of a stored identity (name and pin) under this process's sealed registry: "private" for an
+ * owner-bound or private identity, "allowed" otherwise. A row that does not resolve is "private" (fail closed): it
+ * keeps no share permissions. `mode` is accepted only so existing callers compile; it decides nothing.
  */
-export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined): "allowed" | "private" | null {
-    const decision = sessionSharingFor(stored, mode);
-    if (!decision) return isLegacyIdentityName(stored) ? null : "private";
-    return decision.allowed ? "allowed" : "private";
+export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): "allowed" | "private" {
+    const decision = sessionSharingFor(stored, mode, binding);
+    return decision?.allowed ? "allowed" : "private";
 }
 
 /**
- * The one sharing decision of a stored session identity: the current policy of the exact identity the row resolves to
- * (its own name, or a legacy sentinel through the CMS pin; children store their root's). Private (or owner-bound) gives
- * the identity's registered reason. Null when the identity cannot be established: never another identity's policy.
+ * The one sharing decision of a stored session identity: the current policy of the exact identity its name and pin
+ * resolve to (children store their root's). Private (or owner-bound) gives the identity's registered reason. Null when
+ * the identity cannot be established: never another identity's policy.
  */
-export function sessionSharingFor(stored: string | null | undefined, mode: string | null | undefined): SessionSharing | null {
-    const id = resolveSessionIdentityId(stored, mode);
+export function sessionSharingFor(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): SessionSharing | null {
+    const id = resolveSessionIdentityId(stored, mode, binding);
     const entry = id ? identityRegistry().get(id) : null;
     if (!entry) return null;
     if (!entry.ownerBound && entry.sharing !== "private") return SHARING_ALLOWED;
@@ -600,14 +605,12 @@ export function sessionSharingFor(stored: string | null | undefined, mode: strin
  */
 export function sharingRefusalFor(identity: SessionIdentity | null | undefined): IdentitySessionError | null {
     if (!identity) return null;
-    const decision = sessionSharingFor(identity.identity, identity.mode);
-    if (decision) {
-        if (decision.allowed) return null;
-        const entry = identityRegistry().get(resolveSessionIdentityId(identity.identity, identity.mode)!)!;
-        return new SharingDisabledError(entry.id, entry.label, decision);
-    }
-    // Developer default pending Architect (Q2): an unresolved identity is IDENTITY_UNAVAILABLE (409).
-    return identity.mode === "user" || !isLegacyIdentityName(identity.identity) ? identityBindError(IDENTITY_UNAVAILABLE) : null;
+    const entry = boundSessionIdentity(identity);
+    // A row whose name and pin do not resolve cannot be shared (IDENTITY_UNAVAILABLE 409), whatever its stored mode.
+    if (!entry) return identityBindError(IDENTITY_UNAVAILABLE);
+    const decision = sessionSharingFor(identity.identity, null, identity.binding ?? null)!;
+    if (decision.allowed) return null;
+    return new SharingDisabledError(entry.id, entry.label, decision);
 }
 
 /**
@@ -618,12 +621,12 @@ export function applyIdentitySharing<T extends { visibility: string; viewerShare
     access: T,
     stored: string | null | undefined,
     mode: string | null | undefined,
+    binding?: string | null,
 ): T {
-    const sharing = identitySharingFor(stored, mode);
-    if (sharing === null) return access;
+    const sharing = identitySharingFor(stored, mode, binding);
     // The typed decision and the identity's display fields, for a viewer the access rules already let see the session.
-    const decision = sessionSharingFor(stored, mode);
-    const entry = decision ? identityRegistry().get(resolveSessionIdentityId(stored, mode)!) : null;
+    const decision = sessionSharingFor(stored, mode, binding);
+    const entry = decision ? identityRegistry().get(resolveSessionIdentityId(stored, mode, binding)!) : null;
     const typed = decision && entry ? { sharingDecision: decision, identityId: entry.id, identityLabel: entry.label } : {};
     if (sharing === "allowed") return { ...access, sharing, ...typed };
     return { ...access, sharing, ...typed, visibility: "private", viewerShareAccess: null };
@@ -1043,7 +1046,12 @@ export async function authorizeWorkflowStepParent(
         throw new IdentitySessionError("Spawn under refused: the session identity lookup failed.");
     }
     if (!identity) throw new IdentitySessionError(`Spawn under refused: session ${parentSessionId} has no known identity mode.`);
-    if (identity.mode !== "user") return null;
+    const bound = boundSessionIdentity(identity);
+    if (!bound) {
+        throw new IdentitySessionError(`Spawn under refused: the identity of session ${parentSessionId} could not be established.`,
+            IDENTITY_LOOKUP_UNAVAILABLE, 503);
+    }
+    if (!bound.ownerBound) return null;
     if (!row || row.deletedAt || row.sessionKind !== "workflow" || !principalMatchesIdentity(identity, owner)
         || String(owner?.provider ?? "") !== identity.provider || String(owner?.subject ?? "") !== identity.subject) {
         throw new IdentitySessionError(
@@ -1069,7 +1077,7 @@ export async function assertWorkflowStepRow(
     } catch {
         identity = null;
     }
-    if (!row || row.parentSessionId !== parentSessionId || !identity || identity.mode !== "user"
+    if (!row || row.parentSessionId !== parentSessionId || !identity || boundSessionIdentity(identity)?.ownerBound !== true
         || identity.provider !== expected.provider || identity.subject !== expected.subject
         || treeRoot(identity, sessionId) !== expected.rootSessionId) {
         throw new IdentitySessionError(

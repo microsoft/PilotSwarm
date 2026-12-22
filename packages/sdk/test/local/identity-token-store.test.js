@@ -24,6 +24,7 @@ import { resolveIdentityTokenResources } from "../../dist/identity-token-resourc
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { runMigrations } from "../../dist/pg-migrator.js";
 import { admittedUserRootCreates, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidtok_${Date.now().toString(36)}`;
@@ -97,7 +98,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0113)", () => {
         managed = sid("managed");
         await catalog.createSession(tree, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         await catalog.createSession(child, { model: "m", parentSessionId: tree, owner: ownerInfo(OWNER) });
-        await catalog.createSession(managed, { model: "m", owner: ownerInfo(OWNER) });
+        await catalog.createSession(managed, { model: "m", owner: ownerInfo(OWNER), ...rootBinding() });
     });
 
     afterAll(async () => {

@@ -21,6 +21,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
@@ -246,9 +247,9 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             const child = `${schema}-child`;
             const other = `${schema}-other`;
             const group = `${schema}-group`;
-            await catalog.createSession(root, { model: "m", owner: alice });
+            await catalog.createSession(root, { model: "m", owner: alice, ...rootBinding() });
             await catalog.createSession(child, { model: "m", parentSessionId: root, owner: alice });
-            await catalog.createSession(other, { model: "m", owner: bob, visibility: "shared_read" });
+            await catalog.createSession(other, { model: "m", owner: bob, visibility: "shared_read", ...rootBinding() });
             await expect(catalog.createSession(`${schema}-user`, { model: "m", owner: alice, identityMode: "user" }))
                 .rejects.toMatchObject({ code: "IDENTITY_SESSIONS_DISABLED" });
             await catalog.updateSession(root, { state: "running", title: "Root" });

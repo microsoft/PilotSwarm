@@ -13,7 +13,7 @@
 
 import { readCreateSelector } from "./identity-selector.js";
 import { discoveryContext, identityBindError, identityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
-import { assertSignalTarget, resolveSessionIdentityId, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
+import { assertSignalTarget, resolveSessionIdentityId, rowCompatIdentityMode, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LATEST_VERSION,
@@ -281,11 +281,11 @@ const { SqliteProvider, Client } = require("duroxide");
  * The bound identity of a session row as non-secret display fields: id, label, immutability and the sharing decision of
  * its current policy (sessionSharingFor). All absent when the identity cannot be resolved: a client reads that as unknown.
  */
-function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true; sharing?: SessionSharing } {
+function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null; identityBinding?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true; sharing?: SessionSharing } {
     if (row.identityMode == null && row.identityId == null) return {};
-    const id = resolveSessionIdentityId(row.identityId ?? null, row.identityMode ?? null);
+    const id = resolveSessionIdentityId(row.identityId ?? null, null, row.identityBinding ?? null);
     const identity = id ? identityRegistry().get(id) : null;
-    const sharing = identity ? sessionSharingFor(row.identityId ?? null, row.identityMode ?? null) : null;
+    const sharing = identity ? sessionSharingFor(row.identityId ?? null, null, row.identityBinding ?? null) : null;
     return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true, ...(sharing ? { sharing } : {}) } : {};
 }
 
@@ -688,8 +688,8 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
-        identityMode: row.identityMode === "user" ? "user" : "default",
-        identityOwner: row.identityMode === "user" ? (row.identity ?? null) : null,
+        identityMode: rowCompatIdentityMode(row),
+        identityOwner: rowCompatIdentityMode(row) === "user" ? (row.identity ?? null) : null,
         ...boundIdentityFields(row),
     };
 }
@@ -1181,7 +1181,7 @@ function identityRowShownTo(viewerProvider: string, viewerSubject: string): (row
     return (row: any): boolean => {
         if (row?.identityRootAgrees === false) return false;
         if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
-        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, "default"));
+        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, null, row?.identityBinding ?? null));
         if (!entry) return false;
         if (!entry.ownerBound && entry.sharing !== "private") return true;
         return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;

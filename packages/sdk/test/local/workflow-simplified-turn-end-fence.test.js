@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const NX1 = "nx-1111111111111111111111111111111111111111";
@@ -34,7 +35,7 @@ async function outcomes(sessionId) {
 
 async function startedTurn(turn = 5) {
     const s = sid();
-    await catalog.createSession(s, { model: "m" });
+    await catalog.createSession(s, { model: "m", ...rootBinding() });
     expect(await catalog.turnStart(s, turn)).toMatchObject({ stopped: false });
     return s;
 }

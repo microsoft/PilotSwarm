@@ -141,7 +141,8 @@ function fixture(t, { rows = {} } = {}) {
         "m-child": { mode: "default", parent: "m-root" }, ...rows };
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id].mode, provider: ROWS[id].mode === "user" ? "test" : null,
-            subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].parent ?? id } : null,
+            subject: ROWS[id].mode === "user" ? "alice" : null, rootSessionId: ROWS[id].parent ?? id,
+            identity: ROWS[id].mode, binding: ROWS[id].mode === "user" ? "owner-token-broker" : "ambient" } : null,
         getSession: async (id) => { if (ROWS[id]?.unreadable) throw new Error("catalog read failed"); return ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running",
             status: "running", isSystem: false, parentSessionId: ROWS[id].parent ?? null, rootSessionId: ROWS[id].parent ?? id } : null; },
         getSessionCapabilities: async () => ({ revision: 1, selections: state.selections }),

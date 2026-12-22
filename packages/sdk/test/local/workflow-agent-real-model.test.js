@@ -56,6 +56,7 @@ import { createWorkflowAgentResolver } from "../../src/workflow/agent-resolver.t
 import { createWorkflow, applyWorkflowUpdate } from "../../src/workflow/service.ts";
 import { WORKFLOW_CONTROLLER_VERSION } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const OWNER = { provider: "test", subject: "workflow-real-model", email: null, displayName: null };
 const ACTOR = { kind: "system", name: "workflow-real-model-test" };
@@ -245,7 +246,7 @@ async function scenario(ctx, plan, receipt) {
     const host = { catalog: ctx.catalog, store: ctx.store, duroxideClient: ctx.duroxide,
         resolveAgent: createWorkflowAgentResolver({ catalog: ctx.catalog }) };
     const parent = randomUUID();
-    await ctx.catalog.createSession(parent, { owner: ctx.owner, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}) });
+    await ctx.catalog.createSession(parent, { owner: ctx.owner, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}), ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(host, {
         workflowSessionId, parentSessionId: parent, yaml: reviewWorkflow(ctx.reviewer), actor: ACTOR, operationId: "create",

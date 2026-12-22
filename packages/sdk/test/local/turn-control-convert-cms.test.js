@@ -19,6 +19,7 @@ import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 
@@ -32,7 +33,7 @@ const alice = { kind: "user", provider: "dev", subject: "alice" };
 
 async function newSession() {
     const id = sid();
-    await catalog.createSession(id, { model: "m" });
+    await catalog.createSession(id, { model: "m", ...rootBinding() });
     return id;
 }
 
@@ -142,7 +143,7 @@ describe("a steer that replaces a queued message (migration 0083)", () => {
         const revived = await newSession();
         await catalog.turnStart(revived, 0, [prompt("old lifetime", ["x5"])], "w");
         await catalog.softDeleteSession(revived);
-        await catalog.createSession(revived, { model: "m" });
+        await catalog.createSession(revived, { model: "m", ...rootBinding() });
         await catalog.turnStart(revived, 0, [prompt("new lifetime", ["y5"])], "w");
         expect(await convert(revived, "x5")).toEqual({ refused: "already_received" });
     }, TIMEOUT);

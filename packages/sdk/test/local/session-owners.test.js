@@ -6,6 +6,7 @@ import { createInspectTools } from "../../src/index.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -51,6 +52,7 @@ describe("session owner catalog", () => {
                     email: "first@example.com",
                     displayName: "First Seen",
                 },
+                ...rootBinding(),
             });
             // A later sighting with real display fields REFRESHES them
             // (update-on-sighting) — one row, latest non-null values win.
@@ -61,6 +63,7 @@ describe("session owner catalog", () => {
                     email: "second@example.com",
                     displayName: "Second Seen",
                 },
+                ...rootBinding(),
             });
 
             const { rows: users } = await directQuery(
@@ -76,6 +79,7 @@ describe("session owner catalog", () => {
             // NOT wipe the existing values.
             await catalog.createSession(thirdSessionId, {
                 owner: { provider: "test", subject, email: null, displayName: null },
+                ...rootBinding(),
             });
             const { rows: afterNull } = await directQuery(
                 env,
@@ -111,6 +115,7 @@ describe("session owner catalog", () => {
                     email: "first-owner@example.com",
                     displayName: "First Owner",
                 },
+                ...rootBinding(),
             });
             await catalog.createSession(parentId, {
                 owner: {
@@ -119,6 +124,7 @@ describe("session owner catalog", () => {
                     email: "second-owner@example.com",
                     displayName: "Second Owner",
                 },
+                ...rootBinding(),
             });
             await catalog.createSession(childId, { parentSessionId: parentId });
             await catalog.createSession(systemChildId, { parentSessionId: parentId, isSystem: true });
@@ -167,6 +173,7 @@ describe("session owner catalog", () => {
                     email: "managed@example.com",
                     displayName: "Managed Owner",
                 },
+                ...rootBinding(),
             });
 
             await mgmt.start();
@@ -202,9 +209,9 @@ describe("session owner catalog", () => {
                 email: "stats-owner@example.com",
                 displayName: "Stats Owner",
             };
-            await catalog.createSession(firstSessionId, { model: "model-a", reasoningEffort: "medium", owner });
-            await catalog.createSession(secondSessionId, { model: "model-b", reasoningEffort: "xhigh", owner });
-            await catalog.createSession(unownedSessionId, { model: "model-a" });
+            await catalog.createSession(firstSessionId, { model: "model-a", reasoningEffort: "medium", owner, ...rootBinding() });
+            await catalog.createSession(secondSessionId, { model: "model-b", reasoningEffort: "xhigh", owner, ...rootBinding() });
+            await catalog.createSession(unownedSessionId, { model: "model-a", ...rootBinding() });
             await catalog.upsertSessionMetricSummary(firstSessionId, {
                 tokensInputIncrement: 100,
                 tokensOutputIncrement: 25,
@@ -255,8 +262,9 @@ describe("session owner catalog", () => {
                     email: "owner-filter@example.com",
                     displayName: "Owner Filter",
                 },
+                ...rootBinding(),
             });
-            await catalog.createSession(otherSessionId, { model: "model-b" });
+            await catalog.createSession(otherSessionId, { model: "model-b", ...rootBinding() });
             await catalog.upsertSessionMetricSummary(ownerSessionId, {
                 tokensInputIncrement: 120,
                 tokensCacheReadIncrement: 60,

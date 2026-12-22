@@ -23,9 +23,10 @@ function createRuntime(rows) {
         async getSession(sessionId) {
             return sessions.get(sessionId) ?? null;
         },
-        // Session messaging needs both parties' stored identities: every session here is a default-mode root.
+        // Session messaging needs both parties' stored identities: every session here is a root of the registered
+        // default, stored by its name and its built-in (ambient) pin.
         async getSessionIdentity(sessionId) {
-            return sessions.has(sessionId) ? { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: null } : null;
+            return sessions.has(sessionId) ? { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" } : null;
         },
     };
     const duroxideClient = {

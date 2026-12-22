@@ -13,6 +13,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider, PilotSwarmManagementClient } from "../../src/index.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -57,7 +58,7 @@ describe("CMS migration 0110 — getSessionEvents after_seq = 0 forward paging",
             await mgmt.start();
 
             const sessionId = `after-seq-zero-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await seedEvents(env.store, env.cmsSchema, sessionId, 100);
 
             // 1. Unfiltered (3-arg overload): omitted afterSeq returns latest 40 (ordinals 61..100)

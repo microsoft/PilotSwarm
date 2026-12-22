@@ -28,6 +28,7 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.PS_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
@@ -76,9 +77,9 @@ describe("session group placements (0034)", () => {
         aliceChild = `${aliceRoot}-child`;
         systemRoot = `sess-system-${Date.now()}`;
 
-        await catalog.createSession(aliceRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(aliceRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.createSession(aliceChild, { model: "m", parentSessionId: aliceRoot, owner: ALICE });
-        await catalog.createSession(systemRoot, { model: "m", isSystem: true });
+        await catalog.createSession(systemRoot, { model: "m", isSystem: true, ...rootBinding() });
         await catalog.grantSessionShare(aliceRoot, BOB, "write", ALICE);
         await catalog.grantSessionShare(aliceRoot, CAROL, "read", ALICE);
 
@@ -174,7 +175,7 @@ describe("session group placements (0034)", () => {
 
     it("cross-user group targets are rejected in both modes, indistinguishably from missing groups", async () => {
         const bobRoot = `sess-bob-${Date.now()}`;
-        await catalog.createSession(bobRoot, { model: "m", owner: BOB });
+        await catalog.createSession(bobRoot, { model: "m", owner: BOB, ...rootBinding() });
 
         await expect(catalog.placeSessionsInGroup(viewer(BOB, false), [bobRoot], gAlice))
             .rejects.toThrow(/not found or is not owned/i);
@@ -187,14 +188,14 @@ describe("session group placements (0034)", () => {
 
     it("createSession with a foreign group fails structurally and rolls back the session row", async () => {
         const badCreate = `sess-bad-create-${Date.now()}`;
-        await expect(catalog.createSession(badCreate, { model: "m", owner: BOB, groupId: gAlice }))
+        await expect(catalog.createSession(badCreate, { model: "m", owner: BOB, groupId: gAlice, ...rootBinding() }))
             .rejects.toThrow(/not found or is not owned/i);
         expect(await catalog.getSession(badCreate)).toBeNull();
     });
 
     it("createSession with the creator's own group places the root in the same transaction", async () => {
         const grouped = `sess-grouped-${Date.now()}`;
-        await catalog.createSession(grouped, { model: "m", owner: ALICE, groupId: gAlice2 });
+        await catalog.createSession(grouped, { model: "m", owner: ALICE, groupId: gAlice2, ...rootBinding() });
         expect((await catalog.getSession(grouped, placement(ALICE))).groupId).toBe(gAlice2);
     });
 
@@ -264,7 +265,7 @@ describe("session group placements (0034)", () => {
 
     it("hard session delete cascades placements", async () => {
         const hardRoot = `sess-hard-${Date.now()}`;
-        await catalog.createSession(hardRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(hardRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.placeSessionsInGroup(viewer(ALICE), [hardRoot], gAlice);
         expect(await placementRows(`root_session_id = $1`, [hardRoot])).toHaveLength(1);
 
@@ -277,7 +278,7 @@ describe("session group placements (0034)", () => {
 
     it("two conflicting concurrent places upsert-resolve to exactly one placement", async () => {
         const concRoot = `sess-conc-${Date.now()}`;
-        await catalog.createSession(concRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(concRoot, { model: "m", owner: ALICE, ...rootBinding() });
 
         const [a, b] = await Promise.all([
             catalog.placeSessionsInGroup(viewer(ALICE), [concRoot], gAlice),
@@ -295,7 +296,7 @@ describe("session group placements (0034)", () => {
         const gRace = `g-race-${Date.now()}`;
         const raceRoot = `sess-race-${Date.now()}`;
         await catalog.createSessionGroup({ groupId: gRace, title: "Race group", owner: ALICE });
-        await catalog.createSession(raceRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(raceRoot, { model: "m", owner: ALICE, ...rootBinding() });
 
         const client = await rawPool.connect();
         try {

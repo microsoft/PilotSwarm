@@ -10,7 +10,7 @@ import {
     registerIdentity, registerInteractionPolicy, ambientProvider, ownerTokenBrokerProvider,
     resetIdentityRegistryForTests, sealIdentityRegistry, identityRegistry, declareToolIdentity, declareMcpToolIdentities,
     declaredToolIdentities, declaredToolIdentityBindings, validateToolIdentityDeclarations, admitIdentityRoot,
-    publishMcpToolPolicy, mcpTransportBindingOf,
+    publishMcpToolPolicy, mcpTransportBindingOf, rootIdentityBinding,
 } from "../../dist/identity-registry.js";
 import { identityPlatformRefusal } from "../../dist/identity-base.js";
 import { legacyIdentityPins } from "../../dist/identity-sessions.js";
@@ -92,7 +92,7 @@ export function defaultIdentityFakes(base) {
     if (!base || typeof base !== "object") throw new TypeError("defaultIdentityFakes needs an object");
     const has = IDENTITY_API.filter((name) => name in base);
     if (has.length) throw new Error(`defaultIdentityFakes: the base already has the identity API (${has.join(", ")})`);
-    const answer = (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default" });
+    const answer = (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" });
     base.getSessionIdentity = async (id) => answer(id);
     base.getSessionIdentities = async (ids) => new Map([...ids].map((id) => [id, answer(id)]));
     return base;
@@ -155,7 +155,7 @@ function admittedUserRoot(sessionId, opts) {
     } catch {
         return opts;
     }
-    return { ...opts, identityId: bound.id, identityAdmission: admitIdentityRoot(sessionId, bound.id) };
+    return { ...opts, identityId: bound.id, identityPin: rootIdentityBinding(bound.id)?.identityPin ?? null, identityAdmission: admitIdentityRoot(sessionId, bound.id) };
 }
 
 /**

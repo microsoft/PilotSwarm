@@ -41,7 +41,8 @@ const STATIC_DESCRIPTION = "Call the Example REST API authenticated as the Examp
 const identityOf = (id) => {
     const r = ROWS[id];
     if (!r) return null;
-    return { mode: r.mode, provider: r.mode === "user" ? ALICE.provider : null, subject: r.mode === "user" ? ALICE.subject : null, rootSessionId: r.root };
+    return { mode: r.mode, provider: r.mode === "user" ? ALICE.provider : null, subject: r.mode === "user" ? ALICE.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: r.mode === "user" ? "owner-token-broker" : "ambient" };
 };
 const catalog = () => ({
     cmsSchema: "cms_acts_as",

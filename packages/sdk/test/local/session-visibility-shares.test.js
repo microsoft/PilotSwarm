@@ -21,6 +21,7 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `t0029_${Date.now().toString(36)}`;
@@ -53,11 +54,11 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
         sharedWriteRoot = `sess-swrite-${Date.now()}`;
         systemRoot = `sess-system-${Date.now()}`;
 
-        await catalog.createSession(privateRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(privateRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.createSession(privateChild, { model: "m", parentSessionId: privateRoot, owner: ALICE });
-        await catalog.createSession(sharedReadRoot, { model: "m", owner: ALICE, visibility: "shared_read" });
-        await catalog.createSession(sharedWriteRoot, { model: "m", owner: ALICE, visibility: "shared_write" });
-        await catalog.createSession(systemRoot, { model: "m", isSystem: true });
+        await catalog.createSession(sharedReadRoot, { model: "m", owner: ALICE, visibility: "shared_read", ...rootBinding() });
+        await catalog.createSession(sharedWriteRoot, { model: "m", owner: ALICE, visibility: "shared_write", ...rootBinding() });
+        await catalog.createSession(systemRoot, { model: "m", isSystem: true, ...rootBinding() });
 
         // Targeted grants on the PRIVATE tree: bob writes, carol reads.
         await catalog.grantSessionShare(privateRoot, BOB, "write", ALICE);
@@ -97,7 +98,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
         expect((await catalog.getSession(sharedWriteRoot)).visibility).toBe("shared_write");
 
         const junk = `sess-junk-${Date.now()}`;
-        await catalog.createSession(junk, { model: "m", owner: ALICE, visibility: "everything" });
+        await catalog.createSession(junk, { model: "m", owner: ALICE, visibility: "everything", ...rootBinding() });
         expect((await catalog.getSession(junk)).visibility).toBe("private");
     });
 
@@ -106,7 +107,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
     it("setSessionVisibility on a CHILD applies to the root", async () => {
         const tree = `sess-vischild-${Date.now()}`;
         const child = `${tree}-c`;
-        await catalog.createSession(tree, { model: "m", owner: ALICE });
+        await catalog.createSession(tree, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.createSession(child, { model: "m", parentSessionId: tree, owner: ALICE });
 
         await catalog.setSessionVisibility(child, "shared_read");
@@ -117,7 +118,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
 
     it("maps system sharing refusal to a stable 409 and still allows revocation", async () => {
         const protectedRoot = `sess-protected-${Date.now()}`;
-        await catalog.createSession(protectedRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(protectedRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.grantSessionShare(protectedRoot, BOB, "read", ALICE);
         await catalog.updateSession(protectedRoot, { isSystem: true });
 
@@ -184,7 +185,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
         expect(await catalog.getSessionAccess("sess-does-not-exist", viewer(ALICE))).toBeNull();
 
         const doomed = `sess-doomed-${Date.now()}`;
-        await catalog.createSession(doomed, { model: "m", owner: ALICE });
+        await catalog.createSession(doomed, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.softDeleteSession(doomed);
         expect(await catalog.getSessionAccess(doomed, viewer(ALICE))).toBeNull();
     });
@@ -283,7 +284,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
     it("adopts an email-keyed grant when the grantee first signs in", async () => {
         const EVE = persona("eve"); // real principal: subject 'eve', email 'eve@dev.local'
         const adoptRoot = `sess-adopt-${Date.now()}`;
-        await catalog.createSession(adoptRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(adoptRoot, { model: "m", owner: ALICE, ...rootBinding() });
 
         // Alice grants by EMAIL before eve has ever signed in — the grant
         // path stores what it was typed (placeholder subject = the email).
@@ -298,7 +299,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
         expect(before.viewerShareAccess).toBeNull();
 
         // First sighting: eve's first session create carries her email.
-        await catalog.createSession(`sess-eve-${Date.now()}`, { model: "m", owner: EVE });
+        await catalog.createSession(`sess-eve-${Date.now()}`, { model: "m", owner: EVE, ...rootBinding() });
 
         // The grant now binds to the real principal, keyed by her subject.
         const after = await catalog.getSessionAccess(adoptRoot, viewer(EVE));
@@ -311,14 +312,14 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
     it("keeps the stronger access when placeholder and real grants overlap", async () => {
         const FRANK = persona("frank");
         const overlapRoot = `sess-overlap-${Date.now()}`;
-        await catalog.createSession(overlapRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(overlapRoot, { model: "m", owner: ALICE, ...rootBinding() });
 
         // Real-keyed read grant AND an email-keyed write grant on the same tree.
         await catalog.grantSessionShare(overlapRoot, { provider: "dev", subject: FRANK.subject, email: null, displayName: null }, "read");
         await catalog.grantSessionShare(overlapRoot, { provider: "dev", subject: FRANK.email, email: null, displayName: null }, "write");
 
         // First sighting merges the placeholder; write (the stronger) wins.
-        await catalog.createSession(`sess-frank-${Date.now()}`, { model: "m", owner: FRANK });
+        await catalog.createSession(`sess-frank-${Date.now()}`, { model: "m", owner: FRANK, ...rootBinding() });
         const after = await catalog.getSessionAccess(overlapRoot, viewer(FRANK));
         expect(after.viewerShareAccess).toBe("write");
         const shares = await catalog.listSessionShares(overlapRoot);
@@ -329,12 +330,12 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
     it("a share grant cannot overwrite an existing user's directory name/email", async () => {
         const VICTIM = persona("victim"); // display "Victim", email "victim@dev.local"
         // Victim's own sighting establishes their directory identity.
-        await catalog.createSession(`sess-victim-${Date.now()}`, { model: "m", owner: VICTIM });
+        await catalog.createSession(`sess-victim-${Date.now()}`, { model: "m", owner: VICTIM, ...rootBinding() });
 
         // Attacker (Alice) grants on her OWN session, targeting the victim with
         // forged display fields — the pre-0033 directory-tampering vector.
         const attackRoot = `sess-attack-${Date.now()}`;
-        await catalog.createSession(attackRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(attackRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.grantSessionShare(
             attackRoot,
             { provider: VICTIM.provider, subject: VICTIM.subject, email: "evil@attacker.test", displayName: "IT Admin" },
@@ -355,7 +356,7 @@ describe.skipIf(!DATABASE_URL)("session visibility + shares (0029)", () => {
     it("a grant to a never-seen user creates a display-less directory placeholder", async () => {
         const GHOST = persona("ghostuser"); // never sighted
         const root = `sess-ghost-${Date.now()}`;
-        await catalog.createSession(root, { model: "m", owner: ALICE });
+        await catalog.createSession(root, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.grantSessionShare(
             root,
             { provider: GHOST.provider, subject: GHOST.subject, email: "spoof@x.test", displayName: "Fake Name" },

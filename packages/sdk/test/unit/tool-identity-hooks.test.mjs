@@ -188,7 +188,7 @@ function managerFixture(t) {
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => {
             lookups.push(id);
-            return ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id] } : null;
+            return ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id], binding: "ambient" } : null;
         },
         getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running",
             status: "running", isSystem: false } : null,

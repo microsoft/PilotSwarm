@@ -15,6 +15,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual, assertGreaterOrEqual, assertNotNull } from "../helpers/assertions.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -42,8 +43,8 @@ describe("session footprint", () => {
         const { catalog } = await setup();
         const sessionId = randomUUID();
         const otherId = randomUUID();
-        await catalog.createSession(sessionId, {});
-        await catalog.createSession(otherId, {});
+        await catalog.createSession(sessionId, { ...rootBinding() });
+        await catalog.createSession(otherId, { ...rootBinding() });
 
         await catalog.recordEvents(sessionId, [
             { eventType: "user.message", data: { content: "start the watch" } },
@@ -88,7 +89,7 @@ describe("session footprint", () => {
     it("management footprint assembles axes and assesses degradation", { timeout: TIMEOUT }, async () => {
         const { catalog, mgmt } = await setup(true);
         const sessionId = randomUUID();
-        await catalog.createSession(sessionId, {});
+        await catalog.createSession(sessionId, { ...rootBinding() });
         await catalog.recordEvents(sessionId, [
             usage(150_000),
             { eventType: "session.compaction_start", data: {} },
@@ -123,7 +124,7 @@ describe("session footprint", () => {
     it("healthy session reads ok end to end", { timeout: TIMEOUT }, async () => {
         const { catalog, mgmt } = await setup(true);
         const sessionId = randomUUID();
-        await catalog.createSession(sessionId, {});
+        await catalog.createSession(sessionId, { ...rootBinding() });
         await catalog.recordEvents(sessionId, [
             { eventType: "user.message", data: { content: "hi" } },
             usage(30_000),
@@ -141,7 +142,7 @@ describe("session footprint", () => {
     it("starts without a recorded complete count as unknown, not failed", { timeout: TIMEOUT }, async () => {
         const { catalog, mgmt } = await setup(true);
         const sessionId = randomUUID();
-        await catalog.createSession(sessionId, {});
+        await catalog.createSession(sessionId, { ...rootBinding() });
         const events = [{ eventType: "user.message", data: { content: "hi" } }];
         // Six compactions started; only the first reported completion. The
         // trailing start is in-flight (age-gated), the rest are unknown.

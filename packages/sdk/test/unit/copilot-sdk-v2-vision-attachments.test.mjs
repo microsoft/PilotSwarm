@@ -247,7 +247,7 @@ function makeHarness(t, {
             getSessionIdentity: async (sessionId) => {
                 const row = Object.prototype.hasOwnProperty.call(identities, sessionId)
                     ? identities[sessionId]
-                    : { identity: "default", mode: "default", provider: null, subject: null, rootSessionId: sessionId };
+                    : { identity: "default", binding: "ambient", mode: "default", provider: null, subject: null, rootSessionId: sessionId };
                 if (row instanceof Error) throw row;
                 return row;
             },
@@ -774,8 +774,8 @@ for (const sdkVersion of ["v1", "v2"]) {
 const WORKER_TOKEN = "tok-worker";
 const ALICE = { provider: "aad", subject: "alice" };
 const DORA = { provider: "aad", subject: "dora" };
-const asMeRow = (id, identity = "user") => ({ identity, mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: id });
-const defaultRow = (id, identity = "default") => ({ identity, mode: "default", provider: null, subject: null, rootSessionId: id });
+const asMeRow = (id, identity = "user") => ({ identity, binding: "owner-token-broker", mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: id });
+const defaultRow = (id, identity = "default") => ({ identity, binding: "ambient", mode: "default", provider: null, subject: null, rootSessionId: id });
 // The pg driver's errors: an insufficient-privilege SQLSTATE (not transient) and a dropped connection (transient).
 const keyReadDenied = () => Object.assign(new Error("permission denied for function cms_get_user_github_copilot_key"), { code: "42501" });
 const keyReadDropped = () => new Error("Connection terminated unexpectedly");

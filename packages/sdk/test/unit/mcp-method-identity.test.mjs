@@ -134,7 +134,7 @@ async function tokenStore(token) {
  * caller with the same function the session manager uses. `fetch` is the network edge: it forwards the request the real
  * code built, headers unchanged, to the loopback server.
  */
-async function wire(t, { token = GOOD_TOKEN, stored = { mode: "user" } } = {}) {
+async function wire(t, { token = GOOD_TOKEN, stored = { mode: "user", identity: "user", binding: "owner-token-broker" } } = {}) {
     const loopback = await mcpServer(t);
     const tokens = await tokenStore(token);
     const storedIdentity = { current: stored };
@@ -154,7 +154,7 @@ async function wire(t, { token = GOOD_TOKEN, stored = { mode: "user" } } = {}) {
     assert.ok(delegation, "the delegation is on");
     const callerIdentity = async (sessionId) => {
         const row = await catalog.getSessionIdentity(sessionId);
-        return resolveSessionIdentityId(row.identity ?? null, row.mode ?? null);
+        return resolveSessionIdentityId(row.identity ?? null, null, row.binding ?? null);
     };
     const relay = relayModule.createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity });
     t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });

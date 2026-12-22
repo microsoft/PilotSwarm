@@ -33,6 +33,10 @@ function deployment(t, { userCanBind = () => true, clusterCanBind = () => true }
     return sealIdentityRegistry({ env: process.env });
 }
 
+/** The provider pin the CMS stores for a root of each identity these tests register: its built-in provider's key. */
+const PIN = { default: "ambient", cluster: "ambient", user: "owner-token-broker" };
+const pinOf = (r) => (r.identity ? PIN[r.identity] ?? null : null);
+
 /** A catalog that records every side effect; any token-store or grant read fails the test. */
 function recordingCatalog(rows = {}) {
     const writes = [];
@@ -48,12 +52,13 @@ function recordingCatalog(rows = {}) {
         },
         async getSession(id) {
             const r = records.get(id);
-            return r ? { sessionId: id, sessionKind: "agent", parentSessionId: r.parentSessionId ?? null, state: "pending", isSystem: false, owner: r.owner ?? null, identityMode: r.mode } : null;
+            return r ? { sessionId: id, sessionKind: "agent", parentSessionId: r.parentSessionId ?? null, state: "pending", isSystem: false, owner: r.owner ?? null, identityMode: r.mode,
+                ...(r.identity ? { identityId: r.identity, identityBinding: pinOf(r) } : {}) } : null;
         },
         async getSessionCreationConfig() { return null; },
         async getSessionIdentity(id) {
             const r = records.get(id);
-            return r ? { mode: r.mode, provider: r.owner?.provider ?? null, subject: r.owner?.subject ?? null, rootSessionId: id, identity: r.identity } : null;
+            return r ? { mode: r.mode, provider: r.owner?.provider ?? null, subject: r.owner?.subject ?? null, rootSessionId: id, identity: r.identity, binding: pinOf(r) } : null;
         },
         async updateSession() {},
         async recordEvents() {},
@@ -286,13 +291,23 @@ test("IDR-ROOT-1 the catalog makes no owner-bound parentless root without the cr
         assert.deepEqual(reached, [], `${label}: nothing read or written`);
     }
     for (const [label, sessionId, opts] of [
-        ["its own admission", "root-1", { identityId: "user", identityAdmission: admitIdentityRoot("root-1", "user") }],
-        ["an explicit trusted bootstrap", "root-1", { identityId: "user", trustedBootstrap: true }],
-        ["an ambient root", "root-3", { identityId: "cluster" }],
+        ["its own admission", "root-1", { identityId: "user", identityPin: "owner-token-broker", identityAdmission: admitIdentityRoot("root-1", "user") }],
+        ["an explicit trusted bootstrap", "root-1", { identityId: "user", identityPin: "owner-token-broker", trustedBootstrap: true }],
+        ["an ambient root", "root-3", { identityId: "cluster", identityPin: "ambient" }],
         ["a child (its parent is locked and checked in the transaction)", "child-1", { parentSessionId: "root-1" }],
     ]) {
         const { refused } = await attempt(sessionId, opts);
         assert.equal(refused?.code, "STORAGE_REACHED", label);
+    }
+    // BC14: an admitted root without its verified pin, or with another provider's, is refused before storage is reached.
+    for (const [label, sessionId, opts] of [
+        ["its own admission, no pin", "root-1", { identityId: "user", identityAdmission: admitIdentityRoot("root-1", "user") }],
+        ["an ambient root, no pin", "root-3", { identityId: "cluster" }],
+        ["an ambient root, the broker's pin", "root-3", { identityId: "cluster", identityPin: "owner-token-broker" }],
+    ]) {
+        const { refused, touched: reached } = await attempt(sessionId, opts);
+        assert.equal(refused?.code, "IDENTITY_BINDING_REQUIRED", label);
+        assert.deepEqual(reached, [], `${label}: nothing read or written`);
     }
     // The create boundary issues the admission for the root it bind-checked.
     const catalog = recordingCatalog();

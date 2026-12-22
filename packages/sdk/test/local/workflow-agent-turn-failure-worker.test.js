@@ -21,6 +21,7 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 480_000;
 /** The step's own deadline: far beyond what the test waits for. */
@@ -46,7 +47,7 @@ const STEP_YAML = JSON.stringify({
 
 async function startStep(catalog, store, duroxide) {
     const parent = randomUUID();
-    await catalog.createSession(parent, { owner: OWNER });
+    await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow({ catalog, store, duroxideClient: duroxide }, {
         workflowSessionId, parentSessionId: parent, yaml: STEP_YAML, actor: ACTOR, operationId: "create", publish: true,

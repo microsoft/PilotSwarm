@@ -28,7 +28,7 @@ function activities({ row = { sessionId: "parent", title: "Old", owner }, lineag
     const h = makeRunTurnHarness({
         turn,
         catalogExtras: {
-            getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }),
+            getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
             getSession: vi.fn(async id => id === "parent" ? row : null),
             workflowStore: () => ({
                 readWorkflowLineage: async () => lineage,
@@ -62,7 +62,7 @@ function mockClient() {
     const send = vi.fn(async () => {});
     vi.spyOn(PilotSwarmClient.prototype, "start").mockImplementation(async function () {
         this.duroxideClient = { enqueueEvent };
-        this._catalog = { getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id }) };
+        this._catalog = { getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) };
     });
     vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
     vi.spyOn(PilotSwarmClient.prototype, "listSessions").mockResolvedValue([]);

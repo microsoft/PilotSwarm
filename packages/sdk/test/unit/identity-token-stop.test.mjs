@@ -79,7 +79,7 @@ async function userFetchOver(broker, fetchImpl) {
     const { createIdentityUserFetch } = await loadUserFetch();
     return createIdentityUserFetch({
         broker,
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: BROKER_TREE, provider: OWNER.provider, subject: OWNER.subject }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: BROKER_TREE, provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" }),
         env: ENV, fetch: fetchImpl, log: () => {},
     })({ durableSessionId: "child-1", toolName: "example_rest" });
 }

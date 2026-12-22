@@ -155,7 +155,7 @@ describe("a native task's MCP access crosses the worker's dispatch; native tasks
         }, join(home, "session-state"));
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
         manager.setSessionCatalog({
-            getSessionIdentity: async (id) => id === "n-root" ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default" } : null,
+            getSessionIdentity: async (id) => id === "n-root" ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" } : null,
             getSession: async (id) => id === "n-root" ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
         });
         const configs = [];

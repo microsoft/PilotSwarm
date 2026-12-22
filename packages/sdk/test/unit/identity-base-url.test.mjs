@@ -124,7 +124,7 @@ async function wire() {
     const catalog = {
         identityTokenStore: () => store,
         recordEvents: async () => {},
-        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
         identityToolCallStore: () => auditStore,
     };
     const logs = [];
@@ -175,7 +175,7 @@ test("the broker's card input from a POST carries the URL but never the body; th
     const broker = { async getToken(req) { asked.push(req); return { token: "t", credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 60_000, lease: null }; }, async assertCurrent() {} };
     const env = { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_SESSIONS: "1" };
     const userFetch = tool.createIdentityUserFetch({ broker, env,
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" }),
         fetch: async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }), log: () => {} })({ ...inv, toolName: "example_rest" });
     await userFetch({ audience: FIXTURE_RESOURCE, describe: DESCRIBE }, QUERY_URL, { method: "POST", body: QUERY_BODY, headers: { "content-type": "application/json" } });
     assert.equal(asked.length, 1);

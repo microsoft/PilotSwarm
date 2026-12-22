@@ -29,6 +29,8 @@ export const IDENTITY_NOT_BINDABLE = "IDENTITY_NOT_BINDABLE";
 export const IDENTITY_UNAVAILABLE = "IDENTITY_UNAVAILABLE";
 export const IDENTITY_BINDING_IMMUTABLE = "IDENTITY_BINDING_IMMUTABLE";
 export const IDENTITY_BIND_CHECK_UNAVAILABLE = "IDENTITY_BIND_CHECK_UNAVAILABLE";
+/** Storage got a root without its exact registered name and matching built-in pin (a lost or wrong selection). */
+export const IDENTITY_BINDING_REQUIRED = "IDENTITY_BINDING_REQUIRED";
 /** START-ID: the caller is not the session's owner (caller = canBind principal = owner = credential owner). */
 export const IDENTITY_OWNER_MISMATCH = "IDENTITY_OWNER_MISMATCH";
 /** START-ID: a verified personal sign-in is required (401), or this connection cannot create on the person's behalf (403 variant). */
@@ -53,6 +55,7 @@ export const IDENTITY_ERROR_MESSAGES = Object.freeze({
     [IDENTITY_BIND_CHECK_UNAVAILABLE]: "Identity selection is temporarily unavailable.",
     [IDENTITY_OWNER_MISMATCH]: "You can create this session only for yourself.",
     [IDENTITY_USER_AUTHENTICATION_REQUIRED]: "A verified user sign-in is required to create this session.",
+    [IDENTITY_BINDING_REQUIRED]: "The session has no valid identity binding; nothing was created.",
 } as const);
 
 const IDENTITY_ERROR_STATUS: Readonly<Record<keyof typeof IDENTITY_ERROR_MESSAGES, number>> = Object.freeze({
@@ -64,6 +67,7 @@ const IDENTITY_ERROR_STATUS: Readonly<Record<keyof typeof IDENTITY_ERROR_MESSAGE
     [IDENTITY_BIND_CHECK_UNAVAILABLE]: 503,
     [IDENTITY_OWNER_MISMATCH]: 403,
     [IDENTITY_USER_AUTHENTICATION_REQUIRED]: 401,
+    [IDENTITY_BINDING_REQUIRED]: 409,
 });
 
 /** The fixed fix of a code, when it has one. */
@@ -907,6 +911,32 @@ export function systemSessionIdentityId(): string | null {
     const fallback = registry.defaultIdentity();
     const ambient = fallback.providerKind === "ambient" ? fallback : registry.legacyCandidate(LEGACY_DEFAULT_IDENTITY);
     return ambient?.id ?? null;
+}
+
+/** The exact name and verified provider pin a create boundary passes to storage for a root. */
+export interface RootIdentityBinding {
+    readonly identityId: string;
+    readonly identityPin: string;
+}
+
+/**
+ * The binding a create boundary passes to storage for a root it resolved to `identityId`: the name and the pin of the
+ * identity's provider as the sealed registry has it now. Null for an unregistered name. A custom provider's key is
+ * returned as is; storage refuses it (custom binding is disabled).
+ */
+export function rootIdentityBinding(identityId: string): RootIdentityBinding | null {
+    const identity = identityRegistry().get(identityId);
+    return identity ? Object.freeze({ identityId: identity.id, identityPin: identityProviderBindingKey(identity) }) : null;
+}
+
+/**
+ * A system (platform-started) root resolves its binding deliberately, never by an implicit default: the ambient
+ * identity systemSessionIdentityId names, with its built-in pin. Null when there is none (the create is refused).
+ */
+export function systemRootBinding(): RootIdentityBinding | null {
+    const id = systemSessionIdentityId();
+    const binding = id ? rootIdentityBinding(id) : null;
+    return binding && identityRegistry().bindingOf(binding.identityId, binding.identityPin) ? binding : null;
 }
 
 /** This process's sealed registry; the first read seals it (an SDK client without a worker or portal). */

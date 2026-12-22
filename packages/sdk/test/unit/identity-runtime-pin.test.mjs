@@ -19,8 +19,10 @@ import {
 } from "../../dist/identity-registry.js";
 import {
     sessionIsOwnerBound, signalTargetRefusal, sharingRefusalFor, interactionParty, interactionPartyRef,
-    dropIdentitySessionFacts, boundSessionIdentity,
+    dropIdentitySessionFacts, boundSessionIdentity, compatIdentityMode, rowCompatIdentityMode,
 } from "../../dist/identity-sessions.js";
+import { typedInputAuthority } from "../../dist/workflow/authority.js";
+import { WebhookStore } from "../../dist/webhook-store.js";
 
 const ALICE = Object.freeze({ provider: "entra", subject: "oid-alice" });
 
@@ -108,4 +110,61 @@ test("BC11: facts pass only for sessions whose bound identity is shareable and n
     const rows = Object.keys(stored).map((sessionId) => ({ sessionId }));
     const kept = await dropIdentitySessionFacts(catalog, rows);
     assert.deepEqual(kept.map((r) => r.sessionId), ["s1", "s2"]);
+});
+
+test("BC3/BC5/BC6: the compatibility projection is 'default' only for a resolved identity that is not owner-bound; NULL fails closed", () => {
+    for (const [name, r] of Object.entries(RESOLVED)) {
+        assert.equal(compatIdentityMode(r.identity, r.binding), name === "personal/broker" ? "user" : "default", name);
+    }
+    for (const [name, r] of Object.entries(UNRESOLVED)) assert.equal(compatIdentityMode(r.identity, r.binding), "user", name);
+    // A catalog SessionRow: only an explicit "default" projection is default; a NULL or unknown projection is private.
+    assert.equal(rowCompatIdentityMode({ identityMode: "default", identityId: "default" }), "default");
+    for (const r of [{ identityMode: null, identityId: null }, { identityMode: undefined, identityId: null }, { identityMode: "other", identityId: "default" },
+        { identityMode: null, identityId: "default" }]) {
+        assert.equal(rowCompatIdentityMode(r), "user", JSON.stringify(r));
+    }
+    // A catalog without the identity schema reports neither field: regular sessions only.
+    assert.equal(rowCompatIdentityMode({}), "default");
+});
+
+test("BC4/BC8: a Workflow's typed input is allowed only when both sessions resolve by name and pin; an unresolved Workflow is never default authority", async () => {
+    const sessionRow = (sessionId, extra) => ({ sessionId, owner: { ...ALICE }, isSystem: false, deletedAt: null, rootSessionId: "parent-1",
+        identityId: "default", identityBinding: "ambient", identityMode: "default", ...extra });
+    const run = (workflowExtra) => typedInputAuthority(
+        { getSession: async (id) => id === "wf-1"
+            ? sessionRow("wf-1", { sessionKind: "workflow", parentSessionId: "parent-1", ...workflowExtra })
+            : sessionRow("parent-1", { sessionKind: "session", parentSessionId: null }) },
+        { readDefinition: async () => ({ parentSessionId: "parent-1" }) },
+        "wf-1", "parent-1");
+    assert.equal(await run({}), "allowed", "control: both resolve");
+    for (const [label, extra] of [
+        ["another provider's pin", { identityBinding: "owner-token-broker" }],
+        ["no pin", { identityBinding: null }],
+        ["a legacy pin", { identityBinding: "legacy:ambient" }],
+        ["no name, NULL mode", { identityId: null, identityMode: null }],
+        ["no name, default mode", { identityId: null, identityMode: "default" }],
+    ]) {
+        assert.notEqual(await run(extra), "allowed", label);
+    }
+});
+
+test("BC9: a webhook or signal target is read with its pin; a pin mismatch, a missing pin or an owner-bound identity is refused before any effect", async () => {
+    const queries = [];
+    const storeFor = (row) => new WebhookStore({ query: async (sql, args) => { queries.push(sql); return { rows: row ? [row] : [] }; } }, "cms");
+    const dbRow = (identity, mode, binding, extra = {}) => ({ session_id: "s-1", identity_mode: mode, identity_provider: null, identity_subject: null,
+        root_session_id: "s-1", incarnation: "i-1", identity, identity_binding: binding, ...extra });
+    await storeFor(dbRow("default", "default", "ambient")).assertSignalTarget("s-1", "Signal");
+    await storeFor(dbRow("user", "default", "ambient")).assertSignalTarget("s-1", "Signal");
+    assert.match(queries[0], /identity_binding/, "the SELECT reads the pin");
+    for (const [label, row] of [
+        ["another provider's pin", dbRow("default", "default", "owner-token-broker")],
+        ["no pin", dbRow("default", "default", null)],
+        ["a custom key", dbRow("default", "default", `custom:${"c".repeat(64)}`)],
+        ["the legacy default sentinel", dbRow("@legacy-default", "default", "legacy:ambient")],
+        ["an owner-bound identity", dbRow("personal", "user", "owner-token-broker", { identity_provider: ALICE.provider, identity_subject: ALICE.subject })],
+    ]) {
+        await assert.rejects(storeFor(row).assertSignalTarget("s-1", "Signal"), (e) => e?.code === "IDENTITY_SESSION_DENIED" && e?.status === 403, label);
+    }
+    // No row: left to the caller's not-found answer.
+    await storeFor(null).assertSignalTarget("s-1", "Signal");
 });

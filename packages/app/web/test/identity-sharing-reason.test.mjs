@@ -53,7 +53,8 @@ function fixture() {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: true, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
-    const identityOf = (id) => (ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id].identity } : null);
+    // Each row carries its stored name and the ambient pin; y1's name ("gone") is no longer registered, so it stays unresolved.
+    const identityOf = (id) => (ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id].identity, binding: "ambient" } : null);
     const record = (name) => async (...args) => { mutations.push([name, ...args]); return name === "resetCanvasShareLink" ? { token: "t" } : true; };
     runtime.transport = {
         // The catalog's snapshot: the raw stored facts with the identity's CURRENT policy applied (the real function).
@@ -64,7 +65,7 @@ function fixture() {
                 rootSessionId: id, isSystem: false, visibility: row.visibility, owner: { ...row.owner },
                 viewerIsOwner: same(row.owner, viewer), viewerShareAccess: row.grants[viewer?.subject] ?? null,
                 identityMode: "default", identityOwner: null, viewerIsIdentityOwner: false,
-            }, row.identity, "default");
+            }, row.identity, "default", "ambient");
         },
         getSessionIdentity: async (id) => identityOf(id),
         getSessionIdentities: async (ids) => new Map((ids || []).filter((id) => ROWS[id]).map((id) => [id, identityOf(id)])),

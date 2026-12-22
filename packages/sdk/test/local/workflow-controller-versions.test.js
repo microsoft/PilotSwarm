@@ -18,6 +18,7 @@ import { registerWorkflow, sessionQueueTransport, WORKFLOW_CONTROLLER_NAME, WORK
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_COMMAND_QUEUE } from "../../src/workflow/commands.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 
@@ -79,7 +80,7 @@ async function realRuntime(env) {
  */
 async function admittedAtVersion({ h, client }, yaml, controllerVersion) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, { owner: OWNER });
+    await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const admitting = { catalog: h.catalog, store: h.store, duroxideClient: {
         startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
     } };
@@ -116,7 +117,7 @@ describe("Workflow controller versions", () => {
                 },
             };
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             const create = async () => (await createWorkflow(host, { workflowSessionId: randomUUID(), parentSessionId: parent, yaml: YAML, actor: ACTOR,
                 operationId: `create-${randomUUID()}`, publish: true, start: { inputs: {} } })).receipt;
 

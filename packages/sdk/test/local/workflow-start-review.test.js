@@ -23,6 +23,7 @@ import { recordSessionRanATurn } from "../helpers/session-first-turn.mjs";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { WORKFLOW_CHILD_BUDGET_MAX } from "../../src/child-budget.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -53,7 +54,7 @@ async function harness() {
         duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} },
     };
     const session = randomUUID();
-    await h.catalog.createSession(session, { owner: OWNER });
+    await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     return { h, host, session };
 }
 
@@ -175,7 +176,7 @@ describe("stage 2 review: a Start is receipt-first, and the budget of non-ended 
         try {
             for (const [change, code] of [["SET deleted_at = now()", "PARENT_DELETED"], ["SET state = 'cancelled'", "SESSION_NOT_LIVE"]]) {
                 const session = randomUUID();
-                await h.catalog.createSession(session, { owner: OWNER });
+                await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
                 const first = (await save(host, session, YAML(3600), null)).receipt;
                 // The session's deletion (or end) holds the session's row; the Start's claim waits for it at the budget lock.
                 const holder = await direct.connect();

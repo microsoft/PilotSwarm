@@ -27,6 +27,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { PilotSwarmClient, PilotSwarmManagementClient } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -42,6 +43,7 @@ async function createTerminalChain(catalog, depth, { state = "completed" } = {})
         await catalog.createSession(id, {
             agentId: i === 0 ? "watcher" : "worker",
             ...(i > 0 ? { parentSessionId: ids[i - 1] } : {}),
+            ...(i > 0 ? {} : rootBinding()),
         });
         await catalog.updateSession(id, { state });
         ids.push(id);

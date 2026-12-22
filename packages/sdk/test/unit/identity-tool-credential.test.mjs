@@ -43,8 +43,8 @@ const ALICE = { provider: "test", subject: "alice" };
 const ROOT = "cred-root";
 const SESSION = "cred-child";
 const IDENTITIES = {
-    [ROOT]: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT },
-    [SESSION]: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT },
+    [ROOT]: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" },
+    [SESSION]: { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT, identity: "user", binding: "owner-token-broker" },
 };
 const BASE_ENV = Object.freeze({
     ...fixtureKeyProviderEnv(),

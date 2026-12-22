@@ -45,7 +45,8 @@ const ROWS = {
 const identityOf = (id) => {
     const r = ROWS[id];
     if (!r) return null;
-    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root };
+    return { mode: r.mode, provider: r.mode === "user" ? r.owner.provider : null, subject: r.mode === "user" ? r.owner.subject : null, rootSessionId: r.root,
+        identity: r.mode, binding: r.mode === "user" ? "owner-token-broker" : "ambient" };
 };
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ROWS[id].owner, state: "running", status: "running", isSystem: false } : null);
 
@@ -187,7 +188,8 @@ const DENIED_ACCESS = [
     ["an unknown session", { sessionId: "ghost" }],
 ];
 
-test("(04b): the management client queues nothing for an identity session without owner or same-tree access", async () => {
+test("(04b): the management client queues nothing for an identity session without owner or same-tree access", async (t) => {
+    withFlag(t, "1");
     for (const [label, access] of DENIED_ACCESS) {
         const { client, enqueued } = managementFixture();
         const calls = [
@@ -204,6 +206,16 @@ test("(04b): the management client queues nothing for an identity session withou
             await assert.rejects(call(), /identity session; only its owner can reach it/, `${name} with ${label}`);
         }
         assert.deepEqual(enqueued, [], `nothing queued with ${label}`);
+    }
+});
+
+test("(04b): an unresolved identity session (identity not registered) is refused for every caller, the owner included; nothing is queued", async (t) => {
+    withFlag(t, undefined);
+    for (const access of [undefined, { owner: ALICE }, { sessionId: "ida-child" }, { owner: BOB }]) {
+        const { client, enqueued } = managementFixture();
+        await assert.rejects(client.sendCommand("ida-root", COMMAND, { identityAccess: access }), /could not be established/);
+        await assert.rejects(client.sendMessage("ida-root", "hi", { identityAccess: access }), /could not be established/);
+        assert.deepEqual(enqueued, []);
     }
 });
 

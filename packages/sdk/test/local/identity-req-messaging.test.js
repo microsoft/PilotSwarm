@@ -29,6 +29,7 @@ import { canonicalJson } from "../../src/workflow/json.ts";
 import { WORKFLOW_ACTIVITIES, registerWorkflow, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { sendWorkflowInputFromTool } from "../../src/workflow/tools.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "identity-req-messaging-test" };
@@ -83,8 +84,8 @@ async function fixture(env) {
         const id = randomUUID();
         ids[name] = id;
         await catalog.createSession(id, identityId === OWNED
-            ? { owner: alice, identityMode: "user", identityId: OWNED, identityAdmission: admitIdentityRoot(id, OWNED) }
-            : { owner: alice });
+            ? { owner: alice, identityMode: "user", ...rootBinding(OWNED), identityAdmission: admitIdentityRoot(id, OWNED) }
+            : { owner: alice, ...rootBinding() });
         return id;
     };
     const child = async (name, parent) => { const id = randomUUID(); ids[name] = id; await catalog.createSession(id, { parentSessionId: parent, owner: alice }); return id; };
@@ -387,9 +388,13 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
             await expectRefused("unreadable target identity", "d1", "d2");
             // Unreadable sender/replier binding.
             await expectRefused("unreadable sender identity", "d2", "d1");
-            // A valid legacy pin is a binding.
+            // 3a-1: a legacy sentinel name is no registered identity, whatever its pin (the built-in one it was created
+            // with, or the legacy key migration 0121 backfills): unresolved, so the message is refused both ways.
             await raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]);
-            await expectAdmitted("valid legacy pin", "d1", "d2");
+            await expectRefused("legacy sentinel name (built-in pin)", "d1", "d2");
+            await raw(`UPDATE ${S} SET identity_binding = 'legacy:ambient' WHERE session_id = $1`, [fx.ids.d2]);
+            await expectRefused("legacy sentinel name (legacy pin)", "d1", "d2");
+            await expectRefused("legacy sentinel sender/replier", "d2", "d1");
 
             // Missing binding: an older catalog row with no identity mode (the column constraint is lifted for the test).
             await raw(`ALTER TABLE ${S} ALTER COLUMN identity_mode DROP NOT NULL`);

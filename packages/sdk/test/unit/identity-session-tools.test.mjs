@@ -48,9 +48,11 @@ const ROWS = {
     "m-alice": { parent: null, root: "m-alice", mode: "default", provider: "dev", subject: "alice" },
 };
 
+// Each row names the identity its mode stood for, with that identity's built-in provider pin.
+const PIN = { user: "owner-token-broker", default: "ambient" };
 const identityOf = (id) => {
     const r = ROWS[id];
-    return r ? { mode: r.mode, provider: r.provider, subject: r.subject, rootSessionId: r.root } : null;
+    return r ? { mode: r.mode, provider: r.provider, subject: r.subject, rootSessionId: r.root, identity: r.mode, binding: PIN[r.mode] } : null;
 };
 
 function fakeCatalog() {
@@ -65,7 +67,7 @@ function fakeCatalog() {
             return {
                 sessionId: id, parentSessionId: r.parent, rootSessionId: r.root, state: "running", sessionKind: "agent",
                 isSystem: false, agentId: null, owner: r.subject ? { provider: r.provider, subject: r.subject } : null,
-                identityMode: r.mode,
+                identityMode: r.mode, identityId: r.mode, identityBinding: PIN[r.mode],
             };
         },
         async getDescendantSessionIds(id) { return Object.keys(ROWS).filter((k) => ROWS[k].parent === id); },
@@ -139,7 +141,7 @@ test("C01b RESUME-01 a catalog that cannot report identities gives no handle, wh
     const identityBearing = { getSession: async () => ({ sessionId: "s-1", identityMode: "user", identity: { provider: "entra", subject: "oid-a" } }) };
     const failingGetter = Object.defineProperty({}, "getSessionIdentity", { get() { throw new Error("skewed catalog"); } });
     const notCallable = { getSessionIdentity: "yes" };
-    const managedOnly = { getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id }) };
+    const managedOnly = { getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) };
     const resume = (catalog, access = null) => checkSessionInteraction(catalog, { access }, "s-1", { action: "Resume session" });
     try {
         for (const flag of [undefined, "0", "1"]) {
@@ -222,7 +224,8 @@ test("K01b no session message or reply crosses between a Run-as-me tree and a cl
 });
 
 test("K02 list_sessions filter hides identity rows outside the caller's tree", () => {
-    const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode }));
+    const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode,
+        identityId: ROWS[id].mode, identityBinding: PIN[ROWS[id].mode] }));
     const ids = (caller) => filterIdentityVisibleSessions(rows, caller).map((r) => r.sessionId).sort();
     // Managed caller: every identity row hidden.
     assert.deepEqual(ids(identityOf("m-root")), ["m-alice", "m-child", "m-other", "m-root"]);

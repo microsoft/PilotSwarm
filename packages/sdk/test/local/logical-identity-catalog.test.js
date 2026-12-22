@@ -27,6 +27,7 @@ import {
     ambientProvider, BIND_SETUP_REQUIRED, declareNoInteractionPolicy, discoveryContext, identityRegistry, ownerTokenBrokerProvider, registerIdentity,
     resetIdentityRegistryForTests, sealIdentityRegistry,
 } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -255,9 +256,9 @@ describe("list_logical_identities refusals", () => {
     it("a session without an owner, and a system session, refuse LOGICAL_IDENTITY_OWNER_UNKNOWN, never default", { timeout: TIMEOUT }, async () => {
         const { worker } = await setup();
         const ownerless = randomUUID();
-        await worker.catalog.createSession(ownerless, { model: "gpt-test" });
+        await worker.catalog.createSession(ownerless, { model: "gpt-test", ...rootBinding() });
         const system = randomUUID();
-        await worker.catalog.createSession(system, { model: "gpt-test", isSystem: true });
+        await worker.catalog.createSession(system, { model: "gpt-test", isSystem: true, ...rootBinding() });
         for (const id of [ownerless, system]) {
             await worker.manager.getOrCreate(id, { model: "gpt-test" }, { turnIndex: 0 });
             const answer = await worker.call(id);

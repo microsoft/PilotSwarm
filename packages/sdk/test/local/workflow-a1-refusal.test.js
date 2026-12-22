@@ -25,6 +25,7 @@ import {
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { spawnWorkflowFromTool } from "../../src/workflow/spawn.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -65,7 +66,7 @@ const OTHER_FORMAT = "apiVersion: example.com/other\nkind: Workflow\nmetadata: {
 async function lineageOf(catalog) {
     const store = catalog.workflowStore();
     const parent = randomUUID();
-    await catalog.createSession(parent, { owner: PERSON });
+    await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     const compiled = compileWorkflow(AGENT_YAML);

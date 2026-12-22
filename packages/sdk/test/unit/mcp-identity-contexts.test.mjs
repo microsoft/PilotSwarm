@@ -92,7 +92,8 @@ const ROWS = { "id-root": "user", "m-root": "default" };
 const OWNER = { provider: "test", subject: "alice" };
 const catalog = {
     getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
-        subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id } : null,
+        subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id,
+        identity: ROWS[id], binding: ROWS[id] === "user" ? "owner-token-broker" : "ambient" } : null,
     getSession: async (id) => ROWS[id] ? { sessionId: id, owner: OWNER, state: "running", status: "running", isSystem: false } : null,
 };
 

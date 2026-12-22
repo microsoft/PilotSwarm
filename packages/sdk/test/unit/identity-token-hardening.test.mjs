@@ -361,7 +361,7 @@ test("H-09 the broker returns the token as an IdentitySecret; every failure path
 test("H-10 userFetch sends the revealed token only in the Authorization header; failures and logs are clean", async () => {
     const { createIdentityUserFetch } = await userFetchMod();
     const { identitySecret } = await redaction();
-    const resolveIdentity = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject });
+    const resolveIdentity = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" });
     const broker = { getToken: async () => ({ token: identitySecret(CANARY), credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000 }), assertCurrent: async () => {} };
     const url = `https://${FIXTURE_RESOURCE_HOST}/contoso/items`;
     const request = { audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/{account}/items", target: "contoso", readOnly: true } };

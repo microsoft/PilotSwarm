@@ -24,6 +24,7 @@ import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { DURABLE_SESSION_ORCHESTRATION_NAME } from "../../src/orchestration-registry.ts";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 
@@ -56,7 +57,7 @@ async function harness(env) {
     await catalog.initialize();
     const store = catalog.workflowStore();
     const parentId = randomUUID();
-    await catalog.createSession(parentId, { owner: OWNER });
+    await catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
     return { catalog, store, parentId, host: { catalog, store, duroxideClient: NO_DISPATCH } };
 }
 
@@ -99,7 +100,7 @@ describe("workflow admission at the session creation boundary", () => {
 
             // A workflow of another parent, or the same parent's workflow created for another owner, is not ours.
             const otherParent = randomUUID();
-            await h.catalog.createSession(otherParent, { owner: OWNER });
+            await h.catalog.createSession(otherParent, { owner: OWNER, ...rootBinding() });
             const foreignId = randomUUID();
             await createWorkflow(h.host, { workflowSessionId: foreignId, parentSessionId: otherParent, owner: OWNER,
                 yaml: DRAFT("foreign"), actor: ACTOR, operationId: "create" });
@@ -115,7 +116,7 @@ describe("workflow admission at the session creation boundary", () => {
             await workflowCreate(h, agentAfterWorkflow);
             const workflowBefore = await snapshot(h, agentAfterWorkflow);
             await agentCreate(h, agentAfterWorkflow);
-            await h.catalog.createSession(agentAfterWorkflow, { owner: OWNER, creationConfig: { replace: true } });
+            await h.catalog.createSession(agentAfterWorkflow, { owner: OWNER, creationConfig: { replace: true }, ...rootBinding() });
             expect(await snapshot(h, agentAfterWorkflow)).toEqual(workflowBefore);
             expect(workflowBefore.owner).toEqual(OWNER);
             expect(workflowBefore.root).toBe(h.parentId);

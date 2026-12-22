@@ -33,6 +33,7 @@ import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { resolveSpawnTreeSessionIds } from "../../dist/worker.js";
 import { workflowBaseInstructionsArtifact } from "../../dist/workflow/base-instructions.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const FIXTURE = new URL("../fixtures/identity-req-stores/pre-feature.json", import.meta.url);
 const CAPTURE = process.env.PS_ROW14_CAPTURE || null;
@@ -137,7 +138,8 @@ async function runMatrix({ withIdentity = null } = {}) {
         const put = (path, value) => { rec[path] = value; };
 
         // ── Seed: as the sessions' own agents and the owner would ──
-        for (const [id, opts] of SESSIONS) await catalog.createSession(id, { model: "test:model", ...opts });
+        for (const [id, opts] of SESSIONS) await catalog.createSession(id, { model: "test:model", ...opts,
+            ...(opts.parentSessionId ? {} : rootBinding()) });
         await catalog.grantSessionShare("a-root", BOB, "write", ALICE);
         await catalog.grantSessionShare("a-root", CAROL, "read", ALICE);
         if (withIdentity) await withIdentity.seed({ catalog, mgmt, artifactStore, factStore });
@@ -357,7 +359,7 @@ async function identityDeployment() {
         reset: () => registry.resetIdentityRegistryForTests(),
         async seed({ catalog, mgmt, artifactStore }) {
             // Admitted as a create boundary admits an owner-bound root (a person's own request).
-            await catalog.createSession("i-root", { model: "test:model", owner: ALICE, identityMode: "user", identityId: "row14-me",
+            await catalog.createSession("i-root", { model: "test:model", owner: ALICE, identityMode: "user", ...rootBinding("row14-me"),
                 identityAdmission: registry.admitIdentityRoot("i-root", "row14-me") });
             await catalog.createSession("i-child", { model: "test:model", owner: ALICE, parentSessionId: "i-root" });
             await mgmt.storeFact({ key: "row14/i-root/seed", value: { v: "identity" }, shared: false, sessionId: "i-root" });

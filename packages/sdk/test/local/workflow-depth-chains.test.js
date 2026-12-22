@@ -20,6 +20,7 @@ import {
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
+import { rootBinding, workflowRootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -70,7 +71,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
 
             const createSub = async (parentSessionId, extra = {}) => {
                 const id = randomUUID();
-                await h.catalog.createSession(id, { parentSessionId, owner: OWNER, ...extra });
+                await h.catalog.createSession(id, { parentSessionId, owner: OWNER, ...extra, ...(parentSessionId ? {} : rootBinding()) });
                 return id;
             };
 
@@ -313,6 +314,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
                 const wfId = randomUUID();
                 await h.catalog.createWorkflowSession(wfId, {
                     parentSessionId, owner: OWNER, creationConfig: { workflow: { requestSha256: "edge-wf" } },
+                    ...(parentSessionId ? {} : workflowRootBinding()),
                 });
                 return wfId;
             };
@@ -328,7 +330,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
 
             // 2. Soft-deleted ancestors above a live level-2 Workflow: getSession returns null, readLineage still resolves level 2.
             const P = randomUUID();
-            await h.catalog.createSession(P, { owner: OWNER });
+            await h.catalog.createSession(P, { owner: OWNER, ...rootBinding() });
             const W1 = await createWfRow(P);
             const W2 = await createWfRow(W1);
             const W3 = await createWfRow(W2);
@@ -354,7 +356,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
             // 3. System sessions (Rule 8 & owner decision Q2): platform system hierarchy resets to level 0,
             // while a creatable system agent spawned under a user session stays in its parent's delegation chain.
             const sysTop = randomUUID();
-            await h.catalog.createSession(sysTop, { isSystem: true });
+            await h.catalog.createSession(sysTop, { isSystem: true, ...rootBinding() });
             expect(await h.store.readWorkflowLineage(sysTop)).toMatchObject({ level: 0, hasWorkflow: false });
             const sysPlatformChild = randomUUID();
             await h.catalog.createSession(sysPlatformChild, { parentSessionId: sysTop, isSystem: true });
@@ -363,7 +365,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
             expect(await h.store.readWorkflowLineage(sysWf)).toMatchObject({ level: 0, hasWorkflow: true });
 
             const userRoot = randomUUID();
-            await h.catalog.createSession(userRoot, { owner: OWNER });
+            await h.catalog.createSession(userRoot, { owner: OWNER, ...rootBinding() });
             const userSub1 = randomUUID();
             await h.catalog.createSession(userSub1, { parentSessionId: userRoot, owner: OWNER });
             const userSpawnedSys = randomUUID();
@@ -383,11 +385,11 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
 
             // 4. Broken (missing parent) and cyclic lineages fail closed in Start limits and Check 4.
             const orphan = randomUUID();
-            await h.catalog.createSession(orphan, { owner: OWNER });
+            await h.catalog.createSession(orphan, { owner: OWNER, ...rootBinding() });
             await h.q("UPDATE SCHEMA.sessions SET parent_session_id = $2 WHERE session_id = $1", [orphan, randomUUID()]);
             const cycA = randomUUID();
             const cycB = randomUUID();
-            await h.catalog.createSession(cycA, { owner: OWNER });
+            await h.catalog.createSession(cycA, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(cycB, { parentSessionId: cycA, owner: OWNER });
             await h.q("UPDATE SCHEMA.sessions SET parent_session_id = $2 WHERE session_id = $1", [cycA, cycB]);
 

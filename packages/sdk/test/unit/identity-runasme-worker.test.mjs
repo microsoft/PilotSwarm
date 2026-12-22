@@ -90,7 +90,7 @@ test("a root or child bound to that package copy is refused before any model ses
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     manager.ensureClient = async () => ({ createSession: async (c) => { configs.push(c); return {}; }, resumeSession: async (_id, c) => { configs.push(c); return {}; }, deleteSession: async () => {} });
     manager.setSessionCatalog({
-        getSessionIdentity: async (id) => ROWS[id] ? { mode: "user", provider: "test", subject: "alice", rootSessionId: "id-root" } : null,
+        getSessionIdentity: async (id) => ROWS[id] ? { mode: "user", provider: "test", subject: "alice", rootSessionId: "id-root", identity: "user", binding: "owner-token-broker" } : null,
         getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
         recordEvents: async () => {},
     });
@@ -123,7 +123,7 @@ function managerFor(worker, home, configs, opened) {
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     manager.ensureClient = async () => ({ createSession: async (c) => { configs.push(c); return {}; }, resumeSession: async (_id, c) => { configs.push(c); return {}; }, deleteSession: async () => {} });
     manager.setSessionCatalog({
-        getSessionIdentity: async () => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: "id-root" }),
+        getSessionIdentity: async () => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: "id-root", identity: "user", binding: "owner-token-broker" }),
         getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
         recordEvents: async () => {},
     });

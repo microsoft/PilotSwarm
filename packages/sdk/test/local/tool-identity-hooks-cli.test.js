@@ -112,7 +112,9 @@ function managerFixture(home, baseUrl, rows, nativeSubagents = "sync", { workerD
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
     manager.setSessionCatalog({
-        getSessionIdentity: async (id) => rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: parents[id] ?? id, identity: rows[id] } : null,
+        getSessionIdentity: async (id) => rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: parents[id] ?? id, identity: rows[id],
+            // default and reader are both ambient: each row carries its name and that built-in pin.
+            binding: "ambient" } : null,
         getSession: async (id) => rows[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running",
             status: "running", isSystem: false, ...(parents[id] ? { parentSessionId: parents[id] } : {}) } : null,
     });

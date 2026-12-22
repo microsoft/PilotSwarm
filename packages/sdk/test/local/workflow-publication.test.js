@@ -30,6 +30,7 @@ import { createWorkflowAgentNodeHost } from "../../src/workflow/agent-host.ts";
 import { registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -119,7 +120,7 @@ async function harness(env) {
     });
     await runtime.start();
     const parent = randomUUID();
-    await catalog.createSession(parent, {});
+    await catalog.createSession(parent, { ...rootBinding() });
     return {
         catalog, store, client, visible, children, parent,
         host: { catalog, store, duroxideClient: client, resolveAgent },

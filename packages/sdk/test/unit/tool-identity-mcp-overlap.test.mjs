@@ -155,7 +155,7 @@ function managerFixture(t) {
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c),
         deleteSession: async () => {} });
     manager.setSessionCatalog({
-        getSessionIdentity: async (id) => ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id] } : null,
+        getSessionIdentity: async (id) => ROWS[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: ROWS[id], binding: "ambient" } : null,
         getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running",
             status: "running", isSystem: false } : null,
     });

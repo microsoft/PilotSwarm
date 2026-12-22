@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const schema = `ps_test_capability_store_${randomUUID().replaceAll("-", "")}`;
 const url = process.env.PS_TEST_DATABASE_URL || "postgresql://postgres:postgres@localhost:5432/pilotswarm";
@@ -12,7 +13,7 @@ let catalog;
 beforeAll(async () => {
     catalog = await PgSessionCatalog.create(url, schema);
     await catalog.initialize();
-    await catalog.createSession(sessionId, { model: "test-model", owner: { provider: "test", subject: "owner" } });
+    await catalog.createSession(sessionId, { model: "test-model", owner: { provider: "test", subject: "owner" }, ...rootBinding() });
 });
 
 afterAll(async () => {

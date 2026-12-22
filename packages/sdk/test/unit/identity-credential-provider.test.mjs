@@ -111,7 +111,7 @@ test("CORE-02b exact relay resource binding refuses an audience that belongs to 
             getToken: async () => { throw new Error("must not request the wrong target"); },
             assertCurrent: async () => {},
         },
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER, identity: "user", binding: "owner-token-broker" }),
         env: envWith({
             one: { provider: "fake", service: "one" },
             two: { provider: "fake", service: "two" },
@@ -135,7 +135,7 @@ test("CORE-03 userFetch attaches the credential only through the owning provider
     const userFetch = createIdentityUserFetch({
         providers: registry,
         broker: { getToken: async () => boundGrant(), assertCurrent: async () => {} },
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER, identity: "user", binding: "owner-token-broker" }),
         env: envWith({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }),
         fetch: async (url, init) => { sent.push({ url: String(url), headers: new Headers(init?.headers) }); return new Response("{}", { status: 200 }); },
         log: () => {},
@@ -159,7 +159,7 @@ test("CORE-04 a provider that refuses to apply sends nothing; the refusal carrie
     const userFetch = createIdentityUserFetch({
         providers: registry,
         broker: { getToken: async () => boundGrant(), assertCurrent: async () => {} },
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER, identity: "user", binding: "owner-token-broker" }),
         env: envWith({ svc: { provider: "fake", service: "svc" } }),
         fetch: async (url) => { sent.push(String(url)); return new Response("{}"); },
         log: () => {},
@@ -308,7 +308,7 @@ test("CORE-06 unset provider selection registers none; an explicit fake custom-h
             }),
             assertCurrent: async () => {},
         },
-        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER, identity: "user", binding: "owner-token-broker" }),
         env: envWith({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }),
         fetch: async (url, init) => {
             sent.push(new Headers(init?.headers));

@@ -555,8 +555,8 @@ async function receiveTest(fixtures, { wait = false, ordinal = 1, from = null, l
     };
     const owner = { provider: "test", subject: "ada" };
     const catalog = {
-        getSession: async id => id === "bench-1" ? { sessionId: id, sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, isSystem: false, owner }
-            : { sessionId: id, sessionKind: "agent", parentSessionId: null, deletedAt: null, isSystem: false, owner },
+        getSession: async id => id === "bench-1" ? { sessionId: id, sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, isSystem: false, owner, identityMode: "default", identityId: "default", identityBinding: "ambient" }
+            : { sessionId: id, sessionKind: "agent", parentSessionId: null, deletedAt: null, isSystem: false, owner, identityMode: "default", identityId: "default", identityBinding: "ambient" },
     };
     const duroxideClient = { enqueueEvent: async (...args) => { did.woken.push(args); } };
     const report = await waitSessionWorkflowTest({ store, catalog, duroxideClient, requests: true },

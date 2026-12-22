@@ -674,7 +674,8 @@ test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-
     const sessionCatalog = {
         identitySchemaAvailable: () => true,
         getSessionIdentity: async (id) => modes.get(id) ? { mode: modes.get(id), provider: modes.get(id) === "user" ? "test" : null,
-            subject: modes.get(id) === "user" ? "alice" : null, rootSessionId: id } : null,
+            subject: modes.get(id) === "user" ? "alice" : null, rootSessionId: id,
+            identity: modes.get(id), binding: modes.get(id) === "user" ? "owner-token-broker" : "ambient" } : null,
         getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
     };
     const sessionStore = { checkpoint: async () => {}, dehydrate: async () => {}, exists: async () => false, hydrate: async () => {}, delete: async () => {} };

@@ -17,7 +17,7 @@ import {
 } from "./effect_1_2_0/index.js";
 import type { WorkflowHost } from "./service.js";
 import { PARENT_DELETED, resolveEffectiveSpawnOwner, type WorkflowSpawnBinding } from "../cms.js";
-import { IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_STEP_MISMATCH, type SessionIdentity } from "../identity-sessions.js";
+import { boundSessionIdentity, IDENTITY_LOOKUP_UNAVAILABLE, IDENTITY_STEP_MISMATCH, type SessionIdentity } from "../identity-sessions.js";
 import { IdentitySessionError } from "../identity-base.js";
 import { readWorkflowWorkspace } from "../workspace.js";
 import {
@@ -3805,7 +3805,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             identity = await deps.catalog.getSessionIdentity(run.workflowSessionId);
             if (!identity) return unavailable(`the identity of Workflow ${run.workflowSessionId} could not be read.`);
         }
-        const ownerBound = identity?.mode === "user";
+        // One lookup by the persisted name and pin: a parent that does not resolve starts no child.
+        const bound = identity ? boundSessionIdentity(identity) : null;
+        if (identity && !bound) return unavailable(`the identity of Workflow ${run.workflowSessionId} does not resolve by its name and pin.`);
+        const ownerBound = bound?.ownerBound === true;
         const principal = owner?.provider && owner?.subject ? { provider: String(owner.provider), subject: String(owner.subject) } : null;
         if (ownerBound && !principal) return unavailable(`the owner of Workflow ${run.workflowSessionId} could not be read.`);
         const stored = run.identity !== undefined;
@@ -3815,6 +3818,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             identityMode: identity?.mode ?? null,
             identityProvider: stored ? run.identityProvider ?? null : identity?.provider ?? null,
             identitySubject: stored ? run.identitySubject ?? null : identity?.subject ?? null,
+            identityBinding: identity?.binding ?? null,
             rootSessionId: identity?.rootSessionId ?? run.workflowSessionId,
             owner: principal,
         } };

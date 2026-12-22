@@ -12,6 +12,7 @@ import { PgSessionCatalogProvider } from "../../src/cms.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const require = createRequire(import.meta.url);
 const { PostgresProvider, Client, Runtime } = require("duroxide");
@@ -75,7 +76,7 @@ describe("State output bindings (Change B: states.<id>.output)", () => {
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, name: "state-bindings-loop-parallel", yaml: LOOP_AND_PARALLEL_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat }, operationId: "save-state-bindings",

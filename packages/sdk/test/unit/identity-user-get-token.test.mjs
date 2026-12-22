@@ -29,8 +29,8 @@ function setup({ getToken, assertCurrent, identities } = {}) {
     };
     const resolveIdentity = async (sessionId) => {
         calls.resolve.push(sessionId);
-        const rows = identities ?? { "child-1": { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject } };
-        return rows[sessionId] ?? { mode: "default", rootSessionId: sessionId, provider: null, subject: null };
+        const rows = identities ?? { "child-1": { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" } };
+        return rows[sessionId] ?? { mode: "default", rootSessionId: sessionId, provider: null, subject: null, identity: "default", binding: "ambient" };
     };
     return { calls, broker, resolveIdentity };
 }
@@ -90,7 +90,7 @@ test("a non-https target is refused before asking the broker", async () => {
 test("the session must still be the same owner's when the token is handed out", async () => {
     let n = 0;
     const s = setup();
-    const userRow = { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject };
+    const userRow = { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject, identity: "user", binding: "owner-token-broker" };
     s.resolveIdentity = async () => (n++ === 0 ? userRow : { ...userRow, subject: "oid-mallory" });
     const getToken = (await access(s)).getTokenFor(inv());
     await assert.rejects(getToken(REQ), (err) => err.code === "IDENTITY_TOKEN_NOT_IDENTITY_TREE");

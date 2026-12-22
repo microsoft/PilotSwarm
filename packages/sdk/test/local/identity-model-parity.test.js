@@ -37,6 +37,7 @@ import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from ".
 import { resetUserSessionSettingsForTests } from "../../src/user-session-settings.ts";
 import { admittedUserRoot, registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -143,7 +144,7 @@ async function withParity(fn) {
             const id = randomUUID();
             await catalog.createSession(id, identity === "user"
                 ? admittedUserRoot(id, { owner: alice, model: "unused:chat", agentId: "triage-agent" })
-                : { owner: alice, model: "unused:chat", agentId: "triage-agent", identityId: identity });
+                : { owner: alice, model: "unused:chat", agentId: "triage-agent", ...rootBinding(identity) });
             sessions[identity] = id;
         }
         const offers = async () => {
@@ -225,7 +226,7 @@ describe("item 17: model and provider parity across logical identities on Postgr
     it("models: the picker's eligible providers, the session's eligibility, a switch and a stored durable child's model are the same for every identity", { timeout: TIMEOUT }, async () => {
         await withParity(async ({ catalog, store, provider, sessions, manager }) => {
             // Another user's personal provider: a real row the owner may not use.
-            await catalog.createSession(randomUUID(), { owner: bob, model: "unused:chat" });
+            await catalog.createSession(randomUUID(), { owner: bob, model: "unused:chat", ...rootBinding() });
             const bobId = await store.lookupUserId(bob);
             const denied = `denied-${randomUUID().slice(0, 8)}`;
             await store.createProvider({ name: denied, typeId: "foundry-type", class: "personal", ownerUserId: bobId, secretRef: { apiKey: "denied-key" } }, bobId, false);
