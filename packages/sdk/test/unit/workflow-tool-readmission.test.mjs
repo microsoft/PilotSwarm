@@ -88,6 +88,18 @@ test("a hash-only Start reports unknown details on mismatch; no grant is not dri
     assert.throws(() => resolveWorkflowTool(name, [], [tool(before)]), /not uniquely admitted/);
 });
 
+test("only an active pause explains how the owner can approve that specific retry", () => {
+    const pauseId = `nx-${"a".repeat(40)}`;
+    const notice = (readmitted, text) => toolChangeNotice("job", "run", pauseId,
+        { stateId: "deliver", changes: [{ current: { const: text } }] }, readmitted).prompt.split("\n")[1];
+    for (const value of ["new", "界".repeat(30_000)]) {
+        const active = notice(false, value);
+        assert.ok(active.includes(`approve readmit ${pauseId}`));
+        assert.match(active, /portal/i);
+        assert.doesNotMatch(notice(true, value), /approve readmit/);
+    }
+});
+
 test("the notice fits the serialized queue item exactly or names the original visit", () => {
     const make = label => toolChangeNotice("job", "run", "visit", { stateId: "send", changes: [{ current: { const: label } }] });
     const item = ({ prompt, sender, clientMessageId }) => ({ kind: "prompt", prompt, sender, clientMessageIds: [clientMessageId], bootstrap: false });

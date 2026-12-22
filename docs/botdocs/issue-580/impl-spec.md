@@ -66,6 +66,7 @@ These are the approved exceptions. Paths below use the SDK test root unless stat
 | `unit/workflow-controller-replay.test.mjs` | Keep the pass-over recordings at 1.3.0. Replay them on 1.4.0 too. |
 | `unit/workflow-intake-activities.test.mjs` | Include the two newly frozen modules in the controller file list. |
 | `packages/app/web/test/workflow-capabilities-bootstrap.test.mjs` | Update the current version and command list. |
+| `packages/app/mcp/test/unit/workflows.unit.mjs`, `dispatch.unit.mjs` | Expect controller 1.4.0 and include `readmit` in command descriptions and the wire schema. |
 
 ## What this adds
 

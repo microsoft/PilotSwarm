@@ -158,7 +158,7 @@ const webClient = (bootstrap) => new WebPilotSwarmManagementClient({ api: { getB
 }
 
 // 5b. A person's commands: the controller version the runs start at and the operations a person may send, and the tool.
-for (const [workflowCommands, controllerVersion, stop] of [[{}, "1.3.0", true]]) {
+for (const [workflowCommands, controllerVersion, stop] of [[{}, "1.4.0", true]]) {
     const mgmt = directClient({ workflowCommands });
     const advertised = await mgmt.getWorkflowCapabilities();
     const { tool, resource } = await describedBy(capabilityCtx(mgmt, { workflowCommands: true }));
@@ -169,6 +169,31 @@ for (const [workflowCommands, controllerVersion, stop] of [[{}, "1.3.0", true]])
     assert.equal(tool.workflows.commands.operations.includes("stop"), stop);
     assert.deepEqual(tool.workflow_tools, { read: true, catalog: true, session_for_workflow: true, skills: true, commands: true, definitions: true, input: true });
     assert.equal(toolsWith({ mgmt, workflowCommands: true }).has("update_workflow"), true);
+}
+
+// A readmission request goes through the same owner check as other human commands.
+for (const workflowTestMode of [false, true]) {
+    const calls = [];
+    const server = new McpServer({ name: "readmission", version: "1.0.0" });
+    registerWorkflowTools(server, { workflowCommands: true, workflowTestMode, mgmt: {
+        updateWorkflow: async (...args) => { calls.push(args); return { pending: true }; },
+    } });
+    const client = new Client({ name: "reader", version: "1.0.0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    try {
+        const command = { operation: "readmit", operation_id: "retry-1", pause_id: "pause-1", reason: "Same destination", revision: 2 };
+        const send = value => client.callTool({ name: "update_workflow", arguments: { session_id: SID, command: value } });
+        const result = await send(command);
+        assert.equal(result.isError, undefined, result.content[0].text);
+        assert.deepEqual(JSON.parse(result.content[0].text), { pending: true });
+        assert.equal((await send({ ...command, needs_owner: true })).isError, true);
+        assert.equal((await send({ ...command, pause_id: "" })).isError, true);
+        assert.deepEqual(calls, [[SID, command]]);
+    } finally {
+        await client.close();
+        await server.close();
+    }
 }
 
 // 5c. Web mode: the server's bootstrap through the SDK's web client, said as it is. Where this server and the deployment
@@ -368,7 +393,7 @@ console.log("✅ every server registers update_workflow unless a test passes nul
         for (const off of [descriptions({ workflowCommands: true, mgmt: {} }), descriptions({ workflowCommands: true, workflowTestMode: false, mgmt: {} })]) {
             for (const word of ["test_respond", "test_advance", "agent_mode", "fixtures", "interception_id", " test,", "replace_definition", "publish_and_start", "publish"]) assert.ok(!off.includes(word), word);
             // Stop is named without a condition; legacy definition operations are removed; recover refusal is stated.
-            assert.ok(off.includes("operation (set_vars, pause, resume, cancel, stop and approval_respond),"), off);
+            assert.ok(off.includes("operation (set_vars, pause, resume, cancel, stop, approval_respond and readmit),"), off);
             assert.ok(/persons are refused recover/i.test(off), off);
             assert.ok(!/controller 1\.9\.0|when the workers run/.test(off), off);
             assert.ok(off.includes("grace_seconds"));
@@ -376,7 +401,7 @@ console.log("✅ every server registers update_workflow unless a test passes nul
         const on = descriptions({ workflowCommands: true, workflowTestMode: true, mgmt: {} });
         for (const word of ["test_respond", "test_advance", "agent_mode", "interception_id", "expected_revision", "inputs", "vars"]) assert.ok(on.includes(word), word);
         assert.ok(!on.includes("no test"), on);
-        assert.ok(on.includes("cancel, stop, approval_respond, test, test_respond and test_advance),"), on);
+        assert.ok(on.includes("cancel, stop, approval_respond, readmit, test, test_respond and test_advance),"), on);
         assert.ok(!/controller 1\.9\.0|when the workers run/.test(on), on);
         // read_workflow (review SF-5): off, its description names no test run's part either.
         const readDescription = ctx => {

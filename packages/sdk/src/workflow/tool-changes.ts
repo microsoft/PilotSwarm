@@ -1,7 +1,7 @@
 import type { WorkflowIR } from "./compiler.js";
 import { INTAKE_MAX_TEXT_BYTES } from "./intake.js";
 import type { JsonObject } from "./json.js";
-import { workflowRuntimeSender, workflowUpdateHeader, workflowUpdateMessage, promptSafeJson } from "./parent-messages.js";
+import { workflowRuntimeSender, workflowUpdateHeader, workflowUpdateMessage, workflowUpdateToken, promptSafeJson } from "./parent-messages.js";
 import { scriptToolRequirements } from "./script-analysis.js";
 import { compareWorkflowTool, workflowToolAliases, type WorkflowToolBinding, type WorkflowToolChange } from "./tool-policy.js";
 
@@ -51,8 +51,10 @@ export function toolChangeNotice(workflowId: string, runId: string, executionId:
         fields: [["state", details.stateId], ["pause", executionId]] });
     const warning = "A tool changed. Readmission repeats the step from its start, including earlier calls and side effects. "
         + (readmitted ? "This pause was already readmitted. No action is needed for this notice."
-            : "Check that this pause is still active. For the same behavior use update_workflow readmit with pause_id and reason. "
-                + "If behavior changes, set needs_owner, explain the change and ask the owner before readmission.");
+            : "Check that this pause is still active. If behavior is unchanged, call update_workflow readmit with pause_id and reason. "
+                + "If behavior changes, use readmit with needs_owner: true to keep the run paused. Explain the change and proposed action. "
+                + `Tell the owner to reply exactly "approve readmit ${workflowUpdateToken(executionId)}" or choose Readmit in the portal. `
+                + "For chat approval, call readmit without needs_owner in the turn that receives that exact owner reply.");
     const read = { workflow_id: workflowId, run_id: runId, execution_id: executionId };
     const full = workflowUpdateMessage(header, warning, promptSafeJson({ ...details, pauseId: executionId, read }));
     // queue.ts measures the stored array, not the prompt or its unescaped UTF-16 length.

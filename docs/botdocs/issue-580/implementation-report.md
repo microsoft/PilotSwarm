@@ -89,7 +89,7 @@ Test paths use `packages/sdk/test` unless stated otherwise.
 | Replay and registry | Extend `workflow-controller-handoff`, `workflow-controller-freeze-1-0-0`, `workflow-surface` and the frozen path list in `workflow-intake-activities`. |
 | Pass-over | `workflow-controller-replay` pins the six histories at 1.3.0 and also replays them on 1.4.0. |
 | Schema | `workflow-tool-pins-authority` line 139 requires `changed`. `artifact-api-v2` line 74 retains the name, digest and legacy resolution and checks new fields. |
-| Command lists | Append `readmit` to `workflow-milestone-tools`, `workflow-test-mode-switch` and web bootstrap. Without an eligible run, do not offer readmission. |
+| Command lists | Add `readmit` to the tool and web lists and MCP command help. Update the MCP controller expectation to 1.4.0. |
 | Help and sender | Update the revision exception in `workflow-model-text-variants`. Extend the map and iteration in `workflow-parent-messages` and reject mismatched stamps. |
 | Naming | Use the required repository branch prefix. |
 
@@ -109,6 +109,8 @@ After the correction, an early request leaves the run paused. The same request s
 | Lost pause write | An uncommitted write left the node pending. Both write loss and reply loss now produce one stored refusal without repeating either call. |
 | Static namesake | An annotation on a second declaration previously raised an authority error. Both declarations now undergo contract checks. A structural edit still interrupts the call. |
 | Late notice | After a failed delivery, the old notice asked for another readmission. The corrected notice reports the recorded decision with the original identity and lookup. |
+| Owner guidance | The active notice gives the exact reply and the portal action. The help explains when to retry after a parallel step. |
+| MCP | The command schema accepts an owner's request and forwards it to the existing permission check. Only the coordinator can escalate. |
 | Build transition | Two separate runtimes shared PostgreSQL history. The second continued the first runtime's pending approval, paused on `store_note` and handed off to 1.4.0. |
 
 ## Evidence during development
@@ -159,7 +161,7 @@ These paths are relative to `packages/sdk/src` in the same revision as this repo
 | Capture and agent checks | `session-manager.ts:5910-5988`, `session-manager.ts:6305-6476` |
 | New share | `session-manager.ts:6549-6584` |
 | Pause and readmission | `workflow/store.ts:5589-5754`, `workflow/service.ts:1358-1501` |
-| Parent notification | `workflow/runtime.ts:1798-1829`, `workflow/tool-changes.ts:47-64` |
+| Parent notification | `workflow/runtime.ts:1798-1829`, `workflow/tool-changes.ts:47-66` |
 | Retry and handoff | `workflow/runtime.ts:2893-2919`, `workflow/controller/index.ts:914-927` |
 | Failed write and replay | `workflow/runtime.ts:3688-3707,3752-3758,3859-3878` |
 | Regression and mixed-worker fixtures | `../test/local/workflow-tool-readmission.test.js:410-634`, `../test/manual/workflow-tool-upgrade.mjs:95-252` |

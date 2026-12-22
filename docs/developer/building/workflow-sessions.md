@@ -1359,7 +1359,10 @@ coordinating session. The coordinator then calls `readmit` in that turn.
 Only the owner can request readmission in the portal, and only for
 `tool_changed` or `needs_owner`. Agent-step subtrees still take only human
 pause, stop and cancel. A portal request waits for the coordinator's worker
-to check its current grant. `resume` cannot bypass a tool pause.
+to check its current grant. The same owner check applies to an MCP
+`update_workflow` request with `operation: readmit`, `operation_id`,
+`pause_id`, `reason` and an optional `revision`. Requests sent on behalf of
+an agent cannot supply owner consent. `resume` cannot bypass a tool pause.
 
 `read_workflow` shows `run.pauseReason`, `run.toolPause` and `run.toolAudit`.
 Each readmission records who acted, when, why and the per-tool changes.

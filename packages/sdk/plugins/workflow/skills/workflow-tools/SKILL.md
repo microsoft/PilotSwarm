@@ -297,7 +297,7 @@ Workflow scripts (`callTool("child_workflows", ...)`) and direct agent steps onl
 |---|---|
 | `DEFINITION_INVALID` | The revision has compile errors; read `diagnostics`. |
 | `DEFINITION_IN_USE` | An active Workflow runs it or a `spawn` state names it. Never stop/cancel on your own; ask first or wait. |
-| `WORKFLOW_TOOLS_UNAVAILABLE` | A literal script call needs a tool the captured grant lacks. Read the named state/tool; attach the missing tool. Nothing started. |
+| `WORKFLOW_TOOLS_UNAVAILABLE` | Start: attach the missing tool. If a parallel step still uses the old grant, retry `readmit` after it finishes. |
 | `REVISION_STALE` | Another save won. Read the newest revision and redo your change. |
 | `SEMVER_IMMUTABLE`, `DEFINITION_IMMUTABLE` | A Workflow keeps its revision unless `readmit` selects a compatible one. Save and start a new revision otherwise. |
 | `OPERATION_CONFLICT` | The `operation_id` belongs to another request. |
