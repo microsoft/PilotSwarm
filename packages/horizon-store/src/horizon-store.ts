@@ -989,14 +989,22 @@ export class HorizonDBFactStore implements EnhancedFactStore {
 
     /**
      * Cancel every loop, write the config, reset the pause/AIMD state and
-     * start a fresh pair. Callers hold the embedder lock.
+     * start a fresh pair. Callers hold the embedder lock. In-flight managed
+     * ticks are superseded first: cancelling cannot stop a tick inside
+     * ai.embed, and until the reset it would still match the old loops.
      */
     private async restartLoops(vars: EmbedVars, reason: string, exec: any): Promise<EmbedderStatus> {
+        await this.supersedeLoops(exec);
         await this.cancelAllLoops(reason, exec);
         await this.writeVars(vars, exec);
         const fingerprint = await this.embedderFingerprint(vars, exec);
         await exec.query(`SELECT ${this.s}.embedder_state_reset($1, $2)`, [fingerprint, vars.model]);
         return this.startLoops(Number(vars.interval), Number(vars.batch), exec);
+    }
+
+    /** Make every managed tick in flight skip its writes (embedder_supersede_loops). */
+    private async supersedeLoops(exec: any): Promise<void> {
+        await exec.query(`SELECT ${this.s}.embedder_supersede_loops()`);
     }
 
     private async startLoops(intervalSeconds: number, batch: number, exec: any): Promise<EmbedderStatus> {
@@ -1057,10 +1065,15 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         this.setEmbedConfig(config);
         return this.withEmbedderLock(async (client) => {
             const st = await this.loopStatus(client);
+            const running = (st.loops ?? []).some((loop) => loop.running);
             // A stopped embedder only records the config; the next start
             // uses it. A running loop never sees new vars (pg_durable captures
             // them at df.start), so it is restarted, unless the caller opted out.
-            if (!restartIfRunning || !(st.loops ?? []).some((loop) => loop.running)) {
+            if (!restartIfRunning || !running) {
+                // A stopped loop can still have a tick inside ai.embed; its
+                // result must not land under the new config. Running loops
+                // kept by restartIfRunning: false stay current.
+                if (!running) await this.supersedeLoops(client);
                 await this.writeVars(endpointVars, client);
                 return this.withManagedCheck(st, config, opts.verify === true, client);
             }
@@ -1267,8 +1280,10 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     /** The configured endpoint: the memory snapshot, else the durable vars (cached). */
     private async resolveEmbedConfig(): Promise<EmbeddingEndpointConfig | undefined> {
         if (!this.embedConfig) {
+            const generation = this.embedConfigGeneration;
             const cfg = this.storedEndpoint(await this.readEmbedVars());
-            if (cfg) this.embedConfig = cfg;
+            // configureEmbedder may have installed a config during the read.
+            if (cfg && generation === this.embedConfigGeneration) this.embedConfig = cfg;
         }
         return this.embedConfig;
     }

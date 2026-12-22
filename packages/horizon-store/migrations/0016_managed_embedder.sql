@@ -10,6 +10,8 @@
 --   embedder_state   + config_error TEXT (alias missing, wrong dimension,
 --                      ai.embed absent; cleared by the next stored batch)
 --                    + managed_batch_ticks / managed_retry_ticks BIGINT
+--                    + workflow_generation BIGINT (bumped by every reset and
+--                      by embedder_supersede_loops)
 --   sequences        + embed_managed_batch_seq, embed_managed_retry_seq. A
 --                      tick takes nextval before calling ai.embed and records
 --                      it when it finishes; sequences do not roll back, so a
@@ -20,11 +22,11 @@
 --   new procs        embed_managed_error_code, embed_scrub_detail,
 --                    embedder_column_dim, embed_managed_dimensions,
 --                    embed_managed_mark_bad, embed_managed_superseded,
---                    embed_managed_tick,
+--                    embed_managed_tick, embedder_supersede_loops,
 --                    embedder_managed_workflow, facts_search_semantic_text,
 --                    embed_registry_alias, embedder_managed_check
---   embedder_state_reset  same signature; also clears config_error and syncs
---                    the tick counters
+--   embedder_state_reset  same signature; also clears config_error, syncs
+--                    the tick counters and bumps workflow_generation
 --   embedder_state_read   same signature; + configError, tokensLastMinute
 --   embedder_workflow_version  '0016:cof' / '0016:nocof'. Running loops
 --                    restart once on upgrade, which resets the pause and
@@ -44,9 +46,13 @@
 --   it runs. An uncaught error would fail the step and, without
 --   continue_on_failure, end the loop.
 --
--- Superseded: each loop passes the workflow_fingerprint it was started under.
--- A reset that replaced the loops while a tick was inside ai.embed changes it,
--- and the tick then records only its token charge and tick counter.
+-- Superseded: each loop passes the workflow_fingerprint and the
+-- workflow_generation it was started under. The fingerprint names the
+-- settings (boot reconciliation compares it); the generation names the start,
+-- so a restart with the same settings, or a switch back to them, still
+-- replaces the old loops. The TypeScript side calls embedder_supersede_loops
+-- before it cancels loops or writes new vars. A tick inside ai.embed at that
+-- point then records only its token charge and tick counter.
 --
 -- Error mapping (embed_managed_error_code; every service error is XX000, so
 -- the message decides):
@@ -71,6 +77,7 @@
 ALTER TABLE "{{SCHEMA}}".embedder_state ADD COLUMN IF NOT EXISTS config_error TEXT;
 ALTER TABLE "{{SCHEMA}}".embedder_state ADD COLUMN IF NOT EXISTS managed_batch_ticks BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE "{{SCHEMA}}".embedder_state ADD COLUMN IF NOT EXISTS managed_retry_ticks BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE "{{SCHEMA}}".embedder_state ADD COLUMN IF NOT EXISTS workflow_generation BIGINT NOT NULL DEFAULT 0;
 
 CREATE SEQUENCE IF NOT EXISTS "{{SCHEMA}}".embed_managed_batch_seq;
 CREATE SEQUENCE IF NOT EXISTS "{{SCHEMA}}".embed_managed_retry_seq;
@@ -190,20 +197,41 @@ LANGUAGE sql AS $$
     SELECT count(*)::int FROM bad;
 $$;
 
--- True when a reset has replaced the loops a managed tick belongs to. Locks
--- the state row, so a reset that has not committed yet waits for the tick's
--- writes instead of running between the check and them.
-CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_superseded(p_fingerprint TEXT) RETURNS BOOLEAN
+-- True when a reset or embedder_supersede_loops has replaced the loops a
+-- managed tick belongs to. Locks the state row, so a reset that has not
+-- committed yet waits for the tick's writes instead of running between the
+-- check and them. A NULL argument skips its comparison.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_superseded(
+    p_fingerprint TEXT,
+    p_generation  BIGINT DEFAULT NULL
+) RETURNS BOOLEAN
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_fp TEXT;
+    v_fp  TEXT;
+    v_gen BIGINT;
 BEGIN
-    IF p_fingerprint IS NULL THEN
+    IF p_fingerprint IS NULL AND p_generation IS NULL THEN
         RETURN false;
     END IF;
-    SELECT workflow_fingerprint INTO v_fp FROM "{{SCHEMA}}".embedder_state WHERE id = 1 FOR UPDATE;
-    RETURN v_fp IS DISTINCT FROM p_fingerprint;
+    SELECT workflow_fingerprint, workflow_generation INTO v_fp, v_gen
+      FROM "{{SCHEMA}}".embedder_state WHERE id = 1 FOR UPDATE;
+    RETURN (p_fingerprint IS NOT NULL AND v_fp IS DISTINCT FROM p_fingerprint)
+        OR (p_generation IS NOT NULL AND v_gen IS DISTINCT FROM p_generation);
 END $$;
+
+-- Invalidates every managed tick started before this call, without changing
+-- the settings, the pause or the fingerprint. Called before loops are
+-- cancelled or new vars are written: cancelling cannot stop a tick already
+-- inside ai.embed. A tick holding the state row lock finishes its writes
+-- first. Returns the new generation.
+CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_supersede_loops() RETURNS BIGINT
+LANGUAGE sql AS $$
+    INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+    UPDATE "{{SCHEMA}}".embedder_state
+       SET workflow_generation = workflow_generation + 1
+     WHERE id = 1
+    RETURNING workflow_generation;
+$$;
 
 -- One managed embedding call for a lane. Returns what it did, for df.sql's
 -- step output: {lane, skipped} or {lane, picked, stored, marked, code, tokens}.
@@ -211,12 +239,13 @@ END $$;
 -- CREATE time, so this migration applies on clusters without AI model
 -- management; the http mode never calls these.
 --
--- p_fingerprint is the workflow_fingerprint of the reset that preceded the
--- loop's df.start. A reset (configureEmbedder, startEmbedder) cancels the
--- loops, but cannot stop a tick already inside ai.embed; that tick finds a
--- different fingerprint and records only its token charge and tick counter,
+-- p_fingerprint and p_generation are the workflow_fingerprint and
+-- workflow_generation current at the loop's df.start. Reconfiguring
+-- (configureEmbedder, startEmbedder) bumps the generation before it cancels
+-- the loops, but cannot stop a tick already inside ai.embed; that tick finds
+-- a different generation and records only its token charge and tick counter,
 -- so the old alias cannot mark rows, pause the new loops or set their
--- configError. NULL skips the check (direct calls).
+-- configError. NULL skips a comparison (direct calls).
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_tick(
     p_lane        TEXT,
     p_alias       TEXT,
@@ -225,7 +254,8 @@ CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embed_managed_tick(
     p_max_tokens  INT DEFAULT 16000,
     p_max_items   INT DEFAULT 100,
     p_tpm_budget  INT DEFAULT 60000,
-    p_fingerprint TEXT DEFAULT NULL
+    p_fingerprint TEXT DEFAULT NULL,
+    p_generation  BIGINT DEFAULT NULL
 ) RETURNS JSONB
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -285,7 +315,8 @@ BEGIN
 
     -- Not locked: the lock would be held through the call. Every write
     -- below re-checks under the lock first.
-    IF p_fingerprint IS NOT NULL AND st.workflow_fingerprint IS DISTINCT FROM p_fingerprint THEN
+    IF (p_fingerprint IS NOT NULL AND st.workflow_fingerprint IS DISTINCT FROM p_fingerprint)
+       OR (p_generation IS NOT NULL AND st.workflow_generation IS DISTINCT FROM p_generation) THEN
         RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
     END IF;
 
@@ -300,7 +331,7 @@ BEGIN
         v_done := st.managed_retry_ticks;
     END IF;
     IF v_seq_last > v_done THEN
-        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint, p_generation) THEN
             RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
         END IF;
         PERFORM "{{SCHEMA}}".embed_record_failure(
@@ -321,7 +352,7 @@ BEGIN
     -- like any other endpoint error, without a call and without touching rows.
     v_col_dim := "{{SCHEMA}}".embedder_column_dim();
     IF v_col_dim IS DISTINCT FROM p_dim THEN
-        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+        IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint, p_generation) THEN
             RETURN jsonb_build_object('lane', p_lane, 'skipped', 'superseded');
         END IF;
         v_detail := format('dimension %s does not match the facts.embedding column (vector(%s))',
@@ -445,7 +476,7 @@ BEGIN
     -- Reconfigured during the call: the result belongs to the old loops.
     -- Only the tick counter is recorded, so the new loops do not count this
     -- tick as one that never completed; they select the rows again.
-    IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint) THEN
+    IF "{{SCHEMA}}".embed_managed_superseded(p_fingerprint, p_generation) THEN
         UPDATE "{{SCHEMA}}".embedder_state
            SET managed_batch_ticks = CASE WHEN p_lane = 'batch' THEN GREATEST(managed_batch_ticks, v_seq) ELSE managed_batch_ticks END,
                managed_retry_ticks = CASE WHEN p_lane = 'retry' THEN GREATEST(managed_retry_ticks, v_seq) ELSE managed_retry_ticks END
@@ -521,6 +552,7 @@ DECLARE
     v_tpm     int;
     v_items   int;
     v_fp      text;
+    v_gen     bigint;
     v_call    text;
     v_tick    text;
     v_gated   text;
@@ -540,12 +572,13 @@ BEGIN
     END IF;
 
     v_items := CASE WHEN p_mode = 'batch' THEN LEAST(GREATEST(p_batch, 1), 100) ELSE 1 END;
-    -- Every start follows embedder_state_reset, so this names the loops
-    -- being started; embed_managed_tick compares it with the state.
+    -- Every start follows embedder_state_reset, so these name the loops
+    -- being started; embed_managed_tick compares them with the state.
     v_fp := "{{SCHEMA}}".embedder_state_fingerprint();
+    SELECT s.workflow_generation INTO v_gen FROM "{{SCHEMA}}".embedder_state s WHERE s.id = 1;
     v_call := format(
-        $q$"{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s, %L)$q$,
-        p_mode, v_alias, v_model, v_dim, 16000, v_items, GREATEST(v_tpm, 1), v_fp);
+        $q$"{{SCHEMA}}".embed_managed_tick(%L, %L, %L, %s, %s, %s, %s, %L, %L)$q$,
+        p_mode, v_alias, v_model, v_dim, 16000, v_items, GREATEST(v_tpm, 1), v_fp, v_gen);
     v_tick := 'SELECT ' || v_call;
     -- Returns a row only when the tick took or marked rows.
     v_gated := format(
@@ -841,9 +874,9 @@ LANGUAGE sql STABLE AS $$
                 THEN '0016:cof' ELSE '0016:nocof' END;
 $$;
 
--- As in 0015, and also clears config_error and moves the managed tick
--- counters up to the sequences, so a tick cancelled under the old loops is
--- not counted against the new ones.
+-- As in 0015, and also clears config_error, moves the managed tick counters
+-- up to the sequences, so a tick cancelled under the old loops is not counted
+-- against the new ones, and bumps workflow_generation.
 CREATE OR REPLACE FUNCTION "{{SCHEMA}}".embedder_state_reset(p_fingerprint TEXT, p_model TEXT DEFAULT NULL) RETURNS VOID
 LANGUAGE sql AS $$
     INSERT INTO "{{SCHEMA}}".embedder_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
@@ -861,6 +894,7 @@ LANGUAGE sql AS $$
            managed_retry_ticks = (SELECT CASE WHEN is_called THEN last_value ELSE 0 END
                                     FROM "{{SCHEMA}}".embed_managed_retry_seq),
            workflow_fingerprint = p_fingerprint,
+           workflow_generation = workflow_generation + 1,
            workflow_version = "{{SCHEMA}}".embedder_workflow_version(),
            workflow_model = p_model,
            updated_at = clock_timestamp()

@@ -543,10 +543,10 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
     // No alias by this name exists. Where ai.embed is installed the call fails
     // with 42704; where it is not, with 42883. Both are 1404, an endpoint error.
     const NO_ALIAS = `hz-no-such-alias-${Math.random().toString(36).slice(2, 8)}`;
-    let store, schema, graph, pool, S;
+    let store, factStore, schema, graph, pool, S;
 
     beforeAll(async () => {
-        ({ store, schema, graph } = await makeStore({ tag: "mfail", embeddingDim: 4 }));
+        ({ store, factStore, schema, graph } = await makeStore({ tag: "mfail", embeddingDim: 4 }));
         pool = rawPool();
         S = `"${schema}"`;
     }, 120_000);
@@ -567,11 +567,15 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
     });
 
     const seed = (facts) => store.storeFact(facts.map(([key, text]) => ({ key, value: { text }, shared: true })));
-    const tick = async (lane = "batch", { client = pool, dim = 4, items = 100, budget = 60_000, fp } = {}) => (await client.query(
-        fp === undefined
-            ? `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6) AS r`
-            : `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6, $7) AS r`,
-        fp === undefined ? [lane, NO_ALIAS, MODEL, dim, items, budget] : [lane, NO_ALIAS, MODEL, dim, items, budget, fp])).rows[0].r;
+    // fp and gen are the workflow fingerprint and generation the loops pass.
+    const tick = async (lane = "batch", { client = pool, dim = 4, items = 100, budget = 60_000, fp, gen } = {}) => {
+        const args = [lane, NO_ALIAS, MODEL, dim, items, budget];
+        if (fp !== undefined || gen !== undefined) args.push(fp ?? null);
+        if (gen !== undefined) args.push(gen);
+        const extra = args.slice(6).map((_, i) => `, $${7 + i}`).join("");
+        return (await client.query(
+            `SELECT ${S}.embed_managed_tick($1, $2, $3, $4, 16000, $5, $6${extra}) AS r`, args)).rows[0].r;
+    };
     const state = async () => (await pool.query(
         `SELECT *, coalesce(paused_until > clock_timestamp(), false) AS paused
            FROM ${S}.embedder_state WHERE id = 1`)).rows[0];
@@ -892,6 +896,7 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
     // The two sessions come from their own pool, so `pool` stays free to poll.
     const tickAcrossReset = async ({ old = "fp-old", next = "fp-new", afterReset, ...opts } = {}) => {
         await pool.query(`SELECT ${S}.embedder_state_reset($1)`, [old]);
+        const gen = (await state()).workflow_generation;
         await afterReset?.();
         const sessions = rawPool();
         const resetter = await sessions.connect();
@@ -902,7 +907,7 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
             await resetter.query(`SELECT 1 FROM ${S}.embedder_state WHERE id = 1 FOR UPDATE`);
             const { rows: [{ pid }] } = await ticker.query("SELECT pg_backend_pid() AS pid");
             let settled = false;
-            pending = tick(opts.lane ?? "batch", { ...opts, client: ticker, fp: old }).finally(() => { settled = true; });
+            pending = tick(opts.lane ?? "batch", { ...opts, client: ticker, fp: old, gen }).finally(() => { settled = true; });
             await pollUntil(async () => settled || (await pool.query(
                 `SELECT wait_event_type = 'Lock' AS waiting FROM pg_stat_activity WHERE pid = $1`, [pid])).rows[0]?.waiting,
             { label: "the tick waits on the state row", timeoutMs: 60_000, everyMs: 50 });
@@ -969,6 +974,106 @@ describe.skipIf(!HAS_DB)("managed embedder (0016, SQL level)", () => {
         assert.deepEqual(await ledger(), { n: 0, tokens: 0 });
         for (const row of await rows()) assert.equal(row.last_embed_error, null, row.key);
         assert.equal((await tick("batch", { fp: "fp-new" })).code, 1404, "the current loops' tick runs");
+    });
+
+    it("a restart with unchanged settings supersedes the old loops' tick: the generation names the start", async () => {
+        await seed([["gen/a", "A fact the old loops were embedding."]]);
+        // A restart, or a switch A -> B -> A, leaves the fingerprint where it was.
+        const r = await tickAcrossReset({ old: "fp-same", next: "fp-same" });
+        assert.deepEqual(r, { lane: "batch", skipped: "superseded", code: 1404 });
+        const st = await state();
+        assert.equal(st.paused, false, "the restarted loops are not paused by the old tick");
+        assert.equal(st.config_error, null);
+        for (const row of await rows()) assert.equal(row.last_embed_error, null, row.key);
+        assert.equal((await tick("batch", { fp: "fp-same", gen: st.workflow_generation })).code, 1404,
+            "the restarted loops' tick runs");
+    });
+
+    const OTHER_ALIAS = { provider: "managed", alias: `${NO_ALIAS}-b`, model: MODEL, dim: 4 };
+
+    // Stands in for the fact store's loop control, so configureEmbedder sees
+    // the loop state a test sets and starts no durable loops.
+    const withLoops = async (running, overrides, fn) => {
+        const status = {
+            running,
+            status: running ? "running" : "stopped",
+            loops: ["batch", "retry"].map((name) => ({ name, label: `test-${name}`, running })),
+        };
+        const patched = { loopStatus: async () => status, startLoops: async () => status, ...overrides };
+        Object.assign(factStore, patched);
+        try {
+            return await fn();
+        } finally {
+            for (const name of Object.keys(patched)) delete factStore[name];
+        }
+    };
+
+    // Runs a retry tick of the current loops and holds it after its ai.embed
+    // call: another session holds the token ledger, so the tick waits at its
+    // charge, before it checks whether it was superseded and writes. `during`
+    // reconfigures through the store and may call release() to let the tick
+    // finish at a chosen point; otherwise it finishes afterwards.
+    const tickHeldAfterCall = async (during) => {
+        await pool.query(`SELECT ${S}.embedder_state_reset('fp-held')`);
+        const gen = (await state()).workflow_generation;
+        await seed([["held/a", "A fact queued for retry."]]);
+        await pool.query(`UPDATE ${S}.facts SET last_embed_error = -1, embed_retry_after = NULL`);
+        const sessions = rawPool();
+        const holder = await sessions.connect();
+        const ticker = await sessions.connect();
+        let pending;
+        try {
+            await holder.query("BEGIN");
+            await holder.query(`LOCK TABLE ${S}.embedder_token_usage IN EXCLUSIVE MODE`);
+            const { rows: [{ pid }] } = await ticker.query("SELECT pg_backend_pid() AS pid");
+            let settled = false;
+            pending = tick("retry", { client: ticker, fp: "fp-held", gen }).finally(() => { settled = true; });
+            await pollUntil(async () => settled || (await pool.query(
+                `SELECT wait_event = 'relation' AS waiting FROM pg_stat_activity WHERE pid = $1`, [pid])).rows[0]?.waiting,
+            { label: "the tick waits on the token ledger", timeoutMs: 60_000, everyMs: 50 });
+            assert.equal(settled, false, "the tick was held after its call");
+            let released = false;
+            const release = async () => {
+                if (!released) {
+                    released = true;
+                    await holder.query("COMMIT");
+                }
+                return pending;
+            };
+            await during(release);
+            return await release();
+        } finally {
+            await holder.query("ROLLBACK").catch(() => {});
+            await pending?.catch(() => {});
+            holder.release();
+            ticker.release();
+            await sessions.end();
+        }
+    };
+
+    it("reconfiguring running loops supersedes a tick that finishes while they are being cancelled", async () => {
+        let cancelled = false;
+        const r = await tickHeldAfterCall((release) => withLoops(true, {
+            cancelAllLoops: async () => { cancelled = true; await release(); },
+        }, () => store.configureEmbedder(OTHER_ALIAS)));
+        assert.ok(cancelled, "the running loops were restarted");
+        assert.deepEqual(r, { lane: "retry", skipped: "superseded", code: 1404 });
+        for (const row of await rows()) assert.equal(row.last_embed_error, -1, `${row.key} stays queued for the new alias`);
+    });
+
+    it("configuring a stopped embedder supersedes a tick still inside its call", async () => {
+        const r = await tickHeldAfterCall(() => withLoops(false, {}, () => store.configureEmbedder(OTHER_ALIAS)));
+        assert.deepEqual(r, { lane: "retry", skipped: "superseded", code: 1404 });
+        for (const row of await rows()) assert.equal(row.last_embed_error, -1, `${row.key} stays queued for the new alias`);
+    });
+
+    it("staging a config with restartIfRunning: false leaves the running loops current", async () => {
+        await pool.query(`SELECT ${S}.embedder_state_reset('fp-staged')`);
+        const gen = (await state()).workflow_generation;
+        await seed([["staged/a", "A fact for the running loops."]]);
+        await withLoops(true, {}, () => store.configureEmbedder(OTHER_ALIAS, { restartIfRunning: false }));
+        const r = await tick("batch", { fp: "fp-staged", gen });
+        assert.equal(r.code, 1404, `their next tick still runs: ${JSON.stringify(r)}`);
     });
 });
 

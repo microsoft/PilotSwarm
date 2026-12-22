@@ -50,6 +50,7 @@ function fakeDb(seed = {}) {
         calls: [],
         released: 0,
         seq: 0,
+        generation: 0,
     };
     db.count = (fragment) => db.calls.filter((c) => c.sql.includes(fragment)).length;
     db.callsOf = (fragment) => db.calls.filter((c) => c.sql.includes(fragment));
@@ -60,8 +61,12 @@ function fakeDb(seed = {}) {
         }
         if (sql.includes("pg_advisory")) return { rows: [] };
         if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql) || sql.startsWith("SET LOCAL")) return { rows: [] };
+        if (sql.includes("embedder_supersede_loops")) return { rows: [{ embedder_supersede_loops: String(++db.generation) }] };
         if (sql.includes("df.getvar")) {
-            return { rows: params[1].map((suffix) => ({ suffix, value: db.vars[suffix] ?? null })) };
+            // The reply is read before the gate, as a slow read would see it.
+            const rows = params[1].map((suffix) => ({ suffix, value: db.vars[suffix] ?? null }));
+            if (db.varsGate) await db.varsGate;
+            return { rows };
         }
         if (sql.includes("df.setvar")) {
             db.vars[params[0].slice(params[0].lastIndexOf("_") + 1)] = params[1];
@@ -305,6 +310,25 @@ test("a query embed that fails under the replaced endpoint does not start the co
     assert.deepEqual(urls, [EMBED.url, other.url]);
 });
 
+test("a stored config read that configureEmbedder overtakes does not replace the config it installed", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+    const store = await storeWith(db);
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
+    let release;
+    db.varsGate = new Promise((resolve) => { release = resolve; });
+    const urls = [];
+    stubFetch((url) => { urls.push(String(url)); return vectorOf(DIM); });
+
+    const first = store.searchFacts("first", { mode: "semantic" });
+    await vi.waitFor(() => assert.equal(db.count("df.getvar"), 1));
+    db.varsGate = undefined;
+    await store.configureEmbedder(other);
+    release();
+    assert.equal((await first).degraded, undefined);
+    await store.searchFacts("second", { mode: "semantic" });
+    assert.deepEqual(urls, [other.url, other.url], "both searches use the config configureEmbedder installed");
+});
+
 test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
     const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
     const store = await storeWith(db);
@@ -425,6 +449,7 @@ test("reconcile starts both loops when none run, and leaves a matching pair alon
     assert.equal(db.count("df.start"), 0, "a running pair with the same fingerprint is not restarted");
     assert.equal(db.count("df.setvar"), 0);
     assert.equal(db.count("embedder_state_reset"), 0);
+    assert.equal(db.count("embedder_supersede_loops"), 0, "its in-flight ticks stay current");
     assert.equal(db.instances.filter((i) => i.status === "running").length, 2);
     assert.ok(db.instances.every((i) => i.label === labels.batch || i.label === labels.retry));
 });
@@ -603,10 +628,29 @@ test("startEmbedder leaves current loops alone, staged config included", async (
 
     const staged = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
     await store.configureEmbedder(staged, { restartIfRunning: false });
+    assert.equal(db.count("embedder_supersede_loops"), 0, "the running loops' ticks stay current");
     db.calls.length = 0;
     await store.startEmbedder();
     assert.equal(db.count("df.start"), 0, "staged config waits for an explicit restart");
     assert.equal(db.vars.url, staged.url, "the staged config stays stored");
+});
+
+test("configureEmbedder supersedes in-flight ticks before it cancels the loops or writes the config", async () => {
+    const firstAt = (db, fragment) => db.calls.findIndex((c) => c.sql.includes(fragment));
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings" };
+
+    const { db: running, store } = await runningStore("0016:cof");
+    await store.configureEmbedder(other);
+    assert.equal(running.count("df.start"), 2);
+    assert.equal(running.count("embedder_supersede_loops"), 1);
+    assert.ok(firstAt(running, "embedder_supersede_loops") < firstAt(running, "df.cancel"), "running loops: before the cancel");
+    assert.ok(firstAt(running, "embedder_supersede_loops") < firstAt(running, "df.setvar"), "and before the new vars");
+
+    const stopped = fakeDb({ vars: STORED_VARS });
+    await (await storeWith(stopped)).configureEmbedder(other);
+    assert.equal(stopped.count("df.start"), 0);
+    assert.equal(stopped.count("embedder_supersede_loops"), 1, "a stopped embedder can still have a tick in flight");
+    assert.ok(firstAt(stopped, "embedder_supersede_loops") < firstAt(stopped, "df.setvar"));
 });
 
 test("embedderStatus reports the workflow generation of running loops only", async () => {
