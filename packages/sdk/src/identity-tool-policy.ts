@@ -24,6 +24,7 @@
  */
 import { parseCapabilityRef, type CapabilitySource } from "./capability-catalog.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
+import { identityRegistry, installBuiltinDefaultScope, installToolInventoryValidated, legacyToolSet, type LegacyToolSet } from "./identity-registry.js";
 
 export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "shell" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
@@ -251,8 +252,9 @@ export type IdentityCapabilityToolDecision = (name: string, tool: unknown) => { 
  * setting or inference handler, or the delegated owner token). A stamp tool, a denied tool or a tool whose setting is
  * off is not runnable, so it is never attached.
  */
-export function identityToolRunnable(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags): boolean {
-    const route = identityToolRoute(name, context, flags);
+export function identityToolRunnable(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags,
+    callerIdentityId?: string | null): boolean {
+    const route = identityToolRoute(name, context, flags, callerIdentityId);
     return route === "run" || route === "delegated";
 }
 
@@ -338,19 +340,50 @@ export type IdentityToolRoute =
     | "host-canvas"
     | "refuse-script-no-session";
 
-/** How one call runs in this context with these flags. */
-export function identityToolRoute(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags): IdentityToolRoute {
-    const tool = bareName(name);
+/** Today's class decision for one name (the legacy contract's source, compiled once into frozen exact-name sets). */
+function legacyClassRoute(tool: string): "refuse-denied" | "refuse-stamp" | null {
     if (isIdentityDeniedTool(tool)) return "refuse-denied";
+    return toolCredentialClass(tool) === "stamp" ? "refuse-stamp" : null;
+}
+
+/**
+ * 3a-2 (O3, BC12): the refusal a caller gets for a name before its exact-name row is checked. No credential class decides
+ * at runtime: a legacy-restricted identity is held to its frozen exact-name set (today's allows and denials, compiled at
+ * validation, ahead of any toolScopeOverrides); a declared identity or a legacy identity today's hub did not restrict gets
+ * none (its rows decide). An unknown caller is refused. Without a caller (a pre-3a-2 call site) or without a validation in
+ * this process, today's route applies unchanged.
+ */
+function callerToolRefusal(tool: string, callerIdentityId: string | null | undefined): "refuse-denied" | "refuse-stamp" | null {
+    if (callerIdentityId === undefined) return legacyClassRoute(tool);
+    let entry: ReturnType<ReturnType<typeof identityRegistry>["get"]> = null;
+    try { entry = callerIdentityId ? identityRegistry().get(callerIdentityId) : null; } catch { entry = null; }
+    if (!entry) return "refuse-stamp";
+    if (!entry.legacyRestricted) return null;
+    const set: LegacyToolSet | null | undefined = legacyToolSet(entry.id);
+    if (!set) return legacyClassRoute(tool);
+    if (set.denied.has(tool)) return "refuse-denied";
+    // Owner-token tools stay provider behaviour (openIdentityOwnerTokenTool), also when registered after validation.
+    return set.allowed.has(tool) || registeredDelegatedTools.has(tool) ? null : "refuse-stamp";
+}
+
+/**
+ * How one call runs in this context with these flags, for the caller's exact identity (callerIdentityId: the session's
+ * trusted caller; see callerToolRefusal).
+ */
+export function identityToolRoute(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags,
+    callerIdentityId?: string | null): IdentityToolRoute {
+    const tool = bareName(name);
+    const refusal = callerToolRefusal(tool, callerIdentityId);
+    if (refusal === "refuse-denied") return "refuse-denied";
     // A setting that is off refuses with its own code in every context, before the class: the facts group by name or prefix.
     // A missing feature flag is off (identitySettingFlag).
     if (isIdentityFactsOffTool(tool) && !identitySettingFlag(flags, "facts")) return "refuse-flag-facts";
     if ((CANVAS_KV_TOOLS as readonly string[]).includes(tool) && !identitySettingFlag(flags, "canvasKv")) return "refuse-flag-canvas-kv";
     if ((CANVAS_APP_TOOLS as readonly string[]).includes(tool) && !identitySettingFlag(flags, "canvasApps")) return "refuse-flag-canvas-apps";
-    const cls = toolCredentialClass(tool);
-    if (cls === "stamp") return "refuse-stamp";
-    // The one entry point (openIdentityOwnerTokenTool) refuses with IDENTITY_SESSION_DENIED when no trusted delegate is attached.
-    if (cls === "delegated") return "delegated";
+    if (refusal === "refuse-stamp") return "refuse-stamp";
+    // Owner-token tools are provider behaviour: the one entry point (openIdentityOwnerTokenTool) refuses with
+    // IDENTITY_SESSION_DENIED when no trusted delegate is attached.
+    if (toolCredentialClass(tool) === "delegated") return "delegated";
     const canvas = (CANVAS_TOOLS as readonly string[]).includes(tool);
     if (context === "script-step") {
         // A script has no tool session: only the display-only canvases run, host-side. A setting tool whose setting is on
@@ -365,13 +398,15 @@ export function identityToolRoute(name: unknown, context: IdentityToolPolicyCont
 
 /**
  * The tools a Run-as-me session is offered in this context: exactly what a regular session is offered (normalTools),
- * minus IDENTITY_DENIED_TOOLS. The flags and the context change only the route of each call.
+ * minus the caller's policy denials (a legacy-restricted identity: its frozen denied names; a declared identity: none,
+ * its rows decide). The flags and the context change only the route of each call.
  */
-export function identityToolPolicy(normalTools: Iterable<string>, _context: IdentityToolPolicyContext, _flags: IdentityToolFlags): string[] {
+export function identityToolPolicy(normalTools: Iterable<string>, _context: IdentityToolPolicyContext, _flags: IdentityToolFlags,
+    callerIdentityId?: string | null): string[] {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const name of normalTools) {
-        if (typeof name !== "string" || seen.has(name) || isIdentityDeniedTool(name)) continue;
+        if (typeof name !== "string" || seen.has(name) || callerToolRefusal(bareName(name), callerIdentityId) === "refuse-denied") continue;
         seen.add(name);
         out.push(name);
     }
@@ -409,3 +444,24 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
             return null;
     }
 }
+
+// 3a-2 (O1a): the reviewed default scope of each built-in. A built-in today's route refuses by policy or as a stamp tool
+// is "limited" (the registry default and legacy identities; a declared identity only by an exact-name override).
+installBuiltinDefaultScope((name) => legacyClassRoute(bareName(name)) === null ? "all" : "limited");
+
+// 3a-2 (O3): at each startup validation, every legacy-restricted identity's frozen exact-name set, compiled once from
+// today's route over the validated inventory (built-ins, deployment tools, package tools) and the CLI built-ins.
+installToolInventoryValidated((inventory, legacyRestrictedIds) => {
+    const names = new Set<string>([...inventory.builtins, ...inventory.tools, ...COPILOT_NATIVE_TOOL_NAMES,
+        ...Object.values(inventory.packageTools).flat(), ...TREE_LOCAL_TOOLS, ...SETTING_TOOL_FLAG.keys(),
+        ...INFERENCE_TOOLS, ...SHELL_TOOLS, ...STAMP_TOOLS, ...registeredStampTools, ...Object.keys(IDENTITY_DENIED_TOOLS)]);
+    const allowed = new Set<string>();
+    const denied = new Set<string>();
+    for (const name of names) {
+        const route = legacyClassRoute(name);
+        if (route === null) allowed.add(name);
+        else if (route === "refuse-denied") denied.add(name);
+    }
+    const set: LegacyToolSet = Object.freeze({ allowed: Object.freeze(allowed) as ReadonlySet<string>, denied: Object.freeze(denied) as ReadonlySet<string> });
+    return new Map(legacyRestrictedIds.map((id) => [id, set]));
+});

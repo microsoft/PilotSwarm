@@ -2,7 +2,7 @@ import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-
 import { declareBuiltinToolIdentities, fixedIdentityRefusal } from "./identity-registry.js";
 import { readCreateSelector } from "./identity-selector.js";
 import { LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN } from "./logical-identity-catalog.js";
-import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
+import { guardIdentitySessionToolHandlers, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
 import { defaultOnlyCallerIdentity, guardToolIdentityHandlers } from "./tool-identity-check.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
@@ -3426,12 +3426,21 @@ export class ManagedSession {
             handler: async (args: { name?: string; path?: string; unload?: string }) => {
                 // An identity session loads static and published skills by name only. A curated skill lives in
                 // the fact store (IDENTITY_FACTS_DISABLED); paths and other capability references are refused too.
-                if (this.config.identityRestricted === true) {
+                // 3a-2: "byName" is the bound identity's frozen policy.session.skills (today's restriction on the legacy
+                // contract); a restricted session without a frozen policy keeps it.
+                const skillsByName = (this.config.identitySessionPolicy?.skills
+                    ?? (this.config.identityRestricted === true ? "byName" : "any")) === "byName";
+                if (skillsByName) {
                     if (args?.path !== undefined || args?.unload !== undefined) {
                         return failureToolResult(`${IDENTITY_SESSION_DENIED}: load_skill in an identity session loads skills by name only.`);
                     }
                     const refusal = identityLoadSkillRefusal(String(args?.name ?? "").trim());
                     if (refusal) return failureToolResult(refusal.message);
+                } else if (this.config.identityRestricted === true && this.config.identityTreeFacts !== true) {
+                    // A curated skill lives in the fact store: it follows the facts feature (3c), not the skills key.
+                    const name = String(args?.name ?? "").trim();
+                    const refusal = name.startsWith("cap1.") ? identityLoadSkillRefusal(name) : null;
+                    if (refusal?.code === IDENTITY_FACTS_DISABLED) return failureToolResult(refusal.message);
                 }
                 // Section 4.12: a skill from a file, or dropping one.
                 if (this.config.workspaceTools && (args?.path !== undefined || args?.unload !== undefined)) {
@@ -4861,7 +4870,9 @@ export class ManagedSession {
         // handler-refresh API exists.
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
-        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
+        // 3a-2: the guard routes each name for the session's exact caller identity (unresolved: every tool refused).
+        const identityTurnCaller = this.config.identityRestricted === true ? await this.resolveToolCaller() : null;
+        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, callerIdentityId: identityTurnCaller, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
             treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
         // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
         const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);

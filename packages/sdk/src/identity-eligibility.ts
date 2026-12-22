@@ -83,6 +83,11 @@ export interface RunAsMeEligibilityOptions {
     identityIds?: readonly string[];
     /** Replaces the static answer (for example with the user's own permissions). */
     source?: RunAsMeSupportSource;
+    /**
+     * 3a-2: judge for this exact identity (its frozen legacy set, or its rows when declared). Absent: today's class route,
+     * the most restrictive answer, as the worker-wide snapshot uses.
+     */
+    callerIdentityId?: string | null;
 }
 
 const OK: RunAsMeSupport = { ok: true };
@@ -99,7 +104,7 @@ function runAsMeIdentityIds(): string[] {
 export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "source">): RunAsMeSupportSource {
     return {
         toolSupported(name, ctx) {
-            const route = identityToolRoute(name, ctx.context, opts.flags);
+            const route = identityToolRoute(name, ctx.context, opts.flags, opts.callerIdentityId);
             switch (route) {
                 case "run": return OK;
                 case "delegated": return opts.flags.delegatedApp ? OK : { ok: false, reason: "acts as you, but user tokens are off on this deployment" };

@@ -969,6 +969,11 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
     identityRestricted?: boolean;
     /**
+     * Runtime-only (3a-2): the frozen `policy.session` of the session's bound identity (declared, or the legacy contract
+     * resolved at seal). Unset: the regular session, or today's restrictions when identityRestricted.
+     */
+    identitySessionPolicy?: import("./identity-registry.js").IdentitySessionPolicy;
+    /**
      * Runtime-only: the trusted caller identity of this session's tool calls (its stored identity, resolved against the
      * sealed registry), or null when it cannot be established. Every tool call is checked against it first
      * (tool-identity-check.ts). Absent: the registry's default identity when that is the only registered identity.

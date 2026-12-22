@@ -969,6 +969,8 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
         durableSessionId?: string; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean;
         /** The identity's declared features (facts, canvasKv, canvasApps). Absent: off. */
         treeFactsEnabled?: boolean; treeCanvasKvEnabled?: boolean; treeCanvasAppsEnabled?: boolean;
+        /** 3a-2: the session's trusted caller identity (null: unresolved, every tool refused). */
+        callerIdentityId?: string | null;
     },
     context: Exclude<IdentityToolPolicyContext, "script-step"> = "root",
 ): T[] {
@@ -988,7 +990,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
             const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(tool.name).message);
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
-        const route = identityToolRoute(tool?.name, context, flags);
+        const route = identityToolRoute(tool?.name, context, flags, opts?.callerIdentityId);
         // use_package runs in the tree like any tree-local tool: the session manager decides each named tool by the
         // manifest rule for the caller (ASME-ATTACH) and each MCP server by its Run-as-me admission.
         if (route === "run") return inTree(tool);

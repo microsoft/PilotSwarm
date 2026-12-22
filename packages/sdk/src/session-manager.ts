@@ -112,7 +112,7 @@ import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DEN
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { catalogSessionFeatures } from "./identity-features.js";
-import { RESTRICTIVE_IDENTITY_FEATURES } from "./identity-registry.js";
+import { RESTRICTIVE_IDENTITY_FEATURES, REGULAR_SESSION_POLICY, LEGACY_RESTRICTED_SESSION_POLICY, type IdentitySessionPolicy } from "./identity-registry.js";
 import { identityDiscoverySources, identityRouteRefusal, identityToolOffered, identityToolPolicy, identityToolRoute, identityToolRunnable, identityUsePackageRefusal, identityVisibleSelections, isIdentityFactsOffTool, isShellTool, type IdentityCapabilityToolDecision, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -3991,7 +3991,11 @@ export class SessionManager {
      * evidence (TEARDOWN-01).
      */
     private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
-        if (this.sessionConfigs.get(sessionId)?.identityRestricted === true) return false;
+        const warmConfig = this.sessionConfigs.get(sessionId);
+        // 3a-2: a Run-as-me session takes the retry only when its bound identity declares teardownResume (frozen at seal).
+        const identityResume = warmConfig?.identityRestricted === true && warmConfig.identitySessionPolicy?.teardownResume === true;
+        if (warmConfig?.identityRestricted === true && !identityResume) return false;
+        if (warmConfig && warmConfig.identitySessionPolicy?.teardownResume === false) return false;
         const catalog = this.sessionCatalog;
         if (!catalog) return !runAsMeRegistered();
         try {
@@ -4001,7 +4005,7 @@ export class SessionManager {
             // The mode on its own, in try/catch: a getter that throws is unknown, never a default session.
             let mode: unknown;
             try { mode = (identity as { mode?: unknown } | null)?.mode; } catch { return false; }
-            return mode === DEFAULT_IDENTITY_MODE;
+            return mode === DEFAULT_IDENTITY_MODE || (identityResume && mode === "user");
         } catch {
             return false;
         }
@@ -4044,6 +4048,27 @@ export class SessionManager {
      * Returns true for an identity session (which then runs only the identity
      * tool allowlist).
      */
+    /**
+     * 3a-2: the frozen `policy.session` of a session's bound identity (sealed registry). A restricted (Run-as-me) session
+     * whose identity cannot be read again gets today's restrictions (fail closed); any other session gets the regular
+     * session unless its bound identity declares a block. Read only when some registration declares one.
+     */
+    private async _sessionIdentityPolicy(sessionId: string, identityRestricted: boolean): Promise<IdentitySessionPolicy> {
+        const fallback: IdentitySessionPolicy = identityRestricted ? LEGACY_RESTRICTED_SESSION_POLICY : REGULAR_SESSION_POLICY;
+        let registry: ReturnType<typeof identityRegistry>;
+        try { registry = identityRegistry(); } catch { return fallback; }
+        if (!identityRestricted && !registry.ids().some((id) => registry.get(id)?.sessionContract === "declared")) return fallback;
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") return identityRestricted ? fallback : registry.defaultIdentity().session ?? fallback;
+        try {
+            const stored = await catalog.getSessionIdentity(sessionId);
+            const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
+            return (logical ? registry.get(logical)?.session : null) ?? fallback;
+        } catch {
+            return fallback;
+        }
+    }
+
     private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
         const mode = await this._identityModeOf(sessionId);
         if (mode === DEFAULT_IDENTITY_MODE) {
@@ -4166,17 +4191,22 @@ export class SessionManager {
         // run sandboxed with no credentials.
         const identityTreeWorkflows = identityRestricted && identityFeatures.workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
             && typeof (this.sessionCatalog as any)?.workflowStore === "function";
+        // 3a-2: the bound identity's frozen policy.session decides each session key below (BC16); never the provider kind.
+        const identitySession = await this._sessionIdentityPolicy(sessionId, identityRestricted);
         const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        const bindingRestricted = !identitySession.workflowBinding;
         // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
         // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
-        const droppedSpawnBinding = identityRestricted && storedBinding?.agentStepStateId === "spawn"
+        const droppedSpawnBinding = bindingRestricted && storedBinding?.agentStepStateId === "spawn"
             && !options?.workflowTools && !options?.workflowAgentTools;
         // A Run-as-me tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
         const identityAgentStep = identityTreeWorkflows && Boolean(options?.workflowAgentTools) && !options?.workflowTools
             && storedBinding?.agentStepStateId !== "spawn";
-        if (identityRestricted && !droppedSpawnBinding && !identityAgentStep
+        if (bindingRestricted && !droppedSpawnBinding && !identityAgentStep
             && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
-            throw new IdentitySessionError(identityTreeWorkflows
+            throw new IdentitySessionError(!identityRestricted
+                ? `Session ${sessionId}: its identity does not allow a Workflow binding. Nothing was run.`
+                : identityTreeWorkflows
                 ? `Session ${sessionId} is a Run-as-me session; a Workflow script cannot open a tool session in a Run-as-me session. Scripts run only in the sandbox. Nothing was run.`
                 : `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
         }
@@ -4335,7 +4365,7 @@ export class SessionManager {
         }
         // Re-check at bind: the catalog or the tool classes may have changed since the portal or the spawn checked it,
         // and workers of mixed versions may serve one tree. Root, child or Workflow agent: one check, one refusal.
-        if (identityRestricted && effectiveSerializableConfig.boundAgentName) {
+        if (identitySession.agents === "eligible" && effectiveSerializableConfig.boundAgentName) {
             const refusal = this._runAsMeAgentRefusal(effectiveSerializableConfig.boundAgentName,
                 boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null);
             if (refusal) {
@@ -4835,11 +4865,12 @@ export class SessionManager {
         config.nativeFeatureAllowed = () => isAlwaysOn("copilot.native_tasks") || (nativeOwnerKnown
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
-            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && !identityRestricted
+            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && identitySession.nativeSubagents
             && config.promptLayering?.kind !== "pilotswarm-system-agent"
             && (!agentCeiling || agentCeiling.includes("task"));
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
         config.identityRestricted = identityRestricted;
+        config.identitySessionPolicy = identitySession;
         // The trusted caller of every tool call in this session: its stored identity (tool-identity-check.ts).
         config.resolveToolCallerIdentity = () => this._toolCallerIdentityId(sessionId);
         // Requirement 16: list_logical_identities reads only this durable session's persisted state, on every call.
@@ -4945,7 +4976,7 @@ export class SessionManager {
         };
         const capabilityToolDecision: IdentityCapabilityToolDecision = (name, tool: any) => {
             if (!mcpCallerIdentityId) return { ok: false, code: IDENTITY_LOOKUP_UNAVAILABLE, message: "The session identity could not be established." };
-            if (tool && tool.name === name && capabilityToolVisible(tool) && identityToolRunnable(name, identityContext, identityFlags)) return { ok: true };
+            if (tool && tool.name === name && capabilityToolVisible(tool) && identityToolRunnable(name, identityContext, identityFlags, mcpCallerIdentityId)) return { ok: true };
             const shown = String(name).replace(/[^A-Za-z0-9_.:/-]/g, "").slice(0, 120);
             return { ok: false, code: TOOL_CALLER_DENIED, message: `Identity '${mcpCallerIdentityId}' cannot call '${shown}'.` };
         };
@@ -5386,7 +5417,8 @@ export class SessionManager {
             : [];
         const sessionToolAllowlist = identityRestricted
             ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
-                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags,
+                mcpCallerIdentityId),
             ...identityShellTools,
             ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
             : workflowToolAllowlist;
@@ -5698,19 +5730,20 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        // 3a-2: custom agents and file hooks follow the bound identity's frozen policy.session (any identity, by name).
+        if (!identitySession.customAgents) sessionConfig.customAgents = [];
+        if (!identitySession.fileHooks) sessionConfig.enableFileHooks = false;
         if (identityRestricted) {
-            // An identity session gets only the MCP servers that serve "user" (kept above), no custom agent, no file
-            // hook, and its permission requests are refused unless they name an allowlisted PilotSwarm tool or a
-            // listed tool of a kept MCP server. Anything else is denied.
-            sessionConfig.customAgents = [];
-            sessionConfig.enableFileHooks = false;
+            // An identity session gets only the MCP servers that serve "user" (kept above), and its permission requests
+            // are refused unless they name an allowlisted PilotSwarm tool or a listed tool of a kept MCP server. Anything
+            // else is denied.
             const identityInner = typeof sessionConfig.onPermissionRequest === "function"
                 ? sessionConfig.onPermissionRequest : approvePermissionForSession;
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
                 // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute). A denied tool
                 // (IDENTITY_DENIED_TOOLS) is never offered; one that is listed anyway is refused below by its route.
                 if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName)
-                    && identityToolRoute(request.toolName, identityContext, identityFlags) !== "refuse-denied") {
+                    && identityToolRoute(request.toolName, identityContext, identityFlags, mcpCallerIdentityId) !== "refuse-denied") {
                     return identityInner(request, invocation);
                 }
                 // The CLI shell and file tools (offered above when the identity sees them; the pre-tool hook decides each
@@ -5730,7 +5763,7 @@ export class SessionManager {
                 if (typeof name === "string" && !identityFlags.facts && isIdentityFactsOffTool(name)) {
                     return { kind: "reject", feedback: identityFactsDisabledError().message };
                 }
-                const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
+                const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags, mcpCallerIdentityId))
                     ?? identityRouteRefusal(name, "refuse-stamp")!;
                 return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };
             };
@@ -7246,7 +7279,9 @@ export class SessionManager {
     /** Refuse a named child in a Run-as-me tree that may not run as you, before the child exists. Unnamed children pass. */
     async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
         if (!agent?.name) return;
-        if (!(await this._identityRestrictedSession(parentSessionId))) return;
+        const restricted = await this._identityRestrictedSession(parentSessionId);
+        // 3a-2: the tree identity's frozen policy.session decides (agents: "eligible"); never the provider kind.
+        if ((await this._sessionIdentityPolicy(parentSessionId, restricted)).agents !== "eligible") return;
         const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null);
         if (refusal) throw refusal;
     }
@@ -7277,10 +7312,15 @@ export class SessionManager {
         const effectiveCeiling = Array.isArray(parentCeiling) ? (ownCeiling ?? parentCeiling).filter(name =>
             parentCeiling.includes(name) || parentCeiling.includes(`custom:${name}`)) : ownCeiling;
         if (legacyToolNames) return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
-        // A child in a Run-as-me tree gets no Workflow binding: its tools are the identity allowlist (cut by the ceiling).
-        if (await this._identityRestrictedSession(parentSessionId)) {
-            const refusal = agent?.name ? this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null) : null;
+        // A child in a tree whose identity has no Workflow binding (policy.session.workflowBinding, frozen at seal) gets
+        // none: its tools are the identity allowlist (cut by the ceiling).
+        const parentRestricted = await this._identityRestrictedSession(parentSessionId);
+        const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
+        if (parentSession.agents === "eligible" && agent?.name) {
+            const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null);
             if (refusal) throw refusal;
+        }
+        if (!parentSession.workflowBinding) {
             if (agent?.initialRequiredTool && effectiveCeiling
                 && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
                 throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);

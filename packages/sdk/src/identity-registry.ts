@@ -311,6 +311,20 @@ const IDENTITY_POLICY_SESSION_SCHEMA = Object.freeze({
     agents: Object.freeze(["any", "eligible"]),
 } as const);
 
+/** The regular session: what a session does when nothing restricts it (explicit regular declares exactly these). */
+export const REGULAR_SESSION_POLICY = Object.freeze({
+    nativeSubagents: true, customAgents: true, fileHooks: true, teardownResume: true, skills: "any", workflowBinding: true, agents: "any",
+} as const);
+
+/**
+ * The session of a registration on the legacy contract that today's hub restricts (owner-bound on the owner-token broker):
+ * today's restrictions, frozen at seal for that exact identity (O3, ASME-3A2-1).
+ */
+export const LEGACY_RESTRICTED_SESSION_POLICY = Object.freeze({
+    nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, skills: "byName", workflowBinding: false,
+    agents: "eligible",
+} as const);
+
 /** The keys of a complete `policy.session` block, in declaration order. */
 export const IDENTITY_POLICY_SESSION_KEYS: readonly (keyof typeof IDENTITY_POLICY_SESSION_SCHEMA)[] =
     Object.freeze(Object.keys(IDENTITY_POLICY_SESSION_SCHEMA) as (keyof typeof IDENTITY_POLICY_SESSION_SCHEMA)[]);
@@ -366,6 +380,14 @@ export interface RegisteredIdentity {
     readonly sharingReason: string | null;
     /** The effective feature policy: the registration's policy.features over DEFAULT_IDENTITY_FEATURES. */
     readonly features: IdentityFeatures;
+    /**
+     * 3a-2: the effective session policy, frozen at seal. "declared": the registration's complete policy.session block.
+     * "legacy": no block (genuine omission); today's restrictions when `legacyRestricted`, else the regular session.
+     */
+    readonly session: IdentitySessionPolicy;
+    readonly sessionContract: "declared" | "legacy";
+    /** Legacy contract only: today's hub restricted this registration (owner-bound on the owner-token broker), frozen at seal. */
+    readonly legacyRestricted: boolean;
     readonly policy: Readonly<IdentityPolicy>;
 }
 
@@ -684,6 +706,11 @@ function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFe
     const policy = Object.freeze({ ...(reg.policy ?? {}), ...(declared ? { features: Object.freeze({ ...declared }) } : {}),
         ...(session ? { session: Object.freeze({ ...session }) } : {}) });
     const features: IdentityFeatures = implicitFeatures ?? Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, ...(declared ?? {}) });
+    // 3a-2: the session contract, frozen here once. Only a genuine omission of the block takes the legacy contract.
+    const declaredSession = policy.session !== undefined;
+    const legacyRestricted = !declaredSession && policy.ownerBound === true && identityProviderKind(reg.provider) === "owner-token-broker";
+    const sessionPolicy: IdentitySessionPolicy = declaredSession ? policy.session as IdentitySessionPolicy
+        : legacyRestricted ? LEGACY_RESTRICTED_SESSION_POLICY : REGULAR_SESSION_POLICY;
     return Object.freeze({
         id: reg.id,
         label: reg.label,
@@ -697,6 +724,9 @@ function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFe
             ? (typeof policy.sharingDisabledReason === "string" ? policy.sharingDisabledReason.trim() : LEGACY_PRIVATE_SHARING_REASON)
             : null,
         features,
+        session: sessionPolicy,
+        sessionContract: declaredSession ? "declared" as const : "legacy" as const,
+        legacyRestricted,
         policy,
     });
 }
@@ -1431,14 +1461,68 @@ export function isBuiltinToolDefinition(tool: unknown): boolean {
     return Boolean(tool && typeof tool === "object" && (tool as Record<symbol, unknown>)[BUILTIN_TOOL_ORIGIN] === true);
 }
 
+/**
+ * 3a-2 (O1a): the reviewed default scope of a built-in, installed by identity-tool-policy (which holds the reviewed
+ * tables): "all" (every configured identity) or "limited" (the registry default and every identity on the legacy
+ * contract, never a declared identity unless toolScopeOverrides lists it). Not installed: "limited" (fail closed for
+ * declared identities; legacy identities keep every built-in as before).
+ */
+let builtinDefaultScopeHook: ((name: string) => "all" | "limited") | null = null;
+/** @internal identity-tool-policy installs the reviewed built-in default scopes (O1a). */
+export function installBuiltinDefaultScope(hook: (name: string) => "all" | "limited"): void {
+    builtinDefaultScopeHook = hook;
+}
+
+/** What one validation saw: the names the frozen legacy tool sets are compiled over (3a-2, O3). */
+export interface ValidatedToolInventory {
+    readonly builtins: readonly string[];
+    readonly tools: readonly string[];
+    readonly packageTools: Readonly<Record<string, readonly string[]>>;
+}
+/**
+ * The frozen tool set of one legacy-restricted identity (O3): `allowed` holds every validated name today's route ran for
+ * it; `denied` the names today's route refused as policy denials (IDENTITY_DENIED_TOOLS). Any other name (a stamp name,
+ * or a name unknown at validation) is refused with today's stamp refusal. Exact names only; compiled at validation.
+ */
+export interface LegacyToolSet {
+    readonly allowed: ReadonlySet<string>;
+    readonly denied: ReadonlySet<string>;
+}
+type LegacyToolCompiler = (inventory: ValidatedToolInventory, legacyRestrictedIds: readonly string[]) => ReadonlyMap<string, LegacyToolSet>;
+let inventoryValidatedHook: LegacyToolCompiler | null = null;
+/** The legacy tool sets of the last validation; null until a validation in this process compiled them. */
+let legacyToolSets: ReadonlyMap<string, LegacyToolSet> | null = null;
+/** @internal identity-tool-policy compiles the frozen legacy tool sets at each startup validation. */
+export function installToolInventoryValidated(hook: LegacyToolCompiler): void {
+    inventoryValidatedHook = hook;
+}
+
+/**
+ * The frozen legacy tool set of an identity: a set for a legacy-restricted identity, null for any other identity, and
+ * undefined when no validation in this process compiled the sets (an SDK use without a worker).
+ */
+export function legacyToolSet(identityId: string | null | undefined): LegacyToolSet | null | undefined {
+    if (legacyToolSets === null) return undefined;
+    return (typeof identityId === "string" ? legacyToolSets.get(identityId) : undefined) ?? null;
+}
+
+/** The default visibleTo of a built-in without an override: every identity, or the O1a limited list. */
+function builtinDefaultVisibleTo(name: string, registry: SealedIdentityRegistry): readonly string[] {
+    const ids = [...registry.ids()];
+    if ((builtinDefaultScopeHook?.(name) ?? "limited") === "all") return Object.freeze(ids);
+    const defaultId = registry.defaultIdentity().id;
+    // Legacy identities keep their prior allows (O3); a declared identity other than the default needs an override.
+    return Object.freeze(ids.filter((id) => id === defaultId || registry.get(id)?.sessionContract !== "declared"));
+}
+
 function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: string, registry: SealedIdentityRegistry): EffectiveToolIdentityDeclaration | null {
     const defaultId = registry.defaultIdentity().id;
     if (origin === "builtin") {
         if (!builtinToolNames.has(name) && !validatedToolIdentities?.builtins.has(name)) return null;
-        // A built-in is visible to every configured identity unless the deployment replaces its whole list.
+        // A built-in takes its reviewed default list (O1a) unless the deployment replaces its whole list by exact name.
         const override = validatedToolIdentities?.overrides.get(name);
         return Object.freeze({
-            binding, origin, name, visibleTo: override ?? Object.freeze([...registry.ids()]), runAs: Object.freeze({ kind: "exact", id: defaultId }),
+            binding, origin, name, visibleTo: override ?? builtinDefaultVisibleTo(name, registry), runAs: Object.freeze({ kind: "exact", id: defaultId }),
             source: override ? "override" : "builtin",
         });
     }
@@ -1613,6 +1697,12 @@ export function validateToolIdentityDeclarations(inventory: ToolIdentityInventor
         ? JSON.stringify([[...inventory.tools].sort(), [...inventory.packageTools].map(([id, names]) => [id, [...names].sort()]).sort()]) : null;
     const previous = inventoryKey(validatedToolIdentities);
     validatedToolIdentities = { builtins, tools, packageTools, mcpServers, overrides };
+    // 3a-2 (O3): the frozen legacy tool sets are compiled over exactly this inventory, once per validation.
+    const legacyRestrictedIds = [...registry.ids()].filter((id) => registry.get(id)?.legacyRestricted === true);
+    legacyToolSets = inventoryValidatedHook ? inventoryValidatedHook(Object.freeze({
+        builtins: Object.freeze([...builtins]), tools: Object.freeze([...tools]),
+        packageTools: Object.freeze(Object.fromEntries([...packageTools].map(([id, names]) => [id, Object.freeze([...names])]))),
+    }), Object.freeze(legacyRestrictedIds)) : new Map();
     // The bound inventory is part of the published policy: a change moves the generation (in-flight dispatches recheck).
     if (previous !== inventoryKey(validatedToolIdentities)) bumpMcpPolicy();
     return declaredToolIdentities();
@@ -2104,4 +2194,5 @@ export function resetIdentityRegistryForTests(): void {
     bumpMcpPolicy();
     builtinToolNames.clear();
     validatedToolIdentities = null;
+    legacyToolSets = null;
 }

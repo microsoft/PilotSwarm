@@ -138,11 +138,13 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         // IDENTITY_TOOL_DENIED). An identity that does not resolve declares nothing.
         const settings = await catalogSessionFeatures(ctx.catalog as any, ctx.workflowSessionId);
         if (settings.facts !== "on" && isIdentityFactsOffTool(name)) throw scriptToolError(identityFactsDisabledError(name).message);
+        // 3a-2: routed for the Workflow's exact bound identity (none resolved: every tool refused).
+        const caller = (await identityOf(ctx.catalog, ctx.workflowSessionId))?.identity ?? null;
         const route = identityToolRoute(name, "script-step", {
             canvas: settings.canvas && typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
             facts: settings.facts === "on", canvasKv: settings.canvasKv === true, canvasApps: settings.canvasApps === true,
             workflows: true, delegatedApp: true,
-        });
+        }, caller);
         if (route === "host-canvas") return callCanvas(name, args);
         if (route !== "delegated") {
             const refused = identityRouteRefusal(name, route)!;
