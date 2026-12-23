@@ -85,6 +85,50 @@ const agentIndex = (store) => store.getState().ui.modal.items.findIndex((i) => i
 const select = (store, index) => store.dispatch({ type: "ui/modalSelection", index });
 const text = (lines) => lines.map((line) => (Array.isArray(line) ? line.map((r) => r.text).join("") : String(line?.text ?? ""))).join("\n");
 
+test("generic-only deployments still choose an identity and wait for discovery before creating", async () => {
+    const pending = Promise.withResolvers();
+    const { controller, store, calls } = makeController({
+        listCreatableAgents: async () => [],
+        listBindableIdentities: () => pending.promise,
+    });
+    const opening = controller.openSessionAgentPicker({ model: "m1" });
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(store.getState().ui.modal?.type, "sessionAgentPicker");
+        assert.equal(picker(store).identity.status, "loading");
+        await controller.confirmModal();
+        assert.equal(calls.createSession.length, 0);
+    } finally {
+        pending.resolve({ identities: IDS.map(row => ({ ...row })) });
+        await opening;
+    }
+    assert.equal(picker(store).identity.selectedId, "id-base");
+    setIdentity(controller, "id-personal");
+    await controller.confirmModal();
+    assert.equal(calls.createSession.length, 1);
+    assert.equal(calls.createSession[0].identityId, "id-personal");
+});
+
+test("generic-only deployments do not create after identity discovery fails or when generic creation is disabled", async () => {
+    const failed = makeController({
+        listCreatableAgents: async () => [],
+        listBindableIdentities: async () => { throw new Error("identity discovery failed"); },
+    });
+    await failed.controller.openSessionAgentPicker({});
+    assert.equal(failed.store.getState().ui.modal?.type, "sessionAgentPicker");
+    assert.match(picker(failed.store).identity.error, /identity discovery failed/);
+    await failed.controller.confirmModal();
+    assert.equal(failed.calls.createSession.length, 0);
+
+    const disabled = makeController({
+        listCreatableAgents: async () => [],
+        getSessionCreationPolicy: () => ({ creation: { allowGeneric: false } }),
+    });
+    await disabled.controller.openSessionAgentPicker({});
+    assert.equal(disabled.calls.createSession.length, 0);
+    assert.equal(disabled.store.getState().ui.modal, null);
+});
+
 test("R01 the picker lists every identity the server returns, with its label, the default first and selected", async () => {
     const { controller, store } = makeController();
     await controller.openSessionAgentPicker({});
