@@ -240,7 +240,8 @@ test("EXPIRY-07 pending cancellation rejects a late approval; only a fresh appro
     const lateCredential = jwt("CANARY-cancelled-request");
     await approve(w, pending.requestId, lateCredential);
     assert.equal(w.sends.length, 0, "a late Allow does not dispatch the cancelled call");
-    const fresh = await caught(w.userFetch(REQ, URL_));
+    // Revocation left no cached grant; explicitly ask for a new nonblocking approval.
+    const fresh = await caught(w.userFetch(REQ, URL_, { deferApproval: true }));
     assert.equal(fresh?.code, "IDENTITY_SIGNIN_PENDING");
     assert.notEqual(fresh.requestId, pending.requestId, "a cancelled request cannot be reused");
     const replacement = w.store.requests.get(fresh.requestId);
