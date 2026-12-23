@@ -32,6 +32,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import * as ownerAccess from "../../src/identity-user-fetch.ts";
 import { createDelegatedCredentialRegistry } from "../../src/identity-credential-provider.ts";
 import { registerBuiltinDelegatedCredentialProviders } from "../../src/identity-providers/index.ts";
+import { serviceCredential, _setDefaultServiceCredentialFactoryForTests, _resetServiceCredentialForTests } from "../../src/service-credential.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, declareToolIdentity, ownerTokenBrokerProvider, registerIdentity,
     resetIdentityRegistryForTests, sealIdentityRegistry,
@@ -248,21 +249,28 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
         const toolName = "owner_status_probe";
         const ownerId = randomUUID(), controlId = randomUUID();
         const seed = `prime ${ownerId}`, resume = `probe ${ownerId}`, control = `probe ${controlId}`;
-        const { scopedFixtureKeyProviderEnv, BEARER_CREDENTIAL, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST }
+        const { scopedFixtureKeyProviderEnv, BEARER_CREDENTIAL, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST,
+            FIXTURE_KEY_ID, FIXTURE_TENANT_ID }
             = await import("../support/identity-token-fixture.mjs");
         const credentialEnv = scopedFixtureKeyProviderEnv(resources);
         const providers = registerBuiltinDelegatedCredentialProviders(createDelegatedCredentialRegistry(), credentialEnv);
         const target = `https://${FIXTURE_RESOURCE_HOST}/status`;
-        const token = `fixture-owner-${randomUUID()}`, defaultHeader = `Bearer fixture-default-${randomUUID()}`;
-        const sends = [], handlers = [];
-        const service = async (url, init) => {
-            const header = new Headers(init.headers).get("authorization");
-            const actor = header === `Bearer ${token}` ? "owner" : header === defaultHeader ? "default" : "other";
-            sends.push({ url: String(url), actor });
+        const token = `fixture-owner-${randomUUID()}`, defaultToken = `fixture-default-${randomUUID()}`;
+        const sends = [], handlers = [], blocked = [];
+        const service = async (route, input, init) => {
+            const request = new Request(input, init);
+            const header = request.headers.get("authorization");
+            const actor = header === `Bearer ${token}` ? "owner" : header === `Bearer ${defaultToken}` ? "default" : "other";
+            sends.push({ route, url: request.url, actor });
             return new Response(null, { status: actor === "owner" ? 401 : actor === "default" ? 200 : 403 });
         };
+        const injectedFetch = (input, init) => service("injected", input, init);
+        const defaultGetToken = vi.fn(async () => ({ token: defaultToken, expiresOnTimestamp: Date.now() + 3_600_000 }));
+        _resetServiceCredentialForTests();
+        resources.defer(_resetServiceCredentialForTests);
+        _setDefaultServiceCredentialFactoryForTests(() => ({ getToken: defaultGetToken }));
 
-        // Only the external grant and service are fixtures. Both workers install the ordinary trusted delegate.
+        // The broker represents a granted credential, not a pending approval. Keep the real dispatch and credential guards.
         const lease = {};
         const broker = {
             getToken: vi.fn(async ({ sessionId, rootSessionId, owner, resourceKey }) => {
@@ -276,7 +284,7 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
         const makeDelegation = ownerAccess.createIdentityUserDelegation;
         resources.defer(() => vi.restoreAllMocks());
         vi.spyOn(ownerAccess, "createIdentityUserDelegation").mockImplementation(options =>
-            makeDelegation({ ...options, env: credentialEnv, providers, broker, fetch: service }));
+            makeDelegation({ ...options, env: credentialEnv, providers, broker, fetch: injectedFetch }));
 
         const model = resources.adopt(await startScriptedModel({ respond: (_body, p) => {
             if (p.lastUserText.includes(seed)) return { content: "primed" };
@@ -285,6 +293,26 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
             return { content: result.includes("probe-http:401") ? "received 401"
                 : result.includes("probe-http:200") ? "received 200" : "unexpected tool result" };
         } }), m => m.close());
+        // Global fetch is independent of the injected owner transport. Only the loopback model uses a socket.
+        const fixtureFetch = globalThis.fetch;
+        const modelOrigin = new URL(model.baseUrl).origin;
+        const tokenEndpoint = `https://login.microsoftonline.com/${FIXTURE_TENANT_ID}/oauth2/v2.0/token`;
+        vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.hostname === FIXTURE_RESOURCE_HOST) return service("global", input, init);
+            if (url.origin === modelOrigin) return fixtureFetch(input, { ...init, redirect: "error" });
+            const endpoint = url.origin + url.pathname;
+            if (endpoint === tokenEndpoint || endpoint === `${FIXTURE_KEY_ID}/wrapkey` || endpoint === `${FIXTURE_KEY_ID}/unwrapkey`) {
+                return fixtureFetch(input, init);
+            }
+            blocked.push(url.origin);
+            throw new Error("Unexpected global fetch destination in the resumed-owner fixture");
+        });
+        // Cross the two routes deliberately: route and credential are independent observations.
+        expect((await injectedFetch(target, { headers: { authorization: `Bearer ${defaultToken}` } })).status).toBe(200);
+        expect((await globalThis.fetch(target, { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);
+        expect(sends).toEqual([{ route: "injected", url: target, actor: "default" }, { route: "global", url: target, actor: "owner" }]);
+        const controlsEnd = sends.length;
         const modelPath = await registerScriptedProvider(env, model.baseUrl);
         const catalog = resources.adopt(await createCatalog(env), c => c.close());
         const start = async (scope, nodeId) => {
@@ -295,8 +323,13 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
                 handler: async (_args, inv) => {
                     handlers.push([nodeId, inv.durableSessionId, inv.callerIdentityId, inv.runAsIdentityId]);
                     const send = ownerAccess.currentIdentityUserFetch();
-                    const response = send ? await send({ audience: FIXTURE_RESOURCE }, target)
-                        : await service(target, { headers: { authorization: defaultHeader } });
+                    let response;
+                    if (send) {
+                        response = await send({ audience: FIXTURE_RESOURCE }, target);
+                    } else {
+                        const credential = await serviceCredential(toolName).getToken(FIXTURE_RESOURCE);
+                        response = await globalThis.fetch(new Request(target, { headers: { authorization: `Bearer ${credential.token}` } }));
+                    }
                     return `probe-http:${response.status}`;
                 },
             }), identityCredential: "user" };
@@ -315,14 +348,16 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
             expect(await ownerSession.sendAndWait(seed, TURN_TIMEOUT)).toBe("primed");
             binding = await catalog.getSessionIdentity(ownerId);
             expect(binding).toMatchObject({ mode: "user", identity: "x", binding: "owner-token-broker", rootSessionId: ownerId, ...ALICE });
-            expect(sends).toEqual([]);
+            expect(sends.slice(controlsEnd)).toEqual([]);
         }
-        await start(resources, "row4-replacement");
+        await using replacement = new AsyncDisposableStack();
+        await start(replacement, "row4-replacement");
         const enqueue = vi.spyOn(duroxide.Client.prototype, "enqueueEvent");
         const startInstance = vi.spyOn(duroxide.Client.prototype, "startOrchestrationVersioned");
         const defaultSession = await client.createSession({ ...options, sessionId: controlId, identityId: "default" });
         expect(await defaultSession.sendAndWait(control, TURN_TIMEOUT)).toBe("received 200");
-        expect(sends).toEqual([{ url: target, actor: "default" }]);
+        expect(sends.slice(controlsEnd)).toEqual([{ route: "global", url: target, actor: "default" }]);
+        expect(defaultGetToken.mock.calls).toEqual([[FIXTURE_RESOURCE]]);
         expect(broker.getToken).not.toHaveBeenCalled();
         expect(startInstance.mock.calls.some(([id]) => id === `session-${controlId}`)).toBe(true);
 
@@ -334,12 +369,17 @@ it("keeps the owner's binding when the resumed worker receives a 401; only a def
         ]);
         expect(broker.getToken).toHaveBeenCalledTimes(1);
         expect(broker.assertCurrent).toHaveBeenCalledTimes(1);
-        expect(sends).toEqual([{ url: target, actor: "default" }, { url: target, actor: "owner" }]);
-
-        // The input belongs on the queue. Count work for this invocation, not unrelated runtime traffic.
+        // Through the reply only: these are JS client calls and a CMS child-row read, not native queue observations.
+        // The reused client already knows the owner's orchestration; a versioned start is not needed for this input.
         const attributable = args => args[0] === `session-${ownerId}` || JSON.stringify(args.slice(1)).includes(ownerId);
         expect(enqueue.mock.calls.filter(attributable).map(([id, queue, payload]) => [id, queue, JSON.parse(payload).prompt]))
             .toEqual([[`session-${ownerId}`, "messages", resume]]);
         expect(startInstance.mock.calls.filter(attributable)).toEqual([]);
         expect((await catalog.listSessions()).filter(row => row.parentSessionId === ownerId)).toEqual([]);
+        await replacement.disposeAsync();
+        expect(defaultGetToken.mock.calls).toEqual([[FIXTURE_RESOURCE]]);
+        expect(sends.slice(controlsEnd)).toEqual([
+            { route: "global", url: target, actor: "default" }, { route: "injected", url: target, actor: "owner" },
+        ]);
+        expect(blocked).toEqual([]);
     });
