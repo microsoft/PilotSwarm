@@ -544,13 +544,9 @@ export function clearPendingChildDigest(runtime: DurableSessionRuntime): void {
     runtime.state.pendingChildDigest = null;
 }
 
-/** How much of a result a buffered update's text shows. */
-const RESULT_PREVIEW_CHARS = 600;
-
 export function buildPendingChildDigestSystemPrompt(
     runtime: DurableSessionRuntime,
     digest: PendingChildDigest | null = runtime.state.pendingChildDigest,
-    maxResultChars = RESULT_PREVIEW_CHARS,
 ): string | undefined {
     if (!digest || digest.updates.length === 0) return undefined;
 
@@ -560,7 +556,7 @@ export function buildPendingChildDigestSystemPrompt(
         const task = agent?.task ? `Task: "${agent.task.slice(0, 120)}"\n` : "";
         const status = update.state ?? agent?.status ?? update.updateType;
         const resultText = update.content ?? (update.state ? "" : agent?.result);
-        const result = resultText?.slice(0, maxResultChars) || "(no response)";
+        const result = resultText?.slice(0, 600) || "(no response)";
         return `  - Agent ${label}\n` +
             `    ${task}` +
             `    Update: ${update.updateType}\n` +
@@ -592,43 +588,25 @@ export function takeChildDigestForTurn(runtime: DurableSessionRuntime, prompt: s
 /**
  * Issue 584: every turn that starts takes the updates that earlier turns gave back, whatever started it, also when they were
  * given back after its prompt was queued. They are apart from the buffered updates, so a new update of another child does not
- * keep them from this turn. `carried` is what `text`, the turn's own, holds already: an entry that it holds as new or newer for
- * the same child is not told again, unless it is the same answer and `text` shows only its preview. `note` is the text of the
- * rest, and `digest` both as one, for the turn to give back. The note holds each result in full, as the data does: the text of
- * an agent wait, which can be what was given back, is not a preview.
+ * keep them from this turn. `carried` is what the turn's text holds already: an entry that it holds as new or newer for the
+ * same child is not told again. `note` is the text of the rest, and `digest` both as one, for the turn to give back.
  */
 // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla TakeOwed, TakeQueued
 // TLA+: docs/formal/session-orchestration/DigestWindow.tla Dispatch, OtherTurn
 // TLA+: docs/formal/session-orchestration/ChildDelivery.tla NextTurn
-export function takeReturnedChildDigest(runtime: DurableSessionRuntime, carried: PendingChildDigest | null, text: string): { note?: string; digest: PendingChildDigest | null } {
+export function takeReturnedChildDigest(runtime: DurableSessionRuntime, carried: PendingChildDigest | null): { note?: string; digest: PendingChildDigest | null } {
     const returned = runtime.state.returnedChildDigest;
     if (!returned) return { digest: carried };
     runtime.state.returnedChildDigest = null;
-    const digest = carried ? joinReturnedDigest(returned, carried) : returned;
-    const untold = digest.updates.filter((entry) => returned.updates.some((held) => held === entry
-        || (held.sessionId === entry.sessionId && held.content && held.content === entry.content && !text.includes(entry.content.trim()))));
-    return { note: buildPendingChildDigestSystemPrompt(runtime, { ...returned, updates: untold }, Infinity), digest };
+    const digest = carried ? joinChildDigests(returned, carried, observedChronology) : returned;
+    const untold = returned.updates.filter((entry) => digest.updates.includes(entry));
+    return { note: buildPendingChildDigestSystemPrompt(runtime, { ...returned, updates: untold }), digest };
 }
 
 /** Issue 584: a turn that was not run gives back the updates that its text held. */
 export function returnChildDigest(runtime: DurableSessionRuntime, digest: PendingChildDigest): void {
     const { returnedChildDigest } = runtime.state;
-    runtime.state.returnedChildDigest = returnedChildDigest ? joinReturnedDigest(returnedChildDigest, digest) : digest;
-}
-
-/**
- * Issue 584: given-back updates and newer ones as one digest. One answer can come twice: a poll finds it, then the child's own
- * message brings it, cut when a summary took part of its room. The newer entry then keeps the whole answer. A start that is
- * longer than a preview tells the same answer from a new one.
- */
-function joinReturnedDigest(returned: PendingChildDigest, newer: PendingChildDigest): PendingChildDigest {
-    const updates = newer.updates.map((entry) => {
-        const start = entry.content?.trim() ?? "";
-        const whole = start.length <= RESULT_PREVIEW_CHARS ? undefined
-            : returned.updates.find((held) => held.sessionId === entry.sessionId && held.content?.trim().startsWith(start));
-        return whole && whole.content !== entry.content ? { ...entry, content: whole.content } : entry;
-    });
-    return joinChildDigests(returned, { ...newer, updates }, observedChronology);
+    runtime.state.returnedChildDigest = returnedChildDigest ? joinChildDigests(returnedChildDigest, digest, observedChronology) : digest;
 }
 
 /**

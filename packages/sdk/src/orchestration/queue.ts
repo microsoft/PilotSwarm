@@ -944,8 +944,8 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
     const updateChronology = (entry: object) => digestTakenAt.get(entry) ?? Number.MAX_SAFE_INTEGER;
     let drainedIterations = 0;
 
-    // Issue 584: a report of a lost prompt that is due is made at the start of a pass. The timer below fires only when no
-    // message comes, and a pass takes at most MAX_DRAIN_PER_TURN of them.
+    // Issue 584: a report of a lost prompt that is due is made before a pass, here and before the pre-dispatch sweep. The timer
+    // below fires only when no message comes, and each pass takes at most 50 of them.
     yield* reportDuePromptLoss(runtime);
 
     for (let i = 0; i < MAX_DRAIN_PER_TURN; i++) {
@@ -1920,6 +1920,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         }
     }
     if (next?.kind === "prompt" && Array.isArray(next.clientMessageIds) && next.clientMessageIds.length > 0) {
+        yield* reportDuePromptLoss(runtime);
         yield* sweepMessagesBeforePromptDispatch(runtime);
         if (state.orchestrationResult !== null) return true;
     }

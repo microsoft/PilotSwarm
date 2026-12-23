@@ -411,12 +411,12 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
     }
 
     /** An agent wait whose poll finds `childStatus` while a note of the sub-agent still waits; the turn that tells it is refused, and its cycle ends. */
-    const refusedWaitResult = async ({ childStatus, result }) => {
+    const refusedWaitResult = async ({ childStatus, result, note = "still compiling" }) => {
         const { run, session } = await start({ gate: "budget", childStatus, input: { waitingForAgentIds: [`session-${CHILD}`],
             subAgents: [{ ...withChild.subAgents[0], ...(result ? { result } : {}) }],
             activeTimerState: { remainingMs: 25_000, originalDurationMs: 30_000, reason: "waiting for 1 agent", type: "agent-poll", agentIds: [`session-${CHILD}`] },
             pendingChildDigest: { startedAtMs: START_MS, updates: [{ sessionId: CHILD, updateType: "wait", state: "running", next: "2026-12-22T12:00:00.000Z",
-                summary: "half of the build is done", content: "still compiling", observedAtMs: 1 }] } } });
+                summary: "half of the build is done", content: note, observedAtMs: 1 }] } } });
         const first = await run.visit(1);
         await catalog.turnStart(run.sessionId, 0, [], "w", "t0", [first.promptId]);
         session.shut();
@@ -445,10 +445,17 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         });
     }
 
-    it("a long result of an agent wait is given back in full, also by a second turn that is not run", { timeout: TIMEOUT }, async () => {
-        const answer = `${"x".repeat(1_900)}\nVERDICT: pass`;
-        const { run, session } = await refusedWaitResult({ childStatus: { status: "idle", result: answer } });
-        expect(session.attempts[0].input.prompt).toContain(answer);
+    const LONG = Array.from({ length: 160 }, (_, n) => `step ${n} ok`).join("\n");
+    const PREVIEW = LONG.slice(0, 600);
+    /** The one entry of the sub-agent in the text of a turn. */
+    const entryOf = (prompt) => {
+        expect(times(prompt, `- Agent session-${CHILD}`)).toBe(1);
+        return prompt.slice(prompt.indexOf(`- Agent session-${CHILD}`));
+    };
+
+    it("a long result of an agent wait is given back like any buffered update: its status, summary and preview, once, also after a second turn that is not run", { timeout: TIMEOUT }, async () => {
+        const { run, session } = await refusedWaitResult({ childStatus: { status: "idle", result: LONG }, note: LONG });
+        expect(session.attempts[0].input.prompt).toContain(LONG);
         const second = await run.visit(2);
         session.shut();
         session.send(second.message);
@@ -462,43 +469,26 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         await session.drive();
         expect(session.runs).toHaveLength(1);
         expect(session.runs[0]).toContain("The task of cycle 3.");
-        expect(times(session.runs[0], answer)).toBe(1);
+        expect(entryOf(session.runs[0])).toContain(`Update: completed\n    Status: idle\n    Cycle summary: half of the build is done\n    Result: ${PREVIEW}\nReview the updates`);
     });
 
-    const LONG = `${"x".repeat(1_900)}\nVERDICT: pass`;
-    const SUMMARY = `the tests ran ${"s".repeat(400)}`;
-    const notification = (content, meta = "") => ({ prompt: `[CHILD_UPDATE from=${CHILD} type=completed iter=1 state=idle${meta}]\n${content.slice(0, 2_000)}` });
-    for (const [name, late, verdicts] of [
-        ["the same answer", notification(LONG), 1],
-        ["the same answer, cut to make room for a summary", notification(`Summary: ${SUMMARY}\n${LONG}`, " summary=1"), 1],
-        ["a newer long answer", notification(`${"y".repeat(1_900)}\nVERDICT: fail`), 0]]) {
-        it(`a long answer that a poll found is given back, and the sub-agent's own message comes late with ${name}: the next cycle reads the ${verdicts ? "whole answer once" : "newer one only"}`, { timeout: TIMEOUT }, async () => {
+    for (const [name, type, content] of [["the same answer", "completed", LONG], ["a shorter answer and a failure", "failed", LONG.slice(0, 900)]]) {
+        it(`a result of an agent wait is given back, and the sub-agent's own message brings ${name}: the next cycle reads the message only`, { timeout: TIMEOUT }, async () => {
             const { run, session } = await refusedWaitResult({ childStatus: { status: "idle", result: LONG } });
             const second = await run.visit(2);
-            session.shut();
-            session.send(late, second.message);
-            await session.drive();
-            // The turn that brings it is not run either: the whole answer goes on to the next one.
-            await run.end(second.id);
-            session.open();
-            await session.drive(fire);
-            const third = await run.visit(3);
-            session.send(third.message);
+            session.send({ prompt: `[CHILD_UPDATE from=${CHILD} type=${type} iter=2 state=idle summary=1]\nSummary: the second report\n${content}` }, second.message);
             await session.drive();
             expect(session.runs).toHaveLength(1);
-            expect(session.attempts).toHaveLength(5);
-            expect(session.attempts[2].result.type).toBe("wait");
-            expect(JSON.stringify(session.attempts[2].input).includes("VERDICT: pass")).toBe(verdicts === 1);
-            expect(times(session.runs[0], LONG)).toBe(verdicts);
-            expect(times(session.runs[0], "VERDICT: fail")).toBe(1 - verdicts);
-            if (late.prompt.includes("summary=1")) expect(times(session.runs[0], SUMMARY)).toBe(1);
+            expect(session.runs[0]).toContain("The task of cycle 2.");
+            expect(entryOf(session.runs[0])).toContain(`Update: ${type}\n    Status: idle\n    Cycle summary: the second report\n    Result: ${PREVIEW}\nReview the updates`);
         });
     }
 
-    for (const kind of ["sub-agents' updates behind a shut gate", "messages that each start a turn"]) {
-        it(`the report of a lost prompt is due while messages never stop (${kind}): it is made within the next pass`, { timeout: TIMEOUT }, async () => {
+    // One pass of the session takes 49 of the messages. With 2 s for each, the report comes due in the first pass; with 1 s, in what follows it.
+    for (const [kind, dequeueMs] of ["sub-agents' updates behind a shut gate", "messages that each start a turn"].flatMap((kind) => [[kind, 2_000], [kind, 1_000]])) {
+        it(`the report of a lost prompt is due after ${60_000 / dequeueMs} messages, and they never stop (${kind}): at most 50 more are taken before it is made`, { timeout: TIMEOUT }, async () => {
             const gated = kind.includes("gate");
-            const { run, session } = await start({ gate: "workspace", dequeueMs: 1_000, retryScheduleMs: [6 * 3_600_000] });
+            const { run, session } = await start({ gate: "workspace", dequeueMs, retryScheduleMs: [6 * 3_600_000] });
             const first = await run.visit(1);
             if (gated) session.shut();
             session.send(first.message);
@@ -511,9 +501,9 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
                 : { prompt: `word ${n}`, clientMessageIds: [`m-${n}`], sender: SENDER })));
             await session.drive();
             expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [second.id], reason: "decided" }]);
-            // Due after 60 messages; one pass takes at most 50.
-            expect(300 - session.reports[0].queued).toBeGreaterThanOrEqual(59);
-            expect(300 - session.reports[0].queued).toBeLessThanOrEqual(111);
+            const takenSinceDue = 300 - session.reports[0].queued - 60_000 / dequeueMs;
+            expect(takenSinceDue).toBeGreaterThanOrEqual(0);
+            expect(takenSinceDue).toBeLessThanOrEqual(50);
         });
     }
 

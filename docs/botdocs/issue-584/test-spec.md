@@ -84,20 +84,20 @@ Cases added after the second review. They fail on the second version of this cha
 | 31 | The report of a lost prompt has a tag that a released worker does not declare. The report of a failed turn keeps its own. | R |
 | 32 | A queued prompt with no room for its report's data crosses a continue-as-new, and is then not run or cancelled. The report is told once, and no data stays behind. | O |
 
-Cases added after the third review. They fail on the third version of this change, except the second value of case 35, which pins the other order.
+Cases added after the third review. They fail on the third version of this change, with two exceptions. The second value of case 35 pins the other order, and case 34 pins the preview.
 
 | # | Case | Tests |
 |---|---|---|
 | 33 | A poll finds a sub-agent failed, cancelled or idle while its last note says "running". It brings no text, or the text of the note. The turn is refused, then not run. The next visit gets the settled status and update type, once, and no next wake. | R |
-| 34 | An agent wait's answer has 1,914 characters, and its last line is the verdict. Two turns that hold it are not run. The third visit gets the whole answer. | R |
+| 34 | An agent wait's answer is longer than 600 characters. Two turns that hold it are not run. The third visit gets one entry for the sub-agent: its status, its summary and the first 600 characters. | R |
 | 35 | No timer is armed. A report of a lost prompt is due in 60 s, and an intake write in 900 s or in 30 s. The session waits for the earlier one. The intake's write keeps its own time. | R |
 
-Cases added after the fourth review. They fail on the fourth version of this change, except the third value of case 36, which pins the other answer.
+Cases added after the fourth and fifth reviews. Case 36 fails on the fifth version of this change. Case 37 fails on the fourth version, and one of its four values on the fifth.
 
 | # | Case | Tests |
 |---|---|---|
-| 36 | A long answer that a poll found is given back. Then the sub-agent's own message comes with the same answer, with the same answer cut by a summary, or with a newer answer. The turn that brings it is not run either. The third visit reads the whole answer once, or the newer one only. | R |
-| 37 | A failed report of a lost prompt comes due while 300 messages wait. They are sub-agents' updates behind a shut gate, or messages that each start a turn. The report is made within the next pass, while messages still wait. | R |
+| 36 | An agent wait's result is given back. Then the sub-agent's own message brings the same answer, or a failure with a shorter answer that starts with the same text. The next visit's first turn runs, and gets one entry for the sub-agent: the message's status, summary and preview. | R |
+| 37 | A failed report of a lost prompt comes due while 300 messages wait. They are sub-agents' updates behind a shut gate, or messages that each start a turn. The report comes due after 30 messages, in the first pass of `drain`, or after 60, behind it. In each of the four cases the session takes at most 50 more messages before the report is made. | R |
 
 `O` has more cases:
 

@@ -96,11 +96,10 @@ If cycle 5 is over at step 4, its kept turn is not run. The reports that it held
 | `ownedRetry.refused` | The kept turn, in the slot that already holds a failed turn's retry. It is due when no gate's timer is armed. |
 | A report's data | A turn's text holds reports as text. The same reports stay as data until the turn has run. The queued prompt carries them, or the session's state when the prompt has no room. An agent wait's result is kept the same way. |
 | An agent wait's result | Its status and update type are those of the sub-agent that ended the wait. An older note of the same sub-agent gives neither its status nor its next wake. |
-| A given-back report | It has a place of its own (`returnedChildDigest`), so a report of another sub-agent that comes later does not keep it back. It starts no turn. Every turn that starts takes it. A newer report of the same sub-agent in that turn's text replaces it. Its result is told in full, as the data holds it. The 600-character preview stays for a report that is told the first time. |
-| The same answer twice | A poll finds an answer, and the sub-agent's own message brings it again later. The newer entry gives the status, and keeps the whole answer. If the turn's text shows only its preview, the whole answer is told once. A different, newer answer replaces the old one. |
+| A given-back report | It has a place of its own (`returnedChildDigest`), so a report of another sub-agent that comes later does not keep it back. It starts no turn. Every turn that starts takes it. A newer report of the same sub-agent in that turn's text replaces it. It is told once, like any buffered update: its status, its summary and the first 600 characters of its result. The sub-agent keeps the full answer. |
 | Schedule (`cron`, `cron_at`) | It belongs to the newest visit that a turn was started for. A late turn of an earlier visit leaves it. |
 | Duplicate prompt | A prompt whose id is owed or queued is known, however many ids came later. |
-| Prompt that the session's queue cannot take | The visit that it names fails with `execution_failed`. A failed report is made again every 60 s on a timer of its own: no turn, gate or message is needed. An armed timer or a pending intake write that is due later does not delay it. Messages that never stop do not either: a report that is due is made before the session takes its next 50 messages. A lost message that names no visit makes no report. |
+| Prompt that the session's queue cannot take | The visit that it names fails with `execution_failed`. A failed report is made again every 60 s on a timer of its own: no turn, gate or message is needed. An armed timer or a pending intake write that is due later does not delay it. Messages that never stop do not either. After a report comes due, the session takes at most 50 more messages before it makes it. A turn that is running then ends first. A lost message that names no visit makes no report. |
 | A lost second copy | A visit that a turn has started for never fails for it. The check and the decision are one transaction, under the row lock that turn start takes. |
 | Who runs the report | The existing activity `reportWorkflowAgentTurnFailure`, with the input field `undelivered` and the tag that only workers of 1.0.89 declare. A released worker never gets it. The report of a failed turn keeps its tag and input. No durable operation is added, so the pinned list of them stays as it is. |
 
@@ -139,7 +138,6 @@ What ends the wait of a kept turn:
 | Exports of `orchestration/state.ts` | `TurnAttempt`, `gateHoldsTurn`, `childDigestOf` (moved from `queue.ts`) |
 | Exports of `orchestration/lifecycle.ts` | `joinChildDigests`, `takeChildDigestForTurn`, `takeReturnedChildDigest`, `returnChildDigest`, `observedChronology` (moved from `queue.ts`) |
 | Exports of `orchestration/workflow-turn-failure.ts` | `WorkflowPromptLossReport`, `restoreWorkflowPromptLoss`, `oweWorkflowPromptLoss`, `settleWorkflowPromptLoss` |
-| Optional argument of `buildPendingChildDigestSystemPrompt` in `orchestration/lifecycle.ts` | `maxResultChars` (default 600, as before). Only the text of given-back reports passes another value: no limit. |
 | Export of `workflow/agent-ids.ts` | `workflowVisitOfPromptId`, moved from `workflow/store.ts`, which still exports it |
 | Public package exports, events, flags, settings | None |
 
@@ -153,6 +151,7 @@ What ends the wait of a kept turn:
 | A lost second copy after an older worker's turn start | An old worker starts cycle 5 and stores nothing. A second copy of its prompt then finds the queue full. The report fails cycle 5. | Nothing in the database says that cycle 5 started. The case ends with the roll-out. |
 | A session on orchestration 1.0.88 or older | A gate refuses a cycle's prompt before the session moves to 1.0.89. | A frozen version does not change. |
 | A message of a turn that is not run | Cycle 5 is over and cycle 6 has not started. Another session's message starts a turn. The turn is not run, and its message is in the transcript only. | A turn between two cycles has no live cycle. Child updates are given back; other messages are not. |
+| The full text of a given-back result | A sub-agent's answer has 1,900 characters, and its last line is the verdict. The turn after an agent wait holds all of it, and that turn is not run. The next cycle reads the status, the summary and the first 600 characters, so not the verdict. | Every buffered update is told as this preview. The sub-agent keeps the full answer, and the agent can read it there. Before this change, the answer of a turn that is not run was lost completely. The full answer is a follow-up. |
 | A prompt while an intake write waits for its retry | Durable intake is on, and one of its store writes is due in 15 minutes. No timer is armed. Cycle 5's prompt arrives, and its turn starts only when that write is due. | This is older than the change. It needs durable intake, which stock workers leave off. |
 | The transcript of a prompt with a report behind it | Cycle 5's prompt is recorded as a system note, not as a prompt. | It no longer decides anything. The model gets the same text. |
 | "Original user request" in a resume note | In cycle 5 the note quotes the session's first task. | The session keeps one task text for its whole life. It is a separate change. |
@@ -172,6 +171,7 @@ What ends the wait of a kept turn:
 | Keep the record search when nothing is stored | It keeps the guess, and hides a missing fact. |
 | Store the visit with a trigger on message records | Then a message record sets the visit, not turn start. |
 | A list of refused turns | The session's queue already keeps the order of what waits. One slot and the queue are enough. |
+| Give back an agent wait's answer in full, and compare texts to know a second copy of it | Two results of one sub-agent can start with the same text. The comparison can then join an old verdict to a new result. |
 | Recognise the session by the shape of its id or the prompt's text | A caller can choose such an id, and any message can hold such text. The Workflow store knows. |
 
 ## (h) Compatibility and risks
