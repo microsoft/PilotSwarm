@@ -385,7 +385,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
                     errors.push(error);
                 }
                 const survivors = children.filter(child => child.exitCode === null && child.signalCode === null);
-                if (survivors.length && !errors.length) errors.push(new Error("Manager shutdown left a fixture child running"));
+                if (survivors.length) errors.push(new Error("Manager shutdown left a fixture child running"));
                 reaping = true;
                 for (const child of survivors) reap(child);
                 try { await withinDeadline(joinReaps(), "fixture child cleanup"); }
@@ -414,8 +414,9 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             turns.set(caller, index + 1);
             if (index === 0) manager.setConfig(r.id, config);
             pendingCreate = manager.getOrCreate(r.id, config, { turnIndex: index });
-            const managed = await pendingCreate;
-            pendingCreate = undefined;
+            let managed;
+            try { managed = await pendingCreate; }
+            finally { pendingCreate = undefined; }
             teardown.checkActive();
             const result = await managed.runTurn(`CALLER=${caller} CALL=${method}`, { onEvent: () => {} });
             teardown.checkActive();
