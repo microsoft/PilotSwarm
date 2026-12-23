@@ -219,7 +219,7 @@ test("EXPIRY-06 a caller that aborts while the re-approval is open sends nothing
     assert.deepEqual(w.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
 });
 
-test("EXPIRY-07 pending cancellation rejects a late approval; only a fresh approval and explicit retry send once", async () => {
+test("EXPIRY-07 revoking a pending request excludes its late approval; fresh approval and explicit retry send once", async () => {
     const w = await worker();
     await putExpiredGrant(w);
     const pending = await caught(w.userFetch(REQ, URL_));
@@ -232,14 +232,15 @@ test("EXPIRY-07 pending cancellation rejects a late approval; only a fresh appro
     const ac = new AbortController();
     ac.abort();
     const aborted = await caught(w.userFetch(REQ, URL_, { signal: ac.signal }));
-    assert.ok(aborted, "an aborted call cannot use a pending approval");
+    assert.equal(aborted?.code, "IDENTITY_DELEGATED_REQUEST_FAILED", "the pre-aborted call is refused, not merely pending");
     assert.equal(w.sends.length, 0);
     assert.equal(prompts(w).length, 1, "aborting the call does not ask again");
 
+    // Revoking the tree, not aborting the call above, invalidates the pending request.
     w.store.bump(TREE);
     const lateCredential = jwt("CANARY-cancelled-request");
     await approve(w, pending.requestId, lateCredential);
-    assert.equal(w.sends.length, 0, "a late Allow does not dispatch the cancelled call");
+    assert.equal(w.sends.length, 0, "recording an approval does not initiate a request");
     // Revocation left no cached grant; explicitly ask for a new nonblocking approval.
     const fresh = await caught(w.userFetch(REQ, URL_, { deferApproval: true }));
     assert.equal(fresh?.code, "IDENTITY_SIGNIN_PENDING");
