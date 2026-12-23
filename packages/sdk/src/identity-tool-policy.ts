@@ -419,8 +419,8 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
     switch (route) {
         case "refuse-flag-canvas-kv":
         case "refuse-flag-canvas-apps":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in an owner-bound session: its canvases are `
-                + "display-only and stay in its tree. Nothing was done. Next: use a regular session for interactive or shared canvases "
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this session: its identity does not `
+                + "allow shared canvas data or canvas apps. Nothing was done. Next: use a regular session for them "
                 + "(it uses the deployment's own credentials, not your sign-in)." };
         case "refuse-denied":
             return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in an owner-bound session: `

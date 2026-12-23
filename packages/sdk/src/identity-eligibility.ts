@@ -93,7 +93,7 @@ export interface RunAsMeEligibilityOptions {
 const OK: RunAsMeSupport = { ok: true };
 
 /** The registry's owner-token-broker identities (the set runAsMeRegistered reads); [] when the registry cannot be read. */
-function runAsMeIdentityIds(): string[] {
+export function ownerBoundIdentityIds(): string[] {
     try {
         const registry = identityRegistry();
         return registry.ids().filter((id) => registry.get(id)?.providerKind === "owner-token-broker");
@@ -120,7 +120,7 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
         },
         mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
-            const judged = opts.identityIds ?? runAsMeIdentityIds();
+            const judged = opts.identityIds ?? ownerBoundIdentityIds();
             const members = cfg?.identityContexts ?? [];
             if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
@@ -186,8 +186,10 @@ export interface RunAsMeEligibilitySnapshot {
     catalogHash: string;
     workerVersion: string;
     computedAt: string;
-    /** By copy key (runAsMeCopyKey). */
+    /** By copy key (runAsMeCopyKey): eligible under every owner-bound identity. For readers that do not name one. */
     agents: Record<string, RunAsMeAgentEligibility>;
+    /** By owner-bound identity id, then copy key: that exact identity's own answer. Absent from an older worker. */
+    identities?: Record<string, Record<string, RunAsMeAgentEligibility>>;
 }
 
 /** The stable identity of one agent copy: its package and name, or the deployment and name. */
@@ -204,14 +206,10 @@ function canonical(value: unknown): unknown {
 }
 
 /**
- * The snapshot for `agents`, one entry per copy. Two deployment copies of one name (two namespaces) share a key and
+ * One entry per copy of `agents`. Two deployment copies of one name (two namespaces) share a key and
  * are eligible only if both are; package copies never share a key with anything else.
  */
-export function buildRunAsMeEligibilitySnapshot(
-    agents: readonly RunAsMeAgentDef[],
-    opts: RunAsMeEligibilityOptions,
-    meta: { workerVersion: string; computedAt: string },
-): RunAsMeEligibilitySnapshot {
+function eligibilityByCopy(agents: readonly RunAsMeAgentDef[], opts: RunAsMeEligibilityOptions): Record<string, RunAsMeAgentEligibility> {
     const out: Record<string, RunAsMeAgentEligibility> = {};
     for (const agent of agents) {
         if (!agent?.name) continue;
@@ -224,13 +222,26 @@ export function buildRunAsMeEligibilitySnapshot(
         }
         out[key] = { eligible: (prev ? prev.eligible : true) && result.eligible, unsupported };
     }
+    return out;
+}
+
+/** The snapshot for `agents`: the combined answer (`opts`), and each owner-bound identity's own (`perIdentity`). */
+export function buildRunAsMeEligibilitySnapshot(
+    agents: readonly RunAsMeAgentDef[],
+    opts: RunAsMeEligibilityOptions,
+    meta: { workerVersion: string; computedAt: string },
+    perIdentity: Readonly<Record<string, RunAsMeEligibilityOptions>> = {},
+): RunAsMeEligibilitySnapshot {
+    const out = eligibilityByCopy(agents, opts);
+    const identities = Object.fromEntries(Object.entries(perIdentity).map(([id, own]) => [id, eligibilityByCopy(agents, own)]));
     const inputs = canonical({
         agents: agents.map(a => ({ name: a.name, namespace: a.namespace ?? null, packageId: a.packageId ?? null, packageScope: a.packageScope ?? null,
             tools: [...(a.tools ?? [])].sort(), mcpServers: [...(a.mcpServers ?? [])].sort(),
             resolvedMcpServers: [...(a.resolvedMcpServers ?? [])].sort(), inherit: a.inheritDefaultMcpServers === true }))
             .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
         catalog: opts.catalog, flags: opts.flags, context: opts.context ?? "root",
-        identities: [...(opts.identityIds ?? runAsMeIdentityIds())].sort(),
+        identities: [...(opts.identityIds ?? ownerBoundIdentityIds())].sort(),
+        perIdentity: Object.fromEntries(Object.entries(perIdentity).map(([id, own]) => [id, own.flags])),
     });
     return {
         schema: RUN_AS_ME_SNAPSHOT_SCHEMA,
@@ -238,6 +249,7 @@ export function buildRunAsMeEligibilitySnapshot(
         workerVersion: meta.workerVersion,
         computedAt: meta.computedAt,
         agents: out,
+        identities,
     };
 }
 
@@ -247,13 +259,17 @@ const NOT_KNOWN = "Whether this identity can use this agent is not known";
 /**
  * One copy's eligibility as a published snapshot records it. Fails closed: a missing, older or unreadable snapshot,
  * or a copy it does not list (or no copy the viewer may start), is not eligible. A hidden copy reads like an unknown one.
+ * `identityId` asks for that exact owner-bound identity; an older worker's snapshot has only the combined answer, which
+ * is never wider.
  */
-export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: string | null): RunAsMeAgentEligibility & { reason: string | null } {
+export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: string | null, identityId?: string | null): RunAsMeAgentEligibility & { reason: string | null } {
     const snap = snapshot as Partial<RunAsMeEligibilitySnapshot> | null | undefined;
     if (!snap || snap.schema !== RUN_AS_ME_SNAPSHOT_SCHEMA || !snap.agents || typeof snap.agents !== "object") {
         return { eligible: false, unsupported: [], reason: NOT_PUBLISHED };
     }
-    const entry = typeof copyKey === "string" && Object.hasOwn(snap.agents, copyKey) ? snap.agents[copyKey] : undefined;
+    const own = identityId && snap.identities && typeof snap.identities === "object" ? snap.identities : null;
+    const agents = !own ? snap.agents : Object.hasOwn(own, identityId!) ? own[identityId!] : {};
+    const entry = typeof copyKey === "string" && Object.hasOwn(agents, copyKey) ? agents[copyKey] : undefined;
     if (!entry || typeof entry.eligible !== "boolean" || !Array.isArray(entry.unsupported)) {
         return { eligible: false, unsupported: [], reason: NOT_KNOWN };
     }

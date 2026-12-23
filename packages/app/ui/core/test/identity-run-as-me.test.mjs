@@ -452,7 +452,8 @@ test("R10 the As you tab follows a non-default binding, not the old user mode al
     const { controller, store } = makeController({
         listIdentityToolCalls: async () => ({ rows: [] }),
         sessions: [
-            { sessionId: "nd", title: "Bound", status: "idle", owner: ALICE, identityId: "id-personal" },
+            { sessionId: "nd", title: "Bound", status: "idle", owner: ALICE, identityId: "id-personal", identityMode: "user" },
+            { sessionId: "rb", title: "Robot", status: "idle", owner: ALICE, identityId: "id-team", identityMode: "default" },
             { sessionId: "df", title: "Default", status: "idle", owner: ALICE, identityId: "id-base" },
             { sessionId: "lm", title: "Legacy", status: "idle", owner: ALICE, identityId: "@legacy-managed" },
         ],
@@ -463,7 +464,8 @@ test("R10 the As you tab follows a non-default binding, not the old user mode al
     const defaultId = ui.defaultBindableIdentityId(state);
     assert.equal(defaultId, "id-base");
     const visible = (id) => ui.identityToolCallsTabVisible(state.sessions.byId[id], controller.transport, defaultId);
-    assert.equal(visible("nd"), true, "bound to a non-default identity");
+    assert.equal(visible("nd"), true, "uses its owner's sign-in");
+    assert.equal(visible("rb"), false, "another non-default identity makes no sign-in calls");
     assert.equal(visible("df"), false, "bound to the default identity");
     assert.equal(visible("lm"), false, "a legacy managed row");
     assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user" }, controller.transport, defaultId), true, "user mode still counts");
@@ -602,4 +604,16 @@ test("R17 a created session shows its bound identity read-only, preferring the v
     store.dispatch({ type: "sessionStats/loaded", sessionId: "c1", summary: {} });
     store.dispatch({ type: "ui/inspectorTab", inspectorTab: "stats" });
     assert.match(text(ui.selectInspector(store.getState(), { width: 80 }).lines), /Identity +Label from the view/);
+});
+
+test("R20 the picker applies each identity's own limits; an identity the row does not name has none", () => {
+    const options = [["base", true], ["robot", false], ["mine", false], ["other", false]].map(([id, isDefault]) => ({ id, label: id, default: isDefault, available: true }));
+    const enabled = (item) => ui.identityOptionsForSelection({ options }, item).filter((row) => row.enabled).map((row) => row.id);
+    const off = { eligible: false, reason: "Not here" };
+    assert.deepEqual(enabled({ kind: "agent", runAsMe: { ...off, identities: { mine: { eligible: true, reason: null }, other: off } } }), ["base", "robot", "mine"]);
+    assert.deepEqual(enabled({ kind: "workflow", runAsMe: { eligible: true, reason: null, identities: {} } }), ["base", "robot", "mine", "other"]);
+    assert.deepEqual(enabled({ kind: "agent", runAsMe: off }), ["base"], "an older server's one answer covers them all");
+    const transport = { listIdentityToolCalls: async () => [] };
+    assert.equal(ui.identityToolCallsTabVisible({ identityMode: "default", identityId: "robot" }, transport, "base"), false, "an ordinary identity makes no sign-in calls");
+    assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user", identityId: "mine" }, transport, "base"), true);
 });

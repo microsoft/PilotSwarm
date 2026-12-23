@@ -155,3 +155,14 @@ test("a failed eligibility publish logs only a fixed warning: no store error tex
         assert.deepEqual(captured, [{ method: "warn", text: WARNING }], `${name}: exactly the fixed warning`);
     }
 });
+
+test("the snapshot answers for one exact identity, and only the combined answer when it has no per-identity part", () => {
+    const agents = [{ name: "assistant", tools: ["read_facts"] }];
+    const narrow = opts({ flags: { ...FLAGS, facts: false } });
+    const wide = opts({ flags: { ...FLAGS, facts: true } });
+    const snap = buildRunAsMeEligibilitySnapshot(agents, narrow, { workerVersion: "t", computedAt: "now" }, { mine: wide, other: narrow });
+    const ask = (s, id) => runAsMeEligibilityFromSnapshot(s, "deployment:assistant", id).eligible;
+    assert.deepEqual([ask(snap), ask(snap, "mine"), ask(snap, "other"), ask(snap, "unknown")], [false, true, false, false]);
+    const { identities: _dropped, ...older } = snap;
+    assert.equal(ask(older, "mine"), false, "an older worker's snapshot is not widened");
+});

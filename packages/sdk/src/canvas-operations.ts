@@ -476,7 +476,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         }
     };
     const treeRefusal = (action: string, tail = "Nothing was drawn.") => ({
-        error: `${action} refused: an owner-bound session can use only its own canvas or an ancestor's in its tree. ${tail}`,
+        error: `${action} refused: this session can use only its own canvas or an ancestor's in its tree. ${tail}`,
         code: IDENTITY_CANVAS_FORBIDDEN,
     });
     /** The writer's identity (null for a managed session), or a refusal when the lookup fails. Never cached on failure. */

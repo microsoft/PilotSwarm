@@ -752,7 +752,7 @@ export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDe
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
 export { identityEligibility, staticIdentitySupport, buildIdentityEligibilitySnapshot, publishIdentityEligibility } from "./identity-eligibility.js";
 export type { IdentitySupportSource, IdentityEligibility, IdentityEligibilityOptions, IdentityEligibilitySnapshot, IdentityEligibilityPublisher } from "./identity-eligibility.js";
-export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA, RUN_AS_ME_WORKER_CHECK, runAsMeCopyKey, runAsMeWorkerFence } from "./identity-eligibility.js";
+export { runAsMeEligibility, ownerBoundIdentityIds, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA, RUN_AS_ME_WORKER_CHECK, runAsMeCopyKey, runAsMeWorkerFence } from "./identity-eligibility.js";
 export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource, RunAsMeToolContext, RunAsMeAgentEligibility, RunAsMeEligibilitySnapshot, RunAsMeWorkerFence } from "./identity-eligibility.js";
 export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind } from "./identity-mcp-paths.js";
 export {

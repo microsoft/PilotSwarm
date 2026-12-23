@@ -210,7 +210,7 @@ provider's personas are treated as an interactive portal client. With identity s
 on and the list unset, empty or holding an entry that is not a GUID, the portal does not
 start, and the error names the setting; with identity sessions off nothing changes.
 
-Pickers show As Me (an owner-bound identity) only where a person signed in: a delegated
+Pickers show an owner-bound identity only where a person signed in: a delegated
 token (it carries `scp` and is not `idtyp` `app`) from a client the list does not name,
 such as the browser portal or MCP and the SDK in Web API mode after
 `pilotswarm auth login`, or a local `dev` persona. An app-only token (a service principal,
@@ -473,7 +473,7 @@ A deployment that registers no identities of its own can give the implicit `defa
 ```js
 import { configureDefaultIdentity } from "pilotswarm-sdk";
 
-configureDefaultIdentity({ label: "As Cluster" }); // startup code, before the worker, portal or MCP server starts
+configureDefaultIdentity({ label: "Shared" }); // startup code, before the worker, portal or MCP server starts
 ```
 
 The label is display text only: it confers no authority and changes no bind, visibility or interaction decision. It is
@@ -1436,9 +1436,9 @@ What a session may use is declared by its identity's registration, in `policy.fe
 
 ```js
 registerIdentity({
-    id: "as-me", label: "As Me", provider: ownerTokenBrokerProvider(),
+    id: "personal", label: "Personal", provider: ownerTokenBrokerProvider(),
     // Optional: lines the picker shows when this identity is chosen (1-6 lines). PilotSwarm adds none of its own.
-    notice: ["As Me is in beta.", "- Tools stop when your sign-in expires."],
+    notice: ["Personal sessions are in beta.", "- Tools stop when your sign-in expires."],
     policy: { ownerBound: true, sharing: "private", features: { canvasKv: false, canvasApps: false, facts: "off" } },
 });
 ```
@@ -1450,7 +1450,7 @@ The names, labels, descriptions and notices are the deployment's; PilotSwarm ass
 | `workflows` | `true` | `true` lets the identity's Run-as-me sessions use Workflows, a Workflow's coordinating session created as you included; their steps follow the one `PILOTSWARM_WORKFLOW_STEP_KINDS` list like every other session's. `false` removes the Workflow tools and prompt section from them, refuses a Workflow create as that identity (`IDENTITY_SESSION_DENIED`), and refuses every Workflow step of its trees (`WORKFLOW_STEP_KIND_NOT_ALLOWED`, naming `policy.features.workflows`). |
 | `canvas` | `true` | `false` removes the canvas tools from the identity's Run-as-me sessions. |
 | `canvasScripts` | `false` | Only an explicit `true` lets the identity's canvas pages and HTML previews run their own scripts in the portal. Otherwise they are shown as page source text, with no frame, so the browser never parses them. |
-| `canvasActions` | `true`; `false` for an owner-bound identity | Whether the identity's canvases take page actions (`responseContract`, `[canvas-action]` messages) and reach session files and declared commands. An owner-bound identity needs an explicit `true`: a page there acts with the owner's sign-in. Otherwise its canvases are display-only and such a draw, page action or file call is refused. |
+| `canvasActions` | `true`; `false` for an owner-bound identity | Whether the identity's canvases take page actions (`responseContract`, `[canvas-action]` messages) and reach session files and declared commands. An owner-bound identity needs an explicit `true`: a page there acts with the owner's sign-in. Otherwise its canvases are display-only and such a draw, page action or file call is refused. It does not cover a scripted page's read of the session's own text artifacts, which comes with `canvasScripts`. |
 | `canvasKv` | `true` | `true` lets the identity's Run-as-me sessions use `canvas_kv`, and lets the portal read and write their canvas KV. `false` refuses them with `IDENTITY_TOOL_NOT_SUPPORTED`. Warning: canvas KV is shared by every viewer of a canvas. `true` is safe only with per-caller permission checks. |
 | `canvasApps` | `true` | `true` lets the identity's Run-as-me sessions use `find_canvas_app` and `publish_canvas_app`. `false` refuses them with `IDENTITY_TOOL_NOT_SUPPORTED`. Warning: finding app templates is safe, but publishing a live canvas is not. One feature covers both. |
 | `facts` | `"on"` | `"on"` lets the identity's Run-as-me sessions use facts, graph and skill search (`store_fact`, `read_facts`, `delete_fact`, `bulk_store_facts`, `facts_*`, `graph_*`, `search_skills`, `manage_embedder`), and lets the portal show their facts to the owner. `"off"` refuses them with `IDENTITY_FACTS_DISABLED`. `"on"` is not user-scoped yet: the fact store, graph and skill search are deployment-wide. |
@@ -1475,7 +1475,7 @@ How an identity's sessions run is declared in its registration, in `policy.sessi
 
 ```js
 registerIdentity({
-    id: "as-me", label: "As Me", provider: ownerTokenBrokerProvider(),
+    id: "personal", label: "Personal", provider: ownerTokenBrokerProvider(),
     policy: { ownerBound: true, sharing: "private", session: {
         nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false,
         skills: "byName", workflowBinding: false, agents: "eligible",

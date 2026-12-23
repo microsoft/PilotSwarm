@@ -7,8 +7,8 @@ import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { assertNoUserSessionSettings } from "./user-session-settings.js";
-import { ownerBoundIdentitiesFeatures } from "./identity-features.js";
-import { buildRunAsMeEligibilitySnapshot, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
+import { ownerBoundIdentitiesFeatures, registeredIdentityFeatures } from "./identity-features.js";
+import { buildRunAsMeEligibilitySnapshot, ownerBoundIdentityIds, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, SIGNALS_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -628,7 +628,7 @@ export class PilotSwarmWorker {
                 // and only once the relay is ready (after the token-stop baseline).
                 mcpUserSend: () => this._identityUserDelegation && this._identityMcpRelayWhenReady()
                     ? identityMcpRelaySendFor(this._identityUserDelegation) : null,
-                runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null }) => this.runAsMeAgentEligibility(agent),
+                runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => this.runAsMeAgentEligibility(agent),
                 deploymentMcpNames: this._deploymentMcpNames,
                 mcpCanonicalServerId: (name: string, sources?: readonly CapabilitySource[]) => this.mcpCanonicalServerId(name, sources),
                 provider: options.provider,
@@ -2230,7 +2230,7 @@ export class PilotSwarmWorker {
     }
 
     /** The catalog and flags that decide whether an agent may run as you on this worker. */
-    private _runAsMeEligibilityOptions(): RunAsMeEligibilityOptions {
+    private _runAsMeEligibilityOptions(identityId?: string | null): RunAsMeEligibilityOptions {
         const catalog: Record<string, RunAsMeCatalogEntry> = {};
         for (const name of this._deploymentMcpNames) {
             const allowed = this._mcpAllowedAgents.get(name);
@@ -2242,10 +2242,10 @@ export class PilotSwarmWorker {
                 ...(this._defaultMcpServerNames.includes(name) ? { default: true } : {}),
             };
         }
-        // Run-as-me eligibility is judged against what every owner-bound identity declares (the most restrictive value).
-        const features = ownerBoundIdentitiesFeatures();
+        // One identity is judged by what it declares; no identity named: by the most restrictive value of all owner-bound ones.
+        const features = identityId ? registeredIdentityFeatures(identityId) : ownerBoundIdentitiesFeatures();
         const delegated = this._identityUserDelegation != null;
-        return { catalog, flags: { canvas: features.canvas === true, workflows: features.workflows === true, facts: features.facts === "on",
+        return { catalog, ...(identityId ? { identityIds: [identityId] } : {}), flags: { canvas: features.canvas === true, workflows: features.workflows === true, facts: features.facts === "on",
             canvasKv: features.canvasKv === true, canvasApps: features.canvasApps === true, delegatedApp: delegated, relay: delegated } };
     }
 
@@ -2280,7 +2280,7 @@ export class PilotSwarmWorker {
      * packageId, else the deployment copy; null when the worker has neither. A name alone never selects a package copy:
      * the only copy of a name may be another owner's private copy, and its blockers would name private servers.
      */
-    runAsMeAgentEligibility(agent: { name: string; packageId?: string | null }): RunAsMeEligibility | null {
+    runAsMeAgentEligibility(agent: { name: string; packageId?: string | null; identityId?: string | null }): RunAsMeEligibility | null {
         const defs = this._runAsMeAgentDefs();
         let copies = defs.filter((def) => def.name === agent.name);
         // A spawned deployment child may carry namespace:name.
@@ -2293,14 +2293,15 @@ export class PilotSwarmWorker {
         const copy = agent.packageId
             ? copies.find((def) => def.packageId === agent.packageId)
             : copies.find((def) => !def.packageId);
-        return copy ? runAsMeEligibility(copy, this._runAsMeEligibilityOptions()) : null;
+        return copy ? runAsMeEligibility(copy, this._runAsMeEligibilityOptions(agent.identityId)) : null;
     }
 
     /** Every named agent copy's eligibility on this worker, as one document. */
     runAsMeEligibilitySnapshot(): RunAsMeEligibilitySnapshot {
         const sdkVersion = String((this._buildRegistrarInfo() as any).sdkVersion ?? "unknown");
         return buildRunAsMeEligibilitySnapshot(this._runAsMeAgentDefs(), this._runAsMeEligibilityOptions(),
-            { workerVersion: sdkVersion, computedAt: new Date().toISOString() });
+            { workerVersion: sdkVersion, computedAt: new Date().toISOString() },
+            Object.fromEntries(ownerBoundIdentityIds().map((id) => [id, this._runAsMeEligibilityOptions(id)])));
     }
 
     /** Publish this worker's eligibility snapshot (Run-as-me registered only). Never throws. */

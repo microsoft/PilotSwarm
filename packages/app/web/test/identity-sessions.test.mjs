@@ -14,6 +14,7 @@ import { PortalRuntime } from "../runtime.js";
 import { sessionIdentityFeatures } from "pilotswarm-sdk";
 import { stampTrustedInteractiveClient } from "../auth/client-restriction.js";
 import { useRunAsMeRegistry, withIdentityRegistry } from "../../../sdk/test/helpers/identity-registry.mjs";
+import { registerIdentity, declareNoInteractionPolicy, resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider } from "../../../sdk/dist/identity-registry.js";
 
 const ALICE = { provider: "dev", subject: "alice" };
 const BOB = { provider: "dev", subject: "bob" };
@@ -787,6 +788,46 @@ test("P-C1b: an identity that declares canvasActions gives its owner canvas file
     await runtime.call(...files, alice);
     assert.deepEqual(calls.filter(([n]) => ["canvasWorkspace", "sendMessage"].includes(n)).map(([n]) => n).sort(), ["canvasWorkspace", "sendMessage"]);
     await assert.rejects(runtime.call("readCanvasKv", { sessionId: "ida", slot: 1 }, alice), { code: "IDENTITY_TOOL_NOT_SUPPORTED" }, "KV stays its own declaration");
+});
+
+// ── Requirement 1: a deployment's identities are its own; one non-default identity's limits are not another's ──
+test("P25f: each identity gets its own answer in agent and Workflow rows and at create; an ordinary identity has no limits", async (t) => {
+    const register = (...owners) => {
+        resetIdentityRegistryForTests();
+        registerIdentity({ id: "base", label: "Base", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+        registerIdentity({ id: "robot", label: "Robot", provider: ambientProvider(), policy: { sharing: "allowed" } });
+        for (const [id, workflows] of owners) registerIdentity({ id, label: id, provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private", features: { workflows } } });
+        declareNoInteractionPolicy();
+    };
+    t.after(() => useRunAsMeRegistry(true, {}));
+    const yes = { eligible: true, unsupported: [] };
+    const no = { eligible: false, unsupported: [{ kind: "mcp", name: "wiki", reason: "does not serve this identity" }] };
+    const rowsOf = async (runtime) => {
+        runtime.transport.listCreatableAgents = async () => [{ name: "reader", source: "builtin" }];
+        runtime.transport.listCreatableWorkflows = async () => [{ ref: "pkg/wf", name: "wf", package: "pkg" }];
+        return [(await runtime.call("listCreatableAgents", {}, alice))[0].runAsMe, (await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe];
+    };
+
+    register(["mine", true], ["other", false]);
+    const { runtime, agentCalls } = eligibilityFixture();
+    runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, agents: { "deployment:reader": no },
+        identities: { mine: { "deployment:reader": yes }, other: { "deployment:reader": no } } });
+    const [agent, workflow] = await rowsOf(runtime);
+    assert.equal(agent.eligible, false, "the combined answer stays the narrow one");
+    assert.deepEqual(Object.keys(agent.identities).sort(), ["mine", "other"], "robot is not limited, so it is not named");
+    assert.deepEqual([agent.identities.mine.eligible, agent.identities.other.eligible], [true, false]);
+    assert.deepEqual([workflow.eligible, workflow.identities.mine.eligible, workflow.identities.other.eligible], [false, true, false]);
+    await runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice);
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "other" }, alice), denied(/wiki/));
+    assert.deepEqual(agentCalls.map(([, opts]) => opts.identityId), ["mine"]);
+
+    // An older worker publishes only the combined answer: it is used, never widened.
+    runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, agents: { "deployment:reader": no } });
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice), denied(/wiki/));
+
+    register();
+    const unlimited = { eligible: true, reason: null, identities: {} };
+    assert.deepEqual(await rowsOf(eligibilityFixture().runtime), [unlimited, unlimited]);
 });
 
 // ── ROW 8: once created, a session's owning logical identity cannot change ──

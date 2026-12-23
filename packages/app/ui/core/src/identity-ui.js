@@ -22,12 +22,17 @@ export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot use this identity";
 export const RUN_AS_ME_AGENT_UNKNOWN = "Not available with this identity on this deployment";
 
 /**
- * Why the highlighted picker row cannot run as you, or null when it can. Generic always can; a Workflow or a named agent
- * can when its row says so (the server computes it; it decides again at create). A row without an answer stays off.
+ * Why the highlighted picker row cannot use a non-default identity, or null when it can. Generic always can; a Workflow or a
+ * named agent can when its row says so (the server computes it; it decides again at create). The row names each identity
+ * that has limits; one it does not name has none. An older server gives one answer for all of them, and a row without an
+ * answer stays off.
  */
-export function runAsMeOffReason(item) {
+export function runAsMeOffReason(item, identityId = null) {
     if (!item || item.kind === "generic") return null;
-    const state = item.runAsMe;
+    const named = item.runAsMe?.identities;
+    const perIdentity = identityId !== null && named !== null && typeof named === "object";
+    if (perIdentity && !Object.hasOwn(named, identityId)) return null;
+    const state = perIdentity ? named[identityId] : item.runAsMe;
     if (state?.eligible === true) return null;
     if (typeof state?.reason === "string" && state.reason) return state.reason;
     return item.kind === "workflow" ? RUN_AS_ME_WORKFLOW_OFF : RUN_AS_ME_AGENT_UNKNOWN;
@@ -75,9 +80,8 @@ export function defaultIdentityIdOf(identities) {
  */
 export function identityOptionsForSelection(identity, selectedItem) {
     const options = Array.isArray(identity?.options) ? identity.options : [];
-    const rowOff = runAsMeOffReason(selectedItem);
     return options.map((row) => {
-        const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? rowOff : null);
+        const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? runAsMeOffReason(selectedItem, row.id) : null);
         return { id: row.id, label: row.label, description: row.description ?? null, notice: row.notice ?? [], default: row.default, enabled: reason === null,
             reason, fix: !row.available ? row.fix ?? null : null };
     });
@@ -214,11 +218,11 @@ export const IDENTITY_TOOL_CALLS_TAB_LABEL = "Your sign-in";
 export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made with your sign-in. Try again.";
 
 /**
- * The "As you" tab is offered only for a session bound to a non-default identity (sessionBoundToNonDefaultIdentity),
- * and only when the transport can read its calls.
+ * The sign-in calls tab is offered only for a session that uses its owner's sign-in (the server's user mode, or the legacy
+ * user sentinel), and only when the transport can read its calls. Another identity makes no such calls.
  */
-export function identityToolCallsTabVisible(session, transport, defaultIdentityId = null) {
-    return sessionBoundToNonDefaultIdentity(session, defaultIdentityId)
+export function identityToolCallsTabVisible(session, transport) {
+    return Boolean(session) && !session.isGroup && (session.identityMode === "user" || session.identityId === LEGACY_USER_IDENTITY_ID)
         && typeof transport?.listIdentityToolCalls === "function";
 }
 

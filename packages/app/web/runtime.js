@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
 import { readCreateInput } from "./identity-create-input.js";
@@ -44,6 +44,21 @@ function packageSelectorParams(params, opts = {}) {
 }
 
 // Run-as-me canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
+/**
+ * An identity-by-identity answer for a creatable row, or nothing when one answer is right for every non-default identity
+ * (only one is registered and it is owner-bound).
+ */
+function perIdentityAnswers(answer) {
+    const ids = ownerBoundIdentityIds();
+    return identityRegistry().ids().length === 2 && ids.length === 1 ? {} : { identities: Object.fromEntries(ids.map((id) => [id, answer(id)])) };
+}
+
+/** With no owner-bound identity registered but several identities to choose from, a row says that none of them is limited. */
+function withoutOwnerBoundLimits(rows) {
+    if (identityRegistry().ids().length < 2) return rows;
+    return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe: { eligible: true, reason: null, identities: {} } } : row));
+}
+
 const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
 const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set([...IDENTITY_CANVAS_KV_METHODS, "canvasWorkspace"]);
 
@@ -1561,28 +1576,39 @@ export class PortalRuntime {
         }
     }
 
-    /** With identity sessions on, each creatable agent row says whether its own copy can run as you, and why not. */
+    /**
+     * With more than one identity registered, each creatable agent row says whether its own copy can run under an owner-bound
+     * identity, and why not. Where one answer cannot be right for every non-default identity, `identities` gives each
+     * owner-bound identity's own; an identity it does not name has no such limit. `eligible` and `reason` stay the combined
+     * answer, for clients that do not read `identities`.
+     */
     async _withRunAsMeRows(rows) {
-        if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
+        if (!Array.isArray(rows)) return rows;
+        if (!identitySessionsEnabled(process.env)) return withoutOwnerBoundLimits(rows);
         const fence = await this._runAsMeWorkerFence();
         const snapshot = fence.ok ? await this._readRunAsMeEligibility() : null;
         return rows.map((row) => {
             if (!row || typeof row.name !== "string") return row;
-            if (!fence.ok) return { ...row, runAsMe: { eligible: false, reason: fence.reason } };
+            if (!fence.ok) {
+                const off = { eligible: false, reason: fence.reason };
+                return { ...row, runAsMe: { ...off, ...perIdentityAnswers(() => off) } };
+            }
             const key = typeof row.packageId === "string" && row.packageId
                 ? runAsMeCopyKey({ name: row.name, packageId: row.packageId }) : runAsMeCopyKey({ name: row.name });
-            const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key);
-            return { ...row, runAsMe: { eligible, reason } };
+            const answer = (id) => { const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key, id); return { eligible, reason }; };
+            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(answer) } };
         });
     }
 
     /** With identity sessions on, each creatable Workflow row says whether it can run as you (the create decides again). */
     async _withWorkflowRunAsMeRows(rows) {
-        if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
+        if (!Array.isArray(rows)) return rows;
+        if (!identitySessionsEnabled(process.env)) return withoutOwnerBoundLimits(rows);
         const fence = await this._runAsMeWorkerFence();
-        const runAsMe = !fence.ok ? { eligible: false, reason: fence.reason }
-            : ownerBoundIdentitiesFeatures().workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU }
-                : { eligible: true, reason: null };
+        const answer = (features) => (!fence.ok ? { eligible: false, reason: fence.reason }
+            : features.workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU } : { eligible: true, reason: null });
+        const runAsMe = { ...answer(ownerBoundIdentitiesFeatures()),
+            ...perIdentityAnswers((id) => answer(registeredIdentityFeatures(id))) };
         return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe } : row));
     }
 
@@ -2335,7 +2361,7 @@ export class PortalRuntime {
                 if (prepared.mode === "user") {
                     // Only the copy this viewer would start is judged; another owner's copy reads like an unknown name.
                     const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
-                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey);
+                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey, prepared.id);
                     if (!eligibility.eligible) {
                         throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });

@@ -10561,7 +10561,8 @@ export class PilotSwarmUiController {
                 builtin: agent?.source !== "package",
                 // Whether this agent can run as you, from the server (absent: not known, so not offered).
                 ...(agent?.runAsMe && typeof agent.runAsMe === "object" ? { runAsMe: { eligible: agent.runAsMe.eligible === true,
-                    reason: typeof agent.runAsMe.reason === "string" ? agent.runAsMe.reason : null } } : {}),
+                    reason: typeof agent.runAsMe.reason === "string" ? agent.runAsMe.reason : null,
+                    ...(agent.runAsMe.identities && typeof agent.runAsMe.identities === "object" ? { identities: agent.runAsMe.identities } : {}) } } : {}),
             });
         }
         const catalog = [

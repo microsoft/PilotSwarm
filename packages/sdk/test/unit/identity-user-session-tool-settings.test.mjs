@@ -164,7 +164,7 @@ test("POL-02 each flag off refuses with its unchanged code; on runs, in every se
     for (const name of [...CANVAS_KV, ...CANVAS_APPS]) {
         const refusal = policy.identityRouteRefusal(name, policy.identityToolRoute(name, "root", ALL_OFF));
         assert.equal(refusal.code, NOT_SUPPORTED, name);
-        assert.match(refusal.message, new RegExp(`^Tool ${name} is not available in an owner-bound session: its canvases are display-only`));
+        assert.match(refusal.message, new RegExp(`^Tool ${name} is not available in this session: its identity does not allow`));
         assert.match(refusal.message, /Next: use a regular session/);
     }
     for (const name of FACTS_GROUP) assert.equal(policy.identityRouteRefusal(name, "refuse-flag-facts").code, FACTS_OFF, name);
@@ -351,7 +351,7 @@ test("HANDLER-01 canvas_kv in a Run-as-me session: off refuses before any store 
         // The tree rule still applies: another tree's canvas is refused before any read.
         const other = canvasWorld("ida-x");
         const refused = await other.ops.canvasKv({ op: "list", session_id: "idb-root" });
-        assert.match(String(refused?.error), /canvas_kv refused: an owner-bound session can use only its own canvas/, text(refused));
+        assert.match(String(refused?.error), /canvas_kv refused: this session can use only its own canvas/, text(refused));
         assert.deepEqual(other.calls, [], "nothing was read");
     });
 });

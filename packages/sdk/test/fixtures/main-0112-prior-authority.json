@@ -30,6 +30,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -77,6 +78,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -124,6 +126,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -171,6 +174,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -218,6 +222,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -265,6 +270,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -314,6 +320,7 @@
         "workflows": false,
         "canvas": false,
         "canvasScripts": false,
+        "canvasActions": false,
         "canvasKv": false,
         "canvasApps": false,
         "facts": "on"
@@ -364,6 +371,7 @@
         "workflows": true,
         "canvas": true,
         "canvasScripts": true,
+        "canvasActions": true,
         "canvasKv": true,
         "canvasApps": true,
         "facts": "on"
@@ -414,6 +422,7 @@
         "workflows": true,
         "canvas": false,
         "canvasScripts": false,
+        "canvasActions": false,
         "canvasKv": false,
         "canvasApps": false,
         "facts": "on"
@@ -475,6 +484,7 @@
         "workflows": false,
         "canvas": false,
         "canvasScripts": false,
+        "canvasActions": false,
         "canvasKv": false,
         "canvasApps": false,
         "facts": "on"

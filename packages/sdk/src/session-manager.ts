@@ -59,6 +59,7 @@ import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
 import { createCanvasOperations } from "./canvas-operations.js";
+import { normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
 import { canonicalJson } from "./workflow/json.js";
 import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
     type WorkflowToolBinding, type WorkflowToolGrant, type WorkflowAgentToolContext } from "./workflow/tool-policy.js";
@@ -562,7 +563,7 @@ export interface WorkerDefaults {
      * Whether a named agent copy may run as you, computed by the worker now (null: the worker does not have it).
      * Without it, no named agent starts in a Run-as-me tree.
      */
-    runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null }) => RunAsMeEligibility | null;
+    runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => RunAsMeEligibility | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /** The trusted canonical id of a session's server (deployment "<name>", package "pkg:<packageId>/<name>"); null: no rows. */
@@ -4367,7 +4368,7 @@ export class SessionManager {
         // and workers of mixed versions may serve one tree. Root, child or Workflow agent: one check, one refusal.
         if (identitySession.agents === "eligible" && effectiveSerializableConfig.boundAgentName) {
             const refusal = this._runAsMeAgentRefusal(effectiveSerializableConfig.boundAgentName,
-                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null);
+                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null, await this._boundOwnerIdentityId(sessionId));
             if (refusal) {
                 await this.dropWarmSession(sessionId);
                 this.sessionAgentCopies.delete(sessionId);
@@ -7267,14 +7268,28 @@ export class SessionManager {
      * The refusal for starting `name` in a Run-as-me tree, or null when the worker finds that copy eligible. Every path
      * (portal create, named spawn, bind) uses this one check and this one error.
      */
-    private _runAsMeAgentRefusal(name: string, packageId: string | null): IdentitySessionError | null {
+    private _runAsMeAgentRefusal(name: string, packageId: string | null, identityId: string | null): IdentitySessionError | null {
         const check = this.workerDefaults.runAsMeAgentEligibility;
-        const result = check ? check({ name, packageId }) : null;
+        const result = check ? check({ name, packageId, ...(identityId ? { identityId } : {}) }) : null;
         if (result?.eligible) return null;
         const why = !check ? "This worker cannot check which agents this identity may use."
             : !result ? `This worker does not have the agent ${name}.`
             : runAsMeBlockerSummary(result.blockers);
         return new IdentitySessionError(`This identity is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
+    }
+
+    /**
+     * The registered owner-bound identity this session is bound to, for a check of that exact identity. Null when it cannot
+     * be read or does not resolve: the check then uses the combined answer of all owner-bound identities, which is never wider.
+     */
+    private async _boundOwnerIdentityId(sessionId: string): Promise<string | null> {
+        try {
+            const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId);
+            const id = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
+            return id && identityRegistry().get(id)?.ownerBound === true ? id : null;
+        } catch {
+            return null;
+        }
     }
 
     /** Refuse a named child in a Run-as-me tree that may not run as you, before the child exists. Unnamed children pass. */
@@ -7283,7 +7298,7 @@ export class SessionManager {
         const restricted = await this._identityRestrictedSession(parentSessionId);
         // 3a-2: the tree identity's frozen policy.session decides (agents: "eligible"); never the provider kind.
         if ((await this._sessionIdentityPolicy(parentSessionId, restricted)).agents !== "eligible") return;
-        const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null);
+        const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
         if (refusal) throw refusal;
     }
 
@@ -7318,7 +7333,7 @@ export class SessionManager {
         const parentRestricted = await this._identityRestrictedSession(parentSessionId);
         const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
         if (parentSession.agents === "eligible" && agent?.name) {
-            const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null);
+            const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
             if (refusal) throw refusal;
         }
         if (!parentSession.workflowBinding) {
@@ -7776,6 +7791,9 @@ export class SessionManager {
                 if ((typeof args.html === "string") === Boolean(fromArtifact)) return { error: "pass exactly one source — html or fromArtifact." };
                 if (fromArtifact && !String(fromArtifact.filename || "").trim()) return { error: "fromArtifact.filename is required." };
                 if (typeof args.html === "string" && Buffer.byteLength(args.html, "utf8") > 900_000) return { error: "canvas document is over 900 KB." };
+                // The agent tool's rule: a contract is normalized, and dropped on a cleared canvas.
+                const contract = args.html === "" ? {} : normalizeCanvasResponseContract(args.responseContract);
+                if (contract.error) return { error: `invalid responseContract: ${contract.error}` };
                 const result: any = await ops.drawCanvas({
                     ...target, ...(args.name !== undefined ? { name: String(args.name) } : {}),
                     ...(typeof args.html === "string" ? { html: args.html } : {}),
@@ -7785,7 +7803,7 @@ export class SessionManager {
                         ...(fromArtifact.expectedSha256 ? { expectedSha256: String(fromArtifact.expectedSha256) } : {}),
                     } } : {}),
                     note,
-                    ...(args.responseContract !== undefined ? { responseContract: args.responseContract } : {}),
+                    ...(contract.contract !== undefined ? { responseContract: contract.contract } : {}),
                 });
                 if (result?.error) return result;
                 return { drawn: true, rev: result.rev, ...(result.slot ? { slot: result.slot } : {}), sizeBytes: result.sizeBytes };
