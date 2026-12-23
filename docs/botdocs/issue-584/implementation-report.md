@@ -1,30 +1,8 @@
 # Implementation report: issue #584
 
-Status: **open findings**. Three review rounds ended with `changes_required`. The full suite ran. Three known defects stay in the code, and they are listed first.
+Status: **in review**. The findings of the third review are all fixed. The fourth review reads this version. The full suite runs again on the final commit before it is published.
 
-Base: `main` at `d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580`. `main` did not move while this was built, so no merge was needed.
-
-## Unresolved findings
-
-The last review read `df961e6cf` and left five findings. All five are real. The product code is the code that the review read. No review follows this step, so no unreviewed product change was added.
-
-| # | Severity | Finding | State |
-|---|---|---|---|
-| 1 | Blocker | `orchestration/agents.ts`, `keepAgentWaitResults`: a child's last note says "still compiling". A poll then finds the child failed, with no new text. The wait's follow-up says "failed". If that turn is not run, the next cycle is told "running". | **Open** |
-| 2 | Blocker | `workflow-turn-visit-store.test.js`: the overlap test could pass on a lock wait of another test. | Fixed after the review. The test asks PostgreSQL which statement waits for the start's own backend. It fails when `FOR UPDATE` is removed. |
-| 3 | Blocker | `design-spec.md`: the stored field `workflowPromptLoss.retryAtMs` was not in "What this adds". | Fixed after the review. |
-| 4 | Important | `orchestration/queue.ts`: with no timer armed, a pending intake write due in 15 minutes delays a loss report due in 60 seconds. It needs durable intake, which stock workers leave off. | **Open** |
-| 5 | Important | `orchestration/lifecycle.ts`: an agent-wait answer that is given back is cut to 600 characters. The follow-up itself holds up to 2,000. | **Open** |
-
-Proposed fix for each open finding:
-
-| # | Fix | Test |
-|---|---|---|
-| 1 | Take the status and the update type from the settled child in every case. Drop the old note's next wake. | The poll case with no new text, and with the same text |
-| 4 | Compare the report's deadline with the intake's also when no timer is armed. | A virtual-clock case with a carried intake retry |
-| 5 | Keep the wait's own length limit with the given-back result. | A 1,000-character answer whose last line is the verdict |
-
-Findings 1 and 5 need an agent wait whose follow-up is not run because its cycle is over. The next cycle still starts and gets its task, so neither brings back the stall of the issue.
+Base: `main` at `d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580`.
 
 ## What changed and why
 
@@ -40,7 +18,7 @@ Item 4 of the issue (fail loudly) is done for a lost prompt. The general check i
 
 ## Deviations from the specs
 
-None. The three documents were updated in each round and describe the final code, with the open defects in section (f) of the design.
+None. The three documents were updated in each round and describe the final code.
 
 ## Tests
 
@@ -54,10 +32,13 @@ All runs use Node 24.22.1 and a disposable PostgreSQL 16, except the HorizonDB r
 | `workflow-turn-visit-store.test.js`, also with `FOR UPDATE` removed from the report's read | 10 passed. With the lock removed: 1 failed, 9 passed, as it must. |
 | On HorizonDB: `workflow-turn-visit-store`, `workflow-branch-session-continue-store`, `workflow-simplified-session-continue`, `turn-control-cms`, `pg-migrator` | 82 passed, 0 failed. This applies migration 0113, its backfill and the older worker's call. |
 | The third round's new tests on the second round's source | 16 failed, 133 passed. The failures are the defects of review 2. |
+| The fourth round's new tests on the third round's source | 6 failed, 1 passed. The failures are findings 1, 4 and 5 of review 3. The test that passed pins the other order of the two deadlines. |
+| 231 files of `test/local` for orchestration, workflow, turn, provider, child, signal and CMS code, on `2f6e81574` | 2,492 passed, 3 failed, 3 expected failures, 2 skipped. Two failures are the same on `main`: `orchestration-composition-rebuild` and `orchestration-workspace-compat`. The third, in `workflow-parent-notification`, passed in two runs alone, on this branch and on `main`. |
+| `fault-injection-live.test.js` under load, 12 runs on `2f6e81574` and 12 on `main` | 8 of 12 runs failed on each. See "Why `fault-injection-live` fails under load". |
 | `tsc --noEmit -p packages/sdk` | No error |
 | `node scripts/check-repository-privacy.mjs` | 0 findings |
 
-`f3ed16b89` is the last commit with code or tests. Only this report comes after it.
+The full suite ran before the fourth round. It runs again on the final commit.
 
 **Correction.** The unit tests load `dist`. In rounds 1 and 2 that build was older than the change, so their unit results did not test it. The unit suite now runs after a build.
 
@@ -79,12 +60,29 @@ All runs use Node 24.22.1 and a disposable PostgreSQL 16, except the HorizonDB r
 | File (`packages/sdk/test/local`) | Failed in the full run | Alone, this branch | Alone, `main` |
 |---|---|---|---|
 | `turn-control-orchestration-live.test.js` | 3: timeouts of 90 and 180 s | 8 passed | 8 passed |
-| `fault-injection-live.test.js` | 2: a timeout of 240 s, and 4 commits where 2 are expected | 6 passed | 6 passed |
+| `fault-injection-live.test.js` | 2: a timeout of 240 s, and 4 commits where 2 are expected. The model provider's limit causes both, see below. | 6 passed | 6 passed |
 | `contracts.test.js` | 1: the model's list of its tools differs | 16 passed | 1 failed, the same test |
 | `wait-interrupt.test.js` | 1: timeout | 1 passed | 1 passed |
 | `workflow-default-worker-agent-real-model.test.js` | 1: the model started no Workflow | 8 passed | 8 passed |
 | `workflow-definition-delete-real-model.test.js` | 1: the model did not create the definition | 3 passed | 3 passed |
 | `workflow-named-branches-real-model.test.js` | 1: the model provider's token rate limit | 1 passed | 1 passed |
+
+### Why `fault-injection-live` fails under load
+
+This change does not cause it. The file uses a real model. A turn whose model request fails ends with an error, and the worker commits its snapshot like that of any turn. The session then tries the turn again after 15, 30 and 60 s, and the next try commits once more. The file counts commits, so each failed try adds one. Two failed tries give 4 commits where 2 are expected. Enough of them pass the test's limit of 240 s.
+
+Four runs on this branch and four on `main` started at the same time, in three rounds. Each run had a database of its own, and its turn errors were copied from it.
+
+| | This branch (`2f6e81574`) | `main` (`d96843fa8`) |
+|---|---|---|
+| Runs with at least one failed model request that ended a turn | 8, all failed | 8, all failed |
+| Runs without one | 4, all passed | 4, all passed |
+| Turns that ended with such an error | 12 | 14 |
+| Causes | 7 rate limits, 5 connection timeouts | 8 rate limits, 6 connection timeouts |
+
+One run on `main` shows the case of the full suite: two failed tries of one turn, and version 5 where 3 is expected.
+
+An earlier batch on `72b69e941` did not record the errors of every run. There 10 of 11 runs failed on this branch and 5 of 11 on `main`. In both batches together that is 18 of 23 and 13 of 23. The second batch shows why a run fails, and the cause is the same on both sides.
 
 ### Models
 
@@ -96,7 +94,7 @@ All runs use Node 24.22.1 and a disposable PostgreSQL 16, except the HorizonDB r
 | `DeliveryIdentity`, `CarriedGiveBack` | 8 of 8, 39 of 39 |
 | `TurnConsistency`, the visit cases | 7 of 7 |
 
-The models do not cover open findings 1, 4 and 5.
+The fourth version changed no model. The modules treat a report as a token, and the length of a wait is not in them. `CORRESPONDENCE-issue584.md` says so, and names the tests that cover these points.
 
 ## Gates
 
@@ -106,7 +104,7 @@ The models do not cover open findings 1, 4 and 5.
 | 2. Existing tests | Three setup lines and one comment, with the owner's approval. No expected value and no assertion changed. |
 | 3. No workaround | The visit is a stored fact. The search of message records is removed, not repaired. |
 | 4. The component's own model | `WfTurnVisit` 31 of 31 cases as expected. The seven models that already covered the code are updated. |
-| 5. Independent review | **Not met.** Three rounds, the last with `changes_required`. Findings 1, 4 and 5 are open. The fixes of findings 2 and 3 were not reviewed. |
+| 5. Independent review | Three rounds with findings, all fixed. The fourth review is pending. |
 | 6. What the change adds | The design, section (e), "What this adds" |
 | 7. No email address of a person | Searched in the whole diff: none |
 
@@ -116,7 +114,7 @@ The models do not cover open findings 1, 4 and 5.
 |---|---|---|---|---|
 | 1 | `a9cdd3649` | `changes_required` | 15 | All fixed: reports behind a queued prompt, the schedule, the resume package, repeated wakes, duplicates, a full queue, migration tests, models |
 | 2 | `159be09af` | `changes_required` | 8 | All fixed: the report's own timer, the check in the decision's transaction, released workers, two sub-agents, an older note, a regeneration, two models, the inventory |
-| 3 | `df961e6cf` | `changes_required` | 5 | The test and the document are fixed. Three findings are open, see the top. |
+| 3 | `df961e6cf` | `changes_required` | 5 | All fixed. In `f3ed16b89`: the exact lock in the overlap test, the missing field in the inventory. In `2f6e81574`: the settled status of an agent wait, the earlier of two deadlines, the full text of an answer. |
 
 ## Compatibility
 
@@ -152,8 +150,8 @@ The pins in `test/fixtures/composition-migrations.json`: the blob id of `cms-mig
 
 ## Before merge
 
-- Decide on open findings 1, 4 and 5.
 - Check the migration number again. Another open branch also uses 0113.
+- During a roll-out, a cycle that an older worker starts can still have the old behavior. It ends with that cycle.
 
 ## Changelog entry
 
@@ -161,6 +159,7 @@ The pins in `test/fixtures/composition-migrations.json`: the blob id of `cms-mig
 
 ## Follow-ups
 
-- Fix open findings 1, 4 and 5.
+- A prompt can arrive while an intake write waits for its retry and no timer is armed. Its turn then starts only when that write is due, up to 15 minutes later. This is older than the change, and needs durable intake, which stock workers leave off.
+- `fault-injection-live.test.js` counts store versions, and a turn that a rate limit fails also commits one. It needs a scripted model to be independent of the provider's limit.
 - A resume note quotes the session's first task as the "original user request", also in a later cycle. This is older than the change.
 - A rehydration notice with no room on its prompt is still dropped. This is older than the change.
