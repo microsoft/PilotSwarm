@@ -174,3 +174,19 @@ export function fixturePortalEnv() {
 export function createFixtureKeyProvider() {
     return keyProviderFromEnv(fixtureKeyProviderEnv());
 }
+
+/** Release the fixture's process-wide fetch and temporary assertion if this case installed them. */
+export function scopedFixtureKeyProviderEnv(resources) {
+    if (installed) return fixtureKeyProviderEnv();
+    const previous = globalThis.fetch;
+    resources.defer(() => {
+        globalThis.fetch = previous;
+        installed = false;
+        if (tokenFile) {
+            fs.unlinkSync(tokenFile);
+            fs.rmdirSync(path.dirname(tokenFile));
+            tokenFile = null;
+        }
+    });
+    return fixtureKeyProviderEnv();
+}

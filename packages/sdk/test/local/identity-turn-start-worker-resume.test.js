@@ -29,6 +29,9 @@ import { startScriptedModel } from "../helpers/scripted-model.mjs";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { SessionManager } from "../../src/session-manager.ts";
+import * as ownerAccess from "../../src/identity-user-fetch.ts";
+import { createDelegatedCredentialRegistry } from "../../src/identity-credential-provider.ts";
+import { registerBuiltinDelegatedCredentialProviders } from "../../src/identity-providers/index.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, declareToolIdentity, ownerTokenBrokerProvider, registerIdentity,
     resetIdentityRegistryForTests, sealIdentityRegistry,
@@ -237,3 +240,106 @@ describe("a worker resumes a session whose identity id a later registry removed 
             expect(control.row.state).not.toBe("error");
         });
 });
+
+it("keeps the owner's binding when the resumed worker receives a 401; only a default session calls as default",
+    { timeout: TIMEOUT }, async () => {
+        await using resources = new AsyncDisposableStack();
+        const env = getEnv();
+        const toolName = "owner_status_probe";
+        const ownerId = randomUUID(), controlId = randomUUID();
+        const seed = `prime ${ownerId}`, resume = `probe ${ownerId}`, control = `probe ${controlId}`;
+        const { scopedFixtureKeyProviderEnv, BEARER_CREDENTIAL, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST }
+            = await import("../support/identity-token-fixture.mjs");
+        const credentialEnv = scopedFixtureKeyProviderEnv(resources);
+        const providers = registerBuiltinDelegatedCredentialProviders(createDelegatedCredentialRegistry(), credentialEnv);
+        const target = `https://${FIXTURE_RESOURCE_HOST}/status`;
+        const token = `fixture-owner-${randomUUID()}`, defaultHeader = `Bearer fixture-default-${randomUUID()}`;
+        const sends = [], handlers = [];
+        const service = async (url, init) => {
+            const header = new Headers(init.headers).get("authorization");
+            const actor = header === `Bearer ${token}` ? "owner" : header === defaultHeader ? "default" : "other";
+            sends.push({ url: String(url), actor });
+            return new Response(null, { status: actor === "owner" ? 401 : actor === "default" ? 200 : 403 });
+        };
+
+        // Only the external grant and service are fixtures. Both workers install the ordinary trusted delegate.
+        const lease = {};
+        const broker = {
+            getToken: vi.fn(async ({ sessionId, rootSessionId, owner, resourceKey }) => {
+                expect({ sessionId, rootSessionId, owner, resourceKey }).toEqual({
+                    sessionId: ownerId, rootSessionId: ownerId, owner: ALICE, resourceKey: FIXTURE_RESOURCE_KEY,
+                });
+                return { token, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease };
+            }),
+            assertCurrent: vi.fn(async supplied => { expect(supplied).toBe(lease); }),
+        };
+        const makeDelegation = ownerAccess.createIdentityUserDelegation;
+        resources.defer(() => vi.restoreAllMocks());
+        vi.spyOn(ownerAccess, "createIdentityUserDelegation").mockImplementation(options =>
+            makeDelegation({ ...options, env: credentialEnv, providers, broker, fetch: service }));
+
+        const model = resources.adopt(await startScriptedModel({ respond: (_body, p) => {
+            if (p.lastUserText.includes(seed)) return { content: "primed" };
+            if (p.step === 0) return { tools: [{ name: toolName, args: {} }] };
+            const result = p.toolResults.join("\n");
+            return { content: result.includes("probe-http:401") ? "received 401"
+                : result.includes("probe-http:200") ? "received 200" : "unexpected tool result" };
+        } }), m => m.close());
+        const modelPath = await registerScriptedProvider(env, model.baseUrl);
+        const catalog = resources.adopt(await createCatalog(env), c => c.close());
+        const start = async (scope, nodeId) => {
+            sealRegistry(OWNER_BOUND("x"));
+            declareToolIdentity(`tool:${toolName}`, { visibleTo: ["x", "default"], runAs: "inherit" });
+            const probe = { ...defineTool(toolName, {
+                description: "Read the fixture service status.", parameters: { type: "object", properties: {} },
+                handler: async (_args, inv) => {
+                    handlers.push([nodeId, inv.durableSessionId, inv.callerIdentityId, inv.runAsIdentityId]);
+                    const send = ownerAccess.currentIdentityUserFetch();
+                    const response = send ? await send({ audience: FIXTURE_RESOURCE }, target)
+                        : await service(target, { headers: { authorization: defaultHeader } });
+                    return `probe-http:${response.status}`;
+                },
+            }), identityCredential: "user" };
+            const worker = scope.adopt(startWorker(env, modelPath, probe, nodeId), w => w.stop());
+            await worker.start();
+        };
+        const client = resources.adopt(new PilotSwarmClient({ store: env.store, duroxideSchema: env.duroxideSchema,
+            cmsSchema: env.cmsSchema, factsSchema: env.factsSchema, modelProvidersPath: modelPath }), c => c.stop());
+        let ownerSession, binding;
+        const options = { owner: ALICE, model: FIXTURE_QUALIFIED_MODEL, toolNames: [toolName] };
+        {
+            await using first = new AsyncDisposableStack();
+            await start(first, "row4-first");
+            await client.start();
+            ownerSession = await client.createSession({ ...options, sessionId: ownerId, identityId: "x" });
+            expect(await ownerSession.sendAndWait(seed, TURN_TIMEOUT)).toBe("primed");
+            binding = await catalog.getSessionIdentity(ownerId);
+            expect(binding).toMatchObject({ mode: "user", identity: "x", binding: "owner-token-broker", rootSessionId: ownerId, ...ALICE });
+            expect(sends).toEqual([]);
+        }
+        await start(resources, "row4-replacement");
+        const enqueue = vi.spyOn(duroxide.Client.prototype, "enqueueEvent");
+        const startInstance = vi.spyOn(duroxide.Client.prototype, "startOrchestrationVersioned");
+        const defaultSession = await client.createSession({ ...options, sessionId: controlId, identityId: "default" });
+        expect(await defaultSession.sendAndWait(control, TURN_TIMEOUT)).toBe("received 200");
+        expect(sends).toEqual([{ url: target, actor: "default" }]);
+        expect(broker.getToken).not.toHaveBeenCalled();
+        expect(startInstance.mock.calls.some(([id]) => id === `session-${controlId}`)).toBe(true);
+
+        expect(await ownerSession.sendAndWait(resume, TURN_TIMEOUT)).toBe("received 401");
+        expect(model.sessionRequests(seed).some(r => r.position.lastUserText.includes(resume))).toBe(true);
+        expect(await catalog.getSessionIdentity(ownerId)).toEqual(binding);
+        expect(handlers).toEqual([
+            ["row4-replacement", controlId, "default", "default"], ["row4-replacement", ownerId, "x", "x"],
+        ]);
+        expect(broker.getToken).toHaveBeenCalledTimes(1);
+        expect(broker.assertCurrent).toHaveBeenCalledTimes(1);
+        expect(sends).toEqual([{ url: target, actor: "default" }, { url: target, actor: "owner" }]);
+
+        // The input belongs on the queue. Count work for this invocation, not unrelated runtime traffic.
+        const attributable = args => args[0] === `session-${ownerId}` || JSON.stringify(args.slice(1)).includes(ownerId);
+        expect(enqueue.mock.calls.filter(attributable).map(([id, queue, payload]) => [id, queue, JSON.parse(payload).prompt]))
+            .toEqual([[`session-${ownerId}`, "messages", resume]]);
+        expect(startInstance.mock.calls.filter(attributable)).toEqual([]);
+        expect((await catalog.listSessions()).filter(row => row.parentSessionId === ownerId)).toEqual([]);
+    });
