@@ -1,4 +1,4 @@
-# Implementation report: tool identity and complete paging in `read_agent_events` (issue \#592)
+# Implementation report: tool fields and complete paging in `read_agent_events` (issue \#592)
 
 ## Open point: no independent review has run
 
@@ -19,21 +19,21 @@ A reviewer should look first at two points:
 
 | Area | Change | Reason |
 |---|---|---|
-| `packages/sdk/src/inspect-tools.ts` | A shortened tool start or completion carries `toolCall`: `toolName`, `toolCallId`, `durableSessionId`, and `success` on a completion. | The cut at 4,096 characters removed these values when a result was long. |
+| `packages/sdk/src/inspect-tools.ts` | A shortened tool start or completion carries `toolCall`: every stored field except `result`. A field over 2,048 characters is named in `omittedFields`. | The cut at 4,096 characters removed these fields when a result was long. |
 | `packages/sdk/src/inspect-tools.ts` | A page over 64 KB keeps the newest events that fit. `prevCursor` is then the oldest event returned. | The newest events were dropped, and no later page returned them. |
 | `docs/proposals/read-agent-events-tool.md` | Describes `toolCall`, the page rule and the cursor rule. | The document described the old behavior. |
-| Two new test files | Four unit tests and three tests through a real PostgreSQL event store. | They cover each point of the issue's "Done when" list. |
+| Two new test files | Five unit tests and three tests through a real PostgreSQL event store. | They cover each point of the issue's "Done when" list. |
 
 The repro of the design spec was run before and after the fix, with 20 long completions in PostgreSQL:
 
 | | Before | After |
 |---|---|---|
 | Completions returned by all pages | 15 of 20 | 20 of 20, each one once |
-| Identity on a shortened completion | None | Exact name, call ID and success value |
+| Fields on a shortened completion, outside the cut text | None | All stored fields except `result` |
 
 ## Deviations from the specs
 
-None in the product code. The third PostgreSQL test first compared call IDs, so it failed before the fix only because `toolCall` was missing. It now compares `seq` values with the stored rows. Before the fix it fails because 16 of 40 completions are never returned.
+The first version returned only the tool name, call ID, session ID and success value, as the issue proposed. @andrewkcchung then asked for every other field of reasonable size, without the result. The specs describe the final version. The third PostgreSQL test first compared call IDs, so it failed before the fix only because `toolCall` was missing. It now compares `seq` values with the stored rows. Before the fix it fails because 16 of 40 completions are never returned.
 
 ## Tests
 
@@ -44,11 +44,11 @@ All commands ran on a Linux dev pod with Node 24.22.1 and a disposable PostgreSQ
 | `npm run build --workspace=packages/sdk` | Passed |
 | `npm run lint` | Passed |
 | `cd packages/sdk && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/read-agent-events-tool-call.test.js` | 3 passed, 0 failed |
-| `cd packages/sdk && node --test test/unit/read-agent-events-tool-call.test.mjs` | 4 passed, 0 failed |
+| `cd packages/sdk && node --test test/unit/read-agent-events-tool-call.test.mjs` | 5 passed, 0 failed |
 | `cd packages/sdk && node --test test/unit/inspect-viewer-spine.test.mjs test/unit/manager-tool-gating.test.mjs test/unit/context-health-gating.test.mjs test/unit/reserved-tool-names.test.mjs test/unit/provider-test-plan.test.mjs` | 36 passed, 0 failed |
 | `node scripts/check-repository-privacy.mjs` | 0 findings |
 
-Before the fix, 5 of the 7 new tests failed for the expected reason. The other two guard behavior that must not change, so they pass before and after.
+Before the fix, 6 of the 8 new tests failed for the expected reason. The other two guard behavior that must not change, so they pass before and after.
 
 Not run:
 
@@ -85,12 +85,12 @@ Rules relaxed for this change: none.
 ## Changelog entry
 
 ```markdown
-### read_agent_events keeps the identity of long tool records and pages without gaps
+### read_agent_events keeps the fields of long tool records and pages without gaps
 
 A tool start or completion over 4,096 characters lost its tool name, call ID and
 success value when `read_agent_events` shortened it. A shortened record now also
-carries `toolCall` with the exact stored `toolName`, `toolCallId` and
-`durableSessionId`, plus `success` on a completion. A page over 64 KB now keeps
+carries `toolCall` with every stored field except `result`. A field over 2,048
+characters is named in `toolCall.omittedFields`. A page over 64 KB now keeps
 its newest events, and `prevCursor` is the oldest event returned, so following
 `prevCursor` returns each matching event exactly once. Before, the newest events
 of such a page were never returned.

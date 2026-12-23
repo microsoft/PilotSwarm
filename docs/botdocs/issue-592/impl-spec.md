@@ -14,21 +14,26 @@ The product change is in one file, `packages/sdk/src/inspect-tools.ts`. The tool
 ## Steps
 
 1. Write both test files. Run them on the unchanged code and confirm that each regression test fails for the expected reason.
-2. Add the interface `ToolCallIdentity`:
+2. Add the constant `MAX_TOOL_FIELD_CHARS` (2,048) and the interface `ToolCallFields`:
 
    ```ts
-   interface ToolCallIdentity {
+   interface ToolCallFields {
        toolName: string | null;
        toolCallId: string | null;
        durableSessionId: string | null;
        /** Completions only. */
        success?: boolean | null;
+       omittedFields?: string[];
+       [field: string]: unknown;
    }
    ```
 
-3. Add the optional field `toolCall?: ToolCallIdentity` to `SerializedEvent`.
-4. Add the function `toolCallIdentity(event)`. It returns `undefined` unless the type is a tool start or completion, with or without the `native.` prefix. It reads the top-level fields of `event.data`. A missing value, or a value of another type, gives `null`. It adds `success` only for a completion.
-5. In `serializeEvents`, when `truncated` is true, add `toolCall` if `toolCallIdentity(event)` returns an object.
+3. Add the optional field `toolCall?: ToolCallFields` to `SerializedEvent`.
+4. Add the function `toolCallFields(event)`. It returns `undefined` unless the type is a tool start or completion, with or without the `native.` prefix. It reads the top-level fields of `event.data`:
+   - `toolName`, `toolCallId` and `durableSessionId`, plus `success` for a completion, are always set. A missing value, or a value of another type, gives `null`.
+   - `result` is skipped.
+   - Every other field is copied when its JSON text has at most 2,048 characters. Otherwise its name goes into `omittedFields`.
+5. In `serializeEvents`, when `truncated` is true, add `toolCall` if `toolCallFields(event)` returns an object.
 6. In `serializeEvents`, loop from the last event to the first. Stop when the next event does not fit and at least one event is kept. Reverse the kept events before the return, so the page stays in ascending order.
 7. In the `read_agent_events` handler, compute the oldest `seq` for `prevCursor`. When events were dropped for size, use the oldest returned event. Otherwise use the oldest event read, as before. The filter case needs the second rule: a page where no event matches must still move the cursor.
 8. Update the proposal document: the return shape and the token guardrails.

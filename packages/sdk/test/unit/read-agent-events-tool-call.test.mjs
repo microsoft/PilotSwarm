@@ -39,8 +39,30 @@ test("a value the record does not hold is null, never guessed", async () => {
         { ...none, success: null },
         { ...none, success: null },
         { ...none, success: null },
-        none,
+        { ...none, omittedFields: ["arguments"] },
     ]);
+});
+
+test("every stored field up to 2,048 characters is returned whole, a longer one is named, and result is left out", async () => {
+    // A JSON string is its text plus two quotes.
+    const atLimit = "x".repeat(2046);
+    const small = {
+        rte: false,
+        turnId: "7",
+        sandboxed: null,
+        causalDependencies: ["call_0"],
+        error: { code: "failure", message: "exit 1" },
+        toolTelemetry: { note: "a \"quoted\" value" },
+        arguments: atLimit,
+        aFieldAddedLater: 3,
+    };
+    const identity = { toolName: "bash", toolCallId: "call_1", durableSessionId: "child", success: false };
+    const [event] = (await reader([{
+        eventType: "tool.execution_complete",
+        data: { ...identity, ...small, fileEdits: `${atLimit}x`, mcpMeta: { text: LONG }, result: { content: "ok" } },
+    }])()).events;
+    assert.equal(event._truncated, true);
+    assert.deepEqual(event.toolCall, { ...identity, ...small, omittedFields: ["fileEdits", "mcpMeta"] });
 });
 
 test("a page over 64 KB keeps the newest events, and prevCursor is the oldest one returned", async () => {

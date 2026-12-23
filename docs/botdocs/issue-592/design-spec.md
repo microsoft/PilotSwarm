@@ -1,4 +1,4 @@
-# Design spec: keep the tool name, call ID and success value of long tool records (issue \#592)
+# Design spec: keep the fields of long tool records (issue \#592)
 
 Status: implemented.
 Base: `origin/main` at `d96843fa8`.
@@ -7,7 +7,7 @@ Base: `origin/main` at `d96843fa8`.
 
 An agent that reviews another agent's tool calls cannot tell which call finished, or whether it worked, when the tool returned a long result.
 When a page of records is too large, the newest records are also dropped, and paging back never returns them.
-The fix adds the identifying values next to each shortened tool record, and keeps the newest records so that paging returns every record once.
+The fix returns every field except the result next to each shortened tool record, and keeps the newest records so that paging returns every record once.
 
 ## (b) Background
 
@@ -19,7 +19,7 @@ PilotSwarm stores what each agent session does as a list of numbered events. A p
 | `tool.execution_complete` | The event stored when a tool call ends. Its `data` holds the result, `toolName`, `toolCallId` and `success`. `tool.execution_start` is the event stored when the call begins. |
 | `_truncated` | Set to `true` on an event whose `data` was longer than 4,096 characters and was cut. |
 | `prevCursor` | The `seq` that the caller passes back to get the next older page. |
-| `toolCall` | New. A small object with the identifying values of a shortened tool event. |
+| `toolCall` | New. An object with the fields of a shortened tool event, without its result. |
 
 ## (c) Repro
 
@@ -48,7 +48,7 @@ The Source References table at the end gives the code lines.
 
 ## (e) The fix
 
-When a tool start or completion is shortened, the tool copies its identifying values from the full record into `toolCall`. When a page is too large, the tool keeps the newest events that fit, and `prevCursor` is the oldest event that it returned.
+When a tool start or completion is shortened, the tool copies every field except `result` from the full record into `toolCall`. A field over 2,048 characters is named instead of copied. When a page is too large, the tool keeps the newest events that fit, and `prevCursor` is the oldest event that it returned.
 
 The same repro with the fix. Bold marks each step that differs.
 
@@ -56,7 +56,7 @@ The same repro with the fix. Bold marks each step that differs.
 |---|---|---|
 | 1 | The tool reads the page from the store. | 20 events, `seq` 2 to 40 |
 | 2 | It cuts the `data` text as before. | Same text, `_truncated` is `true` |
-| 3 | **It copies the identifying values from the full record.** | For event 40: `toolName` `bash`, `toolCallId` `call_20`, `success` `false` |
+| 3 | **It copies every field except `result` from the full record.** | For event 40: `toolName` `bash`, `toolCallId` `call_20`, `success` `false`, `model` `gpt-5.3` |
 | 4 | **It adds events from the newest to the oldest, and stops at 64 KB.** | Events 12 to 40 fit. Events 2 to 10 wait for the next page |
 | 5 | **It returns the page, oldest event first as before.** | `prevCursor` is 12, `hasMore` is `true` |
 | 6 | **The parent asks for events older than 12.** | Events 2 to 10. `prevCursor` is `null` |
@@ -75,7 +75,8 @@ A shortened completion looks like this:
     "toolName": "bash",
     "toolCallId": "call_20",
     "durableSessionId": "c",
-    "success": false
+    "success": false,
+    "model": "gpt-5.3"
   }
 }
 ```
@@ -83,8 +84,11 @@ A shortened completion looks like this:
 Rules for `toolCall`:
 
 - It appears only on a shortened `tool.execution_start` or `tool.execution_complete`, and on their `native.` forms. Those are the calls of a task agent that runs inside the session.
-- A value that the record does not hold is `null`. Nothing is guessed.
+- It holds every top-level field of the stored record except `result`, which can be of any length.
+- A field longer than 2,048 characters as JSON text is left out, and its name is listed in `omittedFields`. No value is ever cut. `omittedFields` is absent when nothing was left out.
+- `toolName`, `toolCallId`, `durableSessionId` and, on a completion, `success` are always present and never left out for size. A value that the record does not hold is `null`. Nothing is guessed.
 - A start has no `success` field, because the outcome is not known yet.
+- A field that the runtime adds to these records later is included with no code change.
 - The values come from the top level of the stored record. Text inside a result that looks like `"success": true` is never read.
 
 ## (f) What the fix does not cover
@@ -92,6 +96,7 @@ Rules for `toolCall`:
 | Case | Example |
 |---|---|
 | The full result of a long call | The parent still gets only the first 4,096 characters of `data`. |
+| Another field over 2,048 characters | A 5,000-character shell command gives `"omittedFields": ["arguments"]`. The parent knows that it exists, but cannot read it whole. |
 | Other long events | A long `assistant.message` is cut as before and has no extra object. |
 | Partial tool output | A long `tool.execution_partial_result` is cut as before. It is neither a start nor a completion. |
 | Orchestration history | `read_execution_history` still cuts each record at 4,096 characters. |
@@ -101,10 +106,13 @@ Rules for `toolCall`:
 
 | Alternative | Why it was rejected |
 |---|---|
-| A new tool that reads one full event | It needs one more call for each shortened event, and loads a long result to read three small values. It can still be added later. |
+| A new tool that reads one full event | It needs one more call for each shortened event, and loads a long result to read a few small values. It can still be added later. |
 | A `metadata_only` argument | The caller must know to ask for it. The default would still lose the values. |
 | Shorten only the long field and keep `data` as an object | `data` of a shortened event is a string today. A caller that reads it as text would break. |
 | Move the identifying values to the front of the cut text | The text is not valid JSON after the cut, so the caller would have to search in it. Text inside a result could then be taken for a real value. |
+| Return only the tool name, call ID, session ID and success value | The other fields, such as `turnId`, `model`, `error` and short `arguments`, would still be lost. |
+| Return the other fields with no size limit | `arguments`, `fileEdits`, `mcpMeta` and `toolTelemetry` can be as long as a result. One event could then fill the page. |
+| Cut a field that is too long | A cut value looks like a real one. A name in `omittedFields` cannot be mistaken for the value. |
 | Keep the oldest events and return a cursor to the newer ones | `prevCursor` moves only to older events. A second direction would be a new rule for every caller. |
 
 ## (h) Compatibility and risks
@@ -116,12 +124,12 @@ Rules for `toolCall`:
 | Page that fits in 64 KB | Same events and same cursors. |
 | Page over 64 KB | It now holds the newest events that fit, not the oldest. This matches the documented first page ("most recent page"). |
 | `nextCursor`, `hasMore` | Same rules as before. |
-| Limits | The 4,096-character cut and the 64 KB page limit are unchanged. `toolCall` counts toward the page limit. |
+| Limits | The 4,096-character cut and the 64 KB page limit are unchanged. `toolCall` counts toward the page limit, so a page over 64 KB can hold fewer events than with the cut text alone. |
 | Call ID longer than usual | It is returned whole, because a cut ID would not match its start event. |
 | Access checks, stored data, database schema | No change. Events that are already stored benefit too. |
 | Tool name, arguments and description | No change. |
 
-Everything this change adds: the optional result field `toolCall` with `toolName`, `toolCallId`, `durableSessionId` and `success`. There is no new export, flag, event or stored column.
+Everything this change adds: the optional result field `toolCall`, with the stored fields except `result`, and `omittedFields`. There is no new export, flag, event or stored column.
 
 Quality gates: no formal model covers this function, and it writes nothing. The regression tests read through the real PostgreSQL event store.
 

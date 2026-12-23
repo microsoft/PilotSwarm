@@ -87,14 +87,23 @@ const MAX_LIMIT = 200;
 const contextHealthCache = new FootprintCache();
 const MAX_DATA_BYTES = 4 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
+/** The longest field, as JSON text, that a truncated tool record still returns whole. */
+const MAX_TOOL_FIELD_CHARS = 2 * 1024;
 
-/** The stored values that identify a tool call. `null` means the record does not hold the value. */
-interface ToolCallIdentity {
+/**
+ * The stored fields of a truncated tool record, without its `result`.
+ * The identifying values are always present: `null` means the record does not hold the value.
+ */
+interface ToolCallFields {
     toolName: string | null;
     toolCallId: string | null;
     durableSessionId: string | null;
     /** Completions only. */
     success?: boolean | null;
+    /** Names of the fields left out because they are longer than MAX_TOOL_FIELD_CHARS. */
+    omittedFields?: string[];
+    /** Every other stored field that fits. */
+    [field: string]: unknown;
 }
 
 interface SerializedEvent {
@@ -104,8 +113,8 @@ interface SerializedEvent {
     workerNodeId?: string;
     data?: unknown;
     _truncated?: boolean;
-    /** Only on a truncated tool start or completion, whose cut `data` can lose these values. */
-    toolCall?: ToolCallIdentity;
+    /** Only on a truncated tool start or completion, whose cut `data` can lose any field. */
+    toolCall?: ToolCallFields;
 }
 
 function normalizeSessionId(raw: string): string {
@@ -135,17 +144,26 @@ function truncateData(data: unknown): { data: unknown; truncated: boolean } {
 }
 
 /** Read from the stored record, never from the cut text: a result can hold look-alike fields. */
-function toolCallIdentity(event: SessionEvent): ToolCallIdentity | undefined {
+function toolCallFields(event: SessionEvent): ToolCallFields | undefined {
     const kind = /^(?:native\.)?tool\.execution_(start|complete)$/.exec(event.eventType)?.[1];
     if (!kind) return undefined;
-    const stored = (event.data ?? {}) as Record<string, unknown>;
+    const isRecord = event.data !== null && typeof event.data === "object" && !Array.isArray(event.data);
+    const stored = (isRecord ? event.data : {}) as Record<string, unknown>;
     const text = (value: unknown) => (typeof value === "string" ? value : null);
-    return {
+    const fields: ToolCallFields = {
         toolName: text(stored.toolName),
         toolCallId: text(stored.toolCallId),
         durableSessionId: text(stored.durableSessionId),
         ...(kind === "complete" ? { success: typeof stored.success === "boolean" ? stored.success : null } : {}),
     };
+    const omittedFields: string[] = [];
+    for (const [name, value] of Object.entries(stored)) {
+        if (name === "result" || Object.hasOwn(fields, name)) continue;
+        if (JSON.stringify(value).length <= MAX_TOOL_FIELD_CHARS) fields[name] = value;
+        else omittedFields.push(name);
+    }
+    if (omittedFields.length > 0) fields.omittedFields = omittedFields;
+    return fields;
 }
 
 function eventTimestamp(event: SessionEvent): string {
@@ -166,7 +184,7 @@ function serializeEvents(events: SessionEvent[]): { serialized: SerializedEvent[
     let hasMore = false;
     for (const event of [...events].reverse()) {
         const { data, truncated } = truncateData(event.data);
-        const toolCall = truncated ? toolCallIdentity(event) : undefined;
+        const toolCall = truncated ? toolCallFields(event) : undefined;
         const item: SerializedEvent = {
             seq: Number((event as any).seq),
             eventType: event.eventType,

@@ -14,8 +14,8 @@ File: `packages/sdk/test/local/read-agent-events-tool-call.test.js`. Each test w
 
 | # | Test | Fails before the fix because |
 |---|---|---|
-| 1 | Shortened completions return the exact stored tool name, call ID, session ID and success value, for `true` and `false`. The result text holds look-alike fields with other values, and they are ignored. A `native.` completion works the same way. | `toolCall` is missing. |
-| 2 | Shortened starts return the exact stored tool name and call ID, and have no `success` field. | `toolCall` is missing. |
+| 1 | Shortened completions return every stored field except `result`, for `success` `true` and `false`. A long `arguments` is named in `omittedFields`. The result text holds look-alike fields with other values, and they are ignored. A `native.` completion works the same way. | `toolCall` is missing. |
+| 2 | Shortened starts return the exact stored tool name and call ID, name the long `arguments`, and have no `success` field. | `toolCall` is missing. |
 | 3 | A parent follows `prevCursor` through 40 long completions mixed with 40 other events. It gets each stored completion exactly once, newest page first. | The newest completions of each page are never returned. |
 
 ```bash
@@ -30,9 +30,10 @@ File: `packages/sdk/test/unit/read-agent-events-tool-call.test.mjs`. A fake cata
 | # | Test | Fails before the fix because |
 |---|---|---|
 | 4 | A shortened completion with no stored name, ID, session or success value gives `null` for each. | `toolCall` is missing. |
-| 5 | A page over 64 KB keeps the newest events in ascending order, and `prevCursor` is the oldest one returned. | The page keeps the oldest events. |
-| 6 | A full page with no matching event still moves the cursor to the oldest event read. | It passes before the fix. It guards the rule that the fix must keep. |
-| 7 | Tool events that are not shortened, and other shortened events, are returned exactly as before. | It passes before the fix. It guards against an unwanted change. |
+| 5 | Every other stored field up to 2,048 characters is returned whole, with its type: booleans, `null`, arrays, objects and unknown fields. A field of 2,049 characters is named in `omittedFields`. `result` is never copied. | `toolCall` is missing. |
+| 6 | A page over 64 KB keeps the newest events in ascending order, and `prevCursor` is the oldest one returned. | The page keeps the oldest events. |
+| 7 | A full page with no matching event still moves the cursor to the oldest event read. | It passes before the fix. It guards the rule that the fix must keep. |
+| 8 | Tool events that are not shortened, and other shortened events, are returned exactly as before. | It passes before the fix. It guards against an unwanted change. |
 
 ```bash
 cd packages/sdk && node --test test/unit/read-agent-events-tool-call.test.mjs

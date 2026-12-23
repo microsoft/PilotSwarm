@@ -55,7 +55,7 @@ function completion(toolCallId, extra = {}) {
 }
 
 describe("read_agent_events: long tool records", () => {
-    it("a shortened completion keeps its exact name, call id and success value", { timeout: TIMEOUT }, async () => {
+    it("a shortened completion keeps every stored field but the long one", { timeout: TIMEOUT }, async () => {
         const recorded = [
             completion("call_ok"),
             completion("call_failed", { success: false, toolName: "view" }),
@@ -71,11 +71,13 @@ describe("read_agent_events: long tool records", () => {
                 ["native.tool.execution_complete", true, "string"],
                 ["tool.execution_complete", true, "string"],
             ]);
-            expect(events.map((e) => e.toolCall)).toEqual([
-                { toolName: "bash", toolCallId: "call_ok", durableSessionId: "child-session", success: true },
-                { toolName: "view", toolCallId: "call_failed", durableSessionId: "child-session", success: false },
-                { toolName: "grep", toolCallId: "call_native", durableSessionId: "child-session", success: false },
-                { toolName: "bash", toolCallId: "call_args", durableSessionId: "child-session", success: true },
+            const kept = { durableSessionId: "child-session", model: "gpt-5.3", turnId: "7" };
+            const args = { arguments: { command: "npm test" } };
+            expect(events.map((e) => e.toolCall)).toStrictEqual([
+                { toolName: "bash", toolCallId: "call_ok", success: true, ...kept, ...args },
+                { toolName: "view", toolCallId: "call_failed", success: false, ...kept, ...args },
+                { toolName: "grep", toolCallId: "call_native", success: false, ...kept, ...args },
+                { toolName: "bash", toolCallId: "call_args", success: true, ...kept, omittedFields: ["arguments"] },
             ]);
         });
     });
@@ -90,8 +92,8 @@ describe("read_agent_events: long tool records", () => {
             const { events } = await read({});
             expect(events.map((e) => e._truncated)).toEqual([true, true]);
             expect(events.map((e) => e.toolCall)).toStrictEqual([
-                { toolName: "bash", toolCallId: "call_1", durableSessionId: "child-session" },
-                { toolName: "bash", toolCallId: "call_2", durableSessionId: "child-session" },
+                { toolName: "bash", toolCallId: "call_1", durableSessionId: "child-session", omittedFields: ["arguments"] },
+                { toolName: "bash", toolCallId: "call_2", durableSessionId: "child-session", omittedFields: ["arguments"] },
             ]);
         });
     });

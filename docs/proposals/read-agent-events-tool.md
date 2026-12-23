@@ -102,9 +102,10 @@ Semantics:
   `_truncated: true` plus include the original `seq` for re-fetch.
 - A truncated tool start or completion (`tool.execution_start`,
   `tool.execution_complete` and their `native.` forms) also carries
-  `toolCall`: the exact stored `toolName`, `toolCallId` and
-  `durableSessionId`, plus `success` on a completion. A value that was never
-  stored is `null`.
+  `toolCall`: every stored field except `result`. A field over 2,048
+  characters is left out and named in `omittedFields`. `toolName`,
+  `toolCallId` and `durableSessionId`, plus `success` on a completion, are
+  always there; a value that was never stored is `null`.
 
   ```jsonc
   {
@@ -117,7 +118,10 @@ Semantics:
       "toolName": "bash",
       "toolCallId": "call_abc",
       "durableSessionId": "1c5cf42d-...",
-      "success": true
+      "success": true,
+      "model": "...",
+      "turnId": "7",
+      "omittedFields": ["arguments"]
     }
   }
   ```
