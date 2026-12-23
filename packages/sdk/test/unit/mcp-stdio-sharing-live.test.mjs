@@ -42,6 +42,7 @@ import { createIdentityUserDelegation } from "../../dist/identity-user-fetch.js"
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
+import { createJoinedTestTeardown } from "../helpers/joined-test-teardown.mjs";
 
 const SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets and the test reads /proc" : false;
 const MODEL = "gpt-4.1";
@@ -144,7 +145,7 @@ const tokenResources = () => JSON.stringify({
 });
 
 /** The upstream service: it reads the credential of every request (whose token, for which audience). */
-async function upstream(t) {
+async function upstream() {
     const received = [];
     const server = http.createServer((req, res) => {
         let body = "";
@@ -163,8 +164,8 @@ async function upstream(t) {
         });
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
-    return { received, origin: `http://127.0.0.1:${server.address().port}` };
+    return { received, origin: `http://127.0.0.1:${server.address().port}`,
+        close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 
 /** The sessions: the caller name the model uses, the stored identity row, and the owner. */
@@ -257,10 +258,10 @@ async function withinDeadline(work, label) {
 
 test("STDIO, live under the real CLI: who gets a server process, a refused caller reaches nothing, each call carries its own caller's credential",
     { skip: SKIP, timeout: 240_000 }, async (t) => {
-        await using teardown = new AsyncDisposableStack();
-        t.after(() => teardown.disposeAsync());
+        await using teardown = createJoinedTestTeardown(t);
+        teardown.checkActive();
         const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-stdio-live-"));
-        t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+        teardown.defer(() => fs.rmSync(home, { recursive: true, force: true }));
         const script = path.join(home, "notes-server.mjs");
         const logPath = path.join(home, "server-log.jsonl");
         const markerDir = path.join(home, "markers");
@@ -292,7 +293,8 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const byId = new Map(rows.map((r) => [r.id, r]));
         const byCaller = Object.fromEntries(rows.map((r) => [r.caller, r]));
         const tokens = await tokenStore(rows);
-        const service = await upstream(t);
+        teardown.checkActive();
+        const service = await teardown.acquire(upstream, service => service.close());
         const catalog = {
             cmsSchema: "cms_stdio_live",
             identityTokenStore: () => tokens,
@@ -313,14 +315,13 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         assert.ok(delegation, "user-token delegation is on");
 
         const model = scriptedModel();
-        const provider = await createNativeCopilotProvider(model.respond);
-        t.after(() => provider.close());
+        const provider = await teardown.acquire(() => createNativeCopilotProvider(model.respond), provider => provider.close());
         const registry = new ModelProviderRegistry({ providers: [{ id: "fixture", type: "openai", baseUrl: provider.baseUrl, apiKey: "synthetic", models: [MODEL] }] });
         let manager;
         // Wired as the worker wires it: the relay checks each request for the session's trusted caller.
         const relay = createIdentityMcpRelayHost({ delegation, env, log: () => {}, callerIdentity: (sessionId) => manager.mcpCallerIdentityId(sessionId),
             sessionOwner: (sessionId) => manager.mcpSessionOwner(sessionId) });
-        t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
+        teardown.defer(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
         manager = new SessionManager(undefined, null, {
             nativeSubagents: "off", modelProviders: registry, turnTimeoutMs: 60_000,
             baseMcpServers: loaded,
@@ -333,15 +334,45 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
 
         // Keep the actual ChildProcess objects, not CLI shims or a later process with a recycled PID.
         const children = [];
+        const cleanupErrors = [];
+        const reaps = new Map();
+        let reaping = false;
+        const reap = child => {
+            if (reaps.has(child)) return;
+            reaps.set(child, Promise.resolve().then(async () => {
+                if (child.exitCode !== null || child.signalCode !== null) return;
+                const { promise, resolve } = Promise.withResolvers();
+                child.once("exit", resolve);
+                try {
+                    child.kill("SIGKILL");
+                    await withinDeadline(promise, `cleanup of fixture child ${child.pid}`);
+                } finally {
+                    child.off("exit", resolve);
+                }
+            }).catch(error => { cleanupErrors.push(error); }));
+        };
+        const joinReaps = async () => {
+            let count;
+            do {
+                count = reaps.size;
+                await Promise.all(reaps.values());
+            } while (count !== reaps.size);
+        };
         const spawned = tracingChannel("child_process.spawn").end;
         const track = ({ process: child }) => {
             const argv = child.spawnargs;
             if (child.spawnfile === process.execPath && argv.length === 4 && argv[1] === script
-                && argv[2] === logPath && argv[3] === markerDir) children.push(child);
+                && argv[2] === logPath && argv[3] === markerDir) {
+                children.push(child);
+                if (reaping) {
+                    cleanupErrors.push(new Error("Fixture child started during teardown"));
+                    reap(child);
+                }
+            }
         };
         spawned.subscribe(track);
         teardown.defer(async () => {
-            const errors = [];
+            const errors = cleanupErrors;
             try {
                 const shutdown = Promise.resolve().then(() => manager.shutdown()).catch(error => { errors.push(error); });
                 let timedOut = false;
@@ -353,39 +384,37 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
                 }
                 const survivors = children.filter(child => child.exitCode === null && child.signalCode === null);
                 if (survivors.length && !errors.length) errors.push(new Error("Manager shutdown left a fixture child running"));
-                const cleanup = await Promise.allSettled(survivors.map(async child => {
-                    const { promise, resolve } = Promise.withResolvers();
-                    child.once("exit", resolve);
-                    try {
-                        child.kill("SIGKILL");
-                        await withinDeadline(promise, `cleanup of fixture child ${child.pid}`);
-                    } finally {
-                        child.off("exit", resolve);
-                    }
-                }));
-                for (const result of cleanup) if (result.status === "rejected") errors.push(result.reason);
+                reaping = true;
+                for (const child of survivors) reap(child);
+                try { await withinDeadline(joinReaps(), "fixture child cleanup"); }
+                catch (error) { errors.push(error); }
                 if (timedOut) {
                     try { await withinDeadline(shutdown, "manager shutdown after fixture child cleanup"); }
                     catch (error) { errors.push(error); }
                 }
+                try { await withinDeadline(joinReaps(), "late fixture child cleanup"); }
+                catch (error) { errors.push(error); }
                 if (errors.length) throw new AggregateError(errors, "STDIO fixture teardown failed");
             } finally {
                 spawned.unsubscribe(track);
             }
         });
-        // Dispose in reverse order: after the verdict, fence new fixture starts before taking a survivor snapshot.
+        // After the verdict, prevent later interpreters from serving this script; keep tracking late starts until shutdown.
         teardown.defer(() => fs.rmSync(script, { force: true }));
 
         const turns = new Map();
         const results = [];
         const turn = async (caller, method) => {
+            teardown.checkActive();
             const r = byCaller[caller];
             const config = { model: `fixture:${MODEL}`, workingDirectory: home };
             const index = turns.get(caller) ?? 0;
             turns.set(caller, index + 1);
             if (index === 0) manager.setConfig(r.id, config);
             const managed = await manager.getOrCreate(r.id, config, { turnIndex: index });
+            teardown.checkActive();
             const result = await managed.runTurn(`CALLER=${caller} CALL=${method}`, { onEvent: () => {} });
+            teardown.checkActive();
             results.push({ caller, method, type: result.type, content: String(result.content ?? result.message ?? "") });
             return result;
         };
@@ -468,8 +497,10 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
 
         // The caller argument is only an echo marker here. The real session and its original process come from the manager.
         const freshRead = async (managed, caller, pid) => {
+            teardown.checkActive();
             const marker = `lifecycle_${caller}_${randomUUID().replaceAll("-", "")}`;
             const reply = await managed.runTurn(`CALLER=${marker} CALL=read_note`, { onEvent: () => {} });
+            teardown.checkActive();
             assert.equal(reply.type, "completed", `${caller}: expected a completed fixture turn`);
             const entries = readLines(logPath).filter(e => e.event === "call" && e.caller === marker);
             assert.equal(entries.length, 1, `${caller}: expected one server record for this nonce`);
@@ -500,6 +531,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         childA.once("exit", onExit);
         try {
             await withinDeadline(manager.dropWarmSession(sessionA).then(() => {
+                teardown.checkActive();
                 assert.ok(aExited, "dropWarmSession returned before the original A child emitted exit");
             }), "dropping serving session A");
         } finally {
