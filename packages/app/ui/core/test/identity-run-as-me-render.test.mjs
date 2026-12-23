@@ -158,7 +158,7 @@ test("RR07 the description is the row's helper line when the API gives one, and 
     assert.deepEqual(helpers, ["Tools use your own sign-in."], "only the row with a description has a helper line");
 });
 
-test("RR03 the session list renders the Run as me badge only for identity sessions; sharing follows the server decision, not the mode", async () => {
+test("RR03 the session list renders the identity badge only for identity sessions; sharing follows the server decision, not the mode", async () => {
     const { sessionAllowsSharing } = await import("../src/index.js");
     const disabled = { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: "Sharing is off for chats that run as you." };
     for (const [identityMode, sharing] of [["user", disabled], ["default", { allowed: true }]]) {
@@ -166,7 +166,7 @@ test("RR03 the session list renders the Run as me badge only for identity sessio
         controller.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "id-1", title: "Mine", status: "idle", createdAt: 1, updatedAt: 1, identityMode, owner: ALICE, sharing }] });
         controller.dispatch({ type: "sessions/selected", sessionId: "id-1" });
         const html = render(controller);
-        assert.equal(html.includes("Run as me"), identityMode === "user", `badge for ${identityMode}`);
+        assert.equal(html.includes("Not default"), identityMode === "user", `badge for ${identityMode}`);
         assert.equal(sessionAllowsSharing({ identityMode, sharing }), sharing.allowed, `sharing for ${identityMode}`);
     }
     // Row 9b: no decision is no permission, whatever the mode (row 9b P10 covers the rest).

@@ -306,7 +306,7 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
     await settle();
     const modal = modalOf(store);
     assert.equal(modal?.action, "identityTokenApproval");
-    assert.equal(modal.title, "Allow as you?");
+    assert.equal(modal.title, "Allow with your sign-in?");
     assert.match(String(modal.message), /^This session needs your sign-in for the next tool call\./);
     const details = detailsOf(store);
     assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);

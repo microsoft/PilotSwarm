@@ -180,7 +180,7 @@ test("REQ-REG-03 a literal \"user\" selector binds only where user is registered
         assert.equal(await refusal(() => client(catalog).createSession({ owner: OWNER, identityId: "user" })), "IDENTITY_NOT_BINDABLE");
         assert.deepEqual(touched, [], `${ids}: refused before the catalog`);
         assert.equal(sessions.resolveSessionIdentityId("user", "user", "owner-token-broker"), null, `${ids}: a stored user row resolves to nothing`);
-        assert.equal(sdk.identitySessionsEnabled({}), false, `${ids}: Run-as-me is off`);
+        assert.equal(sdk.identitySessionsEnabled({}), false, `${ids}: owner-bound is off`);
     }
     for (const ids of [["default", "user"], ["default", "reader", "writer", "user", "x"]]) {
         const reg = sealOf(ids);

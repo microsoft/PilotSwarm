@@ -232,7 +232,7 @@ const covered = { combos: 0, tools: 0, scriptCombos: 0, scriptCalls: 0 };
 
 for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
-        test(`PARITY ${context} ${label(flags)}: Run-as-me tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
+        test(`PARITY ${context} ${label(flags)}: owner-bound tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
             withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
             // workflows=on: the "user" identity runs Workflows (its default), with agent steps. facts: the shared-data features.
             useRunAsMeRegistry(true, { userFeatures: { ...sharedDataSettings(flags), ...(flags.workflows ? { workflows: true } : {}) } });
@@ -246,8 +246,8 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
             const [reg, idn] = [await open(regular), await open(identity)];
             if (context === "workflow-agent-step" && !flags.workflows) {
                 // Without the tree's Workflows no Run-as-me agent step exists; it is refused before any session opens.
-                assert.ok(idn.error, "the Run-as-me step is refused without the tree's Workflows");
-                assert.match(String(idn.error.message), /a Workflow cannot run in a Run-as-me session/);
+                assert.ok(idn.error, "the owner-bound step is refused without the tree's Workflows");
+                assert.match(String(idn.error.message), /a Workflow cannot run in an owner-bound session/);
                 assert.equal(identity.configs.has(spec.id), false);
                 covered.combos++;
                 return;
@@ -308,7 +308,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                         `${name}: runs its normal handler (${text(call.result).slice(0, 200)})`);
                 }
             }
-            assert.deepEqual(identity.calls.mi, [], "the cluster identity was never used");
+            assert.deepEqual(identity.calls.mi, [], "the deployment's own credentials was never used");
             assert.ok(identity.calls.fetch.every(call => call.authorization === `Bearer ${CANARY}`), "every user-credential call carried the user's token");
             covered.combos++;
             covered.tools += asMe.length;

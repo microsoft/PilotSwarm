@@ -111,7 +111,7 @@ describe("session-proxy CMS prompt classification", () => {
 
     it("returns a Run-as-me refusal as a non-retryable turn error, so the parent sees the message", async () => {
         const { runTurn } = makeHarness({
-            getOrCreateError: new IdentitySessionError("Session c1 is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run."),
+            getOrCreateError: new IdentitySessionError("Session c1 is an owner-bound session; a Workflow cannot run in an owner-bound session. Nothing was run."),
         });
 
         const result = await runTurn(
@@ -122,7 +122,7 @@ describe("session-proxy CMS prompt classification", () => {
         expect(result).toEqual(expect.objectContaining({
             type: "error",
             retryable: false,
-            message: expect.stringContaining("a Workflow cannot run in a Run-as-me session"),
+            message: expect.stringContaining("a Workflow cannot run in an owner-bound session"),
         }));
     });
 

@@ -13,7 +13,7 @@ import { PilotSwarmWorker } from "../../dist/worker.js";
 import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
 
 const STORE_WARNING = "[PilotSwarm] identity eligibility was not published";
-const WORKER_WARNING = "[PilotSwarmWorker] Run-as-me eligibility was not published";
+const WORKER_WARNING = "[PilotSwarmWorker] owner-bound eligibility was not published";
 const METHODS = ["warn", "error", "log", "info", "debug"];
 
 async function capture(fn) {

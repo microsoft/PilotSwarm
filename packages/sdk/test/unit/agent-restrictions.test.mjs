@@ -238,7 +238,7 @@ test("a saved or later attachment never widens a ceilinged agent; the same attac
     assert.ok(source, "the fixture's static source serves memo");
     state.selections = [{ sourceId: source.id, tools: [], mcpServers: ["memo"] }];
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
-    assert.ok(mcpNames(configs.at(-1)).includes("memo"), "positive control: a Generic Run-as-me root attaches memo");
+    assert.ok(mcpNames(configs.at(-1)).includes("memo"), "positive control: a Generic owner-bound root attaches memo");
     await manager.dropWarmSession("id-root");
     opened.length = 0;
     await manager.getOrCreate("id-root", { toolNames: [], boundAgentName: "reader-a" }, { turnIndex: 2 });

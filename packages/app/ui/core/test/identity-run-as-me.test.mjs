@@ -201,7 +201,7 @@ test("R03 a Generic create sends the selected identityId, the default included, 
 });
 
 const AGENT_ROWS = [
-    { name: "alpha", title: "Alpha", runAsMe: { eligible: false, reason: "Off as you: create_work_pod (uses the cluster identity)" } },
+    { name: "alpha", title: "Alpha", runAsMe: { eligible: false, reason: "Off for this identity: create_work_pod (uses the deployment's own credentials)" } },
     { name: "reader", title: "Reader", runAsMe: { eligible: true, reason: null } },
     { name: "legacy", title: "Legacy" },
 ];
@@ -223,9 +223,9 @@ test("R04 non-default identities follow the row: off with the row's reason; the 
     const wfIndex = store.getState().ui.modal.items.findIndex((i) => i.kind === "workflow");
     assert.ok(wfIndex >= 0, "the picker lists the Workflow");
     const cases = [
-        [indexOf(store, "alpha"), "Off as you: create_work_pod (uses the cluster identity)"],
-        [indexOf(store, "legacy"), "Not available as you on this deployment"],
-        [wfIndex, "Workflows cannot run as you"],
+        [indexOf(store, "alpha"), "Off for this identity: create_work_pod (uses the deployment's own credentials)"],
+        [indexOf(store, "legacy"), "Not available with this identity on this deployment"],
+        [wfIndex, "Workflows cannot use this identity"],
     ];
     for (const [index, reason] of cases) {
         assert.ok(index >= 0);
@@ -265,7 +265,7 @@ test("R04w W3: a Workflow row follows its server answer like an agent row; with 
         listCreatableAgents: async () => AGENT_ROWS,
         listCreatableWorkflows: async () => [
             { ref: "pkg/wf", name: "wf", title: "WF", packageName: "pkg", runAsMe: { eligible: true, reason: null } },
-            { ref: "pkg/off", name: "off", title: "Off", packageName: "pkg", runAsMe: { eligible: false, reason: "This deployment does not run Workflows as you" } },
+            { ref: "pkg/off", name: "off", title: "Off", packageName: "pkg", runAsMe: { eligible: false, reason: "This deployment does not run Workflows with this identity" } },
             { ref: "pkg/old", name: "old", title: "Old", packageName: "pkg" },
         ],
     });
@@ -273,7 +273,7 @@ test("R04w W3: a Workflow row follows its server answer like an agent row; with 
     const items = () => store.getState().ui.modal.items;
     const rowOf = (ref) => items().findIndex((i) => i.kind === "workflow" && (i.ref === ref || i.workflow?.ref === ref || i.id === ref || i.value === ref));
     const personal = () => picker(store).identity.options.find((o) => o.id === "id-personal");
-    for (const [ref, reason] of [["pkg/off", "This deployment does not run Workflows as you"], ["pkg/old", "Workflows cannot run as you"]]) {
+    for (const [ref, reason] of [["pkg/off", "This deployment does not run Workflows with this identity"], ["pkg/old", "Workflows cannot use this identity"]]) {
         assert.ok(rowOf(ref) >= 0, `the picker lists ${ref}`);
         select(store, rowOf(ref));
         assert.equal(personal().enabled, false, ref);
@@ -335,13 +335,13 @@ test("R04c the keyboard moves between the identities a row may use", async () =>
 
 test("R05 identity refusal codes map to plain status text; the code is kept for diagnostics", async () => {
     const err = (status, code) => Object.assign(new Error(`server says ${code}`), { status, code });
-    assert.equal(identityRefusalText(err(403, "IDENTITY_SESSIONS_DISABLED")), "Run as me is unavailable on this deployment. The session was not created.");
+    assert.equal(identityRefusalText(err(403, "IDENTITY_SESSIONS_DISABLED")), "This identity is unavailable on this deployment. The session was not created.");
     assert.equal(identityRefusalText(err(403, "IDENTITY_SESSION_DENIED")), "This action is not allowed for the signed-in owner.");
-    assert.equal(identityRefusalText(err(400, "IDENTITY_SESSION_DENIED")), "Run as me sessions cannot use this create option. The session was not created.");
-    const notEligible = Object.assign(new Error("Run as me is not available for alpha. Off as you: create_work_pod (uses the cluster identity)"),
+    assert.equal(identityRefusalText(err(400, "IDENTITY_SESSION_DENIED")), "Sessions with this identity cannot use this create option. The session was not created.");
+    const notEligible = Object.assign(new Error("This identity is not available for alpha. Off for this identity: create_work_pod (uses the deployment's own credentials)"),
         { status: 400, code: "IDENTITY_SESSION_DENIED" });
-    assert.equal(identityRefusalText(notEligible), "Run as me is not available for alpha. Off as you: create_work_pod (uses the cluster identity). The session was not created.");
-    assert.equal(identityRefusalText(err(403, "IDENTITY_FACTS_DISABLED")), "The fact store is off in this Run as me session.");
+    assert.equal(identityRefusalText(notEligible), "This identity is not available for alpha. Off for this identity: create_work_pod (uses the deployment's own credentials). The session was not created.");
+    assert.equal(identityRefusalText(err(403, "IDENTITY_FACTS_DISABLED")), "The fact store is off in this session.");
     assert.equal(identityRefusalText(err(500, "INTERNAL")), null);
     assert.equal(identityRefusalText(null), null);
 
@@ -352,37 +352,35 @@ test("R05 identity refusal codes map to plain status text; the code is kept for 
     select(store, genericIndex(store));
     setIdentity(controller, "id-personal");
     await controller.confirmModal();
-    assert.equal(store.getState().ui.statusText, "Run as me is unavailable on this deployment. The session was not created.");
+    assert.equal(store.getState().ui.statusText, "This identity is unavailable on this deployment. The session was not created.");
     assert.equal(store.getState().ui.statusCode, "IDENTITY_SESSIONS_DISABLED");
 });
 
-test("R06 Agent Details shows the Identity line after Reasoning, and the yellow beta block only for a non-default identity", async () => {
-    const { controller, store } = makeController();
+test("R06 Agent Details shows the Identity line after Reasoning, and below it only the notice the deployment registered", async () => {
+    const notice = ["Try-out identity.", "- Some tools are off."];
+    const { controller, store } = makeController({
+        listBindableIdentities: async () => ({ identities: IDS.map((row) => (row.id === "id-personal" ? { ...row, notice } : row)) }),
+    });
     await controller.openSessionAgentPicker({ model: "m1", reasoningEffort: "high" });
     select(store, genericIndex(store));
     let details = text(picker(store).detailsLines);
     assert.match(details, /Reasoning: high\nIdentity: Base identity\n/);
-    assert.doesNotMatch(details, /Run as me is in beta/);
+    assert.ok(!details.includes(notice[0]), "another identity's notice is not shown");
 
     setIdentity(controller, "id-personal");
     const lines = picker(store).detailsLines;
     details = text(lines);
-    assert.match(details, /Reasoning: high\nIdentity: Personal sign-in \(private, no sharing\)/);
-    const beta = [
-        "Run as me is in beta.",
-        "- Many tools are off: facts, sharing, credential and cluster tools.",
-        "- Tools stop when your sign-in expires.",
-        "- Not for long or fully autonomous work. Use a managed identity session for that.",
-    ];
-    for (const line of beta) {
-        const row = lines.find((l) => Array.isArray(l) && l.map((r) => r.text).join("") === line);
-        assert.ok(row, `disclaimer line: ${line}`);
-        assert.equal(row[0].color, "yellow");
-    }
-    assert.ok(details.indexOf("Identity: Personal sign-in") < details.indexOf("Run as me is in beta."), "the block sits below the Identity line");
+    assert.match(details, /Reasoning: high\nIdentity: Personal sign-in\nTry-out identity\.\n- Some tools are off\.\n/);
+    for (const line of notice) assert.equal(lines.find((l) => Array.isArray(l) && l.map((r) => r.text).join("") === line)?.[0].color, "yellow", line);
+
+    const plain = makeController();
+    await plain.controller.openSessionAgentPicker({ model: "m1", reasoningEffort: "high" });
+    select(plain.store, genericIndex(plain.store));
+    setIdentity(plain.controller, "id-personal");
+    assert.match(text(picker(plain.store).detailsLines), /Identity: Personal sign-in\n\n/, "no notice registered: PilotSwarm adds none");
 });
 
-test("R07 identity sessions wear a 'Run as me' badge in the list and the header, kept after rename", () => {
+test("R07 identity sessions wear a badge in the list and the header, kept after rename", () => {
     let state = createInitialState({ mode: "remote" });
     state = appReducer(state, { type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     state = appReducer(state, { type: "sessions/loaded", sessions: [
@@ -391,15 +389,15 @@ test("R07 identity sessions wear a 'Run as me' badge in the list and the header,
     ] });
     const badge = (row) => (row?.titleRuns || row?.runs || []).find((r) => r?.role === "identityBadge") || null;
     const rows = new Map(selectSessionRows(state).map((r) => [r.sessionId, r]));
-    assert.equal(badge(rows.get("ida"))?.text.trim(), "Run as me");
+    assert.equal(badge(rows.get("ida"))?.text.trim(), "Not default");
     assert.equal(badge(rows.get("m1")), null);
 
     state = appReducer(state, { type: "sessions/selected", sessionId: "ida" });
-    assert.equal(selectChatPaneChrome(state).title.find((r) => r?.role === "identityBadge")?.text.trim(), "Run as me");
+    assert.equal(selectChatPaneChrome(state).title.find((r) => r?.role === "identityBadge")?.text.trim(), "Not default");
 
     state = appReducer(state, { type: "sessions/merged", session: { sessionId: "ida", title: "Renamed" } });
     const renamed = selectSessionRows(state).find((r) => r.sessionId === "ida");
-    assert.equal(badge(renamed)?.text.trim(), "Run as me", "kept after rename");
+    assert.equal(badge(renamed)?.text.trim(), "Not default", "kept after rename");
 
     state = appReducer(state, { type: "sessions/selected", sessionId: "m1" });
     assert.equal(selectChatPaneChrome(state).title.find((r) => r?.role === "identityBadge"), undefined);

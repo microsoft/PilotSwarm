@@ -92,9 +92,9 @@ test("AY-02 the view shows display fields only: times, tool, host, resource, out
 });
 
 test("AY-03 the pane's text", () => {
-    assert.equal(IDENTITY_TOOL_CALLS_TAB_LABEL, "As you");
+    assert.equal(IDENTITY_TOOL_CALLS_TAB_LABEL, "Your sign-in");
     assert.equal(IDENTITY_TOOL_CALLS_TEXT.empty,
-        "No calls made as you in this session yet. If this deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off), this list stays empty.");
+        "No calls made with your sign-in in this session yet. If this deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off), this list stays empty.");
     assert.ok(!INSPECTOR_TABS.includes(IDENTITY_TOOL_CALLS_TAB), "not a tab of every session");
 });
 

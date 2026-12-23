@@ -24,7 +24,7 @@ test("the guards contradict: the only admitted agent cannot run as you, so no pa
     assert.deepEqual(out.paths, []);
     assert.deepEqual(out.blocked, [
         "root-generic: allowedAgents [assistant] admits no Generic session, which has no bound agent",
-        "root-named, child: assistant cannot run as you",
+        "root-named, child: assistant cannot run with this identity",
         "root-named, child: allowedAgents [assistant] does not admit analyst",
     ]);
 });

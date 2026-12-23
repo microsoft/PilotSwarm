@@ -150,7 +150,7 @@ describe("W3: a Workflow's coordinating root runs as its signed-in owner", () =>
                     const before = await h.counts();
                     const error = await caught(() => h.mgmt.createSessionForWorkflow(h.ref, { client: h.client, owner: ALICE, identityId: "user" }));
                     expect(error?.code).toBe("IDENTITY_SESSION_DENIED");
-                    expect(error?.message).toMatch(/does not run Workflows as you/);
+                    expect(error?.message).toMatch(/does not run Workflows with this identity/);
                     expect(await h.counts(), "Workflows off as you: nothing was created, attached or queued").toEqual(before);
                 } finally {
                     runAsMeRegistry();

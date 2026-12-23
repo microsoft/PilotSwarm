@@ -188,12 +188,12 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-cre
     const root = await manager.getOrCreate(ROOT, { toolNames: [] }, { turnIndex: 0 });
     const offered = configs.get(ROOT).availableTools ?? [];
     const workflowTool = ["spawn_workflow", "enable_workflows", "workflow_definition", "read_workflow"].find(name => offered.includes(name));
-    assert.ok(workflowTool, `the Run-as-me root is offered a Workflow tool (offered: ${offered.join(", ")})`);
+    assert.ok(workflowTool, `the owner-bound root is offered a Workflow tool (offered: ${offered.join(", ")})`);
     plans.set(ROOT, { tool: workflowTool, args: {} });
     await root.runTurn("Start a small Workflow.");
     const started = results.find(r => r.sessionId === ROOT);
     assert.ok(started?.offered, `${workflowTool} has a handler in the turn`);
-    assert.doesNotMatch(text(started.result), /cannot run as you yet|IDENTITY_TOOL_NOT_SUPPORTED/, `${workflowTool} is not refused`);
+    assert.doesNotMatch(text(started.result), /cannot run with this identity yet|IDENTITY_TOOL_NOT_SUPPORTED/, `${workflowTool} is not refused`);
 
     // 2. The Workflow runtime opens the agent step (the createChild path) inside the Run-as-me tree.
     const step = await manager.getOrCreate(AGENT_STEP, {
@@ -213,7 +213,7 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-cre
     const call = results.find(r => r.sessionId === AGENT_STEP);
     assert.ok(call?.offered, "the user-credential tool has a handler in the agent step's turn");
     assert.equal(call.result?.body?.authenticatedUser?.id, ALICE_USER.id, `acts as the owner: ${text(call.result)}`);
-    assert.deepEqual(calls.mi, [], "the cluster identity was never used");
+    assert.deepEqual(calls.mi, [], "the deployment's own credentials was never used");
     assert.equal(calls.broker.length, 1, "one owner token request");
     assert.equal(calls.fetch.length, 1);
     assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`);
@@ -233,7 +233,7 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
         ["the Workflow has no row", async (id) => (id === WORKFLOW ? null : identityOf(id))],
         ["the step has no row", async (id) => (id === AGENT_STEP ? null : identityOf(id))],
         ["an unknown mode", async (id) => (id === WORKFLOW ? { mode: "weird" } : identityOf(id))],
-        ["a managed step under a Run-as-me Workflow", async (id) => (id === AGENT_STEP ? { mode: "default", rootSessionId: id } : identityOf(id))],
+        ["a managed step under an owner-bound Workflow", async (id) => (id === AGENT_STEP ? { mode: "default", rootSessionId: id } : identityOf(id))],
     ];
     for (const [label, lookup] of cases) {
         const calls = { mi: [], broker: [], fetch: [] };
@@ -241,7 +241,7 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
         await assert.rejects(manager.getOrCreate(AGENT_STEP, stepConfig, stepOptions()),
             (error) => /^IDENTITY_/.test(error?.code ?? "") && !/db down/.test(error.message), label);
         assert.equal(configs.has(AGENT_STEP), false, `${label}: no Copilot session was opened`);
-        assert.deepEqual(calls.mi, [], `${label}: the cluster identity was never used`);
+        assert.deepEqual(calls.mi, [], `${label}: the deployment's own credentials was never used`);
     }
 });
 
@@ -251,7 +251,7 @@ test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: [USER_TOOL] },
         { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "workflow-node-2", tools: [USER_TOOL] } }),
-    (error) => /a Workflow script cannot open a tool session in a Run-as-me session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
+    (error) => /a Workflow script cannot open a tool session in an owner-bound session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
     assert.equal(configs.has(AGENT_STEP), false);
 });
 
@@ -264,7 +264,7 @@ test("E2E-WF-04 a regular session's Workflow tools and guard are unchanged", asy
     // A regular session is not cut to an allowlist, so the identity Workflow flag never reaches it.
     assert.ok(offered === null || offered.includes("spawn_workflow") || offered.includes("enable_workflows"),
         `a regular session keeps its Workflow tools (offered: ${offered?.join(", ")})`);
-    assert.doesNotMatch(JSON.stringify(config.systemMessage ?? ""), /Run-as-me/);
+    assert.doesNotMatch(JSON.stringify(config.systemMessage ?? ""), /owner-bound/);
     const session = manager.sessions.get("regular-root");
     assert.equal(session.identityRestricted, false);
 });
@@ -302,7 +302,7 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     const base = "# Agent\n\n## Workflows\n\nWorkflows are off in this session.\n\n## Other\n\nkept";
     const on = identitySessions.identitySessionBasePrompt(base, null, { workflows: true });
     assert.match(on, /## Workflows\n\nWorkflows are off/, "the Workflows section is kept");
-    assert.match(on, /Workflows are available in this Run-as-me session/);
+    assert.match(on, /Workflows are available in this owner-bound session/);
     assert.match(on, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE/);
     assert.match(on, /IDENTITY_USER_AUTH_UNAVAILABLE/);
     assert.doesNotMatch(on, /scriptTools/, "a script needs no tool declaration");
@@ -349,7 +349,7 @@ test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets 
     const call = results.find(r => r.sessionId === AGENT_STEP);
     assert.ok(call?.offered, "the user-credential tool has a handler in the agent step's turn");
     assert.equal(call.result?.body?.authenticatedUser?.id, ALICE_USER.id, `acts as the owner: ${text(call.result)}`);
-    assert.deepEqual(calls.mi, [], "the cluster identity was never used");
+    assert.deepEqual(calls.mi, [], "the deployment's own credentials was never used");
     assert.equal(calls.fetch.length, 1);
     assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`);
     assert.ok(!text(call.result).includes(CANARY), "the token never reaches the tool result");

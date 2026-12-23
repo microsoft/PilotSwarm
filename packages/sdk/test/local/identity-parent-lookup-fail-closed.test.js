@@ -132,7 +132,7 @@ async function eventCount(catalog, sessionId) {
 }
 
 for (const runAsMe of [false, true]) {
-    describe(`a failed or missing lineage read at turn start (Run-as-me ${runAsMe ? "on" : "off"})`, () => {
+    describe(`a failed or missing lineage read at turn start (owner-bound ${runAsMe ? "on" : "off"})`, () => {
         const cleanup = [];
         const stateDirs = [];
         afterAll(async () => {
@@ -382,7 +382,7 @@ function within(ms, call) {
 }
 
 for (const runAsMe of [false, true]) {
-    describe(`a SYSTEM child is held to the same parent rule (Run-as-me ${runAsMe ? "on" : "off"}; Tester return of 290f445fd)`, () => {
+    describe(`a SYSTEM child is held to the same parent rule (owner-bound ${runAsMe ? "on" : "off"}; Tester return of 290f445fd)`, () => {
         const cleanup = [];
         const stateDirs = [];
         afterAll(async () => {

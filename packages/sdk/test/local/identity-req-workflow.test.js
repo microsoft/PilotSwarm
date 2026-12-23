@@ -488,8 +488,8 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
             //     to that session (row, creation config, model columns, events) or sent to it. "existing": the row is there
             //     before the step's create. "concurrent": another create inserts it while the step's create runs (its
             //     transaction is still open when the step checks for a row, and commits while the step's insert waits on it).
-            for (const [label, kind, mode] of [["Run-as-me Workflow, existing", "user", "existing"], ["default Workflow, existing", "default", "existing"],
-                ["Run-as-me Workflow, concurrent", "user", "concurrent"], ["default Workflow, concurrent", "default", "concurrent"]]) {
+            for (const [label, kind, mode] of [["owner-bound Workflow, existing", "user", "existing"], ["default Workflow, existing", "default", "existing"],
+                ["owner-bound Workflow, concurrent", "user", "concurrent"], ["default Workflow, concurrent", "default", "concurrent"]]) {
                 // Each case has its own root, so the case's hook acts only on its own Workflow's step (the steps of earlier
                 // cases are still being retried, and refused, in the background).
                 const owningRoot = randomUUID();
@@ -616,7 +616,7 @@ describe("Run as me, requirement row 13: a Workflow run's identity binding", () 
         };
         try {
             // Three trees: Run-as-me and default with Run-as-me registered, then default with only the default identity.
-            const cases = [["Run-as-me", "user"], ["default", "default"], ["default-only", "default-only"]];
+            const cases = [["owner-bound", "user"], ["default", "default"], ["default-only", "default-only"]];
             for (const [label, kind] of cases) {
                 if (kind === "default-only") resetIdentityRegistryForTests();
                 try {

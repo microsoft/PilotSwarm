@@ -205,7 +205,7 @@ for (const context of IDENTITY_TOOL_CONTEXTS) {
             const { calls, tools, delegation } = assemble({ brokerError: code });
             const out = await run(invoker(tools.user, context, delegation));
             assert.equal(out.error, code, JSON.stringify(out));
-            assert.match(out.message, /never uses the cluster identity; nothing was sent/);
+            assert.match(out.message, /never uses the deployment's own credentials; nothing was sent/);
             assert.equal(out.message.includes(CANARY), false);
             assert.equal(calls.fetch.length, 0);
             assertNoStamp(calls);
@@ -237,13 +237,13 @@ for (const context of IDENTITY_TOOL_CONTEXTS) {
         assert.equal(calls.fetch.length, 0);
         assertNoStamp(calls);
     }]);
-    CASES.push([`user × ${context}: a worker without user tokens refuses with IDENTITY_SESSION_DENIED, never the cluster identity`, async () => {
+    CASES.push([`user × ${context}: a worker without user tokens refuses with IDENTITY_SESSION_DENIED, never the deployment's own credentials`, async () => {
         const { calls, tools } = assemble({ delegated: false });
         assert.equal(tools.user.identityDelegate, undefined);
         assert.equal(toolCredentialClass(USER_TOOL), "delegated", "still a user tool: offered, and refused clearly");
         const out = await run(invoker(tools.user, context, null));
         assert.equal(refusalCode(out), "IDENTITY_SESSION_DENIED", JSON.stringify(out));
-        if (context !== "script-step") assert.match(JSON.stringify(out), /never uses the cluster identity/);
+        if (context !== "script-step") assert.match(JSON.stringify(out), /never uses the deployment's own credentials/);
         assertNotRun(calls);
     }]);
     for (const kind of ["stamp", "plain"]) {
@@ -251,7 +251,7 @@ for (const context of IDENTITY_TOOL_CONTEXTS) {
             const { calls, tools, delegation } = assemble();
             const out = await run(invoker(tools[kind], context, delegation));
             assert.equal(refusalCode(out), "IDENTITY_USER_AUTH_UNAVAILABLE", JSON.stringify(out));
-            assert.match(JSON.stringify(out), /never uses the cluster identity/);
+            assert.match(JSON.stringify(out), /never uses the deployment's own credentials/);
             assert.equal(tools[kind].identityDelegate, undefined, "no delegate is attached");
             assertNotRun(calls);
             assert.equal(calls.cluster, 0);
@@ -426,7 +426,7 @@ test("CRED-STAMP Foundry and Anthropic workload-identity sources throw inside an
     assert.equal(await foundryBearerTokenProvider({ credential })(), "stamp-token");
     assert.equal(reads, 1);
     await assert.rejects(runInIdentityTree("s-1", () => foundryBearerTokenProvider({ credential })()),
-        (err) => err.code === IDENTITY_STAMP_CREDENTIAL_REFUSED && /cannot use the cluster identity/.test(err.message));
+        (err) => err.code === IDENTITY_STAMP_CREDENTIAL_REFUSED && /cannot use the deployment's own credentials/.test(err.message));
     assert.equal(reads, 1, "the stamp credential was not read inside the tree");
     const wif = Object.create(AnthropicWifCredentials.prototype);
     await assert.rejects(runInIdentityTree("s-1", () => wif.getToken()), (err) => err.code === IDENTITY_STAMP_CREDENTIAL_REFUSED);

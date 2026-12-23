@@ -693,7 +693,7 @@ test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-
             await h.manager.dehydrate(id, "idle");
             failing.delete(id);
         }
-        assert.equal(resumes(`u-${sdk}`), 0, `${sdk}: a Run-as-me session is never resumed for teardown`);
+        assert.equal(resumes(`u-${sdk}`), 0, `${sdk}: an owner-bound session is never resumed for teardown`);
         assert.equal(resumes(`x-${sdk}`), 0, `${sdk}: an unclassified session is never resumed for teardown`);
         assert.ok(resumes(`m-${sdk}`) > 0, `${sdk}: a managed session keeps the retry`);
     }

@@ -121,7 +121,7 @@ test("SPAWN-04 a real Workflow binding is still refused in an identity tree, wit
         try { await manager.getOrCreate("ida-child", config, { turnIndex: 0 }); } catch (e) { err = e; }
         assert.ok(err instanceof IdentitySessionError, `refused ${JSON.stringify(config.toolGrant.agentStepStateId)}: ${err?.message}`);
         assert.equal(err.code, identitySessions.IDENTITY_SESSION_DENIED);
-        assert.match(err.message, /Run-as-me/);
+        assert.match(err.message, /owner-bound/);
     }
     let err;
     try { await manager.getOrCreate("ida-child", { toolNames: [], toolGrant: spawnBinding() }, { turnIndex: 0, workflowTools: spawnBinding("review") }); } catch (e) { err = e; }

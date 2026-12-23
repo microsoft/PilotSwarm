@@ -23,7 +23,7 @@ const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"]
 const ELIGIBILITY = {
     reader: { eligible: true, blockers: [], warnings: [] },
     analyst: { eligible: true, blockers: [], warnings: [] },
-    assistant: { eligible: false, blockers: [{ kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" }], warnings: [] },
+    assistant: { eligible: false, blockers: [{ kind: "tool", name: "create_work_pod", reason: "uses the deployment's own credentials" }], warnings: [] },
 };
 const agentEntry = (name) => ({ prompt: name, kind: "app-agent", toolNames: [], descriptor: { name } });
 
@@ -75,7 +75,7 @@ function managerFixture(t, { check = true } = {}) {
 const refused = (name) => (err) => {
     assert.ok(err instanceof IdentitySessionError, `IdentitySessionError, got ${err?.name}: ${err?.message}`);
     assert.equal(err.code, IDENTITY_SESSION_DENIED);
-    assert.match(err.message, new RegExp(`^Run as me is not available for ${name}\\.`));
+    assert.match(err.message, new RegExp(`^This identity is not available for ${name}\\.`));
     return true;
 };
 
@@ -83,7 +83,7 @@ test("binding an agent in a Run-as-me tree re-checks eligibility: an ineligible 
     const { manager, configs, checked } = managerFixture(t);
     await assert.rejects(manager.getOrCreate("id-root", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 }), (err) => {
         refused("assistant")(err);
-        assert.match(err.message, /Off as you: create_work_pod \(uses the cluster identity\)/);
+        assert.match(err.message, /Off for this identity: create_work_pod \(uses the deployment's own credentials\)/);
         return true;
     });
     await assert.rejects(manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 }), refused("assistant"));

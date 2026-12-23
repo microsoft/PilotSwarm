@@ -17,7 +17,7 @@ import { createPgRunAsMeEligibilityStore } from "../../src/identity-eligibility-
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
 const snap = (hash, eligible) => ({ schema: 1, catalogHash: hash, workerVersion: "0.0.0-test", computedAt: "2026-12-14T00:00:00.000Z",
-    agents: { reader: { eligible, unsupported: eligible ? [] : [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] } } });
+    agents: { reader: { eligible, unsupported: eligible ? [] : [{ kind: "tool", name: "read_facts", reason: "the fact store is off for this identity" }] } } });
 
 describe("migration 0116: identity_eligibility holds the last published snapshot", () => {
     it("exists on every deployment; a write replaces the document; a read returns it or null", { timeout: 240000 }, async () => {

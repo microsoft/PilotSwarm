@@ -58,7 +58,7 @@ test("a package copy that resolves its own cluster-only server is not eligible; 
     withIdentity(t);
     const worker = workerWithPackage();
     assert.deepEqual(worker.runAsMeAgentEligibility({ name: "pkg-reader", packageId: "pkg-x" }), {
-        eligible: false, blockers: [{ kind: "mcp", name: "localdb", reason: "a package server, which never runs as you" }], warnings: [],
+        eligible: false, blockers: [{ kind: "mcp", name: "localdb", reason: "a package server, which never runs with this identity" }], warnings: [],
     });
     const reader = worker.runAsMeAgentEligibility({ name: "reader" });
     assert.equal(reader.eligible, true);
@@ -98,7 +98,7 @@ test("a root or child bound to that package copy is refused before any model ses
     const refused = (err) => {
         assert.ok(err instanceof IdentitySessionError, `${err?.name}: ${err?.message}`);
         assert.equal(err.code, IDENTITY_SESSION_DENIED);
-        assert.match(err.message, /^Run as me is not available for pkg-reader\. Off as you: localdb \(a package server, which never runs as you\)/);
+        assert.match(err.message, /^This identity is not available for pkg-reader\. Off for this identity: localdb \(a package server, which never runs with this identity\)/);
         return true;
     };
     for (const id of ["id-root", "id-child"]) {

@@ -175,7 +175,7 @@ test("UF-02 userFetch sends one request with the owner's broker token, only in t
     const req = s.calls.broker[0];
     assert.deepEqual(
         { sessionId: req.sessionId, rootSessionId: req.rootSessionId, owner: req.owner, resourceKey: req.resourceKey, action: req.action, agent: req.agent },
-        { sessionId: "child-1", rootSessionId: "root-1", owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: `Use ${LABEL} as you (${TOOL} GET)`, agent: "generic" });
+        { sessionId: "child-1", rootSessionId: "root-1", owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: `Use ${LABEL} with your sign-in (${TOOL} GET)`, agent: "generic" });
     assert.deepEqual(req.call, { toolName: TOOL, httpMethod: "GET", httpPath: "/items/42", url: ITEM_URL, describe: { ...DESCRIBE } },
         "the approval call carries the tool's route template, target and readOnly");
     assert.ok(!JSON.stringify(req).includes(CANARY));
@@ -241,14 +241,14 @@ test("UF-03 a broker refusal throws the code; no request is sent and there is no
         const err = Object.assign(new Error(`refused: ${code} ${CANARY}`), { code });
         const s = setup({ broker: { async getToken() { throw err; }, async assertCurrent() {} } });
         const e = await rejectsWith((await userFetchFor(s))(REQ, ITEM_URL), code);
-        assert.match(e.message, new RegExp(`^${code}: Your ${LABEL} token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent\\. Next: `));
+        assert.match(e.message, new RegExp(`^${code}: Your ${LABEL} token is not available, and an owner-bound session never uses the deployment's own credentials; nothing was sent\\. Next: `));
         assert.equal(s.calls.fetch.length, 0, `${code}: no request without the owner's token`);
     }
 });
 
 test("UF-03f every refusal tells the user what to do next, in plain words", async () => {
     const { identityTokenNextStep, IDENTITY_NEXT_ENABLE_TOKENS } = await loadMod();
-    assert.equal(IDENTITY_NEXT_ENABLE_TOKENS, "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).");
+    assert.equal(IDENTITY_NEXT_ENABLE_TOKENS, "Next: ask an administrator to turn on user tokens, or use a regular session (it uses the deployment's own credentials, not your sign-in).");
     const expected = {
         IDENTITY_TOKEN_APPROVAL_TIMEOUT: /Next: nothing was sent and the request was cancelled\. Ask again, then click Allow when the prompt appears on any portal page\.$/,
         IDENTITY_TOKEN_APPROVAL_DENIED: /Next: ask again and click Allow if you want to continue\.$/,
@@ -256,7 +256,7 @@ test("UF-03f every refusal tells the user what to do next, in plain words", asyn
         IDENTITY_TOKEN_REVOKED: /Next: ask again and click Allow to give this session access again\.$/,
         IDENTITY_TOKEN_STORE_UNAVAILABLE: /Next: wait a minute, then ask again\.$/,
         IDENTITY_TOKEN_CLAIMS_REFUSED: /Next: the sign-in returned an application token, not your user token\. .*then ask again\.$/,
-        IDENTITY_TOKEN_LIVE_DISABLED: /Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/,
+        IDENTITY_TOKEN_LIVE_DISABLED: /Next: ask an administrator to turn on user tokens, or use a regular session \(it uses the deployment's own credentials, not your sign-in\)\.$/,
         IDENTITY_TOKEN_KEY_PROVIDER_REFUSED: /Next: ask an administrator to turn on user tokens/,
         SOMETHING_ELSE: /Next: wait a minute, then ask again\.$/,
     };
@@ -265,7 +265,7 @@ test("UF-03f every refusal tells the user what to do next, in plain words", asyn
         const s = setup({ broker: { async getToken() { throw Object.assign(new Error("x"), { code }); }, async assertCurrent() {} } });
         let err;
         try { await (await userFetchFor(s))(REQ, ITEM_URL); } catch (e) { err = e; }
-        assert.match(err.message, /never uses the cluster identity; nothing was sent\. Next: /, code);
+        assert.match(err.message, /never uses the deployment's own credentials; nothing was sent\. Next: /, code);
         assert.match(err.message, next, code);
     }
     // Not configured on this worker: the resource is named, but there is no key provider or token profile.
@@ -273,7 +273,7 @@ test("UF-03f every refusal tells the user what to do next, in plain words", asyn
     let err;
     try { await (await userFetchFor(s, { env: { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON } }))(REQ, ITEM_URL); } catch (e) { err = e; }
     assert.ok(err, "refused");
-    assert.match(err.message, /^IDENTITY_[A-Z_]+: User tokens are not configured on this worker; nothing was sent\. Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/);
+    assert.match(err.message, /^IDENTITY_[A-Z_]+: User tokens are not configured on this worker; nothing was sent\. Next: ask an administrator to turn on user tokens, or use a regular session \(it uses the deployment's own credentials, not your sign-in\)\.$/);
     nothing(s, "unconfigured");
     // An expired token handed back by the broker.
     const exp = setup({ broker: { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() - 1 }; }, async assertCurrent() {} } });
@@ -358,7 +358,7 @@ test("UF-04 outside an identity tree userFetch refuses (no token, no request)", 
     ]) {
         const s = setup();
         const e = await rejectsWith((await userFetchFor(s, { invocation, ...(resolveIdentity ? { resolveIdentity } : {}) }))(REQ, ITEM_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
-        assert.match(e.message, /only used in the owner's own Run-as-me session; nothing was sent\.$/);
+        assert.match(e.message, /only used in the owner's own owner-bound session; nothing was sent\.$/);
         nothing(s, JSON.stringify(invocation));
     }
 });
@@ -610,7 +610,7 @@ test("MODE-03 Run-as-me session with no or a failed token: an error, and no stam
         const r = await guarded.handler({ path: "items/42" }, {});
         assert.match(resultText(r), new RegExp(`ERROR: ${TOOL} GET .* failed: IDENTITY_[A-Z_]+: `));
         assert.ok(!resultText(r).includes(CANARY));
-        assert.equal(calls.mi.length, 0, "never the cluster identity");
+        assert.equal(calls.mi.length, 0, "never the deployment's own credentials");
         assert.equal(s.calls.fetch.length, 0);
     }
 });
@@ -634,8 +634,8 @@ test("MODE-04 Run-as-me session without a trusted delegate: the tool refuses wit
         const r = await guarded.handler({ path: "items/42" }, {});
         assert.equal(r.resultType, "failure");
         assert.equal(r.code, "IDENTITY_SESSION_DENIED");
-        assert.match(r.textResultForLlm, new RegExp(`^IDENTITY_SESSION_DENIED: Tool ${TOOL} cannot act as you`));
-        assert.match(r.textResultForLlm, /Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/);
+        assert.match(r.textResultForLlm, new RegExp(`^IDENTITY_SESSION_DENIED: Tool ${TOOL} cannot use your sign-in`));
+        assert.match(r.textResultForLlm, /Next: ask an administrator to turn on user tokens, or use a regular session \(it uses the deployment's own credentials, not your sign-in\)\.$/);
     }
     assert.equal(calls.mi.length, 0);
 });
@@ -657,7 +657,7 @@ test("MODE-05 after Allow, the service rejecting the owner's token (401) is retu
     assert.equal(s.calls.broker.length, 1);
     assert.equal(s.calls.fetch.length, 1, "one request, no retry");
     assert.equal(s.calls.fetch[0].headers.get("authorization"), `Bearer ${CANARY}`, "only the owner's token was sent");
-    assert.equal(calls.mi.length, 0, "never the cluster identity");
+    assert.equal(calls.mi.length, 0, "never the deployment's own credentials");
     assert.ok(!resultText(r).includes(CANARY));
     assert.deepEqual(logs, [`[identity] ${TOOL} identity=user-delegated resource=${FIXTURE_RESOURCE_KEY} session=child-1 status=401`]);
 });
@@ -686,7 +686,7 @@ test("MODE-06 attach rules: one tool per name per batch, a stamp tool is refused
     const [gs] = sessions.guardIdentitySessionToolHandlers([stamp], { durableSessionId: "child-1" });
     const rs = await gs.handler({}, {});
     assert.equal(rs.code, "IDENTITY_USER_AUTH_UNAVAILABLE");
-    assert.match(rs.textResultForLlm, /Tool example_stamp_tool cannot run as you/);
+    assert.match(rs.textResultForLlm, /Tool example_stamp_tool cannot run with this identity/);
     assert.equal(stampRan, 0);
     assert.equal(await stamp.handler({}, {}), "stamp", "a regular session runs it unchanged");
 

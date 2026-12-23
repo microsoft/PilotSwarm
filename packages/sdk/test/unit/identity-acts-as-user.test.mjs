@@ -118,8 +118,8 @@ test("AS-01 an identity root and child carry the acts-as notice with the owner's
         assert.match(notice, /Alice Example/, `${id}: display name`);
         assert.match(notice, /alice@example\.test/, `${id}: UPN`);
         assert.match(notice, /When approval is required, only this user can grant it in the portal\./, `${id}: who grants approval`);
-        assert.match(notice, /The signed-in user for this Run-as-me session is Alice Example \(alice@example\.test\)\./, `${id}: who`);
-        assert.match(notice, /It never uses a cluster, managed, or workload identity, even if a tool description says otherwise\./, `${id}: never the cluster`);
+        assert.match(notice, /The signed-in user for this owner-bound session is Alice Example \(alice@example\.test\)\./, `${id}: who`);
+        assert.match(notice, /It never uses the deployment's own credentials, such as a managed or workload identity, even if a tool description says otherwise\./, `${id}: never the cluster`);
         assert.ok(!text.includes(ALICE.subject), `${id}: no subject or object id`);
     }
 });

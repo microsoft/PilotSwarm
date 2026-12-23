@@ -558,11 +558,11 @@ test("a user-only server limited to a named agent reaches a Run-as-me tree only 
     t.after(() => { delete ROWS["id-child"]; delete ROWS["m-child"]; });
 
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
-    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "userapi"), false, "a Generic Run-as-me root has no user server");
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "userapi"), false, "a Generic owner-bound root has no user server");
 
     await manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 });
     const relayed = configs.at(-1).mcpServers?.userapi;
-    assert.ok(relayed, "the agent's child in a Run-as-me tree keeps the user server");
+    assert.ok(relayed, "the agent's child in an owner-bound tree keeps the user server");
     assert.ok(relayed.env?.PILOTSWARM_IDENTITY_RELAY_TICKET, "and runs it through the relay");
     assert.ok(opened.some((o) => o.sessionId === "id-child" && o.server === "userapi" && o.credentialTarget === "userapi"));
 

@@ -108,7 +108,7 @@ test("REGEN-ID-4 with the LLM distiller on, a Run-as-me session resolves the sam
         const out = await runRegenDistill(deps, { sessionId, epoch: 0, requestedMode: "llm", attemptId: `a-${sessionId}`, distillerModel: "azure-openai:distill-1", sessionModel: "azure-openai:chat-model" });
         assert.equal(out.distillerModel, "(fallback:no-model)", `${sessionId}: no model resolved, so the deterministic fallback (no other model)`);
     }
-    assert.ok(lookups["ida-child"].length > 0, "a Run-as-me session tries the configured distiller models");
+    assert.ok(lookups["ida-child"].length > 0, "an owner-bound session tries the configured distiller models");
     assert.deepEqual(lookups["ida-child"], lookups["m-alice"], "the same candidates, in the same order, for both identities");
 });
 

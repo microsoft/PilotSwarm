@@ -100,7 +100,7 @@ test("SET-04 the retired settings are never read: any of them stops startup, wit
             process.env.PILOTSWARM_USER_SESSION_FACTS = "off";
             process.env.PILOTSWARM_USER_SESSION_CANVAS_KV = "false";
             assert.throws(() => identityRegistry(), (e) => e.code === "USER_SESSION_SETTINGS_RETIRED"
-                && e.message.includes("PILOTSWARM_USER_SESSION_FACTS") && e.message.includes("PILOTSWARM_USER_SESSION_CANVAS_KV"), `Run-as-me ${runAsMe}`);
+                && e.message.includes("PILOTSWARM_USER_SESSION_FACTS") && e.message.includes("PILOTSWARM_USER_SESSION_CANVAS_KV"), `owner-bound ${runAsMe}`);
             if (runAsMe) {
                 assert.throws(() => useRunAsMeRegistry(true, {}), { code: "USER_SESSION_SETTINGS_RETIRED" }, "a registration refuses too");
             }
@@ -164,7 +164,7 @@ test("POL-02 each flag off refuses with its unchanged code; on runs, in every se
     for (const name of [...CANVAS_KV, ...CANVAS_APPS]) {
         const refusal = policy.identityRouteRefusal(name, policy.identityToolRoute(name, "root", ALL_OFF));
         assert.equal(refusal.code, NOT_SUPPORTED, name);
-        assert.match(refusal.message, new RegExp(`^Tool ${name} is not available in a Run-as-me session: its canvases are display-only`));
+        assert.match(refusal.message, new RegExp(`^Tool ${name} is not available in an owner-bound session: its canvases are display-only`));
         assert.match(refusal.message, /Next: use a regular session/);
     }
     for (const name of FACTS_GROUP) assert.equal(policy.identityRouteRefusal(name, "refuse-flag-facts").code, FACTS_OFF, name);
@@ -351,7 +351,7 @@ test("HANDLER-01 canvas_kv in a Run-as-me session: off refuses before any store 
         // The tree rule still applies: another tree's canvas is refused before any read.
         const other = canvasWorld("ida-x");
         const refused = await other.ops.canvasKv({ op: "list", session_id: "idb-root" });
-        assert.match(String(refused?.error), /canvas_kv refused: a Run-as-me session can use only its own canvas/, text(refused));
+        assert.match(String(refused?.error), /canvas_kv refused: an owner-bound session can use only its own canvas/, text(refused));
         assert.deepEqual(other.calls, [], "nothing was read");
     });
 });
@@ -408,10 +408,10 @@ test("ELIG-01 eligibility follows the features", () => {
     const opts = (flags) => ({ catalog: {}, flags: { ...flags, relay: true } });
     const agent = { name: "a", tools: ["canvas_kv", "find_canvas_app", "read_facts", "publish_agent_package"] };
     assert.deepEqual(runAsMeEligibility(agent, opts(ALL_OFF)).blockers.map((b) => [b.name, b.reason]), [
-        ["canvas_kv", "canvas KV is off as you on this deployment"],
-        ["find_canvas_app", "canvas apps are off as you on this deployment"],
-        ["read_facts", "the fact store is off as you"],
-        ["publish_agent_package", `not available as you: ${policy.IDENTITY_DENIED_TOOLS.publish_agent_package}`],
+        ["canvas_kv", "canvas KV is off for this identity on this deployment"],
+        ["find_canvas_app", "canvas apps are off for this identity on this deployment"],
+        ["read_facts", "the fact store is off for this identity"],
+        ["publish_agent_package", `not available with this identity: ${policy.IDENTITY_DENIED_TOOLS.publish_agent_package}`],
     ]);
     assert.deepEqual(runAsMeEligibility(agent, opts(ALL_ON)).blockers.map((b) => b.name), ["publish_agent_package"]);
 });

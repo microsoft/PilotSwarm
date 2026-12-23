@@ -94,7 +94,7 @@ function assertDenyListRefusal(name, result, route = "refuse-denied") {
 }
 
 for (const [name, args, reached] of PACKAGE_CASES) {
-    test(`M5-04 ${name}: its handler refuses a Run-as-me session with ${NOT_SUPPORTED} and touches no store`, async () => {
+    test(`M5-04 ${name}: its handler refuses an owner-bound session with ${NOT_SUPPORTED} and touches no store`, async () => {
         assert.equal(policy.isIdentityDeniedTool(name), true, `${name} is on the deny list`);
         const world = packageWorld(ME);
         const tool = world.byName.get(name);
@@ -155,7 +155,7 @@ function canvasWorld(writer) {
 }
 const APP = { name: "release-board", description: "Use when several approvers sign off a release train together." };
 
-test(`M5-04 publish_canvas_app: its handler refuses a Run-as-me session with ${NOT_SUPPORTED} and touches no store`, async () => {
+test(`M5-04 publish_canvas_app: its handler refuses an owner-bound session with ${NOT_SUPPORTED} and touches no store`, async () => {
     assert.equal(policy.isIdentityDeniedTool("publish_canvas_app"), false, "an identity feature (canvasApps), not the deny list");
     const world = canvasWorld(ME);
     assertDenyListRefusal("publish_canvas_app", await world.ops.publishCanvasApp({ ...APP }), "refuse-flag-canvas-apps");

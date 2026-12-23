@@ -86,7 +86,7 @@ test("legacy contract: the owner-bound identity without policy.session keeps tod
     assert.equal(identity.enableFileHooks, false);
     assert.notDeepEqual(plain.enableFileHooks, false, "a regular session's file hooks are not forced off");
     assert.equal(await manager._teardownResumeAllowed("ida-root"), false);
-    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /Run as me is not available for helper/);
+    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /This identity is not available for helper/);
 });
 
 test("declared regular: the same owner-bound identity gets the regular session for every key", async (t) => {
@@ -107,7 +107,7 @@ test("declared restricted keys apply by exact identity; a warm resume keeps the 
     assert.ok((plain.customAgents ?? []).length > 0, "the regular session has custom agents here");
     assert.deepEqual(identity.customAgents ?? [], [], "customAgents: false removes them");
     assert.equal(identity.enableFileHooks, false);
-    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /Run as me is not available/);
+    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /This identity is not available/);
     await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 1 });
     assert.deepEqual({ ...manager.sessions.get("ida-root").config.identitySessionPolicy }, mixed);
 });
@@ -215,7 +215,7 @@ test("a changed policy on resume revokes: the rebuilt session takes the new regi
     assert.deepEqual(after.customAgents ?? [], []);
     assert.equal(after.enableFileHooks, false);
     assert.equal(await manager._teardownResumeAllowed("ida-root"), false);
-    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /Run as me is not available for helper/);
+    await assert.rejects(manager.assertRunAsMeChildAgent("ida-root", { name: "helper" }), /This identity is not available for helper/);
     assert.equal(offeredOf(after).includes(PROBE), false, "the revoked probe is not offered");
     const call = await callProbe(after);
     assert.equal(call.result, undefined, "the revoked probe does not run");

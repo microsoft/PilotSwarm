@@ -452,7 +452,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         assert.equal(new Set([defaultPid, opsPid, alicePid, bobPid]).size, 4, "no two sessions share a server process, the same config included");
         assert.equal(starts.length, 4, "one process per session offered the server: default, ops, alice, bob; none for reviewer");
         assert.deepEqual(new Set(starts.map((s) => s.pid)), new Set([defaultPid, opsPid, alicePid, bobPid]));
-        for (const pid of [alicePid, bobPid]) assert.equal(starts.find((s) => s.pid === pid)?.relay, true, "a Run-as-me process holds its relay");
+        for (const pid of [alicePid, bobPid]) assert.equal(starts.find((s) => s.pid === pid)?.relay, true, "an owner-bound process holds its relay");
         for (const pid of [defaultPid, opsPid]) assert.equal(starts.find((s) => s.pid === pid)?.relay, false, "a default session's process holds no relay");
         for (const pid of new Set(calls.map((c) => c.pid))) {
             assert.equal(new Set(calls.filter((c) => c.pid === pid).map((c) => c.caller)).size, 1, `process ${pid} served one caller only`);
@@ -487,7 +487,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             }
         }
         for (const c of calls.filter((x) => x.caller === "default" || x.caller === "ops")) { assert.equal(c.relay, false); assert.equal(c.upstream, undefined); }
-        assert.equal(service.received.length, 4, "only the four Run-as-me calls went upstream");
+        assert.equal(service.received.length, 4, "only the four owner-bound calls went upstream");
         assert.ok(tokens.lookups.length > 0 && tokens.lookups.every((l) => !l.request), "tokens were read; no sign-in was requested");
         for (const l of tokens.lookups) {
             assert.equal(l.subject, byId.get(l.root)?.owner.subject, "each credential lookup is for the owner of its own session");

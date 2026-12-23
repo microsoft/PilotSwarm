@@ -260,7 +260,7 @@ test("an identity session's instructions say plainly that canvas, Workflows and 
         for (const taught of ["draw_canvas(html", "enable_workflows", "store_fact(\\n"]) {
             assert.ok(!identity.includes(taught), `${version} identity does not teach ${taught}`);
         }
-        assert.match(identity, /Canvas, Workflows and facts are not available in this Run-as-me session/, version);
+        assert.match(identity, /Canvas, Workflows and facts are not available in this owner-bound session/, version);
         assert.match(identity, /Do not offer, promise or plan to use them/, version);
     }
 });

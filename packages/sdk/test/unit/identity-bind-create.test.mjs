@@ -173,7 +173,7 @@ test("W3: a Workflow root as an owner-bound identity is refused with no signed-i
     deployment(t, { userCanBind: () => userAllowed, userFeatures: { workflows: false } });
     const off = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityId: "user", identityBindContext: route }));
     assert.equal(off?.code, "IDENTITY_SESSION_DENIED", "Workflows off as you");
-    assert.match(off.message, /does not run Workflows as you/);
+    assert.match(off.message, /does not run Workflows with this identity/);
     // The same owner still creates a Generic root as an owner-bound identity: the feature governs Workflows only.
     await client(catalog).createSession({ sessionId: "generic-ok", owner: ANDREW, identityId: "user",
         identityBindContext: { surface: "portal", route: "generic" } });
@@ -208,10 +208,10 @@ test("W3: an implicit owner-bound default binds a Workflow root for its signed-i
     assert.equal(catalog.writes[0].opts.identityMode, "user");
     assert.equal(catalog.writes[0].opts.visibility, "private");
     const none = await refusal(() => client(catalog).createSession({ sessionId: "wf-nobody", identityBindContext: route }));
-    assert.equal(none?.code, "IDENTITY_SESSION_DENIED", "no owner: refused, not bound to the cluster identity");
+    assert.equal(none?.code, "IDENTITY_SESSION_DENIED", "no owner: refused, not bound to the deployment's own credentials");
     const mcp = await refusal(() => client(catalog).createSession({ sessionId: "wf-mcp", owner: ANDREW,
         identityBindContext: { surface: "mcp", route: "workflow" } }));
-    assert.equal(mcp?.code, "IDENTITY_NOT_BINDABLE", "an authenticated MCP request: refused, not bound to the cluster identity");
+    assert.equal(mcp?.code, "IDENTITY_NOT_BINDABLE", "an authenticated MCP request: refused, not bound to the deployment's own credentials");
     assert.deepEqual(catalog.writes.map((w) => w.id), ["wf-implicit"]);
 });
 
@@ -358,7 +358,7 @@ test("IDR-MA-1 a managed named-agent create binds the ambient default with no Ru
         assert.equal(catalog.writes.length, before + 1, `${label}: one row`);
         const { opts } = catalog.writes[before];
         assert.equal(opts.identityId, "cluster", label);
-        assert.equal(opts.identityMode, undefined, `${label}: no Run-as-me projection`);
+        assert.equal(opts.identityMode, undefined, `${label}: no owner-bound projection`);
         assert.notEqual(opts.visibility, "private", `${label}: not forced private`);
         assert.equal(binds.user, 0, `${label}: the owner-bound identity's bind rule never runs`);
         assert.ok(binds.cluster >= 1, `${label}: the ambient identity's bind rule decides`);

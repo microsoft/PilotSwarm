@@ -131,7 +131,7 @@ test("DID-03 a deployment that registers user (owner-token broker) enables Run-a
     registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true });
     declareNoInteractionPolicy();
     sealIdentityRegistry();
-    assert.equal(sdk.identitySessionsEnabled({}), false, "no owner-bound identity registered: Run-as-me is off");
+    assert.equal(sdk.identitySessionsEnabled({}), false, "no owner-bound identity registered: owner-bound is off");
 });
 
 // ── (2) PILOTSWARM_IDENTITY_SESSIONS is ignored ────────────────────

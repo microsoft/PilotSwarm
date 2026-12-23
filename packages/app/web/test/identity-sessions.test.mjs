@@ -550,8 +550,8 @@ test("P24: bootstrap advertises the Run as me capability from the identity regis
 
 const SNAPSHOT = { schema: 2, catalogHash: "h", workerVersion: "t", computedAt: "t", agents: {
     "deployment:reader": { eligible: true, unsupported: [] },
-    "deployment:alpha": { eligible: false, unsupported: [{ kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" }] },
-    "package:pa:helper": { eligible: false, unsupported: [{ kind: "mcp", name: "alice-private-db", reason: "a package server, which never runs as you" }] },
+    "deployment:alpha": { eligible: false, unsupported: [{ kind: "tool", name: "create_work_pod", reason: "uses the deployment's own credentials" }] },
+    "package:pa:helper": { eligible: false, unsupported: [{ kind: "mcp", name: "alice-private-db", reason: "a package server, which never runs with this identity" }] },
     "package:pb:helper": { eligible: true, unsupported: [] },
 } };
 // The copy each owner would start: baked deployment agents by name; a package agent only as the viewer's own or shared copy.
@@ -579,9 +579,9 @@ const denied = (pattern) => (err) => {
 test("P25: an agent create as you follows the published eligibility of the copy it starts", async () => {
     const { runtime, called, agentCalls } = eligibilityFixture();
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "alpha", identity: "user" }, alice),
-        denied(/^Run as me is not available for alpha\. Off as you: create_work_pod \(uses the cluster identity\)/));
+        denied(/^This identity is not available for alpha\. Off for this identity: create_work_pod \(uses the deployment's own credentials\)/));
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "unknown", identity: "user" }, alice),
-        denied(/^Run as me is not available for unknown\. Run as me availability is not known for this agent$/));
+        denied(/^This identity is not available for unknown\. Whether this identity can use this agent is not known$/));
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "other" }, alice),
         (err) => err.status === 400 && err.code === "IDENTITY_SELECTOR_INVALID");
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, { principal: null, authorization: { role: "anonymous" } }),
@@ -603,7 +603,7 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     }
     runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
     delete runtime.transport.runAsMeCopyKey;
-    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/not known for this agent/));
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/can use this agent is not known/));
     assert.equal(agentCalls.length, 1);
 
     await runtime.call("createSessionForAgent", { agentName: "alpha" }, alice);
@@ -641,7 +641,7 @@ test("P25w: a Workflow create as you binds the signed-in owner on the writer's o
     // The owner-bound identity declares no Workflows.
     useRunAsMeRegistry(true, { userFeatures: { workflows: false } });
     try {
-        await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/does not run Workflows as you/));
+        await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityId: "user" }, alice), denied(/does not run Workflows with this identity/));
     } finally {
         useRunAsMeRegistry(true, {});
     }
@@ -665,7 +665,7 @@ test("P25x: each creatable Workflow row says whether it can run as you; the serv
     useRunAsMeRegistry(true, { userFeatures: { workflows: false } });
     try {
         assert.deepEqual((await runtime.call("listCreatableWorkflows", {}, alice))[0].runAsMe,
-            { eligible: false, reason: "This deployment does not run Workflows as you." });
+            { eligible: false, reason: "This deployment does not run Workflows with this identity." });
     } finally {
         useRunAsMeRegistry(true, {});
     }
@@ -684,9 +684,9 @@ test("P25b: with Run-as-me registered, each creatable agent row says whether its
         const rows = await runtime.call("listCreatableAgents", {}, alice);
         const by = Object.fromEntries(rows.map((r) => [r.name, r.runAsMe]));
         assert.deepEqual(by.reader, { eligible: true, reason: null });
-        assert.deepEqual(by.alpha, { eligible: false, reason: "Off as you: create_work_pod (uses the cluster identity)" });
-        assert.deepEqual(by.legacy, { eligible: false, reason: "Run as me availability is not known for this agent" });
-        assert.deepEqual(by.helper, { eligible: false, reason: "Off as you: alice-private-db (a package server, which never runs as you)" });
+        assert.deepEqual(by.alpha, { eligible: false, reason: "Off for this identity: create_work_pod (uses the deployment's own credentials)" });
+        assert.deepEqual(by.legacy, { eligible: false, reason: "Whether this identity can use this agent is not known" });
+        assert.deepEqual(by.helper, { eligible: false, reason: "Off for this identity: alice-private-db (a package server, which never runs with this identity)" });
         const bobRows = await runtime.call("listCreatableAgents", {}, bob);
         assert.deepEqual(bobRows.find((r) => r.name === "helper").runAsMe, { eligible: true, reason: null }, "Bob sees only his own copy's status");
         assert.ok(!JSON.stringify(bobRows).includes("alice-private-db"), "no other owner's dependency names");
@@ -714,14 +714,14 @@ test("P25c: two owners with same-named copies each get their own answer; a name 
 test("P25d: while a worker without the Run-as-me check serves, no Run-as-me session starts, Generic or named", async () => {
     {
         const { runtime, called, agentCalls } = eligibilityFixture();
-        runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: ["old-1"] });
-        await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/cannot check Run as me is still serving/));
-        await assert.rejects(runtime.call("createSessionWithIdentity", { identity: "user" }, alice), denied(/cannot check Run as me is still serving/));
+        runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker that cannot check this identity is still serving. Try again after the rollout finishes.", blockingWorkers: ["old-1"] });
+        await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/cannot check this identity is still serving/));
+        await assert.rejects(runtime.call("createSessionWithIdentity", { identity: "user" }, alice), denied(/cannot check this identity is still serving/));
         assert.equal(agentCalls.length, 0);
         const before = called("createSession").length;
         runtime.transport.listCreatableAgents = async () => [{ name: "reader", source: "builtin" }];
         const rows = await runtime.call("listCreatableAgents", {}, alice);
-        assert.deepEqual(rows[0].runAsMe, { eligible: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes." });
+        assert.deepEqual(rows[0].runAsMe, { eligible: false, reason: "A worker that cannot check this identity is still serving. Try again after the rollout finishes." });
         assert.ok(!JSON.stringify(rows).includes("old-1"), "worker ids stay out of the answer");
         delete runtime.transport.runAsMeWorkerFence;
         await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice), denied(/./), "a transport with no fence refuses named agents");

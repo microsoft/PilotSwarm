@@ -151,7 +151,7 @@ test("SCRIPT-TOOL-ENTRY agent and script callers both run the tool through the t
         assert.equal(c.broker.length, 1, `${who}: one token request`);
         assert.deepEqual([c.broker[0].call.toolName, c.broker[0].sessionId, c.broker[0].resourceKey], [USER_TOOL, WF, FIXTURE_RESOURCE_KEY], who);
         assert.equal("interactive" in c.broker[0], false, `${who}: the token request may ask the owner`);
-        assert.equal(c.mi.length, 0, `${who}: never the cluster identity`);
+        assert.equal(c.mi.length, 0, `${who}: never the deployment's own credentials`);
     }
 });
 

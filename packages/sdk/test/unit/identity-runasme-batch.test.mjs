@@ -223,7 +223,7 @@ test("RB-F10 a deleted Run-as-me session's facts stay out of cross-session reads
     assert.deepEqual((await client.readFacts({}, { admin: true })).facts.map((f) => f.key), ["b", "c"]);
     const { client: writer, calls } = apiClient(cat, rows);
     await assert.rejects(writer.deleteFact({ key: "a", sessionId: "ida-root" }), (err) => err.code === OFF);
-    assert.deepEqual(calls, [], "an exact delete of a deleted Run-as-me session's fact never reaches the store");
+    assert.deepEqual(calls, [], "an exact delete of a deleted owner-bound session's fact never reaches the store");
     const tools = createFactTools({ factStore: plainStore(rows).store, enhancedFactStore: plainStore(rows).store, catalog: cat, agentIdentity: "facts-manager" });
     const read = await tools.find((t) => t.name === "read_facts").handler({ scope: "all" }, { sessionId: "m-alice" });
     assert.doesNotMatch(text(read), /"key":"a"/);

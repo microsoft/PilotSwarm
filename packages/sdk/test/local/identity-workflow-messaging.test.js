@@ -134,10 +134,10 @@ describe("Workflow messaging stays inside its Run-as-me tree (store)", () => {
         const h = await fixture(getEnv());
         try {
             for (const [wf, recipient, what] of [
-                [h.wfA, h.s.managedA, "Run-as-me Workflow -> managed session of the same owner"],
-                [h.wfA, h.s.childA2, "Run-as-me Workflow -> another Run-as-me tree of the same principal"],
-                [h.wfA, h.s.rootA2, "Run-as-me Workflow -> another Run-as-me root"],
-                [h.wfM, h.s.rootA, "managed Workflow -> Run-as-me session of the same owner"],
+                [h.wfA, h.s.managedA, "owner-bound Workflow -> managed session of the same owner"],
+                [h.wfA, h.s.childA2, "owner-bound Workflow -> another owner-bound tree of the same principal"],
+                [h.wfA, h.s.rootA2, "owner-bound Workflow -> another owner-bound root"],
+                [h.wfM, h.s.rootA, "managed Workflow -> owner-bound session of the same owner"],
             ]) {
                 const sent = await h.enter(wf, recipient);
                 expect(await h.outbox(sent.exchangeId), what).toEqual([]);

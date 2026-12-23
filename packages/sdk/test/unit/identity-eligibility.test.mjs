@@ -34,14 +34,14 @@ test("each unsupported tool and server is a blocker with its reason", () => {
         mcpServers: ["userapi", "clusterOnly", "missing"] }, opts());
     assert.equal(out.eligible, false);
     assert.deepEqual(out.blockers, [
-        { kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" },
-        { kind: "tool", name: "read_facts", reason: "the fact store is off as you" },
-        { kind: "tool", name: "canvas_kv", reason: "canvas KV is off as you on this deployment" },
-        { kind: "mcp", name: "clusterOnly", reason: "serves the cluster identity only" },
+        { kind: "tool", name: "create_work_pod", reason: "uses the deployment's own credentials" },
+        { kind: "tool", name: "read_facts", reason: "the fact store is off for this identity" },
+        { kind: "tool", name: "canvas_kv", reason: "canvas KV is off for this identity on this deployment" },
+        { kind: "mcp", name: "clusterOnly", reason: "does not serve this identity" },
     ]);
     assert.deepEqual(out.warnings, ["MCP server missing is not in the deployment catalog"]);
-    assert.equal(runAsMeBlockerSummary(out.blockers), "Off as you: create_work_pod (uses the cluster identity), "
-        + "read_facts (the fact store is off as you), canvas_kv (canvas KV is off as you on this deployment), and 1 more");
+    assert.equal(runAsMeBlockerSummary(out.blockers), "Off for this identity: create_work_pod (uses the deployment's own credentials), "
+        + "read_facts (the fact store is off for this identity), canvas_kv (canvas KV is off for this identity on this deployment), and 1 more");
 });
 
 test("a user-token server is a blocker for an agent outside allowedAgents, or when user tokens are off", () => {
@@ -49,7 +49,7 @@ test("a user-token server is a blocker for an agent outside allowedAgents, or wh
         [{ kind: "mcp", name: "userapi", reason: "restricted to other agents" }]);
     const off = { ...FLAGS, delegatedApp: false, relay: false };
     assert.deepEqual(runAsMeEligibility({ name: "assistant", tools: ["example_rest_as_user"], mcpServers: ["userapi"] }, opts({ flags: off })).blockers, [
-        { kind: "tool", name: "example_rest_as_user", reason: "acts as you, but user tokens are off on this deployment" },
+        { kind: "tool", name: "example_rest_as_user", reason: "uses your sign-in, but user tokens are off on this deployment" },
         { kind: "mcp", name: "userapi", reason: "needs user tokens, which are off on this deployment" },
     ]);
 });
@@ -57,7 +57,7 @@ test("a user-token server is a blocker for an agent outside allowedAgents, or wh
 test("inherited default servers count; deployment flags open canvases and Workflows", () => {
     const def = { ...CATALOG, defaultCluster: { default: true } };
     assert.deepEqual(runAsMeEligibility({ name: "a", inheritDefaultMcpServers: true }, opts({ catalog: def })).blockers,
-        [{ kind: "mcp", name: "defaultCluster", reason: "serves the cluster identity only" }]);
+        [{ kind: "mcp", name: "defaultCluster", reason: "does not serve this identity" }]);
     const withFlags = { ...FLAGS, canvas: true, workflows: true };
     assert.equal(runAsMeEligibility({ name: "a", tools: ["draw_canvas", "spawn_workflow"] }, opts({ flags: withFlags })).eligible, true);
     assert.equal(runAsMeEligibility({ name: "a", tools: ["draw_canvas", "spawn_workflow"] }, opts()).eligible, false);
@@ -78,7 +78,7 @@ test("a resolved server the deployment catalog does not hold (a package's own se
     const out = runAsMeEligibility({ name: "pkg-reader", packageId: "p1", packageScope: "shared", mcpServers: ["localdb", "gone"],
         resolvedMcpServers: ["localdb"] }, opts());
     assert.equal(out.eligible, false);
-    assert.deepEqual(out.blockers, [{ kind: "mcp", name: "localdb", reason: "a package server, which never runs as you" }]);
+    assert.deepEqual(out.blockers, [{ kind: "mcp", name: "localdb", reason: "a package server, which never runs with this identity" }]);
     assert.deepEqual(out.warnings, ["MCP server gone is not in the deployment catalog"]);
 });
 
@@ -90,7 +90,7 @@ test("the snapshot keys each copy on its own: a deployment copy and package copi
     assert.equal(snap.schema, 2);
     assert.deepEqual(Object.keys(snap.agents).sort(), ["deployment:assistant", "deployment:reader", "package:p1:reader"]);
     assert.deepEqual(snap.agents["deployment:reader"], { eligible: true, unsupported: [] });
-    assert.deepEqual(snap.agents["package:p1:reader"], { eligible: false, unsupported: [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] });
+    assert.deepEqual(snap.agents["package:p1:reader"], { eligible: false, unsupported: [{ kind: "tool", name: "read_facts", reason: "the fact store is off for this identity" }] });
     assert.equal(runAsMeCopyKey({ name: "reader" }), "deployment:reader");
     assert.equal(runAsMeCopyKey({ name: "reader", packageId: "p1" }), "package:p1:reader");
     assert.equal(snap.catalogHash, buildRunAsMeEligibilitySnapshot([...agents].reverse(), opts(), meta).catalogHash, "order does not change the hash");
@@ -103,14 +103,14 @@ test("reading the snapshot fails closed: no snapshot, an older schema, a bad one
     assert.deepEqual(runAsMeEligibilityFromSnapshot(snap, "deployment:reader"), { eligible: true, unsupported: [], reason: null });
     const blocked = runAsMeEligibilityFromSnapshot(snap, "deployment:assistant");
     assert.equal(blocked.eligible, false);
-    assert.equal(blocked.reason, "Off as you: create_work_pod (uses the cluster identity)");
+    assert.equal(blocked.reason, "Off for this identity: create_work_pod (uses the deployment's own credentials)");
     for (const bad of [null, undefined, {}, { schema: 1, agents: { "deployment:reader": { eligible: true, unsupported: [] } } }, "x"]) {
         assert.equal(runAsMeEligibilityFromSnapshot(bad, "deployment:reader").eligible, false);
     }
     for (const key of ["deployment:unknown", "__proto__", null]) {
         const out = runAsMeEligibilityFromSnapshot(snap, key);
         assert.equal(out.eligible, false);
-        assert.equal(out.reason, "Run as me availability is not known for this agent", "a hidden or unknown agent reads the same");
+        assert.equal(out.reason, "Whether this identity can use this agent is not known", "a hidden or unknown agent reads the same");
     }
 });
 
@@ -124,7 +124,7 @@ test("the worker fence: every live worker must run the Run-as-me agent check; dr
     const mixed = runAsMeWorkerFence([w("new-1", "ready", 5, { runAsMeAgentCheck: 1 }), w("old-1", "ready", 5, { sdkVersion: "0.8.25" }),
         w("old-2", "starting", 5, { runAsMeAgentCheck: 0 })], { now });
     assert.equal(mixed.ok, false);
-    assert.equal(mixed.reason, "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.");
+    assert.equal(mixed.reason, "A worker that cannot check this identity is still serving. Try again after the rollout finishes.");
     assert.deepEqual(mixed.blockingWorkers, ["old-1", "old-2"]);
     assert.equal(runAsMeWorkerFence([], { now }).ok, false, "no live worker: nothing can check");
     assert.equal(runAsMeWorkerFence(null, { now }).ok, false);
