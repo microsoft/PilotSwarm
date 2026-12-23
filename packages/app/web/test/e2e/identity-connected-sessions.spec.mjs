@@ -34,7 +34,7 @@ async function fixture(page) {
             const snapshot = structuredClone(state.rows);
             if (state.hold) {
                 const gate = Promise.withResolvers();
-                state.held.push(gate);
+                state.held.push({ gate, request });
                 await gate.promise;
             }
             return answer({ rows: snapshot });
@@ -73,23 +73,23 @@ for (const all of [false, true]) test(`late connected-session list cannot undo $
         await expect(pane).not.toContainText("Work items");
         await page.clock.fastForward(1_000);
         await expect(pane.getByRole("status")).toHaveText("Revoked");
-        const responses = [];
-        for (let index = 0; index < state.held.length; index++) responses.push(page.waitForResponse(response => {
-            return new URL(response.url()).pathname === "/api/v1/identity-sessions/tokens";
-        }));
         state.hold = false;
-        for (const held of state.held) held.resolve();
-        for (const response of await Promise.all(responses)) await response.finished();
+        for (const held of state.held) held.gate.resolve();
+        for (const held of state.held) {
+            const response = await held.request.response();
+            expect(response).not.toBeNull();
+            await response.finished();
+        }
         await page.clock.runFor(50);
         await expect(pane).not.toContainText("Work items");
         if (all) await expect(pane).toContainText("You have no connected sessions.");
         else await expect(pane).toContainText("Other tree");
         expect(state.revokes[0]).toEqual({
             path: all ? "/api/v1/identity-sessions/tokens/revoke-all" : `/api/v1/sessions/${first}/identity-token/revoke`,
-            body: {},
+            body: null,
         });
     } finally {
         state.hold = false;
-        for (const held of state.held) held.resolve();
+        for (const held of state.held) held.gate.resolve();
     }
 });
