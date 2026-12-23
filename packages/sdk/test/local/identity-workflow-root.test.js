@@ -17,7 +17,10 @@ import os from "node:os";
 import path from "node:path";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { once, on } from "node:events";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 import { makeTestPackageFiles } from "../helpers/workflow-surface-scenario.mjs";
@@ -53,19 +56,19 @@ async function caught(call) {
     try { await call(); return null; } catch (error) { return error; }
 }
 
-async function harness(env) {
+async function harness(env, sdk = { PilotSwarmClient, PilotSwarmManagementClient, FilesystemArtifactStore, PgSessionCatalog }) {
     const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-w3-artifacts-"));
     // No worker runs, so the model is never called; the provider only names a model for the create.
     const modelProvidersPath = await registerScriptedProvider(env, "http://127.0.0.1:9");
     const common = { store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema, modelProvidersPath };
-    const client = new PilotSwarmClient(common);
+    const client = new sdk.PilotSwarmClient(common);
     await client.start();
-    const mgmt = new PilotSwarmManagementClient({ ...common, artifactStore: new FilesystemArtifactStore(artifactDir), workflowCommands: {} });
+    const mgmt = new sdk.PilotSwarmManagementClient({ ...common, artifactStore: new sdk.FilesystemArtifactStore(artifactDir), workflowCommands: {} });
     await mgmt.start();
     const attaches = [];
     const attach = mgmt.attachSessionWorkflowPackage.bind(mgmt);
     mgmt.attachSessionWorkflowPackage = async (sessionId, ...rest) => { attaches.push(sessionId); return attach(sessionId, ...rest); };
-    const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
+    const catalog = await sdk.PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const db = new pg.Client({ connectionString: env.store });
     await db.connect();
@@ -94,7 +97,7 @@ async function harness(env) {
         await client.stop().catch(() => {});
         fs.rmSync(artifactDir, { recursive: true, force: true });
     };
-    return { client, mgmt, catalog, counts, instanceOf, ref, close, common };
+    return { client, mgmt, catalog, db, artifactDir, counts, instanceOf, ref, close, common };
 }
 
 async function expectAdmittedAsOwner(h, created, owner) {
@@ -200,3 +203,228 @@ describe("W3: a Workflow's coordinating root runs as its signed-in owner", () =>
             }
         });
 });
+
+async function selectorIngress(h, env, cleanup) {
+    const [{ default: express }, { PortalRuntime }, { createApiRouter }, { installJsonBodyLimits },
+        { createMcpServer }, { guardStdin }, { StdioServerTransport }] = await Promise.all([
+        import("express"), import("../../../app/web/runtime.js"), import("../../../app/web/api/router.js"),
+        import("../../../app/web/server.js"), import("../../../app/mcp/dist/src/server.js"),
+        import("../../../app/mcp/dist/src/raw-input.js"), import("@modelcontextprotocol/sdk/server/stdio.js"),
+    ]);
+    const runtime = new PortalRuntime({ store: env.store, mode: "remote" });
+    // The suite owns the already started clients. Do not start the portal's own transport or a worker.
+    runtime.transport.client = h.client;
+    runtime.transport.mgmt = h.mgmt;
+    runtime.started = true;
+    const app = express();
+    installJsonBodyLimits(app);
+    app.use("/api/v1", createApiRouter({ runtime, requireAuth(req, _res, next) {
+        req.auth = { principal: ALICE, authorization: { allowed: true, role: "user" } };
+        next();
+    } }));
+    const http = app.listen(0, "127.0.0.1");
+    await once(http, "listening");
+    cleanup.defer(() => new Promise((resolve, reject) => http.close(err => err ? reject(err) : resolve())));
+    const post = async (route, args) => {
+        const reply = await fetch(`http://127.0.0.1:${http.address().port}/api/v1/sessions${route}`, {
+            method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args),
+            signal: AbortSignal.timeout(15_000),
+        });
+        return { status: reply.status, body: await reply.json() };
+    };
+
+    const stdin = new PassThrough(), stdout = new PassThrough();
+    const guarded = guardStdin(stdin, stdout);
+    const reader = createInterface({ input: stdout });
+    cleanup.defer(() => { reader.close(); stdin.destroy(); guarded.destroy(); stdout.destroy(); });
+    const server = createMcpServer({ client: h.client, mgmt: h.mgmt, webMode: false, transport: "stdio",
+        admin: false, role: "user", agentMgmt: "off", workflowCommands: false, skills: [], systemAgentIds: new Set() });
+    cleanup.defer(() => server.close());
+    await server.connect(new StdioServerTransport(guarded, stdout));
+    let nextId = 0;
+    const rpc = async (method, params) => {
+        const id = ++nextId;
+        const replies = on(reader, "line", { signal: AbortSignal.timeout(15_000), close: ["close"] });
+        try {
+            stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+            for await (const [line] of replies) {
+                const msg = JSON.parse(line);
+                if (msg.id === undefined) continue;
+                expect(msg.id).toBe(id);
+                expect(msg).not.toHaveProperty("error");
+                return msg.result;
+            }
+            throw new Error("MCP transport closed before replying");
+        } finally { await replies.return(); }
+    };
+    const init = await rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {},
+        clientInfo: { name: "selector-fixture", version: "1" } });
+    expect(init.protocolVersion).toBeTruthy();
+    stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    const mcp = async args => {
+        const reply = await rpc("tools/call", { name: "create_session", arguments: args });
+        return { isError: reply.isError === true, body: JSON.parse(reply.content[0].text) };
+    };
+    return { post, mcp };
+}
+
+it("only omission defaults across SDK, REST and guarded MCP; invalid selectors never reach a writer or queue",
+    { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const store = new URL(env.store);
+        if (env.store !== process.env.PS_TEST_DATABASE_URL || !["postgres:", "postgresql:"].includes(store.protocol)
+            || !["127.0.0.1", "localhost", "[::1]"].includes(store.hostname)
+            || ["host", "hostaddr", "service", "options"].some(k => store.searchParams.has(k))
+            || (process.env.PILOTSWARM_RUNTIME_PROVIDER && process.env.PILOTSWARM_RUNTIME_PROVIDER !== "postgres")
+            || [process.env.HORIZON_DATABASE_URL, process.env.PILOTSWARM_CMS_FACTS_DATABASE_URL,
+                process.env.AZURE_STORAGE_ACCOUNT_URL, process.env.AZURE_STORAGE_CONNECTION_STRING].some(Boolean)) {
+            throw new Error("Selector integration requires an isolated loopback PostgreSQL fixture and local artifact storage");
+        }
+        // Web and MCP consume the built SDK; use that same registry, writer, management client and catalog in this case.
+        const sdk = await import("pilotswarm-sdk");
+        const registry = await import("../../dist/identity-registry.js");
+        expect(sdk.identityRegistry).toBe(registry.identityRegistry);
+        const cleanup = new AsyncDisposableStack();
+        try {
+            registry.resetIdentityRegistryForTests();
+            cleanup.defer(() => registry.resetIdentityRegistryForTests());
+            for (const id of ["cluster", "default"]) sdk.registerIdentity({ id, label: id, provider: sdk.ambientProvider(),
+                default: id === "cluster", policy: { sharing: "allowed" } });
+            sdk.declareNoInteractionPolicy();
+            sdk.sealIdentityRegistry({ env: {} });
+            const h = await harness(env, sdk);
+            cleanup.defer(h.close);
+            const previousArtifactDir = process.env.ARTIFACT_DIR;
+            process.env.ARTIFACT_DIR = h.artifactDir;
+            cleanup.defer(() => {
+                if (previousArtifactDir === undefined) delete process.env.ARTIFACT_DIR;
+                else process.env.ARTIFACT_DIR = previousArtifactDir;
+            });
+            const { post, mcp } = await selectorIngress(h, env, cleanup);
+            const cms = `"${env.cmsSchema}"`, queue = `"${env.duroxideSchema}"`;
+            await h.db.query("SET default_transaction_read_only = on");
+            const tables = [`${cms}.sessions`, `${cms}.session_owners`, `${cms}.workflow_definitions`,
+                `${cms}.session_workflow_definitions`, `${cms}.session_workflow_revisions`, `${cms}.session_workflow_operations`,
+                `${queue}.instances`, `${queue}.orchestrator_queue`];
+            const snapshot = async () => (await h.db.query(`SELECT ${tables.map((table, i) =>
+                `ARRAY(SELECT md5(to_jsonb(t)::text) FROM ${table} t ORDER BY 1) AS t${i}`).join(", ")}`)).rows[0];
+            const queueRows = async instance => (await h.db.query(
+                `SELECT to_jsonb(q)::text AS item FROM ${queue}.orchestrator_queue q WHERE instance_id = $1 ORDER BY 1`,
+                [instance])).rows.map(r => r.item);
+            const observe = (target, method) => {
+                const spy = vi.spyOn(target, method);
+                cleanup.defer(() => spy.mockRestore());
+                return spy;
+            };
+            const duroxide = h.client._getDuroxideClient();
+            const create = observe(h.client._getCatalog(), "createSession"), attach = observe(h.mgmt, "attachSessionWorkflowPackage");
+            const start = observe(duroxide, "startOrchestrationVersioned");
+            const original = duroxide.enqueueEvent, enqueue = observe(duroxide, "enqueueEvent");
+            // Start also queues a record. Isolate the durable delta caused by the actual messages enqueue.
+            const queued = new Map();
+            enqueue.mockImplementation(async function (...args) {
+                const before = await queueRows(args[0]);
+                const result = await original.apply(this, args);
+                const after = await queueRows(args[0]);
+                queued.set(args[0], after.filter(row => !before.includes(row)));
+                return result;
+            });
+            const calls = () => [create, attach, start, enqueue].map(spy => spy.mock.calls.length);
+            const queuedPrompt = async (sessionId, prompt, workflow = false) => {
+                const instance = `session-${sessionId}`;
+                expect(start.mock.calls.filter(([id]) => id === instance)).toHaveLength(1);
+                const messages = enqueue.mock.calls.filter(([id, name]) => id === instance && name === "messages");
+                expect(messages).toHaveLength(1);
+                const payload = JSON.parse(messages[0][2]);
+                if (workflow) expect(payload).toMatchObject({ bootstrap: true, sender: { kind: "system", display: `${h.ref} kickoff` } });
+                expect(payload.prompt).toContain(prompt);
+                expect((await h.db.query(`SELECT instance_id FROM ${queue}.instances WHERE instance_id = $1`, [instance])).rowCount).toBe(1);
+                const added = queued.get(instance);
+                expect(added?.length).toBeGreaterThan(0);
+                expect(await queueRows(instance)).toEqual(expect.arrayContaining(added));
+            };
+            const seen = new Set();
+            const stored = async (id, identity, owner) => {
+                expect(typeof id).toBe("string");
+                expect(seen.has(id)).toBe(false);
+                seen.add(id);
+                expect(create.mock.calls.filter(([made]) => made === id)).toHaveLength(1);
+                expect((await h.db.query(`SELECT s.identity, s.identity_binding, COALESCE(s.root_session_id, s.session_id) AS root_session_id, s.parent_session_id,
+                    so.session_id AS owned, u.provider, u.subject FROM ${cms}.sessions s
+                    LEFT JOIN ${cms}.session_owners so ON so.session_id = s.session_id
+                    LEFT JOIN ${cms}.users u ON u.user_id = so.user_id WHERE s.session_id = $1`, [id])).rows).toEqual([{
+                    identity, identity_binding: "ambient", root_session_id: id, parent_session_id: null,
+                    owned: owner ? id : null, provider: owner?.provider ?? null, subject: owner?.subject ?? null,
+                }]);
+            };
+            const refused = {
+                malformed: { code: "IDENTITY_SELECTOR_INVALID", error: "Invalid identity selector.", fix: "Supply a nonempty logical name in identity." },
+                mixed: { code: "IDENTITY_SELECTOR_CONFLICT", error: "Multiple identity selectors were supplied.", fix: "Send identity alone." },
+                retired: { code: "IDENTITY_SELECTOR_INVALID", error: "identityMode is not supported.", fix: "Send identity instead." },
+                ordinary: { code: "IDENTITY_SELECTOR_INVALID", error: "The identity selector is not accepted on this operation.", fix: "Use the named create operation with identity." },
+            };
+            const noEffects = async (label, run) => {
+                const before = await snapshot(), prior = calls();
+                await run();
+                expect(calls(), `${label}: create/attach/start/enqueue`).toEqual(prior);
+                expect(await snapshot(), `${label}: committed state`).toEqual(before);
+            };
+            for (const surface of ["sdk", "web", "mcp"]) {
+                for (const explicit of [false, true]) {
+                    const args = explicit ? { identity: "default" } : {}, bound = explicit ? "default" : "cluster";
+                    if (surface === "sdk") {
+                        const session = await h.client.createSession({ owner: ALICE, ...args });
+                        await stored(session.sessionId, bound, ALICE);
+                    } else if (surface === "web") {
+                        const { status, body } = await post(explicit ? "/with-identity" : "", args);
+                        expect(status).toBe(200);
+                        if (explicit) expect(body.result.identityId).toBe(bound);
+                        await stored(body.result.sessionId, bound, ALICE);
+                    } else {
+                        const prompt = `selector-${randomUUID()}`;
+                        const { isError, body } = await mcp({ ...args, ...(explicit ? { prompt } : {}) });
+                        expect(isError).toBe(false);
+                        await stored(body.session_id, bound, null);
+                        if (explicit) {
+                            expect(body.prompt_sent).toBe(true);
+                            await queuedPrompt(body.session_id, prompt);
+                        }
+                    }
+                }
+                const legacy = surface === "mcp" ? "identity_id" : "identityId";
+                const mode = surface === "mcp" ? "identity_mode" : "identityMode";
+                for (const [kind, args] of [["malformed", { identity: null }], ["mixed", { identity: "default", [legacy]: "default" }],
+                    ["retired", { [mode]: "default", [legacy]: "default" }]]) {
+                    await noEffects(`${surface} ${kind}`, async () => {
+                        if (surface === "sdk") {
+                            const err = await caught(() => h.client.createSession({ owner: ALICE, ...args }));
+                            expect(err).toMatchObject({ status: 400, code: refused[kind].code, message: refused[kind].error, fix: refused[kind].fix });
+                            expect(err).not.toHaveProperty("sessionId");
+                        } else if (surface === "web") {
+                            expect(await post("/with-identity", args)).toEqual({ status: 400, body: { ok: false, ...refused[kind] } });
+                        } else {
+                            expect(await mcp({ ...args, prompt: `must-not-queue-${randomUUID()}` })).toEqual({ isError: true, body: refused[kind] });
+                        }
+                    });
+                }
+            }
+            await noEffects("ordinary REST operation", async () => {
+                expect(await post("", { identity: "default" })).toEqual({ status: 400, body: { ok: false, ...refused.ordinary } });
+            });
+            const workflow = "/for-workflow/with-identity";
+            await noEffects("named REST Workflow", async () => {
+                expect(await post(workflow, { ref: h.ref, identity: "default", identityId: "default" }))
+                    .toEqual({ status: 400, body: { ok: false, ...refused.mixed } });
+            });
+            const { status, body } = await post(workflow, { ref: h.ref, identity: "default" });
+            expect(status).toBe(200);
+            const { sessionId } = body.result;
+            expect(body.result).toMatchObject({ identityId: "default", workflowRef: h.ref });
+            await stored(sessionId, "default", ALICE);
+            expect(attach.mock.calls.filter(([id, request]) => id === sessionId && request.ref === h.ref)).toHaveLength(1);
+            expect(await h.mgmt.readSessionWorkflowCard(sessionId, { name: h.ref })).toMatchObject({ attached: true, name: h.ref });
+            await queuedPrompt(sessionId, h.ref, true);
+            expect(calls(), "seven roots, one attachment, two orchestration starts and two messages enqueues")
+                .toEqual([7, 1, 2, 2]);
+        } finally { await cleanup.disposeAsync(); }
+    });
