@@ -26,12 +26,12 @@ function fixture() {
     const row = (id) => (IDENTITIES[id] ? { sessionId: id, owner: ALICE, model: "shared:one", state: "running", status: "running", isSystem: false } : null);
     Object.assign(client, {
         _started: true,
-        _modelProviders: new ModelProviderRegistry({ providers: [{ id: "kind", type: "openai", baseUrl: "http://127.0.0.1:9/v1", models: ["one", "two"] }] }),
+        _modelProviders: new ModelProviderRegistry({ providers: [{ id: "kind", type: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic", models: ["one", "two"] }] }),
         _catalog: {
             getSessionIdentity: async (id) => IDENTITIES[id] ?? null,
             getSession: async (id) => row(id),
             updateSession: async () => {},
-            providers: { lookupUserId: async () => 7, allCredentials: async () => [{ name: "shared", typeId: "kind", class: "shared", ownerUserId: null }] },
+            providers: { lookupUserId: async () => 7, allCredentials: async () => [{ name: "shared", typeId: "kind", class: "shared", ownerUserId: null, secretRef: { kind: "apiKey", value: "synthetic" } }] },
         },
         _duroxideClient: {
             enqueueEvent: async (_instance, _queue, body) => { queued.push(JSON.parse(body).cmd); },
