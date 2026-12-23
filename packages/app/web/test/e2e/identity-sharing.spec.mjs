@@ -90,8 +90,8 @@ test("identity sharing explains disabled controls and allows narrowing and grant
     await modal.getByRole("radio").first().check();
     await modal.getByRole("button", { name: "Remove", exact: true }).click();
     await modal.getByRole("button", { name: "Apply", exact: true }).click();
-    await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
-    expect(state.writes).toEqual([["visibility", "private"], ["revoke", { provider: "dev", subject: "bob" }]]);
+    await expect.poll(() => state.writes).toEqual([["visibility", "private"], ["revoke", { provider: "dev", subject: "bob" }]]);
+    await expect(modal.getByText("No changes to apply.", { exact: true })).toBeVisible();
     expect(state.visibility).toBe("private");
     expect(state.grants).toEqual([]);
 });
@@ -112,7 +112,8 @@ test("a stale sharing refusal discards widening drafts without preventing cleanu
     expect(state.visibility).toBe("private");
     await modal.getByRole("button", { name: "Remove", exact: true }).click();
     await modal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect.poll(() => state.writes).toEqual([["visibility", "shared_write"], ["revoke", { provider: "dev", subject: "bob" }]]);
+    await expect(modal.getByText("No changes to apply.", { exact: true })).toBeVisible();
     await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
-    expect(state.writes).toEqual([["visibility", "shared_write"], ["revoke", { provider: "dev", subject: "bob" }]]);
     expect(state.grants).toEqual([]);
 });

@@ -8026,6 +8026,17 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     // Dirty = staged access differs from the committed baseline (the `:level`
     // suffix catches a grant whose access level changed).
     const baselineVisibility = access?.visibility || "private";
+    React.useEffect(() => {
+        if (!sharingBlocked) return;
+        // A policy refusal invalidates widening drafts, not staged cleanup of existing access.
+        setVisibility((current) => current === "private" ? current : baselineVisibility);
+        const committed = new Map(shares.map((row) => [shareKey(row), row]));
+        setDraftShares((current) => current.flatMap((row) => {
+            const existing = committed.get(shareKey(row));
+            return existing ? [existing] : [];
+        }));
+        setGranteeQuery("");
+    }, [sharingBlocked, baselineVisibility, shares]);
     const draftKeys = new Set(draftShares.map(shareKey));
     const removedShares = shares.filter((row) => !draftKeys.has(shareKey(row)));
     const draftSig = new Set(draftShares.map((r) => `${shareKey(r)}:${r.access}`));
