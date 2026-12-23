@@ -96,24 +96,32 @@ test("identity sharing explains disabled controls and allows narrowing and grant
     expect(state.grants).toEqual([]);
 });
 
-test("a stale sharing refusal discards widening drafts without preventing cleanup", async ({ page }) => {
+for (const stagedRemoval of [false, true]) {
+test(`a stale sharing refusal discards widening drafts and ${stagedRemoval ? "preserves staged" : "allows later"} cleanup`, async ({ page }) => {
     const { state, modal } = await fixture(page, { sharing: { allowed: true }, refuseNextVisibility: true });
     await modal.getByRole("radio").nth(2).check();
     await modal.getByPlaceholder("Name, email, or id").fill("carol");
     await modal.getByRole("button", { name: "Add", exact: true }).click();
+    if (stagedRemoval) await modal.locator(".ps-share-grant-row").filter({ hasText: "Bob" }).getByRole("button", { name: "Remove", exact: true }).click();
     await modal.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(modal.locator('[role="note"]')).toHaveText(DISABLED.reason);
     await expect(modal.getByRole("radio").nth(2)).toBeDisabled();
     await expect(modal.getByRole("radio").first()).toBeChecked();
     await expect(modal.getByText("carol", { exact: true })).toHaveCount(0);
-    await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
     expect(state.refused).toBe(1);
     expect(state.writes).toEqual([["visibility", "shared_write"]]);
     expect(state.visibility).toBe("private");
-    await modal.getByRole("button", { name: "Remove", exact: true }).click();
+    if (stagedRemoval) {
+        await expect(modal.getByText("removed on Apply", { exact: true })).toBeVisible();
+        await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
+    } else {
+        await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+        await modal.getByRole("button", { name: "Remove", exact: true }).click();
+    }
     await modal.getByRole("button", { name: "Apply", exact: true }).click();
     await expect.poll(() => state.writes).toEqual([["visibility", "shared_write"], ["revoke", { provider: "dev", subject: "bob" }]]);
     await expect(modal.getByText("No changes to apply.", { exact: true })).toBeVisible();
     await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
     expect(state.grants).toEqual([]);
 });
+}

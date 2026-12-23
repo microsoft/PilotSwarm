@@ -141,6 +141,10 @@ request shows the current reason and the session is read again; the change is no
 session private, remove existing grants and remove an existing public canvas link. Someone without access to the session
 sees the same "not found" as for a session that does not exist, never the reason.
 
+If sharing becomes unavailable while Access is open, the dialog clears draft changes that would widen access.
+After a rejected visibility change, pending grant removals remain available to apply.
+Review the displayed grants before applying cleanup; a failed grant operation can refresh them from the server.
+
 ## System sessions
 
 System sessions are readable (metadata + transcript) by everyone by default, but
