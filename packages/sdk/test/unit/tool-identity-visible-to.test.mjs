@@ -148,7 +148,7 @@ test("a retained handler rechecks live visibility and caller authority without t
     const tool = registry.declareBuiltinToolIdentities({
         name: "write_artifact",
         handler: async (args, invocation) => {
-            calls.push({ args, caller: invocation.callerIdentityId, executor: invocation.runAsIdentityId });
+            calls.push({ args: structuredClone(args), caller: invocation.callerIdentityId, executor: invocation.runAsIdentityId });
             return "handled";
         },
     });
@@ -162,9 +162,10 @@ test("a retained handler rechecks live visibility and caller authority without t
         return caller;
     } });
     const args = { callerIdentityId: "writer", runAsIdentityId: "writer" };
+    const originalArgs = structuredClone(args);
     const invocation = { callerIdentityId: "writer", runAsIdentityId: "writer" };
     assert.equal(await guarded.handler(args, invocation), "handled");
-    assert.deepEqual(calls, [{ args, caller: "reader", executor: "default" }]);
+    assert.deepEqual(calls, [{ args: originalArgs, caller: "reader", executor: "default" }]);
     assert.deepEqual(invocation, { callerIdentityId: "writer", runAsIdentityId: "writer" }, "input claims are not mutated");
 
     setVisibility([]);
@@ -175,15 +176,19 @@ test("a retained handler rechecks live visibility and caller authority without t
 
     setVisibility(["reader"]);
     assert.equal(await guarded.handler(args, invocation), "handled", "the same handler sees restored access");
+    const admittedClaims = { callerIdentityId: "reader", runAsIdentityId: "default" };
+    caller = "writer";
+    assert.equal((await guarded.handler(admittedClaims, admittedClaims)).code, "TOOL_CALLER_DENIED");
     caller = "ghost";
-    assert.equal((await guarded.handler(args, invocation)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
+    assert.equal((await guarded.handler(admittedClaims, admittedClaims)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
     caller = "reader";
     lookupError = true;
-    assert.equal((await guarded.handler(args, invocation)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
-    assert.equal(calls.length, 2, "unknown or failed caller lookup never invokes the underlying handler");
+    assert.equal((await guarded.handler(admittedClaims, admittedClaims)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
+    assert.equal(calls.length, 2, "denied, unknown or failed caller lookup cannot gain access from an admitted identity claim");
     lookupError = false;
     assert.equal(await guarded.handler(args, invocation), "handled");
-    assert.equal(lookups, 6, "every invocation resolves authority again");
+    assert.equal(lookups, 7, "every invocation resolves authority again");
+    assert.deepEqual(args, originalArgs, "the guard leaves the caller's arguments unchanged");
     assert.deepEqual(calls.map(({ caller, executor }) => [caller, executor]),
         [["reader", "default"], ["reader", "default"], ["reader", "default"]]);
 });
