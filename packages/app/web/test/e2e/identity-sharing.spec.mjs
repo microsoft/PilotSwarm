@@ -76,6 +76,17 @@ async function fixture(page, { sharing, visibility = "private", refuseNextVisibi
     return { state, modal };
 }
 
+test("loading blocked sharing never stages removal of an existing grant", async ({ page }) => {
+    const { state, modal } = await fixture(page, { sharing: DISABLED, visibility: "shared_read" });
+    const bob = modal.locator(".ps-share-grant-row").filter({ hasText: "Bob" });
+    await expect(bob.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+    await expect(bob).not.toContainText("removed on Apply");
+    await modal.getByRole("radio").first().check();
+    await expect(bob.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+    await expect(bob).not.toContainText("removed on Apply");
+    expect(state.writes).toEqual([]);
+});
+
 test("identity sharing explains disabled controls and allows narrowing and grant removal", async ({ page }) => {
     const { state, modal } = await fixture(page, { sharing: DISABLED, visibility: "shared_read" });
     const reason = modal.locator('[role="note"]');
