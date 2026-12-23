@@ -16,7 +16,7 @@ File: `packages/sdk/test/local/read-agent-events-tool-call.test.js`. Each test w
 |---|---|---|
 | 1 | Shortened completions return the exact stored tool name, call ID, session ID and success value, for `true` and `false`. The result text holds look-alike fields with other values, and they are ignored. A `native.` completion works the same way. | `toolCall` is missing. |
 | 2 | Shortened starts return the exact stored tool name and call ID, and have no `success` field. | `toolCall` is missing. |
-| 3 | A parent follows `prevCursor` through 40 long completions mixed with 40 other events. It gets each completion exactly once, and the first page ends with the newest one. | The newest completions of each page are never returned. |
+| 3 | A parent follows `prevCursor` through 40 long completions mixed with 40 other events. It gets each stored completion exactly once, newest page first. | The newest completions of each page are never returned. |
 
 ```bash
 cd packages/sdk && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run \

@@ -76,6 +76,9 @@ Semantics:
 - `prevCursor` walks **older**. `nextCursor` is only populated when the
   caller passed an explicit `cursor`, allowing forward re-scan toward the
   tail.
+- `prevCursor` is the oldest event read for the page. When the response cap
+  dropped events, it is the oldest event *returned*, so walking `prevCursor`
+  returns each matching event exactly once.
 - `hasMore = true` means older events still exist (independent of forward
   direction).
 - If the target session is soft-deleted, events are still returned with
@@ -97,7 +100,30 @@ Semantics:
 - Hard cap `limit ≤ 200`, default `50`.
 - Truncate each event's `data` payload to ~4 KB and mark it
   `_truncated: true` plus include the original `seq` for re-fetch.
-- Total response capped at ~64 KB; tail dropped and `hasMore` set true.
+- A truncated tool start or completion (`tool.execution_start`,
+  `tool.execution_complete` and their `native.` forms) also carries
+  `toolCall`: the exact stored `toolName`, `toolCallId` and
+  `durableSessionId`, plus `success` on a completion. A value that was never
+  stored is `null`.
+
+  ```jsonc
+  {
+    "seq": 14824,
+    "eventType": "tool.execution_complete",
+    "createdAt": "2026-04-17T09:12:09.402Z",
+    "data": "{\"model\":\"...\",\"result\":{\"content\":\"...…",
+    "_truncated": true,
+    "toolCall": {
+      "toolName": "bash",
+      "toolCallId": "call_abc",
+      "durableSessionId": "1c5cf42d-...",
+      "success": true
+    }
+  }
+  ```
+
+- Total response capped at ~64 KB; the newest events that fit are kept, the
+  older ones are left for the next page, and `hasMore` is set true.
 
 ### Why no separate activity
 

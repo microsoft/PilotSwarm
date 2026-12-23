@@ -88,6 +88,15 @@ const contextHealthCache = new FootprintCache();
 const MAX_DATA_BYTES = 4 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
+/** The stored values that identify a tool call. `null` means the record does not hold the value. */
+interface ToolCallIdentity {
+    toolName: string | null;
+    toolCallId: string | null;
+    durableSessionId: string | null;
+    /** Completions only. */
+    success?: boolean | null;
+}
+
 interface SerializedEvent {
     seq: number;
     eventType: string;
@@ -95,6 +104,8 @@ interface SerializedEvent {
     workerNodeId?: string;
     data?: unknown;
     _truncated?: boolean;
+    /** Only on a truncated tool start or completion, whose cut `data` can lose these values. */
+    toolCall?: ToolCallIdentity;
 }
 
 function normalizeSessionId(raw: string): string {
@@ -123,6 +134,20 @@ function truncateData(data: unknown): { data: unknown; truncated: boolean } {
     };
 }
 
+/** Read from the stored record, never from the cut text: a result can hold look-alike fields. */
+function toolCallIdentity(event: SessionEvent): ToolCallIdentity | undefined {
+    const kind = /^(?:native\.)?tool\.execution_(start|complete)$/.exec(event.eventType)?.[1];
+    if (!kind) return undefined;
+    const stored = (event.data ?? {}) as Record<string, unknown>;
+    const text = (value: unknown) => (typeof value === "string" ? value : null);
+    return {
+        toolName: text(stored.toolName),
+        toolCallId: text(stored.toolCallId),
+        durableSessionId: text(stored.durableSessionId),
+        ...(kind === "complete" ? { success: typeof stored.success === "boolean" ? stored.success : null } : {}),
+    };
+}
+
 function eventTimestamp(event: SessionEvent): string {
     const t = event.createdAt as any;
     if (t instanceof Date) return t.toISOString();
@@ -131,12 +156,17 @@ function eventTimestamp(event: SessionEvent): string {
     return new Date().toISOString();
 }
 
+/**
+ * Keeps the NEWEST events that fit the response limit, in ascending order.
+ * Paging only moves to older events, so a dropped newer event would be lost.
+ */
 function serializeEvents(events: SessionEvent[]): { serialized: SerializedEvent[]; hasMore: boolean } {
     const out: SerializedEvent[] = [];
     let total = 0;
     let hasMore = false;
-    for (const event of events) {
+    for (const event of [...events].reverse()) {
         const { data, truncated } = truncateData(event.data);
+        const toolCall = truncated ? toolCallIdentity(event) : undefined;
         const item: SerializedEvent = {
             seq: Number((event as any).seq),
             eventType: event.eventType,
@@ -144,6 +174,7 @@ function serializeEvents(events: SessionEvent[]): { serialized: SerializedEvent[
             ...(event.workerNodeId ? { workerNodeId: event.workerNodeId } : {}),
             ...(data !== undefined ? { data } : {}),
             ...(truncated ? { _truncated: true } : {}),
+            ...(toolCall ? { toolCall } : {}),
         };
         const itemSize = JSON.stringify(item).length;
         if (total + itemSize > MAX_RESPONSE_BYTES && out.length > 0) {
@@ -153,7 +184,7 @@ function serializeEvents(events: SessionEvent[]): { serialized: SerializedEvent[
         out.push(item);
         total += itemSize;
     }
-    return { serialized: out, hasMore };
+    return { serialized: out.reverse(), hasMore };
 }
 
 /**
@@ -523,7 +554,8 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             }
 
             // Apply event_types filter (post-fetch — pagination cursors are still
-            // anchored to the underlying page boundaries).
+            // anchored to the underlying page boundaries, unless the response
+            // limit dropped events).
             const filterTypes = Array.isArray(args.event_types) && args.event_types.length > 0
                 ? new Set(args.event_types)
                 : null;
@@ -539,7 +571,10 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             // hasMore is anchored on the underlying (unfiltered) page so the LLM
             // can keep walking even if its filter dropped everything in this page.
             const hasMoreOlder = pageEvents.length === limit || tokenTruncated;
-            const prevCursor = hasMoreOlder && firstSeq != null ? firstSeq : null;
+            // Events dropped for size are older than the ones returned, so the
+            // next page must start right before the oldest RETURNED event.
+            const oldestSeq = tokenTruncated ? serialized[0].seq : firstSeq;
+            const prevCursor = hasMoreOlder && oldestSeq != null ? oldestSeq : null;
             const nextCursor = cursor != null && lastSeq != null ? lastSeq : null;
 
             const deletedAt = targetRow && (targetRow as any).deletedAt
