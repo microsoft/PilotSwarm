@@ -266,6 +266,12 @@ export interface IdentityFeaturePolicy {
     canvas?: boolean;
     /** Whether the tree's canvas pages and HTML previews run their own scripts. Default false: needs an explicit true. */
     canvasScripts?: boolean;
+    /**
+     * Whether the tree's canvases take page actions (responseContract, [canvas-action] messages) and reach session files
+     * and declared commands. Default true, except for an owner-bound identity: a page there would act with the owner's
+     * sign-in, so it needs an explicit true.
+     */
+    canvasActions?: boolean;
     /** Whether the tree may use canvas KV (canvas_kv and the portal's canvas KV reads and writes). Default true. */
     canvasKv?: boolean;
     /** Whether the tree may publish and find canvas apps. Default true. */
@@ -277,14 +283,14 @@ export interface IdentityFeaturePolicy {
 /** An identity's effective feature policy: every key decided. */
 export type IdentityFeatures = Readonly<Required<IdentityFeaturePolicy>>;
 
-/** The policy of a registered identity that declares no features. */
+/** The policy of a registered identity that declares no features (an owner-bound one has canvasActions false). */
 export const DEFAULT_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({
-    workflows: true, canvas: true, canvasScripts: false, canvasKv: true, canvasApps: true, facts: "on",
+    workflows: true, canvas: true, canvasScripts: false, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on",
 });
 
 /** The policy of a session whose identity does not resolve (or cannot be read): nothing. */
 export const RESTRICTIVE_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({
-    workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
+    workflows: false, canvas: false, canvasScripts: false, canvasActions: false, canvasKv: false, canvasApps: false, facts: "off",
 });
 
 /** The implicit { default } (nothing registered): PilotSwarm's own registration, with today's regular sessions' behaviour. */
@@ -293,7 +299,7 @@ const IMPLICIT_IDENTITY_FEATURES: IdentityFeatures = Object.freeze({ ...DEFAULT_
 const FEATURE_KEYS = Object.keys(DEFAULT_IDENTITY_FEATURES) as (keyof IdentityFeatures)[];
 /** The value of each feature that restricts nothing. */
 const PERMISSIVE_FEATURE: Readonly<Record<keyof IdentityFeatures, boolean | string>> = Object.freeze({
-    workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on",
+    workflows: true, canvas: true, canvasScripts: true, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on",
 });
 
 /**
@@ -720,7 +726,7 @@ function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFe
     const session = reg.policy?.session;
     const policy = Object.freeze({ ...(reg.policy ?? {}), ...(declared ? { features: Object.freeze({ ...declared }) } : {}),
         ...(session ? { session: Object.freeze({ ...session }) } : {}) });
-    const features: IdentityFeatures = implicitFeatures ?? Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, ...(declared ?? {}) });
+    const features: IdentityFeatures = implicitFeatures ?? Object.freeze({ ...DEFAULT_IDENTITY_FEATURES, canvasActions: policy.ownerBound !== true, ...(declared ?? {}) });
     // 3a-2: the session contract, frozen here once. Only a genuine omission of the block takes the legacy contract.
     const declaredSession = policy.session !== undefined;
     const legacyRestricted = !declaredSession && policy.ownerBound === true && identityProviderKind(reg.provider) === "owner-token-broker";

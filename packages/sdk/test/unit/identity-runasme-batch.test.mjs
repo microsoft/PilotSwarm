@@ -454,6 +454,22 @@ test("RB-C3 another session's artifact, an interactive contract and a manifest a
     assert.ok(Number.isInteger(card.rev), `a display-only manifest still draws: ${text(card)}`);
 });
 
+test("RB-C3b an identity that declares canvasActions takes a contract and a workspace, KV only with canvasKv, and never another session's artifact", async (t) => {
+    const base = { canvasApps: false, facts: "off" };
+    t.after(() => useRunAsMeRegistry(false, { interaction: "isolated", userFeatures: { canvasKv: false, ...base } }));
+    const contract = { actions: { go: { x: "string" } } };
+    for (const canvasKv of [false, true]) {
+        useRunAsMeRegistry(true, { interaction: "isolated", userFeatures: { canvasActions: true, canvasKv, ...base } });
+        const draw = (args) => canvasWorld().ops("ida-child").drawCanvas(args);
+        assert.ok(Number.isInteger((await draw({ html: PAGE, responseContract: contract })).rev));
+        assert.ok(Number.isInteger((await draw({ html: manifestPage({ responseContract: contract }) })).rev));
+        assert.ok(Number.isInteger((await draw({ html: manifestPage({ workspace: { folders: ["work"] } }) })).rev));
+        const kv = await draw({ html: manifestPage({ kv: { write: "viewers" } }) });
+        if (canvasKv) assert.ok(Number.isInteger(kv.rev), text(kv)); else assert.equal(kv.code, "FORBIDDEN", text(kv));
+        assert.equal((await draw({ fromArtifact: { sessionId: "idb-root", filename: "page.html" } })).code, "FORBIDDEN");
+    }
+});
+
 test("RB-C4 canvas_kv and publish refuse with IDENTITY_TOOL_NOT_SUPPORTED; a failed identity lookup refuses every canvas call", async () => {
     const world = canvasWorld();
     const ops = world.ops("ida-root");

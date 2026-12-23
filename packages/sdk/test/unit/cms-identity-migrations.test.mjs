@@ -88,8 +88,8 @@ test("the compatibility default never widens prior authority: wider features or 
     const registry = (identity) => ({ defaultIdentity: () => identity, get: (id) => (id === identity.id ? identity : others.get(id) ?? null) });
     const row = (binding, runAs, visibleTo) => ({ binding, origin: binding.split(":")[0], name: binding, runAs, visibleTo, source: "declared" });
     // Prior or narrower values pass; a value outside both is refused (the schema admits none, checked again).
-    assert.deepEqual(identityUpgradeDefault(registry({ ...base, features: { workflows: false, canvas: true, canvasScripts: false, canvasKv: true, canvasApps: true, facts: "off" } })), { identity: "default" });
-    assert.match(identityUpgradeDefault(registry({ ...base, features: { workflows: "always", canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" } })).refused,
+    assert.deepEqual(identityUpgradeDefault(registry({ ...base, features: { workflows: false, canvas: true, canvasScripts: false, canvasActions: false, canvasKv: true, canvasApps: true, facts: "off" } })), { identity: "default" });
+    assert.match(identityUpgradeDefault(registry({ ...base, features: { workflows: "always", canvas: true, canvasScripts: true, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on" } })).refused,
         /declares features wider than a session had before identities \(workflows\)/);
     assert.match(identityUpgradeDefault(registry({ ...base, session: { nativeSubagents: true, customAgents: true, fileHooks: true, teardownResume: true, skills: "all", workflowBinding: true, agents: "any" } })).refused,
         /session policy wider than the regular session \(skills\)/);

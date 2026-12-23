@@ -25,8 +25,10 @@ const RETIRED = [
 ];
 const PRINT_MARKER = "marker-not-printed-7f3a";
 const AS_ME_FEATURES = { canvasKv: false, canvasApps: false, facts: "off" };
-const REGULAR = { workflows: true, canvas: true, canvasScripts: false, canvasKv: true, canvasApps: true, facts: "on" };
-const NOTHING = { workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off" };
+const REGULAR = { workflows: true, canvas: true, canvasScripts: false, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on" };
+// An owner-bound identity that declares nothing: page actions, like scripts, need an explicit true.
+const OWNER_BOUND = { ...REGULAR, canvasActions: false };
+const NOTHING = { workflows: false, canvas: false, canvasScripts: false, canvasActions: false, canvasKv: false, canvasApps: false, facts: "off" };
 const ownerOnly = (principal) => typeof principal?.subject === "string" && principal.subject !== "";
 
 /** cluster (ambient default), as-me (owner-bound, declares the restrictions) and helper (owner-bound, declares nothing). */
@@ -55,11 +57,21 @@ const row = (identity, binding, extra = {}) => ({ mode: "user", provider: "dev",
 
 // ── Registration ─────────────────────────────────────────────
 
+test("canvasActions: off for an owner-bound identity unless declared true, on for any other, and per exact identity", (t) => {
+    restore(t);
+    const registry = registerTwoOwnerBound({ helper: { canvasActions: true } });
+    assert.deepEqual(["cluster", "as-me", "helper"].map((id) => registry.get(id).features.canvasActions), [true, false, true]);
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "cluster", label: "As Cluster", provider: ambientProvider(), default: true, policy: { sharing: "allowed", features: { canvasActions: false } } });
+    declareNoInteractionPolicy();
+    assert.throws(() => sealIdentityRegistry(), /cannot restrict canvasActions/, "a restriction that would not be enforced is refused, not ignored");
+});
+
 test("F01 a registered identity's features: its declaration over the regular-session defaults; canvas scripts need an explicit true", (t) => {
     restore(t);
     const registry = registerTwoOwnerBound();
-    assert.deepEqual({ ...registry.get("as-me").features }, { ...REGULAR, ...AS_ME_FEATURES });
-    assert.deepEqual({ ...registry.get("helper").features }, REGULAR, "no declaration: regular-session behaviour, scripts off");
+    assert.deepEqual({ ...registry.get("as-me").features }, { ...OWNER_BOUND, ...AS_ME_FEATURES });
+    assert.deepEqual({ ...registry.get("helper").features }, OWNER_BOUND, "no declaration: regular-session behaviour, scripts off");
     assert.deepEqual({ ...registry.get("cluster").features }, REGULAR, "a registered default declares no scripts either");
     assert.ok(Object.isFrozen(registry.get("as-me").features));
     assert.deepEqual({ ...sdk.DEFAULT_IDENTITY_FEATURES }, REGULAR);
@@ -111,8 +123,8 @@ test("F04 a restriction declared on an identity that is not owner-bound is refus
 test("F05 a session's features come from its exact name under its provider pin; anything unresolved is the most restrictive policy", (t) => {
     restore(t);
     registerTwoOwnerBound();
-    assert.deepEqual({ ...sdk.sessionIdentityFeatures(row("as-me", "owner-token-broker")) }, { ...REGULAR, ...AS_ME_FEATURES });
-    assert.deepEqual({ ...sdk.sessionIdentityFeatures(row("helper", "owner-token-broker")) }, REGULAR);
+    assert.deepEqual({ ...sdk.sessionIdentityFeatures(row("as-me", "owner-token-broker")) }, { ...OWNER_BOUND, ...AS_ME_FEATURES });
+    assert.deepEqual({ ...sdk.sessionIdentityFeatures(row("helper", "owner-token-broker")) }, OWNER_BOUND);
     assert.deepEqual({ ...sdk.sessionIdentityFeatures({ mode: "default", identity: "cluster", binding: "ambient" }) }, REGULAR);
     const unresolved = [
         row("as-me", "ambient"), row("as-me", "legacy:owner-token-broker"), row("as-me", null), row("as-me", undefined),
@@ -123,7 +135,7 @@ test("F05 a session's features come from its exact name under its provider pin; 
         Object.defineProperty({ binding: "owner-token-broker" }, "identity", { get() { throw new Error("boom"); } }),
     ];
     for (const stored of unresolved) assert.deepEqual({ ...sdk.sessionIdentityFeatures(stored) }, NOTHING, String(JSON.stringify(stored)));
-    assert.deepEqual({ ...sdk.registeredIdentityFeatures("as-me") }, { ...REGULAR, ...AS_ME_FEATURES });
+    assert.deepEqual({ ...sdk.registeredIdentityFeatures("as-me") }, { ...OWNER_BOUND, ...AS_ME_FEATURES });
     assert.deepEqual({ ...sdk.registeredIdentityFeatures("ghost") }, NOTHING);
 });
 
@@ -142,7 +154,7 @@ test("F06 a catalog read gives the bound identity's features; a missing lookup o
 test("F07 deployment-level views: owner-bound identities combined most-restrictively; script identities only by explicit true", (t) => {
     restore(t);
     registerTwoOwnerBound({ helper: { canvasScripts: true } });
-    assert.deepEqual({ ...sdk.ownerBoundIdentitiesFeatures() }, { ...REGULAR, ...AS_ME_FEATURES });
+    assert.deepEqual({ ...sdk.ownerBoundIdentitiesFeatures() }, { ...OWNER_BOUND, ...AS_ME_FEATURES });
     assert.deepEqual(sdk.canvasScriptIdentityIds(), ["helper"]);
     resetIdentityRegistryForTests();
     sealIdentityRegistry();

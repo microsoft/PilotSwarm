@@ -994,6 +994,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityTreeWorkflows?: boolean;
     /** @internal Run-as-me tree whose facts, graph and skill-search tools run (the identity's policy.features.facts). Unset: off (identityTreeSettingFlags). */
     identityTreeFacts?: boolean;
+    /** @internal Owner-bound tree whose canvases take page actions (the identity's policy.features.canvasActions). Unset: off. */
+    identityTreeCanvasActions?: boolean;
     /** @internal Run-as-me tree whose canvas_kv runs (the identity's policy.features.canvasKv). Unset: off. */
     identityTreeCanvasKv?: boolean;
     /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (the identity's policy.features.canvasApps). Unset: off. */

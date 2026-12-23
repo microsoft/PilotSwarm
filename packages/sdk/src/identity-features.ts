@@ -53,6 +53,7 @@ export function ownerBoundIdentitiesFeatures(): IdentityFeatures {
         workflows: all.every((f) => f.workflows),
         canvas: all.every((f) => f.canvas),
         canvasScripts: all.every((f) => f.canvasScripts),
+        canvasActions: all.every((f) => f.canvasActions),
         canvasKv: all.every((f) => f.canvasKv),
         canvasApps: all.every((f) => f.canvasApps),
         facts: all.every((f) => f.facts === "on") ? "on" : "off",

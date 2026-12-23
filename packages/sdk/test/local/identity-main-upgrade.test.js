@@ -872,7 +872,7 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
             expect(today).toMatchObject({ identity: "default", providerKind: "ambient", ownerBound: false, mode: "default", principal: null,
                 sharing: "allowed", ownerToken: false });
             // Today's regular sessions' features (3c: the implicit default keeps them, canvas scripts included).
-            expect(today.features).toEqual({ workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" });
+            expect(today.features).toEqual({ workflows: true, canvas: true, canvasScripts: true, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on" });
             expect(Object.values(today.tools).every((v) => v === "run-as:default")).toBe(true);
 
             for (const r of ROLES) {
@@ -972,7 +972,7 @@ describe("CMS 0114: the upgrade never widens a session's prior authority, whatev
     const DECLARED = ["tool:upgm-inherit", "tool:upgm-cluster", "tool:upgm-asme-only"];
     // A narrower value for each feature and session key that main had, written here (not this build's constants). Main had
     // no skills or agents key (PRIOR records null for both): those are checked against this build's own schema only.
-    const NARROW = { workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
+    const NARROW = { workflows: false, canvas: false, canvasScripts: false, canvasActions: false, canvasKv: false, canvasApps: false, facts: "off",
         nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, workflowBinding: false };
     const narrower = (key, value) => Object.hasOwn(NARROW, key) && NARROW[key] === value;
     // This build's values for the two keys main did not have: the regular value and the restricted one (identity-registry.ts).
@@ -1073,7 +1073,7 @@ states:
             else tools[item] = "denied:mechanism";
         };
         if (m.isSystem) ["builtin:task", "nativeSubagents", "customAgents", "workflowBinding"].forEach(deny);
-        if (m.isWorkflow) ["builtin:task", "canvas", "canvasScripts", "canvasKv", "canvasApps", "customAgents", "fileHooks", "nativeSubagents"].forEach(deny);
+        if (m.isWorkflow) ["builtin:task", "canvas", "canvasScripts", "canvasActions", "canvasKv", "canvasApps", "customAgents", "fileHooks", "nativeSubagents"].forEach(deny);
         if (m.level !== null && m.level >= 2) deny("tool:spawn_agent");
         if (m.limit) {
             const kept = new Set(m.limit.map((name) => PRIOR.featureOfTool[name]).filter(Boolean));

@@ -568,9 +568,9 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             const drawWriter = await writerIdentity("draw_canvas");
             if ("refusal" in drawWriter) return drawWriter.refusal;
             if (drawWriter.identity) {
-                // Display-only, and only the session's own artifacts: refused before anything is read.
-                if (args.responseContract !== undefined) {
-                    return { error: "draw_canvas refused: an owner-bound session's canvas is display-only, so it takes no responseContract. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
+                // Display-only unless the identity declares canvasActions, and only the session's own artifacts: refused before anything is read.
+                if (args.responseContract !== undefined && drawWriter.identity.features.canvasActions !== true) {
+                    return { error: "draw_canvas refused: this session's identity has display-only canvases, so they take no responseContract. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
                 }
                 if (args.fromArtifact?.sessionId && String(args.fromArtifact.sessionId) !== deps.writerSessionId) {
                     return { error: "draw_canvas refused: an owner-bound session draws only its own artifacts. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
@@ -641,11 +641,15 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                 // embedded contract with no explicit override fails the draw
                 // closed rather than arming nothing silently).
                 const extraction: ReturnType<typeof extractCanvasAppManifest> = html ? extractCanvasAppManifest(html) : { manifest: null };
-                // A Run-as-me canvas is display-only: a manifest asking for actions, a workspace or KV, or one that cannot
-                // be checked, is refused before any revision, upload or event.
-                if (drawWriter.identity && (extraction.error || extraction.interactiveKeys?.length)) {
+                // A manifest asking for what the owner-bound identity does not declare (canvasActions for actions and a
+                // workspace, both canvasActions and canvasKv for KV), or one that cannot be checked, is refused before any
+                // revision, upload or event.
+                const features = drawWriter.identity?.features;
+                const undeclared = features && (extraction.error || extraction.interactiveKeys?.some((key) =>
+                    features.canvasActions !== true || (key === "kv" && features.canvasKv !== true)));
+                if (undeclared) {
                     return {
-                        error: "draw_canvas refused: an owner-bound session's canvas is display-only, and this page's CANVAS-APP-MANIFEST asks for actions, a workspace or KV (or cannot be checked). Nothing was drawn.",
+                        error: "draw_canvas refused: this page's CANVAS-APP-MANIFEST asks for actions, a workspace or KV that this session's identity does not allow (or it cannot be checked). Nothing was drawn.",
                         code: IDENTITY_CANVAS_FORBIDDEN,
                     };
                 }

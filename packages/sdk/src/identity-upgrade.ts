@@ -25,10 +25,10 @@ import type { IdentityUpgradeDefault } from "./cms-migrations.js";
 
 /** What a session had before identities existed: every feature on (the implicit default's features). */
 export const PRIOR_SESSION_FEATURES = Object.freeze({
-    workflows: true, canvas: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on",
+    workflows: true, canvas: true, canvasScripts: true, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on",
 } as const);
 const NARROWER_FEATURE: Readonly<Record<string, unknown>> = Object.freeze({
-    workflows: false, canvas: false, canvasScripts: false, canvasKv: false, canvasApps: false, facts: "off",
+    workflows: false, canvas: false, canvasScripts: false, canvasActions: false, canvasKv: false, canvasApps: false, facts: "off",
 });
 const NARROWER_SESSION: Readonly<Record<string, unknown>> = Object.freeze({
     nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, skills: "byName", workflowBinding: false,

@@ -774,6 +774,21 @@ test("P-C1: canvas KV, canvas files and page actions on an identity session refu
     assert.equal(calls.filter(([n]) => n === "readCanvasKv").length, 1);
 });
 
+test("P-C1b: an identity that declares canvasActions gives its owner canvas files and page actions; everyone else still gets NOT_FOUND", async (t) => {
+    const { runtime, calls } = fixture();
+    useRunAsMeRegistry(true, { userFeatures: { canvasActions: true, canvasKv: false } });
+    t.after(() => useRunAsMeRegistry(true, {}));
+    for (const name of ["readCanvasKv", "canvasWorkspace"]) runtime.transport[name] = async (...a) => { calls.push([name, ...a]); return { ok: true }; };
+    const files = ["canvasWorkspace", { sessionId: "ida", slot: 1, call: { op: "list" } }];
+    const action = ["sendMessage", { sessionId: "ida", prompt: "[canvas-action] {\"action\":\"go\"}" }];
+    for (const who of [bob, admin]) for (const [method, params] of [files, action]) await assert.rejects(runtime.call(method, params, who), notFound);
+    assert.deepEqual(calls.filter(([n]) => ["canvasWorkspace", "sendMessage"].includes(n)), []);
+    await runtime.call(...action, alice);
+    await runtime.call(...files, alice);
+    assert.deepEqual(calls.filter(([n]) => ["canvasWorkspace", "sendMessage"].includes(n)).map(([n]) => n).sort(), ["canvasWorkspace", "sendMessage"]);
+    await assert.rejects(runtime.call("readCanvasKv", { sessionId: "ida", slot: 1 }, alice), { code: "IDENTITY_TOOL_NOT_SUPPORTED" }, "KV stays its own declaration");
+});
+
 // ── ROW 8: once created, a session's owning logical identity cannot change ──
 //
 // Every session update path is refused, typed, when its request carries an identity selector or an owner key, by raw

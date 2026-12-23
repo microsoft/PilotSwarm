@@ -51,7 +51,7 @@ export function assertNoUserSessionSettings(
         ...(option ? ["the userSessionSettings option is given"] : []),
     ].join(" and ");
     throw retired(`${what}. These settings are retired: declare what each identity may use in its registration `
-        + "(registerIdentity policy.features: workflows, canvas, canvasScripts, canvasKv, canvasApps, facts), then remove them.");
+        + "(registerIdentity policy.features: workflows, canvas, canvasScripts, canvasActions, canvasKv, canvasApps, facts), then remove them.");
 }
 
 /** One side of an interaction: its binding mode, the user it is bound to (user mode) and its tree root. */

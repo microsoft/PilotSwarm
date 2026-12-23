@@ -721,6 +721,8 @@ export interface IdentitySessionOfferedTools {
     workflows?: boolean;
     /** Facts, graph and skill search (the identity declares facts "on"). */
     facts?: boolean;
+    /** Page actions and session files on canvases (the identity declares canvasActions). */
+    canvasActions?: boolean;
     /** canvas_kv (the identity declares canvasKv). */
     canvasKv?: boolean;
     /** publish_canvas_app and find_canvas_app (the identity declares canvasApps). */
@@ -755,15 +757,16 @@ ${list} ${plural ? "are" : "is"} not available in this owner-bound session. Do n
         parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE.replace("TOOLS_ACTING_AS_USER", names.length ? names.join(", ") : "none on this worker"));
     }
     if (offered?.canvas) {
-        // What the identity's declared canvas features leave off (canvasKv and canvasApps).
-        const off = offered.canvasKv
-            ? (offered.canvasApps ? "Interactive canvases (responseContract) are" : "Interactive canvases (responseContract), publishing and the app catalog are")
-            : (offered.canvasApps ? "Interactive canvases (responseContract) and canvas_kv are" : "Interactive canvases (responseContract), canvas_kv, publishing and the app catalog are");
+        // What the identity's declared canvas features leave off (canvasActions, canvasKv and canvasApps).
+        const offNames = [...(offered.canvasActions ? [] : ["interactive canvases (responseContract)"]), ...(offered.canvasKv ? [] : ["canvas_kv"]),
+            ...(offered.canvasApps ? [] : ["publishing", "the app catalog"])];
+        const offList = offNames.length > 1 ? `${offNames.slice(0, -1).join(", ")} and ${offNames.at(-1)}` : offNames[0] ?? "";
+        const off = offList ? ` ${offList === "canvas_kv" ? offList : `${offList[0].toUpperCase()}${offList.slice(1)}`} ${offList === "canvas_kv" ? "is" : "are"} not available.` : "";
         const on = [...(offered.canvasKv ? ["canvas_kv stores this canvas's shared state (every viewer of the canvas can change it)"] : []),
             ...(offered.canvasApps ? ["find_canvas_app finds published app templates and publish_canvas_app publishes a canvas to the whole deployment"] : [])];
         parts.push(`## Canvas in this session
 
-draw_canvas, update_canvas, read_canvas and show_canvas show a display-only page on this session's own canvas or an ancestor's in this tree. ${off} not available.${on.map(t => ` ${t}.`).join("")} Only the signed-in user can see these canvases${offered.canvasApps ? ", unless one is published" : ""}.`);
+draw_canvas, update_canvas, read_canvas and show_canvas show a ${offered.canvasActions ? "" : "display-only "}page on this session's own canvas or an ancestor's in this tree.${off}${on.map(t => ` ${t}.`).join("")} Only the signed-in user can see these canvases${offered.canvasApps ? ", unless one is published" : ""}.`);
     }
     return parts.join("\n\n");
 }

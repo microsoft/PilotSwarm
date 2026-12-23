@@ -222,7 +222,8 @@ canvas KV, canvas apps, and facts, graph and skill search) is declared per
 identity in its registration, `policy.features`; see
 [Identity feature policy](../developer/reference/configuration.md#identity-feature-policy).
 Undeclared, each is on as for regular sessions, except canvas page scripts,
-which need an explicit `canvasScripts: true`. A session whose identity does not
+which need an explicit `canvasScripts: true`, and page actions on an
+owner-bound identity's canvases, which need an explicit `canvasActions: true`. A session whose identity does not
 resolve gets none of them. Whether sessions with different identity bindings
 may message, control, inspect or read each other is the deployment's
 registered interaction rule.

@@ -4763,6 +4763,7 @@ export class SessionManager {
         config.identityTreeCanvas = identityRestricted && identityFeatures.canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         config.identityTreeWorkflows = identityTreeWorkflows;
         config.identityTreeFacts = identityRestricted && identityFeatures.facts === "on";
+        config.identityTreeCanvasActions = identityRestricted && identityFeatures.canvasActions === true;
         config.identityTreeCanvasKv = identityRestricted && identityFeatures.canvasKv === true;
         config.identityTreeCanvasApps = identityRestricted && identityFeatures.canvasApps === true;
         const identityFactsOff = identityRestricted && !identityTreeSettingFlags(config).facts;
@@ -8948,7 +8949,8 @@ export class SessionManager {
         // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
             ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
-                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true, ...identityTreeSettingFlags(config) })
+                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true,
+                    canvasActions: config.identityTreeCanvasActions === true, ...identityTreeSettingFlags(config) })
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

@@ -1889,15 +1889,19 @@ export class PortalRuntime {
         }
         if (IDENTITY_CANVAS_PORTAL_UNSUPPORTED.has(method)
             || (method === "sendMessage" && typeof safeParams.prompt === "string" && safeParams.prompt.startsWith("[canvas-action] "))) {
-            // Run-as-me canvases are display-only: no session files, no page actions, and no shared KV unless the
-            // session's identity declares canvasKv. Another principal (admins included) gets NOT_FOUND first; the owner
+            // An owner-bound session's canvases take page actions and reach session files only when its identity declares
+            // canvasActions, and shared KV only when it declares canvasKv. Another principal (admins included) gets NOT_FOUND first; the owner
             // gets a clear refusal.
             const snapshot = await this._assertIdentityReachable(safeParams.sessionId, owner);
-            const kvOn = snapshot?.identityMode === "user" && (await this._sessionIdentityFeatures(safeParams.sessionId)).canvasKv === true;
-            if (snapshot?.identityMode === "user" && !(kvOn && IDENTITY_CANVAS_KV_METHODS.has(method))) {
-                throw new IdentitySessionError(
-                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Owner-bound sessions' canvases are display-only; ${kvOn ? "canvas files and page actions are" : "canvas KV, canvas files and page actions are"} off. Nothing was changed.`,
-                    IDENTITY_TOOL_NOT_SUPPORTED, 403);
+            if (snapshot?.identityMode === "user") {
+                const features = await this._sessionIdentityFeatures(safeParams.sessionId);
+                const allowed = IDENTITY_CANVAS_KV_METHODS.has(method) ? features.canvasKv === true : features.canvasActions === true;
+                if (!allowed) {
+                    const off = [...(features.canvasKv === true ? [] : ["canvas KV"]), ...(features.canvasActions === true ? [] : ["canvas files", "page actions"])];
+                    throw new IdentitySessionError(
+                        `${IDENTITY_TOOL_NOT_SUPPORTED}: For this session's identity ${off.length > 1 ? `${off.slice(0, -1).join(", ")} and ${off.at(-1)} are` : `${off[0]} is`} off. Nothing was changed.`,
+                        IDENTITY_TOOL_NOT_SUPPORTED, 403);
+                }
             }
         }
         const listViewer = this._listViewer(owner, isAdmin);

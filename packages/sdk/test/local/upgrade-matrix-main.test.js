@@ -271,7 +271,7 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
             expect.soft(result.A.canvas.S, "A: main-era shared canvas KV").toEqual(result.old.canvas.S);
             expect.soft(result.A.facts, "A: facts unchanged").toEqual(result.old.facts);
             expect.soft(result.A.features.P, "A: a main-era session keeps the default's features").toEqual(result.A.features.N);
-            expect.soft(result.A.features.N, "A: the implicit default's features").toMatchObject({ workflows: true, canvasScripts: true, canvasKv: true, canvasApps: true, facts: "on" });
+            expect.soft(result.A.features.N, "A: the implicit default's features").toMatchObject({ workflows: true, canvasScripts: true, canvasActions: true, canvasKv: true, canvasApps: true, facts: "on" });
 
             // ── Phase C: the separate enable step, an application's own registration with its switch on.
             if (APP_IDENTITIES) {
