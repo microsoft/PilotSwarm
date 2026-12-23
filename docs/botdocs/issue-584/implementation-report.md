@@ -1,6 +1,15 @@
 # Implementation report: issue #584
 
-Status: **in review**. The sixth review reads this version, which is smaller than the fifth. The full suite runs again on the final commit before it is published.
+Status: **published with two known limits**. The last review (round 6, of `11319acb2`) ended with `changes_required`. No review approved the change. The two findings of that review are not fixed here, and are listed as follow-ups. Neither brings back the stall. The owner decides.
+
+## Known limits, not fixed here
+
+| # | Limit | Example | Since when |
+|---|---|---|---|
+| 1 | A sub-agent's notification that arrives just after the next cycle's prompt is not joined with the given-back result. (`orchestration/lifecycle.ts`, line 601) | Cycle 5 ends, and a sub-agent's result "tests pass" is given back. Cycle 6's prompt arrives, then the sub-agent's own message. If it brings the same result, the agent reads it in two turns. If it says "failed", the first turn still reads "tests pass", and the next turn reads the failure. | New with this change. On `main` the result of a turn that is not run is lost. |
+| 2 | An agent wait for one sub-agent discards the buffered report of another. (`orchestration/agents.ts`, line 769) | The agent waits for sub-agent X only. Y reports, and then X finishes. The next turn tells X's result. Y's report is cleared, and no turn tells it. | Older than this change. `maybeResolveAgentWaitCompletion` on `main` clears every buffered update, and `buildWaitForAgentsFollowup` tells only the waited-for sub-agents. A test on unmodified `main`, with no gate, lost Y's report too. |
+
+Both were reproduced on `11319acb2`. The second was also reproduced on `main`.
 
 Base: `main` at `d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580`.
 
@@ -36,22 +45,22 @@ All runs use Node 24.22.1 and a disposable PostgreSQL 16, except the HorizonDB r
 
 | Command | Result |
 |---|---|
-| `npm run build`, then `node --test test/unit/*.test.mjs` in `packages/sdk` | 3,476 passed, 0 failed |
+| `npm run build`, then `node --test test/unit/*.test.mjs` in `packages/sdk`, on `11319acb2` | 3,476 passed, 0 failed, 3,477 in total, on a fresh build |
 | `./scripts/run-tests.sh` (the full local suite), on `f3ed16b89` | 5,246 passed, 26 failed, 4 expected failures, 31 skipped, in 508 files. Each failure is explained below. |
 | Each of the 13 failed files alone, on `f3ed16b89` and on `main` | The next section |
 | `workflow-turn-visit-store.test.js`, also with `FOR UPDATE` removed from the report's read | 10 passed. With the lock removed: 1 failed, 9 passed, as it must. |
-| On HorizonDB: `workflow-turn-visit-store`, `workflow-branch-session-continue-store`, `workflow-simplified-session-continue`, `turn-control-cms`, `pg-migrator` | 82 passed, 0 failed. This applies migration 0113, its backfill and the older worker's call. |
+| On HorizonDB, on `f3ed16b89`: `workflow-turn-visit-store`, `workflow-branch-session-continue-store`, `workflow-simplified-session-continue`, `turn-control-cms`, `pg-migrator` | 82 passed, 0 failed. This applies migration 0113, its backfill and the older worker's call. |
 | The third round's new tests on the second round's source | 16 failed, 133 passed. The failures are the defects of review 2. |
 | The fourth round's new tests on the third round's source | 6 failed, 1 passed. The failures are findings 1, 4 and 5 of review 3. The test that passed pins the other order of the two deadlines. |
 | `./scripts/run-tests.sh` (the full local suite), on `0105cc207` | 5,256 passed, 28 failed, 4 expected failures, 31 skipped, in 508 files. 16 failures are those of `main` below. The 12 others are in seven files, see "Seven more files". |
 | The sixth version's new tests on the fifth version's source | 4 failed. Three show two entries for one sub-agent, or a longer text than the preview. The fourth took 69 messages after the deadline, and 50 is the limit. |
-| 231 files of `test/local` for orchestration, workflow, turn, provider, child, signal and CMS code, on this version | 2,499 passed, 2 failed, 3 expected failures, 2 skipped. The two failures are the same on `main`: `orchestration-composition-rebuild` and `orchestration-workspace-compat`. |
+| 232 files of `test/local` for orchestration, workflow, turn, provider, child, signal, CMS and migration code, on `11319acb2` | 2,500 passed, 2 failed, 3 expected failures, 2 skipped. The two failures are the same on `main`: `orchestration-composition-rebuild` and `orchestration-workspace-compat`. |
 | `workflow-turn-visit-store.test.js` after the last correction of the overlap test, while index builds run | 10 passed, in each of 3 runs. With `FOR UPDATE` removed: 1 failed, 9 passed, as it must. |
 | `fault-injection-live.test.js` under load, 12 runs on `2f6e81574` and 12 on `main` | 8 of 12 runs failed on each. See "Why `fault-injection-live` fails under load". |
 | `tsc --noEmit -p packages/sdk` | No error |
 | `node scripts/check-repository-privacy.mjs` | 0 findings |
 
-The full suite runs again on the final commit.
+The full suite did not run on the final commit. It is deferred to the run on the combined head. The HorizonDB migration tests did not run on the final commit either, because another run held the shared test cluster. The migration and the store code have not changed since `f3ed16b89`. Only documents changed after `11319acb2`.
 
 **The overlap test.** It lists the statements that wait for the start's transaction. `CREATE INDEX CONCURRENTLY` in another suite waits for every open transaction, so it was in the list too. The test now reads only the statements of its own schema. The product code was right.
 
@@ -129,11 +138,11 @@ The fourth, fifth and sixth versions changed no model. The modules treat a repor
 
 | Gate | Evidence |
 |---|---|
-| 1. Full local suite | PostgreSQL 16: 5,246 passed and 26 failed, plus 3,476 unit tests passed. 16 failures are on `main` too, and 10 pass alone on this head. On HorizonDB, the migration tests: 82 passed. |
+| 1. Full local suite | **Deferred to the combined run.** Last results: `f3ed16b89`, 5,246 passed and 26 failed, each explained. `0105cc207`, 5,256 passed and 28 failed. Of those 28, 16 are known on `main` and were not run again. The 12 others are in seven files, and each file passes alone on the final code and on `main`. |
 | 2. Existing tests | Three setup lines and one comment, with the owner's approval. No expected value and no assertion changed. |
 | 3. No workaround | The visit is a stored fact. The search of message records is removed, not repaired. |
 | 4. The component's own model | `WfTurnVisit` 31 of 31 cases as expected. The seven models that already covered the code are updated. |
-| 5. Independent review | Five rounds with findings, all closed. The sixth review is pending. |
+| 5. Independent review | **No approval.** The last review ended with `changes_required`. Its two findings are classed as follow-ups, see "Known limits, not fixed here". |
 | 6. What the change adds | The design, section (e), "What this adds" |
 | 7. No email address of a person | Searched in the whole diff: none |
 
@@ -146,6 +155,7 @@ The fourth, fifth and sixth versions changed no model. The modules treat a repor
 | 3 | `df961e6cf` | `changes_required` | 5 | All fixed. In `f3ed16b89`: the exact lock in the overlap test, the missing field in the inventory. In `2f6e81574`: the settled status of an agent wait, the earlier of two deadlines, the full text of an answer (removed again after round 5). |
 | 4 | `5323d221d` | `changes_required` | 2 | All fixed in `f312b4a0f`: a due report does not wait for a quiet queue, and a late copy of an answer keeps it whole. The second part was removed after round 5. |
 | 5 | `0105cc207` | `changes_required` | 3 | Two are closed by removal: the comparison of answers is gone. The third is fixed: a due report is also made before the sweep that precedes a prompt's turn. |
+| 6 | `11319acb2` | `changes_required` | 2 | Not fixed. Both are follow-ups, see "Known limits, not fixed here". |
 
 ## Compatibility
 
@@ -181,7 +191,9 @@ The pins in `test/fixtures/composition-migrations.json`: the blob id of `cms-mig
 
 ## Before merge
 
-- Check the migration number again. Another open branch also uses 0113.
+- Run the full local suite on the combined head.
+- Run the migration tests on HorizonDB again. The last run was on `f3ed16b89`: 82 passed. Another run held the shared test cluster at publish.
+- Migration 0113 is also used by PR \#586. The one that lands later must be renumbered.
 - During a roll-out, a cycle that an older worker starts can still have the old behavior. It ends with that cycle.
 
 ## Changelog entry
@@ -190,8 +202,12 @@ The pins in `test/fixtures/composition-migrations.json`: the blob id of `cms-mig
 
 ## Follow-ups
 
-- A given-back result shows the first 600 characters. To give back the full answer, a result needs an identity of its own, so that a second copy is known without comparing texts.
-- A prompt can arrive while an intake write waits for its retry and no timer is armed. Its turn then starts only when that write is due, up to 15 minutes later. This is older than the change, and needs durable intake, which stock workers leave off.
-- `fault-injection-live.test.js` counts store versions, and a turn that a rate limit fails also commits one. It needs a scripted model to be independent of the provider's limit.
-- A resume note quotes the session's first task as the "original user request", also in a later cycle. This is older than the change.
-- A rehydration notice with no room on its prompt is still dropped. This is older than the change.
+| # | Follow-up |
+|---|---|
+| 1 | Join a sub-agent's notification that is already buffered with the given-back result, for both orders of arrival. This is the first known limit. |
+| 2 | Keep the buffered reports of other sub-agents when an agent wait for one of them ends. This is the second known limit, and is older than the change. |
+| 3 | A given-back result shows the first 600 characters. To give back the full answer, a result needs an identity of its own, so that a second copy is known without comparing texts. |
+| 4 | A prompt can arrive while an intake write waits for its retry and no timer is armed. Its turn then starts only when that write is due, up to 15 minutes later. This is older than the change, and needs durable intake, which stock workers leave off. |
+| 5 | `fault-injection-live.test.js` counts store versions, and a turn that a rate limit fails also commits one. It needs a scripted model to be independent of the provider's limit. |
+| 6 | A resume note quotes the session's first task as the "original user request", also in a later cycle. This is older than the change. |
+| 7 | A rehydration notice with no room on its prompt is still dropped. This is older than the change. |

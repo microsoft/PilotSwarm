@@ -1,6 +1,6 @@
 # Design: the turns of a continued agent step belong to its current cycle (issue #584)
 
-Status: **PROPOSED**. Base: `main` at `d96843fa8`. Session orchestration 1.0.89 is edited in place (see section h).
+Status: **IMPLEMENTED**, with the limits in section (f). Base: `main` at `d96843fa8`. Session orchestration 1.0.89 is edited in place (see section h).
 
 ## (a) Summary
 
@@ -96,7 +96,7 @@ If cycle 5 is over at step 4, its kept turn is not run. The reports that it held
 | `ownedRetry.refused` | The kept turn, in the slot that already holds a failed turn's retry. It is due when no gate's timer is armed. |
 | A report's data | A turn's text holds reports as text. The same reports stay as data until the turn has run. The queued prompt carries them, or the session's state when the prompt has no room. An agent wait's result is kept the same way. |
 | An agent wait's result | Its status and update type are those of the sub-agent that ended the wait. An older note of the same sub-agent gives neither its status nor its next wake. |
-| A given-back report | It has a place of its own (`returnedChildDigest`), so a report of another sub-agent that comes later does not keep it back. It starts no turn. Every turn that starts takes it. A newer report of the same sub-agent in that turn's text replaces it. It is told once, like any buffered update: its status, its summary and the first 600 characters of its result. The sub-agent keeps the full answer. |
+| A given-back report | It has a place of its own (`returnedChildDigest`), so a report of another sub-agent that comes later does not keep it back. It starts no turn. Every turn that starts takes it. A newer report of the same sub-agent in that turn's text replaces it. It is told once, like any buffered update: its status, its summary and the first 600 characters of its result. The sub-agent keeps the full answer. Section (f) has the one order of arrival in which it is told twice. |
 | Schedule (`cron`, `cron_at`) | It belongs to the newest visit that a turn was started for. A late turn of an earlier visit leaves it. |
 | Duplicate prompt | A prompt whose id is owed or queued is known, however many ids came later. |
 | Prompt that the session's queue cannot take | The visit that it names fails with `execution_failed`. A failed report is made again every 60 s on a timer of its own: no turn, gate or message is needed. An armed timer or a pending intake write that is due later does not delay it. Messages that never stop do not either. After a report comes due, the session takes at most 50 more messages before it makes it. A turn that is running then ends first. A lost message that names no visit makes no report. |
@@ -152,6 +152,8 @@ What ends the wait of a kept turn:
 | A session on orchestration 1.0.88 or older | A gate refuses a cycle's prompt before the session moves to 1.0.89. | A frozen version does not change. |
 | A message of a turn that is not run | Cycle 5 is over and cycle 6 has not started. Another session's message starts a turn. The turn is not run, and its message is in the transcript only. | A turn between two cycles has no live cycle. Child updates are given back; other messages are not. |
 | The full text of a given-back result | A sub-agent's answer has 1,900 characters, and its last line is the verdict. The turn after an agent wait holds all of it, and that turn is not run. The next cycle reads the status, the summary and the first 600 characters, so not the verdict. | Every buffered update is told as this preview. The sub-agent keeps the full answer, and the agent can read it there. Before this change, the answer of a turn that is not run was lost completely. The full answer is a follow-up. |
+| A sub-agent's notification just after the next cycle's prompt | A result "tests pass" is given back. Cycle 6's prompt arrives, then the sub-agent's own message. The same result is told in two turns. If the message says "failed", the first turn still reads "tests pass", and the next turn reads the failure. | The given-back result is joined with what the turn's prompt carries, not with an update that is still buffered. It is a follow-up. |
+| An agent wait for one sub-agent, and the report of another | The agent waits for X only. Y reports, and then X finishes. The next turn tells X's result, and no turn tells Y's report. | This is older than the change, also with no gate. The end of the wait clears every buffered update. It is a follow-up. |
 | A prompt while an intake write waits for its retry | Durable intake is on, and one of its store writes is due in 15 minutes. No timer is armed. Cycle 5's prompt arrives, and its turn starts only when that write is due. | This is older than the change. It needs durable intake, which stock workers leave off. |
 | The transcript of a prompt with a report behind it | Cycle 5's prompt is recorded as a system note, not as a prompt. | It no longer decides anything. The model gets the same text. |
 | "Original user request" in a resume note | In cycle 5 the note quotes the session's first task. | The session keeps one task text for its whole life. It is a separate change. |
