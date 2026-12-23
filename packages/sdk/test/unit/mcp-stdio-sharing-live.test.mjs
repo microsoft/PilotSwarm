@@ -257,6 +257,8 @@ async function withinDeadline(work, label) {
 
 test("STDIO, live under the real CLI: who gets a server process, a refused caller reaches nothing, each call carries its own caller's credential",
     { skip: SKIP, timeout: 240_000 }, async (t) => {
+        await using teardown = new AsyncDisposableStack();
+        t.after(() => teardown.disposeAsync());
         const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-stdio-live-"));
         t.after(() => fs.rmSync(home, { recursive: true, force: true }));
         const script = path.join(home, "notes-server.mjs");
@@ -328,7 +330,6 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         }, path.join(home, "session-state"));
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
         manager.setSessionCatalog(catalog);
-        t.after(() => manager.shutdown());
 
         // Keep the actual ChildProcess objects, not CLI shims or a later process with a recycled PID.
         const children = [];
@@ -339,22 +340,41 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
                 && argv[2] === logPath && argv[3] === markerDir) children.push(child);
         };
         spawned.subscribe(track);
-        t.after(async () => {
-            spawned.unsubscribe(track);
-            const survivors = children.filter(child => child.exitCode === null && child.signalCode === null);
-            const cleanup = await Promise.allSettled(survivors.map(async child => {
-                const { promise, resolve } = Promise.withResolvers();
-                child.once("exit", resolve);
+        teardown.defer(async () => {
+            const errors = [];
+            try {
+                const shutdown = Promise.resolve().then(() => manager.shutdown()).catch(error => { errors.push(error); });
+                let timedOut = false;
                 try {
-                    child.kill("SIGKILL");
-                    await withinDeadline(promise, `cleanup of fixture child ${child.pid}`);
-                } finally {
-                    child.off("exit", resolve);
+                    await withinDeadline(shutdown, "STDIO fixture manager shutdown");
+                } catch (error) {
+                    timedOut = true;
+                    errors.push(error);
                 }
-            }));
-            const errors = cleanup.filter(r => r.status === "rejected").map(r => r.reason);
-            if (errors.length) throw new AggregateError(errors, "STDIO fixture child cleanup failed");
+                const survivors = children.filter(child => child.exitCode === null && child.signalCode === null);
+                if (survivors.length && !errors.length) errors.push(new Error("Manager shutdown left a fixture child running"));
+                const cleanup = await Promise.allSettled(survivors.map(async child => {
+                    const { promise, resolve } = Promise.withResolvers();
+                    child.once("exit", resolve);
+                    try {
+                        child.kill("SIGKILL");
+                        await withinDeadline(promise, `cleanup of fixture child ${child.pid}`);
+                    } finally {
+                        child.off("exit", resolve);
+                    }
+                }));
+                for (const result of cleanup) if (result.status === "rejected") errors.push(result.reason);
+                if (timedOut) {
+                    try { await withinDeadline(shutdown, "manager shutdown after fixture child cleanup"); }
+                    catch (error) { errors.push(error); }
+                }
+                if (errors.length) throw new AggregateError(errors, "STDIO fixture teardown failed");
+            } finally {
+                spawned.unsubscribe(track);
+            }
         });
+        // Dispose in reverse order: after the verdict, fence new fixture starts before taking a survivor snapshot.
+        teardown.defer(() => fs.rmSync(script, { force: true }));
 
         const turns = new Map();
         const results = [];
@@ -450,7 +470,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const freshRead = async (managed, caller, pid) => {
             const marker = `lifecycle_${caller}_${randomUUID().replaceAll("-", "")}`;
             const reply = await managed.runTurn(`CALLER=${marker} CALL=read_note`, { onEvent: () => {} });
-            assert.equal(reply.type, "completed", `${caller}: ${reply.message ?? reply.type}`);
+            assert.equal(reply.type, "completed", `${caller}: expected a completed fixture turn`);
             const entries = readLines(logPath).filter(e => e.event === "call" && e.caller === marker);
             assert.equal(entries.length, 1, `${caller}: expected one server record for this nonce`);
             const [entry] = entries;
@@ -486,7 +506,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             childA.off("exit", onExit);
         }
         assert.deepEqual(hostPids(sessionA), []);
-        assert.equal(manager.sessions.get(sessionB), warmB);
+        assert.ok(manager.sessions.get(sessionB) === warmB, "B changed warm session");
         const after = await freshRead(warmB, "ops", b.pid);
         assert.equal(after.instance, b.instance);
         assert.deepEqual(hostPids(sessionB), [b.pid]);
