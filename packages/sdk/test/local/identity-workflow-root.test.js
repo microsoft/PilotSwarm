@@ -474,3 +474,91 @@ it("unwinds a partially started fixture even when one stop fails, retaining both
     expect(typeof artifactDir).toBe("string");
     expect(fs.existsSync(artifactDir)).toBe(false);
 });
+
+it("R8 persisted API updates reject rebinding as a whole; ordinary owner renames still work",
+    { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        runAsMeRegistry();
+        await withFixtureResources(async cleanup => {
+            const h = cleanup.adopt(await harness(env), fixture => fixture.close());
+            const [{ default: express }, { PortalRuntime }, { createApiRouter }] = await Promise.all([
+                import("express"), import("../../../app/web/runtime.js"), import("../../../app/web/api/router.js"),
+            ]);
+            const runtime = new PortalRuntime({ store: env.store, mode: "remote" });
+            runtime.transport.client = h.client;
+            runtime.transport.mgmt = h.mgmt;
+            runtime.started = true;
+            runtime.authz = { ...runtime.authz, enforce: true };
+            const app = express();
+            app.use(express.json());
+            app.use("/api/v1", createApiRouter({ runtime, requireAuth(req, res, next) {
+                const principal = req.get("x-test-user") === "alice" ? ALICE : req.get("x-test-user") === "bob" ? BOB : null;
+                if (!principal) return res.status(401).json({ error: { code: "UNAUTHENTICATED" } });
+                req.auth = { principal, authorization: { allowed: true, role: "user" } };
+                next();
+            } }));
+            let listened = false;
+            const http = cleanup.adopt(createServer(app), server => new Promise((resolve, reject) => {
+                server.close(error => error && (listened || error.code !== "ERR_SERVER_NOT_RUNNING") ? reject(error) : resolve());
+            }));
+            http.listen(0, "127.0.0.1");
+            await once(http, "listening");
+            listened = true;
+            const patch = async (sessionId, body, user = "alice") => {
+                const response = await fetch(`http://127.0.0.1:${http.address().port}/api/v1/management/sessions/${sessionId}`, {
+                    method: "PATCH", headers: { "content-type": "application/json", "x-test-user": user },
+                    body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+                });
+                return { status: response.status, body: await response.json() };
+            };
+            const cms = `"${env.cmsSchema}"`, queue = `"${env.duroxideSchema}"`;
+            const tables = [`${cms}.sessions`, `${cms}.session_owners`, `${queue}.instances`, `${queue}.orchestrator_queue`];
+            const snapshot = async () => (await h.db.query(`SELECT ${tables.map((table, i) =>
+                `ARRAY(SELECT to_jsonb(t)::text FROM ${table} t ORDER BY 1) AS t${i}`).join(", ")}`)).rows[0];
+            const stored = async sessionId => (await h.db.query(
+                `SELECT s.title, s.identity, s.identity_binding, COALESCE(s.root_session_id, s.session_id) AS root_session_id,
+                    u.provider, u.subject FROM ${cms}.sessions s
+                    JOIN ${cms}.session_owners so ON so.session_id = s.session_id
+                    JOIN ${cms}.users u ON u.user_id = so.user_id WHERE s.session_id = $1`, [sessionId])).rows;
+            const conflict = { status: 409, body: { ok: false, code: "IDENTITY_BINDING_IMMUTABLE",
+                error: "The session identity cannot be changed.", fix: "Create a new independent session." } };
+
+            for (const identityId of ["user", "default"]) {
+                const sessionId = randomUUID();
+                await h.client.createSession({ sessionId, owner: ALICE, identityId });
+                const title = `owner-renamed-${identityId}`;
+                const ordinary = await patch(sessionId, { title });
+                expect(ordinary.status, JSON.stringify(ordinary)).toBe(200);
+                const expected = [{
+                    title, identity: identityId, identity_binding: identityId === "user" ? "owner-token-broker" : "ambient",
+                    root_session_id: sessionId, provider: ALICE.provider, subject: ALICE.subject,
+                }];
+                expect(await stored(sessionId), "the ordinary rename actually reached PostgreSQL").toEqual(expected);
+                const before = await snapshot();
+                const other = identityId === "user" ? "default" : "user";
+                for (const selector of [
+                    { identity: other }, { identity: identityId }, { identity: null }, { identity: "" },
+                    { options: { identityId: other } }, { patch: { identityId: other } }, { input: { identityId: other } },
+                ]) {
+                    expect(await patch(sessionId, { title: "must-not-apply", ...selector })).toEqual(conflict);
+                    expect(await stored(sessionId)).toEqual(expected);
+                    expect(await snapshot(), "no partial rename, owner change, session or queued work").toEqual(before);
+                }
+                expect(await patch(sessionId, { title: "must-not-apply", identity: other, owner: BOB })).toEqual({
+                    status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_INVALID",
+                        error: "The caller cannot set the session owner or credentials.",
+                        fix: "Send only the logical identity and ordinary create options." },
+                });
+                expect(await snapshot()).toEqual(before);
+                if (identityId === "user") {
+                    const hidden = await patch(sessionId, { title: "must-not-apply", identity: other }, "bob");
+                    expect(hidden.status).toBe(404);
+                    expect(hidden.body.code).toBe("NOT_FOUND");
+                    expect(await snapshot(), "another principal neither learns a binding conflict nor changes storage").toEqual(before);
+                }
+                const finalTitle = `${title}-after-refusals`;
+                expect((await patch(sessionId, { title: finalTitle })).status).toBe(200);
+                expect(await stored(sessionId)).toEqual([{ ...expected[0], title: finalTitle }]);
+            }
+        });
+    });
