@@ -1,6 +1,6 @@
 # Issue \#590 Design Spec: a sent prompt stays on screen
 
-> **Status:** Proposed · **Base:** `microsoft/PilotSwarm` `origin/main` @ `d96843fa8` · **Owner:** `@affandar`
+> **Status:** Implemented, with five known defects (see section f) · **Base:** `microsoft/PilotSwarm` `origin/main` @ `d96843fa8` · **Owner:** `@affandar`
 
 ## (a) Summary
 
@@ -75,8 +75,8 @@ Path C in detail:
 | State when the page died | After the reload |
 |---|---|
 | The server accepted the prompt | It is shown as queued. It is not sent again. |
-| The answer to the send was lost | It is shown as pending, with a notice. It is never sent again by itself. When its receipt arrives, it moves to the transcript. Otherwise the user can cancel it and send it again. |
-| It waited behind another send and was never sent | It is sent once. |
+| The answer to the send was lost | It is shown as pending, with a notice. It is never sent again by itself. When its receipt arrives, it moves to the transcript. Otherwise the user can cancel it and send it again. Known defect 2 in section (f) applies here. |
+| It waited behind another send and was never sent | It is sent after the reload. Known defects 1, 4 and 5 in section (f) apply here. |
 | The receipt is already stored | Only the transcript shows it. |
 | A cancel was under way | It is shown as queued until the server confirms the cancel. |
 
@@ -87,6 +87,18 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 **Panels.** The portal can show several sessions side by side in panels. A panel and the main chat share the strip, but each has its own transcript. The first one that shows a prompt gives its receipt to the others, so the prompt moves to every transcript at once. Each then reads what it still misses.
 
 ## (f) What the fix does not cover
+
+**Known defects.** The third review found them, and a probe confirmed each one on the reviewed code. They are not fixed, because the review rounds had ended and no reviewer would have read a further change.
+
+| # | Defect | Example |
+|---|---|---|
+| 1 | A restored prompt that was never sent can be sent twice | Its session is open only in a panel. The main controller's send is still out when any event reaches the panel. The panel sends the prompt too, with the same message id. The server normally drops the second copy. |
+| 2 | A failed cancel of a send whose answer was lost looks successful | The network fails during the cancel. The prompt leaves the strip, and the status says "Cancelled pending prompt". The original can still run. |
+| 3 | A new session can get a hole in its transcript | The first read returns events 52 to 251. Live event 1 arrives during that read. Events 2 to 51 stay hidden until a page reload. |
+| 4 | A closed page can still send a restored prompt | The controller stops within 10 ms after it restored a prompt that was never sent. Its send timer still runs. |
+| 5 | A restored prompt that was never sent gets two receipt reads | It still waits 10 seconds after the reload. Two timers read the latest 50 receipts. |
+
+**Limits.** These cases are outside this change:
 
 | Case | Example |
 |---|---|
@@ -162,7 +174,7 @@ Extra reads, all over existing routes:
 | A read failed, or stopped at a full page | The same, from where it stopped | Once for each catalog poll (4 s) until it succeeds |
 | A live event overtook a full page | The next pages | 5 pages of 200, then one history load |
 | The stream was silent for 10 s and the session row changed | The same as the re-check | Once for each row change |
-| A kept prompt is shown again and still waits 10 s later | The latest 50 receipts, as after a normal send | Once for each such prompt; not repeated |
+| A kept prompt is shown again and still waits 10 s later | The latest 50 receipts, as after a normal send | Once for each such prompt; twice for one that was never sent (known defect 5) |
 | A read without a position returns a full page, and the transcript holds an earlier event | One history load | Once |
 | A session is opened or removed | The keys of `sessionStorage` | No network |
 
