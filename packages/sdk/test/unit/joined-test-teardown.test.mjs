@@ -96,3 +96,58 @@ test("failed acquisition preserves its error without releasing an unacquired res
     await assert.rejects(scope.acquire(() => { throw failure; }, () => assert.fail("no resource was acquired")),
         error => error === failure);
 });
+
+test("aborted cleanup reports its failure once even when both disposal paths join it", async () => {
+    const controller = new AbortController();
+    const diagnostics = [];
+    let after;
+    const scope = createJoinedTestTeardown({
+        signal: controller.signal,
+        after: fn => { after = fn; },
+        diagnostic: message => { diagnostics.push(message); },
+    });
+    const failure = new AggregateError([new Error("late child"), new Error("shutdown deadline")], "cleanup failed");
+    scope.defer(() => { throw failure; });
+    controller.abort(new Error("test timeout"));
+    await assert.rejects(after(), error => error === failure);
+    await assert.rejects(scope[Symbol.asyncDispose](), error => error === failure);
+    assert.equal(diagnostics.length, 1);
+    assert.match(diagnostics[0], /late child/);
+    assert.match(diagnostics[0], /shutdown deadline/);
+});
+
+test("shutdown joins an opening client and closes it before dependencies are released", async () => {
+    const { shutdownAfterPending } = await import("../helpers/joined-test-teardown.mjs");
+    const opening = Promise.withResolvers();
+    const firstShutdown = Promise.withResolvers();
+    const events = [];
+    const clients = ["original"];
+    let calls = 0;
+    const pending = opening.promise.then(() => {
+        clients.push("late");
+        events.push("client opened");
+    });
+    const cleanup = shutdownAfterPending(async () => {
+        events.push(`shutdown ${++calls}`);
+        clients.length = 0;
+        if (calls === 1) firstShutdown.resolve();
+    }, pending).then(() => { events.push("dependencies closed"); });
+    await firstShutdown.promise;
+    opening.resolve();
+    await cleanup;
+    assert.deepEqual(events, ["shutdown 1", "client opened", "shutdown 2", "dependencies closed"]);
+    assert.deepEqual(clients, []);
+});
+
+test("failed opening still receives final shutdown and preserves both failures", async () => {
+    const { shutdownAfterPending } = await import("../helpers/joined-test-teardown.mjs");
+    const openingError = new Error("opening failed");
+    const shutdownError = new Error("initial shutdown failed");
+    let calls = 0;
+    const pending = Promise.reject(openingError);
+    await assert.rejects(shutdownAfterPending(async () => {
+        if (++calls === 1) throw shutdownError;
+    }, pending), error => error instanceof AggregateError
+        && error.errors.includes(openingError) && error.errors.includes(shutdownError));
+    assert.equal(calls, 2);
+});

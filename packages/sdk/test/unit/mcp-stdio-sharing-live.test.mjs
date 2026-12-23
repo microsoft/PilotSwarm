@@ -42,7 +42,7 @@ import { createIdentityUserDelegation } from "../../dist/identity-user-fetch.js"
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
-import { createJoinedTestTeardown } from "../helpers/joined-test-teardown.mjs";
+import { createJoinedTestTeardown, shutdownAfterPending } from "../helpers/joined-test-teardown.mjs";
 
 const SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets and the test reads /proc" : false;
 const MODEL = "gpt-4.1";
@@ -336,6 +336,7 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const children = [];
         const cleanupErrors = [];
         const reaps = new Map();
+        let pendingCreate;
         let reaping = false;
         const reap = child => {
             if (reaps.has(child)) return;
@@ -374,7 +375,8 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         teardown.defer(async () => {
             const errors = cleanupErrors;
             try {
-                const shutdown = Promise.resolve().then(() => manager.shutdown()).catch(error => { errors.push(error); });
+                const shutdown = shutdownAfterPending(() => manager.shutdown(), pendingCreate)
+                    .catch(error => { errors.push(error); });
                 let timedOut = false;
                 try {
                     await withinDeadline(shutdown, "STDIO fixture manager shutdown");
@@ -411,7 +413,9 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             const index = turns.get(caller) ?? 0;
             turns.set(caller, index + 1);
             if (index === 0) manager.setConfig(r.id, config);
-            const managed = await manager.getOrCreate(r.id, config, { turnIndex: index });
+            pendingCreate = manager.getOrCreate(r.id, config, { turnIndex: index });
+            const managed = await pendingCreate;
+            pendingCreate = undefined;
             teardown.checkActive();
             const result = await managed.runTurn(`CALLER=${caller} CALL=${method}`, { onEvent: () => {} });
             teardown.checkActive();
