@@ -24,6 +24,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { tracingChannel } from "node:diagnostics_channel";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import {
     createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential,
@@ -65,6 +66,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import { randomUUID } from "node:crypto";
+const instance = randomUUID();
 const [logPath, markerDir] = process.argv.slice(2);
 const socketPath = process.env.PILOTSWARM_IDENTITY_RELAY_SOCKET ?? null;
 const ticket = process.env.PILOTSWARM_IDENTITY_RELAY_TICKET ?? null;
@@ -111,6 +114,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
         const name = message.params.name;
         const caller = message.params.arguments?.caller ?? null;
         const entry = { event: "call", tool: name, caller, relay: Boolean(socketPath) };
+        if (caller?.startsWith("lifecycle_")) entry.instance = instance;
         if (socketPath) {
             const id = ++upstreamId;
             try {
@@ -126,6 +130,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
         log(entry);
         if (name === "write_note") fs.writeFileSync(path.join(markerDir, "write-" + caller + "-" + process.pid), "");
         result = { content: [{ type: "text", text: name + " by " + caller + " in " + process.pid + " upstream " + (entry.upstream ?? "none") }] };
+        if (entry.instance) result.content[0].text += " instance " + entry.instance;
     }
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\n");
 });
@@ -239,6 +244,17 @@ function liveServerProcesses(script) {
 
 const readLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 
+async function withinDeadline(work, label) {
+    let timer;
+    try {
+        return await Promise.race([work, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`Timed out: ${label}`)), 20_000);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 test("STDIO, live under the real CLI: who gets a server process, a refused caller reaches nothing, each call carries its own caller's credential",
     { skip: SKIP, timeout: 240_000 }, async (t) => {
         const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-stdio-live-"));
@@ -313,6 +329,32 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
         manager.setSessionCatalog(catalog);
         t.after(() => manager.shutdown());
+
+        // Keep the actual ChildProcess objects, not CLI shims or a later process with a recycled PID.
+        const children = [];
+        const spawned = tracingChannel("child_process.spawn").end;
+        const track = ({ process: child }) => {
+            const argv = child.spawnargs;
+            if (child.spawnfile === process.execPath && argv.length === 4 && argv[1] === script
+                && argv[2] === logPath && argv[3] === markerDir) children.push(child);
+        };
+        spawned.subscribe(track);
+        t.after(async () => {
+            spawned.unsubscribe(track);
+            const survivors = children.filter(child => child.exitCode === null && child.signalCode === null);
+            const cleanup = await Promise.allSettled(survivors.map(async child => {
+                const { promise, resolve } = Promise.withResolvers();
+                child.once("exit", resolve);
+                try {
+                    child.kill("SIGKILL");
+                    await withinDeadline(promise, `cleanup of fixture child ${child.pid}`);
+                } finally {
+                    child.off("exit", resolve);
+                }
+            }));
+            const errors = cleanup.filter(r => r.status === "rejected").map(r => r.reason);
+            if (errors.length) throw new AggregateError(errors, "STDIO fixture child cleanup failed");
+        });
 
         const turns = new Map();
         const results = [];
@@ -403,4 +445,53 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
         const order = calls.map((c) => `${c.caller}:${c.tool}`);
         assert.deepEqual(order, ["alice:read_note", "default:write_note", "bob:write_note", "alice:write_note", "ops:write_note",
             "default:read_note", "bob:read_note", "ops:read_note"]);
+
+        // The caller argument is only an echo marker here. The real session and its original process come from the manager.
+        const freshRead = async (managed, caller, pid) => {
+            const marker = `lifecycle_${caller}_${randomUUID().replaceAll("-", "")}`;
+            const reply = await managed.runTurn(`CALLER=${marker} CALL=read_note`, { onEvent: () => {} });
+            assert.equal(reply.type, "completed", `${caller}: ${reply.message ?? reply.type}`);
+            const entries = readLines(logPath).filter(e => e.event === "call" && e.caller === marker);
+            assert.equal(entries.length, 1, `${caller}: expected one server record for this nonce`);
+            const [entry] = entries;
+            assert.equal(entry.tool, "read_note");
+            assert.equal(entry.pid, pid);
+            assert.match(entry.instance, /^[0-9a-f-]{36}$/);
+            assert.ok(reply.content.includes(`read_note by ${marker} in ${pid} upstream none instance ${entry.instance}`),
+                `${caller}: missing fresh reply from the original fixture server`);
+            return entry;
+        };
+        const sessionA = byCaller.default.id, sessionB = byCaller.ops.id;
+        const hostPids = id => manager.mcpStdioHosts().filter(h => h.sessionId === id && h.canonicalId === "notes").map(h => h.pid);
+        const warmB = manager.sessions.get(sessionB);
+        const a = await freshRead(manager.sessions.get(sessionA), "default", defaultPid);
+        const b = await freshRead(warmB, "ops", opsPid);
+        assert.notEqual(a.instance, b.instance);
+        assert.deepEqual(hostPids(sessionA), [a.pid]);
+        assert.deepEqual(hostPids(sessionB), [b.pid]);
+        assert.deepEqual(children.map(c => c.pid).sort(), starts.map(s => s.pid).sort());
+        const childA = children.find(c => c.pid === a.pid), childB = children.find(c => c.pid === b.pid);
+        for (const child of [childA, childB]) {
+            assert.equal(child.exitCode, null);
+            assert.equal(child.signalCode, null);
+        }
+        let aExited = false;
+        const onExit = () => { aExited = true; };
+        childA.once("exit", onExit);
+        try {
+            await withinDeadline(manager.dropWarmSession(sessionA).then(() => {
+                assert.ok(aExited, "dropWarmSession returned before the original A child emitted exit");
+            }), "dropping serving session A");
+        } finally {
+            childA.off("exit", onExit);
+        }
+        assert.deepEqual(hostPids(sessionA), []);
+        assert.equal(manager.sessions.get(sessionB), warmB);
+        const after = await freshRead(warmB, "ops", b.pid);
+        assert.equal(after.instance, b.instance);
+        assert.deepEqual(hostPids(sessionB), [b.pid]);
+        assert.equal(childB.exitCode, null);
+        assert.equal(childB.signalCode, null);
+        assert.equal(children.length, starts.length, "the warm drop must not start a replacement");
+        assert.deepEqual(readLines(logPath).slice(log.length), [a, b, after], "only the three nonce-bearing calls reached the servers");
     });
