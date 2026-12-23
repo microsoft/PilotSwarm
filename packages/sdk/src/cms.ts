@@ -17,6 +17,8 @@ import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-r
 import { ProviderStore } from "./provider-store.js";
 import { FeatureStore } from "./feature-store.js";
 import { MotdStore } from "./motd-store.js";
+import { WebhookStore } from "./webhook-store.js";
+import { redactWebhookCapabilities } from "./webhook-validation.js";
 import { isSystemSessionSharingRefusal, systemSessionProtectedError, systemSessionSharingError, type SessionOwnerInfo, type SessionSummaryState, type TurnControlKind, type TurnControlAddResult, type TurnStartResult, type TurnLookInput, type TurnLookRow, type TurnEndKind, type TurnEndOptions, type TurnEndResult, type TurnControl, type TurnStartRecord } from "./types.js";
 import type { MessageSender } from "./message-sender.js";
 import { TurnControlUnavailableError } from "./turn-control-contract.js";
@@ -1018,6 +1020,7 @@ export interface SessionCatalog {
     readonly providers?: ProviderStore;
     readonly features?: FeatureStore;
     readonly motds?: MotdStore;
+    readonly webhooks?: WebhookStore;
 
     /** Per-slot canvas cache (migration 0045); optional so test doubles need not implement it. */
     upsertSessionCanvas?(sessionId: string, slot: number, name: string | null, latestRev: number, sizeBytes: number | null): Promise<void>;
@@ -1722,6 +1725,7 @@ export class PgSessionCatalog implements SessionCatalog {
     private _providers: ProviderStore;
     readonly features: FeatureStore;
     readonly motds: MotdStore;
+    readonly webhooks: WebhookStore;
     /** Connection settings of the pool, without pool-only fields: reused for the turn-control LISTEN client. */
     private listenConfig: Record<string, unknown> | null = null;
 
@@ -1731,6 +1735,7 @@ export class PgSessionCatalog implements SessionCatalog {
         this._providers = new ProviderStore(pool, schema);
         this.features = new FeatureStore(pool, schema);
         this.motds = new MotdStore(pool, schema);
+        this.webhooks = new WebhookStore(pool, schema);
     }
 
     /**
@@ -2865,7 +2870,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
         await this.pool.query(
             `SELECT ${this.sql.fn.recordEvents}($1, $2, $3)`,
-            [sessionId, JSON.stringify(events), workerNodeId ?? null],
+            [sessionId, redactWebhookCapabilities(JSON.stringify(events)), workerNodeId ?? null],
         );
     }
 

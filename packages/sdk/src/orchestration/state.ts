@@ -11,6 +11,8 @@ import type {
     TurnAction,
     LateSteer,
 } from "../types.js";
+import type { PendingSignalWait, SignalRaceOutcome } from "../session-signals.js";
+import { SIGNAL_DEDUP_LIMIT } from "../session-signals.js";
 import { cloneContextUsage, validClientMessageIds } from "./utils.js";
 import {
     restoreIntakeArrivalPending, restoreIntakeRetryInvocationId, restoreIntakeState,
@@ -24,7 +26,7 @@ export interface ActiveTimer {
     deadlineMs: number;
     originalDurationMs: number;
     reason: string;
-    type: "wait" | "cron" | "cron_at" | "idle" | "agent-poll" | "input-grace" | "workspace_retry";
+    type: "wait" | "cron" | "cron_at" | "idle" | "agent-poll" | "input-grace" | "workspace_retry" | "signal-timeout";
     shouldRehydrate?: boolean;
     waitPlan?: { shouldDehydrate: boolean; resetAffinityOnDehydrate: boolean; preserveAffinityOnHydrate: boolean };
     content?: string;
@@ -36,6 +38,8 @@ export interface ActiveTimer {
     budget?: boolean;
     /** 1.0.80: the gate that created this wait. Read with timerGate(), which falls back to `budget`. */
     gate?: "budget" | "workspace";
+    /** 1.0.89: waitId bound to a signal-timeout timer so stale fires are ignored. */
+    waitId?: string;
 }
 
 export type ShutdownMode = NonNullable<OrchestrationInput["pendingShutdown"]>["mode"];
@@ -289,6 +293,16 @@ export interface DurableSessionState {
      * (workflow-turn-failure.ts): null when none is owed. Carried by every continue-as-new while owed.
      */
     workflowTurnFailure: WorkflowTurnFailureReport | null;
+
+    // ── Durable signals (1.0.89) ─────────────────────────────────
+    /** Active `wait_for_signal` or `wait_for_any` park. */
+    pendingSignalWait: PendingSignalWait | null;
+    /** True while `wait_for_signal` is suspended for an interrupting turn. */
+    signalWaitInterrupted: boolean;
+    /** Recently accepted signal IDs for idempotency deduplication (max 128). */
+    recentSignalIds: string[];
+    /** Most recent `wait_for_any` race resolution outcome. */
+    lastSignalRaceOutcome: SignalRaceOutcome | null;
 }
 
 /**
@@ -488,6 +502,8 @@ export interface DurableSessionRuntime {
     ownedRetryAttempt?: { retryCount: number; thrownTurnKey: string | null };
     /** 1.0.83 (design 5.5): the attempt in flight that carries the invocation, and what it reported so far; null when it carries none. */
     intakeAttempt?: { invocationId: string; dispatch: IntakeAttemptDispatch | null } | null;
+    /** 1.0.89: set by drain() when MAX_DRAIN_PER_TURN was hit during a signal wait, so decide() re-drains for queued Stop/cancel first. */
+    signalDrainPending?: boolean;
 }
 
 // ─── Constants ──────────────────────────────────────────────
@@ -825,6 +841,15 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         ownedRetry,
         intakeArrivalPending: restoreIntakeArrivalPending((input as IntakeCarryingInput).intakeArrivalPending),
         workflowTurnFailure: restoreWorkflowTurnFailure((input as { workflowTurnFailure?: unknown }).workflowTurnFailure),
+
+        pendingSignalWait: input.pendingSignalWait
+            ? { ...input.pendingSignalWait, names: [...input.pendingSignalWait.names] }
+            : null,
+        signalWaitInterrupted: input.signalWaitInterrupted === true,
+        recentSignalIds: normalizeRecentClientMessageIds(input.recentSignalIds, SIGNAL_DEDUP_LIMIT),
+        lastSignalRaceOutcome: input.lastSignalRaceOutcome
+            ? { ...input.lastSignalRaceOutcome, losers: { ...input.lastSignalRaceOutcome.losers } }
+            : null,
     };
 }
 

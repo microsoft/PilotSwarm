@@ -11,7 +11,9 @@
       "AllowGracefulStop",
       "AllowRunCancel",
       "FailEndBranch",
-      "OrderByNodeOrdinalOnly"
+      "OrderByNodeOrdinalOnly",
+      "AllowChildWf",
+      "ChildWfCancel"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -60,7 +62,9 @@
       "AckLost",
       "Reconcile",
       "AllowLoss",
-      "NoteLoss"
+      "NoteLoss",
+      "AllowChildWf",
+      "ChildWfCancel"
     ],
     "lists": "block",
     "deadlockFirst": false

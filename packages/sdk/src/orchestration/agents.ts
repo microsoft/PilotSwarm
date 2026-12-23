@@ -12,6 +12,7 @@ import {
     queueFollowup,
     writeCommandResponse,
 } from "./lifecycle.js";
+import { cancelSignalWait } from "./signals.js";
 import {
     MAX_NESTING_LEVEL,
     MAX_SUB_AGENTS,
@@ -1229,6 +1230,13 @@ export function* handleSubAgentAction(
             }
 
             ctx.traceInfo(`[orch] wait_for_agents: waiting for ${targetIds.length} agents`);
+            if (state.pendingSignalWait) {
+                yield* cancelSignalWait(runtime, {
+                    winner: "cancel",
+                    reason: "Replaced by wait_for_agents",
+                    publishIdle: false,
+                });
+            }
             state.waitingForAgentIds = targetIds;
 
             const agentPollNow: number = yield ctx.utcNow();

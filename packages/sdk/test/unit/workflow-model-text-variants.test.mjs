@@ -68,13 +68,13 @@ test("G-1: inside a Workflow the guidance has one sentence for the definition pa
             .replace(` ${REQUEST_SENTENCE} ${WORKFLOW_PERSON_CONTROL_GUIDANCE}`, "")}`);
 });
 
-test("G-1 (wiring): a session inside a Workflow carries the inside guidance; a session outside every Workflow, the full guidance", () => {
+test("G-1 (wiring): a session inside a Workflow carries the full Workflow guidance (Issue #570 Option A)", () => {
     const manager = new SessionManager(undefined, null, { frameworkBasePrompt: "Legacy base." });
     for (const version of [BASE_V1, BASE_V2]) {
         const inside = JSON.stringify(manager._buildSystemMessage("inside", { baseAgentPolicy: version, workflowMilestoneTurn: true,
             workflowInsideWorkflow: true, workflowAgentChild: true, workflowContext: "on" }));
-        assert.ok(inside.includes(WORKFLOW_INSIDE_GUIDANCE), version.version);
-        assert.ok(!inside.includes("workflow_definition") && !inside.includes("Definitions belong to this session"), version.version);
+        assert.ok(!inside.includes(WORKFLOW_INSIDE_GUIDANCE), version.version);
+        assert.ok(inside.includes("workflow_definition") && inside.includes("Definitions belong to this session"), version.version);
         const outside = JSON.stringify(manager._buildSystemMessage("outside", { baseAgentPolicy: version, workflowMilestoneTurn: true,
             workflowContext: "on" }));
         assert.ok(!outside.includes(WORKFLOW_INSIDE_GUIDANCE) && outside.includes("Definitions belong to this session"), version.version);
@@ -100,10 +100,10 @@ test("G-2: read_workflow names update_workflow recover only where update_workflo
     assert.equal(readWorkflowToolSpec({ milestone: true, testMode: true }), READ_WORKFLOW_MILESTONE_TOOL_SPEC);
 });
 
-test("G-2 (wiring): a session inside a Workflow is declared read_workflow without update_workflow recover", () => {
+test("G-2 (wiring): a session inside a Workflow is declared update_workflow and read_workflow with update_workflow recover", () => {
     const inside = ManagedSession.subAgentToolDefs({ workflowMilestone: true, workflowAgentChild: true, workflowInsideWorkflow: true });
-    assert.equal(named(inside, "update_workflow"), undefined);
-    assert.ok(!named(inside, "read_workflow").description.includes("update_workflow"), named(inside, "read_workflow").description);
+    assert.ok(named(inside, "update_workflow"));
+    assert.ok(named(inside, "read_workflow").description.includes("update_workflow recover"), named(inside, "read_workflow").description);
     const outside = ManagedSession.subAgentToolDefs({ workflowMilestone: true });
     assert.ok(named(outside, "read_workflow").description.includes("update_workflow recover"));
 });

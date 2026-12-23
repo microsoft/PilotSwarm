@@ -656,7 +656,7 @@ function shouldPreserveSessionStatus(previousSession, nextSession) {
 // pause reason with a newer status can change composer routing and controls.
 const SESSION_STATUS_FIELDS = new Set([
     "status", "statusVersion", "updatedAt", "orchestrationStatus",
-    "pendingQuestion", "waitReason", "pauseState", "error", "result",
+    "pendingQuestion", "waitReason", "waitKind", "signalWait", "pauseState", "error", "result",
 ]);
 
 function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
@@ -686,6 +686,12 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             merged = { ...(previousSession || {}) };
         }
         merged[key] = value;
+    }
+    if (!preserveStatus && nextSession?.status && nextSession.status !== "waiting"
+        && (merged.waitKind !== undefined || merged.signalWait != null)) {
+        if (merged === previousSession) merged = { ...(previousSession || {}) };
+        merged.waitKind = undefined;
+        merged.signalWait = null;
     }
     return merged;
 }
@@ -4172,7 +4178,7 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
             return { ...state, admin: { ...state.admin, section } };
         }
@@ -4454,6 +4460,42 @@ function baseReducer(state, action) {
                     };
                 }
             }
+            return {
+                ...state,
+                files: {
+                    ...state.files,
+                    bySessionId,
+                },
+            };
+        }
+
+        case "files/invalidatePreview": {
+            // One file's bytes changed: drop its cached preview so the next view reads it again.
+            const current = state.files.bySessionId[action.sessionId];
+            if (!current?.previews || !action.filename || !(action.filename in current.previews)) return state;
+            const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
+            const { [action.filename]: _dropped, ...previews } = current.previews;
+            bySessionId[action.sessionId] = { ...current, previews };
+            return {
+                ...state,
+                files: {
+                    ...state.files,
+                    bySessionId,
+                },
+            };
+        }
+
+        case "files/entryRefreshed": {
+            // Fresh metadata for one file whose bytes changed: replace its row, keep the others.
+            const fresh = normalizeArtifactEntries([action.entry])[0];
+            const current = state.files.bySessionId[action.sessionId];
+            if (!fresh || !Array.isArray(current?.entries)) return state;
+            const entries = normalizeArtifactEntries(current.entries);
+            const index = entries.findIndex((item) => item.filename === fresh.filename);
+            if (index < 0) return state;
+            entries[index] = { ...entries[index], ...fresh };
+            const bySessionId = cloneFilesBySessionId(state.files.bySessionId);
+            bySessionId[action.sessionId] = { ...current, entries };
             return {
                 ...state,
                 files: {

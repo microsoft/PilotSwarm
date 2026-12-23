@@ -385,27 +385,49 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   opens the Start form for the revision shown (a definition being edited is
   saved and started in one step); publishing alone has no key.
 - **Inside a Workflow** (an agent node's agent session and its sub-agents), sessions
-  get no definition tools: `workflow_definition` and `update_workflow` are not
-  declared, and the server refuses them and `spawn_workflow`
-  (`WORKFLOW_DEFINITION_TOOLS_REFUSED`).
-  No other registry gives them either: such a session is offered no MCP
-  server's `spawn_workflow` or `update_workflow` (for example the PilotSwarm
-  MCP server's person-mode `update_workflow`), and a call of one is refused.
-  A person's workflow command (management client, Web API
-  `originatingSessionId`, MCP `originating_session_id` or an MCP server
-  started with `PILOTSWARM_ORIGINATING_SESSION_ID`) that names the session it
-  comes from is refused a definition operation (`replace_definition`,
-  `publish`, `publish_and_start`, `start`) when that session is inside a
-  Workflow (403 `WORKFLOW_DEFINITION_TOOLS_REFUSED`). Known limit: a caller
-  that holds a person's credential and names no session acts as that person;
-  the server cannot tell. A parent asked by its child to change a definition
-  must decide on its own.
-  Any other session may hand prescriptive work to a Workflow; the base
-  guidance says so. Nothing goes past effective level 2: the first Workflow in
-  a delegation segment is free (`+0`), each later Workflow and each sub-agent
-  is `+1`, an agent step sits at its Workflow's level (`+0`), and top-level
-  platform system sessions and their system children reset their segment root
-  to `0`. Every refusal states this rule in plain words.
+  get the built-in Workflow tools (`workflow_definition`, `update_workflow`,
+  `read_workflow`, `send_workflow_input`) and normal Workflow guidance for
+  their **own** definitions and Workflows. The earlier blanket ban aimed to stop
+  three main cases (plus external person edits): (1) a step changing the
+  definition it runs in, (2) a recursive loop of Workflows starting Workflows,
+  and (3) a child asking its parent to change a definition. Only (2) is stopped
+  by depth and budget (`effectiveLevel <= 2` and `CHILD_LIMIT = 100`); (1) and
+  (3) are stopped by pinned revisions, ownership isolation, and person-route
+  guards:
+  - Enclosing and ancestor Workflows stay read-only (`authorizeWorkflowAccess`
+    grants `agent_step` read-only; `definitionOf` scopes to
+    `ownerSessionId === callerSessionId`), a running Workflow keeps its pinned
+    revision, and `approval_respond` stays refused (`FORBIDDEN`) whenever
+    `agentRoot` is non-null.
+  - Depth and width stay bounded by `effectiveLevel <= 2`
+    (`WORKFLOW_NESTING_LIMIT`) and the shared 100-child budget (`CHILD_LIMIT`).
+    Verified depth paths:
+    - Direct specialist step: `parent (0) -> W1 (0, free) -> step (0) -> W2 (1) -> step (1) -> sub-agent (2)`
+      (or `W2 (1) -> spawn W3 (2) -> step (2)`).
+    - Spawned specialist: `parent (0) -> W1 (0, free) -> step (0) -> specialist (1) -> W2 (2) -> step (2)`
+      (steps of `W2` sit at level 2 and cannot delegate further).
+  - Nested endings: outer `pause` leaves running nested Workflows running;
+    an aborted `session: continue` visit (timeout or branch cut while the outer
+    run stays active) cancels active direct child Workflows owned by that step
+    session (any concurrent in-flight Start committing after that list is still
+    cancelled when the step session ends); when any step session or sub-agent
+    ends (`completed`, `cancelled`, or `failed`), the CMS trigger
+    `workflow_on_owner_session_ended` cancels its active direct child Workflows
+    (and soft-deletes them on owner deletion), while `beginGracefulShutdown`
+    cascades `done`/`cancel` to spawned sub-agents whose own terminal state
+    cancels their Workflows.
+  - Person-mode MCP and HTTP definition routes remain refused inside a Workflow:
+    no MCP server's `spawn_workflow`, `update_workflow`, `workflow_definition`,
+    `create_session_for_workflow`, or `send_workflow_input` is offered or
+    permitted, and any person-mode API/MCP call carrying an inside-Workflow
+    `originatingSessionId` is refused (403 `WORKFLOW_DEFINITION_TOOLS_REFUSED`).
+    External person definition writes targeting an inside-Workflow session stay
+    refused (403 `WORKFLOW_HUMAN_INPUT_DENIED`). Known limit: a caller that
+    holds a person's credential and names no session acts as that person. A
+    parent asked by its child to change a definition must decide on its own.
+  - Workspace pinning (`set_session_workspace` hidden, explicit `workspace`
+    refused on `spawn_agent` and `workflow_definition start`) and title locking
+    (`SESSION_TITLE_REFUSED`) remain enforced inside a Workflow.
 - **Test mode is hidden** (see [Test mode (hidden)](#test-mode-hidden)).
 
 ## A definition belongs to the session (stage 2.1)
@@ -443,13 +465,13 @@ person's included (failing closed on missing or broken lineage); the fallback
 `captureSpawnToolsV1` activity with no orchestration version change. A
 session's sub-agents (pending or running) and its active Workflows (a live run
 admitted, running or paused, or a Start claimed and not admitted yet) share one
-budget of 50 (`CHILD_LIMIT`, 429). `spawn_agent` and Start count it with the
+budget of 100 (`CHILD_LIMIT`, 429). `spawn_agent` and Start count it with the
 same rule, under an exclusive lock on the session, in the transaction that
-makes the child, so two at the same moment cannot both take the 50th place.
+makes the child, so two at the same moment cannot both take the 100th place.
 Workflows are always on, so this budget always applies.
 System children are not counted, and a system child is created without the
 atomic budget; a calling system agent is not exempt: its `spawn_agent` is still
-refused once its counted children reach 50.
+refused once its counted children reach 100.
 
 **Models of agent nodes (OF-S2-7).** A definition never names a model,
 reasoning effort or context tier (a `model` key stays `WORKFLOW_FIELD_UNKNOWN`),
@@ -899,8 +921,10 @@ A package can ship Workflow Definitions as top-level entries
   and `start` with its `<package>/<name>` attaches it the first time (`update:
   true`: the newer version) and starts exactly that revision. A save of one is
   refused (`DEFINITION_LOCKED`).
-- An agent step may not use an agent that names definitions
-  (`AGENT_HAS_WORKFLOWS`, at save and at Start).
+- An agent step may use a packaged agent that names definitions
+  (`workflows:` in its front matter). The step runs at its Workflow's level
+  (e.g. level 0 for a top-level Workflow), so the specialist's own Workflow
+  runs at level 1 and its steps can still delegate one level down.
 
 ## Example
 
@@ -1769,10 +1793,10 @@ and a person can send workflow commands.
   `workflow_definition`, `update_workflow`, `read_workflow` and
   `send_workflow_input` (and `respond_session_request` on a 1.0.83 turn), and
   its base instructions carry the Workflow guidance. `spawn_workflow` is no
-  longer declared. The exceptions are unchanged: the tuner gets no workflow
-  tool; a session inside a Workflow gets no definition tools
-  (`workflow_definition`, `update_workflow`); an agent node's agent session also gets
-  `complete_workflow_node` and its node's tool limit.
+  longer declared. The tuner still gets no workflow tool; a session inside a
+  Workflow gets the built-in Workflow tools for its own Workflows (keeping
+  person-mode MCP definition routes blocked and workspace pinned); an agent
+  node's agent session also gets `complete_workflow_node` and its node's tool limit.
 - The compact guidance teaches the full engine, names
   every state type (`script`, `wait`, `approval`, `messaging` with `mode: send`,
   `request` or `receive`, `agent`, `parallel`, `terminal`; "there is no

@@ -9,7 +9,7 @@ import { clipDescription } from "../skills.js";
  */
 export const WORKFLOW_DECISION_GUIDANCE = "Save flags and Start refuses Decision states without an eligible Cluster Decision Default.";
 
-/** The guidance's paragraphs on writing and starting definitions: a session inside a Workflow has none of it (WORKFLOW_INSIDE_GUIDANCE). */
+/** The guidance's paragraphs on writing and starting definitions. */
 const DEFINITION_GUIDANCE = `For prescriptive or repetitive work that needs little judgment, write a Workflow Definition and start a Workflow instead of doing each step yourself. It runs without model turns, except at the agent nodes that need judgment. Do one-off work directly, or spawn sub-agents when that fits better. A Workflow never widens permissions. Before authoring, call \`load_skill\` with name \`workflow-authoring\` (every field: \`workflow-reference\`; every tool argument: \`workflow-tools\`; \`decision\` states: \`workflow-decision\`). A state's \`type\` is \`script\`, \`wait\`, \`approval\`, \`messaging\` (\`mode: send\`, \`request\` or \`receive\`), \`agent\`, \`decision\`, \`spawn\`, \`parallel\` or \`terminal\`. You answer \`approval\` for the owner, or ask them.
 
 Definitions belong to this session and have revisions: \`workflow_definition\` \`save\` makes the next one (changes need \`definition_id\` and the \`expected_revision\` you read); \`start\` makes a Workflow. To run one again, start it again; never rename a definition. A running Workflow keeps its revision. Recurring or polling work is one Workflow that loops through a wait state, never \`cron\` or a timer that starts Workflows. Several fire or clock times: \`workflow-schedules\`. Leave models to this session unless the person asks for one.
@@ -21,8 +21,7 @@ const FOLLOW_GUIDANCE = `Follow a Workflow with \`read_workflow\`, not \`list_se
 
 /**
  * UXP-AD-01 (owner 2026-11-09T03:25Z): a person controls runs apart from the session, so a session never reverses their latest
- * action (read_workflow's run.lastControl says who acted last). Only a session that controls its Workflows has it: a session
- * inside a Workflow is declared no update_workflow.
+ * action (read_workflow's run.lastControl says who acted last).
  */
 export const WORKFLOW_PERSON_CONTROL_GUIDANCE = "A person can pause, resume, stop or cancel a run, or set its variables, from the portal or "
     + "the API at any time; their latest control action is their current instruction, so never reverse it, and if it conflicts "
@@ -39,10 +38,17 @@ const REQUEST_GUIDANCE = "`request`: answer it once with `respond_session_reques
 export const WORKFLOW_SESSION_GUIDANCE = `## Workflows\n\n${DEFINITION_GUIDANCE}\n\n${WORKFLOW_DECISION_GUIDANCE}\n\n${FOLLOW_GUIDANCE} ${REQUEST_GUIDANCE} ${WORKFLOW_PERSON_CONTROL_GUIDANCE}`;
 
 /**
- * The sentence in the definition paragraphs' place for a session inside a Workflow (an agent state's session and its sub-agents):
- * it is declared neither workflow_definition nor update_workflow (A1; managed-session.ts).
+ * Legacy compatibility constant for direct callers of workflowSessionGuidance(..., { insideWorkflow: true }).
+ * Runtime sessions inside a Workflow now receive the normal guidance plus WORKFLOW_INSIDE_LIMITS_GUIDANCE (Issue #570).
  */
 export const WORKFLOW_INSIDE_GUIDANCE = "Inside a Workflow you cannot write or start Workflow Definitions; report what you need in your result.";
+
+/**
+ * Issue #570 (Option A): compact clarifying line appended for sessions inside a Workflow so the normal guidance never
+ * contradicts their real limits (no approval states / approval_respond; a person can only pause, stop or cancel nested runs).
+ */
+export const WORKFLOW_INSIDE_LIMITS_GUIDANCE = "Inside a Workflow: nested Workflows cannot use `approval` states (`approval_respond` is refused), "
+    + "and a person can only pause, stop or cancel them (never resume or set variables — consult your controlling parent agent when a decision is needed).";
 
 /** The line test mode adds (spec 16): a test run's held call. */
 const TEST_WAITING_GUIDANCE = "`test_waiting`: a test run's held call; answer it with `update_workflow` operation `test_respond`.";

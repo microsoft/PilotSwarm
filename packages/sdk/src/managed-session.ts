@@ -25,6 +25,11 @@ import { holdsManagerBundle } from "./agent-manager-tools.js";
 import { holdsProviderTools, providerToolDefs, providerToolsUnavailable } from "./provider-tools.js";
 import type { CycleReport, TurnAction, TurnResult, TurnOptions, ManagedSessionConfig, CapturedEvent } from "./types.js";
 import { INTAKE_ENDED_BEFORE_SEND_MESSAGE } from "./types.js";
+import {
+    sanitizeSignalWaitReason,
+    validateSignalWaitNames,
+    validateSignalWaitTimeout,
+} from "./session-signals.js";
 import type { MessageAgentDelivery } from "./parent-turn-control.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
@@ -32,6 +37,7 @@ import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
 import path from "node:path";
 import { NativeTaskObserver, nativeTaskAgentMarks } from "./native-task-observer.js";
@@ -47,7 +53,7 @@ import { RESPOND_SESSION_REQUEST_TOOL, RESPOND_SESSION_REQUEST_TOOL_SPEC, workfl
 import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC, workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { sanitizeWorkflowErrorText } from "./workflow/failure.js";
 import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText } from "./workflow/agent-reminder.js";
-import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
+import { WORKFLOW_ASK_USER_REFUSAL } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
 import type { WorkflowScriptInvocation } from "./types.js";
@@ -382,7 +388,8 @@ const LOAD_SKILL_TOOL_SPEC = {
         "Load a skill's full instructions on demand. The system prompt lists the available skills by name with a "
         + "one-line description; call this with a name when the task at hand matches one (e.g. canvas-apps before building "
         + "an interactive canvas, html-visuals before a dashboard). The body is returned once as this tool's result — "
-        + "do not call it again for the same skill in one session.",
+        + "do not call it again for the same skill in one session, except to get the current skill folder after a "
+        + "package update or worker move.",
     parameters: {
         type: "object",
         properties: {
@@ -652,7 +659,7 @@ function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknow
     return true;
 }
 
-const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
+const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "signal_wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
 
 // ── Session workspaces (docs/proposals/session-workspaces.md 4.3) ──
 // One spec per tool: the declaration and the per-turn handler build from it.
@@ -1003,7 +1010,7 @@ export class ManagedSession {
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
     /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
+    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -1012,13 +1019,13 @@ export class ManagedSession {
         this.factsAccessor = accessor;
     }
 
-    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.skillCatalog = Array.isArray(list) ? list : [];
     }
 
     /** Section 4.12: the skills this session loaded by path, read again this turn. load_skill by name serves them first. */
-    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
-    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
+    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
         this.loadedSkillCatalog = Array.isArray(list) ? list : [];
     }
 
@@ -1270,7 +1277,7 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
+    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; signals?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
         const waitTool = defineTool("wait", {
             // Defensive override: the Copilot SDK ships built-in tools named
             // `wait` in some configurations (e.g. the desktop-automation MCP
@@ -1318,6 +1325,103 @@ export class ManagedSession {
                     reason: { type: "string", description: "Why you're waiting on worker-local state" },
                 },
                 required: ["seconds"],
+            },
+            handler: async () => "stub",
+        });
+
+        const waitForSignalTool = defineTool("wait_for_signal", {
+            description:
+                "Durably park this session until one of the named external signals arrives, with an optional timeout. " +
+                "Omit timeout_seconds to wait indefinitely without polling or model turns. " +
+                "If a matching signal is already buffered, it is consumed immediately in FIFO order. " +
+                "User input interrupts the wait for one turn and automatically re-arms with the original deadline unless cancelled via action='cancel'.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active or interrupted signal wait.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite durable wait.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed in session status while waiting.",
+                    },
+                },
+            },
+            handler: async () => "stub",
+        });
+
+        const waitForAnyTool = defineTool("wait_for_any", {
+            description:
+                "Explicit first-winner durable race among named external signals, user input, optional timeout, and Stop/cancel. " +
+                "Deterministic replay precedence: Stop/cancel > accepted user input > matching signal > timeout. " +
+                "Returns one typed winner and tombstones losing timers while keeping unconsumed signals buffered.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active race.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite race.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed while racing.",
+                    },
+                },
+            },
+            handler: async () => "stub",
+        });
+
+        const createSignalWebhookTool = defineTool("create_signal_webhook", {
+            description:
+                "Mint a revocable capability webhook URL bound to one signal name on this session. " +
+                "External services can POST JSON to the returned URL to raise that signal. " +
+                "The raw capability URL is returned once and never stored in plaintext or transcripts.",
+            parameters: {
+                type: "object",
+                properties: {
+                    signal_name: {
+                        type: "string",
+                        description: "Signal name matching /^[a-z0-9_-]{1,64}$/.",
+                    },
+                    label: {
+                        type: "string",
+                        description: "Optional human-readable label (for example 'GitHub Actions deploy hook').",
+                    },
+                    expires_in_seconds: {
+                        type: "number",
+                        description: "Optional expiry in seconds (default 30 days, max 90 days).",
+                    },
+                    max_uses: {
+                        type: "number",
+                        description: "Optional maximum number of accepted deliveries (omit for unlimited).",
+                    },
+                    wake: {
+                        type: "boolean",
+                        description: "Default false. When true, arriving deliveries wake the session even without an active wait.",
+                    },
+                },
+                required: ["signal_name"],
             },
             handler: async () => "stub",
         });
@@ -1562,7 +1666,7 @@ export class ManagedSession {
         const findCanvasAppTool = defineTool("find_canvas_app", FIND_CANVAS_APP_TOOL_SPEC);
         const loadSkillTool = defineTool("load_skill", opts?.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC);
 
-        return [waitTool, waitOnWorkerTool, cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
+        return [waitTool, waitOnWorkerTool, ...(opts?.signals ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []), cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
             ...(holdsProviderTools(opts?.agentIdentity) ? providerToolDefs() : []),
             // Session workspaces: only for a session that has a workspace or
             // whose agent lists set_session_workspace. Every other session keeps
@@ -1740,7 +1844,7 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: opts?.workflowInsideWorkflow !== true }), handler: async () => "stub",
+            ...readWorkflowToolSpec(workflowSpecs), handler: async () => "stub",
         });
         const sendWorkflowInputTool = defineTool("send_workflow_input", { ...SEND_WORKFLOW_INPUT_TOOL_SPEC, handler: async () => "stub" });
         // Stage 2.1: the session's definitions, with revisions (definition-tool.ts).
@@ -1755,10 +1859,10 @@ export class ManagedSession {
                 defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" }),
                 defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, { ...CHILD_WORKFLOWS_TOOL_SPEC, handler: async () => "stub" }),
             ] : [];
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; A5: every other
-        // tool stays. spawn_workflow is no longer declared (owner 2026-11-08T16:55Z, ruling 18:12Z): workflow_definition
-        // replaces it; its turn handler stays, so a stale call is still answered.
-        const definitionTools = opts?.workflowInsideWorkflow === true ? [] : [workflowDefinitionTool, updateWorkflowTool];
+        // Issue #570 (Option A): sessions inside a Workflow are declared workflow_definition and update_workflow for their
+        // own Workflows (enclosing/ancestor Workflows stay read-only via authorizeWorkflowAccess; depth and child budget still
+        // apply). spawn_workflow stays undeclared; its turn handler remains for stale calls.
+        const definitionTools = [workflowDefinitionTool, updateWorkflowTool];
         // Workflows on demand (owner 2026-11-08T16:55Z): while they are off in the session it is declared enable_workflows
         // instead of the Workflow tools; `none` declares neither. The CLI refuses a call of a tool it was not declared, so a
         // handler alone answers nothing: a session whose Workflows are on demand (`workflowOnDemand`) keeps enable_workflows
@@ -2625,6 +2729,162 @@ export class ManagedSession {
             },
         });
 
+        const handleSignalWaitCall = async (
+            mode: "signal" | "any",
+            toolName: "wait_for_signal" | "wait_for_any",
+            args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string },
+        ) => {
+            if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(toolName);
+            const action = args?.action === "cancel" ? "cancel" : "wait";
+            if (action === "cancel") {
+                const reason = sanitizeSignalWaitReason(args?.reason, `Cancelled by ${toolName}`);
+                turnState.pendingActions.push({
+                    type: "signal_wait",
+                    mode,
+                    action: "cancel",
+                    reason,
+                });
+                return acknowledgeTurnBoundary(toolName);
+            }
+            let names: string[];
+            let timeoutSeconds: number | undefined;
+            try {
+                names = validateSignalWaitNames(args?.names);
+                timeoutSeconds = validateSignalWaitTimeout(args?.timeout_seconds);
+            } catch (err: any) {
+                return failureToolResult(err?.message ?? `Invalid arguments to ${toolName}.`);
+            }
+            if (controlBridge?.workflowScheduleDeadline && timeoutSeconds !== undefined) {
+                const refusal = await workflowScheduleRefusal(controlBridge.workflowScheduleDeadline, { seconds: timeoutSeconds });
+                if (refusal) return refusal;
+            }
+            const reason = sanitizeSignalWaitReason(args?.reason, `waiting for signal: ${names.join(", ")}`);
+            turnState.pendingActions.push({
+                type: "signal_wait",
+                mode,
+                action: "wait",
+                names,
+                ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+                reason,
+            });
+            return acknowledgeTurnBoundary(toolName);
+        };
+
+        const waitForSignalTool = defineTool("wait_for_signal", {
+            description:
+                "Durably park this session until one of the named external signals arrives, with an optional timeout. " +
+                "Omit timeout_seconds to wait indefinitely without polling or model turns. " +
+                "If a matching signal is already buffered, it is consumed immediately in FIFO order. " +
+                "User input interrupts the wait for one turn and automatically re-arms with the original deadline unless cancelled via action='cancel'.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active or interrupted signal wait.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite durable wait.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed in session status while waiting.",
+                    },
+                },
+            },
+            handler: (args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string }) =>
+                handleSignalWaitCall("signal", "wait_for_signal", args),
+        });
+
+        const waitForAnyTool = defineTool("wait_for_any", {
+            description:
+                "Explicit first-winner durable race among named external signals, user input, optional timeout, and Stop/cancel. " +
+                "Deterministic replay precedence: Stop/cancel > accepted user input > matching signal > timeout. " +
+                "Returns one typed winner and tombstones losing timers while keeping unconsumed signals buffered.",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["wait", "cancel"],
+                        description: "Default 'wait'. Pass 'cancel' to cancel an active race.",
+                    },
+                    names: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "1 to 8 signal names matching /^[a-z0-9_-]{1,64}$/. Required unless action='cancel'.",
+                    },
+                    timeout_seconds: {
+                        type: "number",
+                        description: "Optional timeout in seconds (1..86400). Omit for an indefinite race.",
+                    },
+                    reason: {
+                        type: "string",
+                        description: "Human-readable reason displayed while racing.",
+                    },
+                },
+            },
+            handler: (args: { action?: "wait" | "cancel"; names?: string[]; timeout_seconds?: number; reason?: string }) =>
+                handleSignalWaitCall("any", "wait_for_any", args),
+        });
+
+        const createSignalWebhookTool = defineTool("create_signal_webhook", {
+            description:
+                "Mint a revocable capability webhook URL bound to one signal name on this session. " +
+                "External services can POST JSON to the returned URL to raise that signal. " +
+                "The raw capability URL is returned once and never stored in plaintext or transcripts.",
+            parameters: {
+                type: "object",
+                properties: {
+                    signal_name: {
+                        type: "string",
+                        description: "Signal name matching /^[a-z0-9_-]{1,64}$/.",
+                    },
+                    label: {
+                        type: "string",
+                        description: "Optional human-readable label (for example 'GitHub Actions deploy hook').",
+                    },
+                    expires_in_seconds: {
+                        type: "number",
+                        description: "Optional expiry in seconds (default 30 days, max 90 days).",
+                    },
+                    max_uses: {
+                        type: "number",
+                        description: "Optional maximum number of accepted deliveries (omit for unlimited).",
+                    },
+                    wake: {
+                        type: "boolean",
+                        description: "Default false. When true, arriving deliveries wake the session even without an active wait.",
+                    },
+                },
+                required: ["signal_name"],
+            },
+            handler: async (args: {
+                signal_name: string;
+                label?: string;
+                expires_in_seconds?: number;
+                max_uses?: number;
+                wake?: boolean;
+            }) => {
+                if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("create_signal_webhook");
+                if (!controlBridge?.createSignalWebhook) {
+                    return failureToolResult("create_signal_webhook is unavailable in this deployment (webhook ingress is disabled).");
+                }
+                try {
+                    return await controlBridge.createSignalWebhook(args);
+                } catch (err: any) {
+                    return failureToolResult(err?.message ?? "create_signal_webhook failed.");
+                }
+            },
+        });
+
         const cronTool = defineTool("cron", {
             description:
                 "Declare a recurring durable schedule owned by the orchestration. " +
@@ -3123,11 +3383,22 @@ export class ManagedSession {
                     return `[SKILL: ${loaded.name}]\n${loaded.description ? `${loaded.description}\n\n` : ""}${loaded.body}\n\n`
                         + `(Loaded from ${loaded.absolute}. It stays loaded in this session and wins over a repo or personal skill of the same name.)`;
                 }
+                const includeSkillDir = this.config.canReadWorkerDisk ?? sessionCanReadWorkerDisk({
+                    excludedTools: this.config.excludedTools,
+                    availableTools: this.config.workflowToolLimit ?? null,
+                });
                 const name = String(args?.name ?? "").trim();
                 if (name.startsWith("cap1.")) {
                     if (!this.config.capabilityServices) return "Error: capability service unavailable.";
                     try {
-                        return JSON.stringify(await this.config.capabilityServices.load(name, "skill"));
+                        const loaded = await this.config.capabilityServices.load(name, "skill");
+                        if (!includeSkillDir && loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+                            const copy = { ...(loaded as Record<string, unknown>) };
+                            delete copy.dir;
+                            if (copy.notice === SKILL_FOLDER_CAPABILITY_NOTICE) delete copy.notice;
+                            return JSON.stringify(copy);
+                        }
+                        return JSON.stringify(loaded);
                     } catch (error) {
                         return failureToolResult(error);
                     }
@@ -3141,7 +3412,7 @@ export class ManagedSession {
                     const names = catalog.map((s) => s.name).sort().join(", ");
                     return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`;
                 }
-                return `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
+                return formatLoadSkillResult(skill, { includeSkillDir });
             },
         });
 
@@ -3805,6 +4076,10 @@ export class ManagedSession {
                     const augmented = {
                         ...invocation,
                         durableSessionId,
+                        // This turn's own folders, with the extra folders attached earlier in this turn:
+                        // the artifact tools accept file paths inside them.
+                        workspaceFileRoots: this.workspaceFileRoots(turnState),
+                        ...(this.config.workingDirectory ? { workingDirectory: this.config.workingDirectory } : {}),
                         workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
@@ -3834,10 +4109,11 @@ export class ManagedSession {
         // that exists-but-is-hidden in an ordinary session.
         const isManagerSession = holdsManagerBundle(this.config.agentIdentity);
         const mutatingSystemToolNames = new Set(["send_session_message", "reply_session_message", "draw_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "use_package", "load_agent",
-    "update_canvas"]);
+    "update_canvas", "create_signal_webhook"]);
         const systemToolsForTurn: Tool<any>[] = isServiceSession ? [] : [
             waitTool,
             waitOnWorkerTool,
+            ...(this.config.signalsTurn === true ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []),
             cronTool,
             cronAtTool,
             askUserTool,
@@ -3888,14 +4164,21 @@ export class ManagedSession {
         const workflowMilestone = controlBridge?.workflowMilestone === true;
         // Workflow test mode is hidden unless the deployment flag is on (spec 16): the tools then describe stop only.
         const workflowSpecs = { milestone: workflowMilestone, testMode: workflowTestModeFromEnv() };
-        // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; a stale declaration
-        // still gets an answer here, the refusal in words, before the bridge (which refuses them too).
+        // Issue #570 (Option A): sessions inside a Workflow may call built-in Workflow tools on their own definitions and
+        // Workflows, while keeping the enclosing Workflow's pinned workspace (explicit workspace overrides stay refused).
         const insideWorkflow = this.config.workflowInsideWorkflow === true;
+        const insideWorkflowWorkspaceRefusal = JSON.stringify({
+            ok: false,
+            error: {
+                code: "WORKFLOW_COMMAND_INVALID",
+                message: "A session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.",
+            },
+        });
         const spawnWorkflowTool = defineTool("spawn_workflow", {
             ...(workflowMilestone ? SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC : SPAWN_WORKFLOW_TOOL_SPEC),
             handler: async (args: SpawnWorkflowToolArgs, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.start === true && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
                 let workspaceInherited = false;
                 if (args.start === true && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
@@ -3916,14 +4199,13 @@ export class ManagedSession {
             ...updateWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("update_workflow");
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
                 if (!controlBridge?.updateWorkflow) return "Error: update_workflow is not available in this session.";
                 // A failure the bridge did not answer is still answered with its code and reason (batch 7, n-3).
                 try { return await controlBridge.updateWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
         const readWorkflowTool = defineTool("read_workflow", {
-            ...readWorkflowToolSpec({ ...workflowSpecs, updateWorkflow: !insideWorkflow }),
+            ...readWorkflowToolSpec(workflowSpecs),
             handler: async (args: Record<string, unknown>) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("read_workflow");
                 if (!controlBridge?.readWorkflow) return "Error: read_workflow is not available in this session.";
@@ -3931,14 +4213,13 @@ export class ManagedSession {
                 try { return await controlBridge.readWorkflow(args ?? {}); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
-        // Stage 2.1: the session's Workflow Definitions (definition-tool.ts): list, read, save and start. Refused inside a Workflow
-        // (A1), as the other definition tools are.
+        // Stage 2.1 / Issue #570 (Option A): the session's Workflow Definitions (definition-tool.ts).
         // Every turn's host runs a Workflow test, a frozen 1.0.82 turn's included.
         const workflowDefinitionTool = defineTool(WORKFLOW_DEFINITION_TOOL, {
             ...workflowDefinitionToolSpec({ milestone: workflowSpecs.milestone }),
             handler: async (args: Record<string, unknown>, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(WORKFLOW_DEFINITION_TOOL);
-                if (insideWorkflow) return workflowDefinitionToolsRefusal();
+                if (insideWorkflow && args?.operation === "start" && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (!controlBridge?.workflowDefinition) return "Error: workflow_definition is not available in this session.";
                 let workspaceInherited = false;
                 if (args.operation === "start" && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
@@ -5784,6 +6065,7 @@ export class ManagedSession {
                 case "input_required":
                     return { ...firstAction, events: collectedEvents, queuedActions };
                 case "wait":
+                case "signal_wait":
                     return { ...firstAction, content: finalContent, events: collectedEvents, queuedActions };
                 case "cron":
                     return { ...firstAction, events: collectedEvents, queuedActions };
@@ -5998,6 +6280,42 @@ export class ManagedSession {
             return;
         } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
         fallbackKill();
+    }
+
+    /**
+     * The folders this turn attached (working folder first, then extra folders), as the provider gave their paths.
+     * After set_session_workspace changed extra folders in this turn, an added or replaced folder counts at its new
+     * path, a replaced or removed folder's old path no longer counts, and the working folder stays as it was.
+     */
+    private workspaceFileRoots(turnState?: TurnState): string[] {
+        const attach = this.config.workspaceAttach;
+        const unique = (paths: string[]) => [...new Set(paths.filter((entry) => typeof entry === "string" && entry.length > 0))];
+        if (turnState?.workspaceDraft === undefined) {
+            if (!attach) return [];
+            const paths = attachedFoldersOf(attach).map((folder) => folder.path);
+            if (attach.realPath) paths.push(attach.realPath);
+            return unique(paths);
+        }
+        const paths: string[] = [];
+        // The working folder changes only after the turn ends.
+        if (attach?.path) paths.push(attach.path);
+        if (attach?.realPath) paths.push(attach.realPath);
+        const draftExtras = turnState.workspaceDraft?.extra ?? {};
+        const draftPaths = turnState.workspaceDraftPaths;
+        for (const name of Object.keys(draftExtras)) {
+            if (draftPaths && Object.prototype.hasOwnProperty.call(draftPaths, name)) {
+                paths.push(draftPaths[name]);
+            } else {
+                const prev = attach?.extras?.find((extra) => extra.name === name);
+                if (prev?.path) paths.push(prev.path);
+            }
+        }
+        for (const name of attach?.defaultExtras ?? []) {
+            if (Object.prototype.hasOwnProperty.call(draftExtras, name)) continue;
+            const def = attach?.extras?.find((extra) => extra.name === name);
+            if (def?.path) paths.push(def.path);
+        }
+        return unique(paths);
     }
 
     /** Session workspaces: this session's workspace and its last attach on this worker. */
@@ -6290,6 +6608,7 @@ export class ManagedSession {
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
+        if (config.canReadWorkerDisk !== undefined) this.config.canReadWorkerDisk = config.canReadWorkerDisk;
     }
 
     requiresInheritedPolicyRebind(config: ManagedSessionConfig): boolean {

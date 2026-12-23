@@ -5,7 +5,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { FeatureFlagsPanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { FeatureFlagsPanel, MotdAdminPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -22,6 +22,7 @@ import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
 import { TWO_FINGER_SWIPE_EVENT, classifyTwoFinger, useSwipeNavigation } from "./swipe-navigation.js";
 import { WORKSPACE_CHANGED_EVENT, announceWorkspaceChange, downloadBase64, workspaceToolActivity } from "./workspace-events.js";
+import { createCanvasArtifactWatches, handleCanvasArtifactMessage } from "./canvas-artifact-bridge.js";
 // createPortal is only invoked by browser-only surfaces (tooltips, toolbar
 // slots, and viewport-level dialogs); the import itself is side-effect-free
 // and react-dom is a dependency wherever this file loads, so it is safe in the
@@ -53,6 +54,7 @@ import {
     getPromptInputRows,
     getTheme,
     isThemeLight,
+    isThemeSurfaceLight,
     themeCodeColors,
     themeWorkflowColors,
     WORKFLOW_COLOR_NAMES,
@@ -1308,6 +1310,8 @@ function applyDocumentTheme(themeId) {
     // UX test 2026-11-30: the Workflow viewer's selects draw their native parts (WebKit's open list, a phone's) in the
     // theme's light or dark.
     root.style.setProperty("--wf-color-scheme", isThemeLight(theme) ? "light" : "dark");
+    // Every other select's native parts follow the pane its controls sit on, not the page (win95's page is teal).
+    root.style.setProperty("--ps-control-scheme", isThemeSurfaceLight(theme) ? "light" : "dark");
     // Expose the theme id so a theme can carry CHROME, not just colours. Win95
     // is defined by its bevels — raised faces, inset wells, square corners —
     // and none of that is expressible as a palette entry.
@@ -3597,6 +3601,8 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
     const isRasterImage = IMAGE_CONTENT_TYPE_RE.test(String(contentType || ""))
         || IMAGE_FILENAME_RE.test(String(filename || ""));
     const [imageUrl, setImageUrl] = React.useState(null);
+    // The same name written again (or deleted) reads the image again.
+    const thumbRev = useArtifactThumbRevision(sessionId, filename ? [filename] : []);
     React.useEffect(() => {
         setImageUrl(null);
         if (!isRasterImage || !controller || !sessionId || !filename) return undefined;
@@ -3605,7 +3611,7 @@ function BinaryArtifactPreviewPanel({ title, color, focused, theme, filename, co
             .then((url) => { if (!cancelled) setImageUrl(url); })
             .catch(() => { if (!cancelled) setImageUrl("error"); });
         return () => { cancelled = true; };
-    }, [isRasterImage, controller, sessionId, filename]);
+    }, [isRasterImage, controller, sessionId, filename, thumbRev]);
 
     return React.createElement(Panel, { title, color, focused, theme },
         React.createElement("div", { className: "ps-binary-preview-card" },
@@ -4616,6 +4622,48 @@ function StructuredChatBlocks({ lines, theme, controller = null }) {
 // scrolling the transcript doesn't refetch; oldest entries are revoked at cap.
 const ARTIFACT_THUMB_CACHE = new Map();
 const ARTIFACT_THUMB_CACHE_MAX = 60;
+// Each file's invalidation stamp (a value of one counter, never reused), and the mounted images to tell.
+const ARTIFACT_THUMB_REVS = new Map();
+const ARTIFACT_THUMB_REVS_MAX = 500;
+let artifactThumbRevSeq = 0;
+const ARTIFACT_THUMB_LISTENERS = new Set();
+
+/**
+ * A file's bytes changed, or it was deleted: drop its cached thumbnail and free its object URL, stamp it so a download
+ * already under way is not kept, and tell the mounted images that show it (useArtifactThumbRevision) to read it again.
+ */
+function evictArtifactThumbCache(sessionId, filename) {
+    const key = `${sessionId}/${filename}`;
+    ARTIFACT_THUMB_REVS.delete(key);
+    ARTIFACT_THUMB_REVS.set(key, ++artifactThumbRevSeq);
+    while (ARTIFACT_THUMB_REVS.size > ARTIFACT_THUMB_REVS_MAX) ARTIFACT_THUMB_REVS.delete(ARTIFACT_THUMB_REVS.keys().next().value);
+    const cached = ARTIFACT_THUMB_CACHE.get(key);
+    if (cached) {
+        ARTIFACT_THUMB_CACHE.delete(key);
+        // A download still under way sees the new stamp and frees its own URL.
+        const url = cached.settledUrl;
+        if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+    }
+    for (const listener of [...ARTIFACT_THUMB_LISTENERS]) {
+        try { listener(sessionId, filename); } catch { /* the listener's problem */ }
+    }
+}
+
+/** A number that changes each time one of `filenames` in the session is invalidated: an effect dependency that reads it again. */
+function useArtifactThumbRevision(sessionId, filenames) {
+    const [rev, setRev] = React.useState(0);
+    const key = (filenames || []).filter(Boolean).join("\u0000");
+    React.useEffect(() => {
+        if (!sessionId || !key) return undefined;
+        const names = new Set(key.split("\u0000"));
+        const listener = (sid, fname) => {
+            if (sid === sessionId && names.has(fname)) setRev((value) => value + 1);
+        };
+        ARTIFACT_THUMB_LISTENERS.add(listener);
+        return () => { ARTIFACT_THUMB_LISTENERS.delete(listener); };
+    }, [sessionId, key]);
+    return rev;
+}
 
 function fetchArtifactObjectUrl(controller, sessionId, filename) {
     const key = `${sessionId}/${filename}`;
@@ -4630,6 +4678,17 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     if (typeof downloadResponse !== "function") {
         return Promise.reject(new Error("artifact download unavailable"));
     }
+    const startRev = ARTIFACT_THUMB_REVS.get(key) || 0;
+    // Bytes invalidated while they were downloading are never handed out or cached: free them and read again.
+    const keepUnlessStale = (url) => {
+        if ((ARTIFACT_THUMB_REVS.get(key) || 0) !== startRev) {
+            if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+            if (ARTIFACT_THUMB_CACHE.get(key) === promise) ARTIFACT_THUMB_CACHE.delete(key);
+            return fetchArtifactObjectUrl(controller, sessionId, filename);
+        }
+        promise.settledUrl = url;
+        return url;
+    };
     const promise = downloadResponse.call(controller.transport.api, sessionId, filename)
         .then(async (response) => {
             if (!response?.ok) throw new Error(`download failed (${response?.status})`);
@@ -4652,9 +4711,9 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
                 const bytes = new Uint8Array(await typedBlob.arrayBuffer());
                 let text = "";
                 for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-                return `data:image/svg+xml;base64,${btoa(text)}`;
+                return keepUnlessStale(`data:image/svg+xml;base64,${btoa(text)}`);
             }
-            return URL.createObjectURL(typedBlob);
+            return keepUnlessStale(URL.createObjectURL(typedBlob));
         })
         .catch((error) => {
             // Failed fetches must not be cached — a retry on next render is fine.
@@ -4665,13 +4724,21 @@ function fetchArtifactObjectUrl(controller, sessionId, filename) {
     while (ARTIFACT_THUMB_CACHE.size > ARTIFACT_THUMB_CACHE_MAX) {
         const [oldestKey, oldest] = ARTIFACT_THUMB_CACHE.entries().next().value;
         ARTIFACT_THUMB_CACHE.delete(oldestKey);
-        Promise.resolve(oldest).then((url) => URL.revokeObjectURL(url)).catch(() => {});
+        // Free only the URL this entry made (settledUrl). An entry invalidated while it downloaded settles to a newer
+        // entry's URL and never sets settledUrl: that URL belongs to the newer entry and stays live.
+        Promise.resolve(oldest).then(() => {
+            const url = oldest.settledUrl;
+            oldest.settledUrl = null;
+            if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+        }).catch(() => {});
     }
     return promise;
 }
 
 function ArtifactImageStrip({ controller, sessionId, attachments }) {
     const [urls, setUrls] = React.useState({});
+    // An attachment written again under its name shows the new image; a deleted one shows the error mark.
+    const thumbRev = useArtifactThumbRevision(sessionId, React.useMemo(() => attachments.map((a) => a?.filename).filter(Boolean), [attachments]));
     React.useEffect(() => {
         if (!controller || !sessionId) return undefined;
         let cancelled = false;
@@ -4687,7 +4754,7 @@ function ArtifactImageStrip({ controller, sessionId, attachments }) {
                 });
         }
         return () => { cancelled = true; };
-    }, [controller, sessionId, attachments]);
+    }, [controller, sessionId, attachments, thumbRev]);
 
     return React.createElement("div", { className: "ps-chat-image-strip" },
         attachments.map((attachment, index) => {
@@ -9139,6 +9206,124 @@ export function evaluateKeyboardTakeover(baseline, viewportWidth, viewportHeight
 }
 
 /**
+ * Re-align iOS WebKit native UIKit caret (UITextSelectionView, WebKit Bugs
+ * 179927 / 181821) after keyboard takeover or fixed-shell viewport shifts,
+ * without blurring, mutating value, or collapsing the user selection.
+ *
+ * For non-empty text, a 1-char setSelectionRange nudge forces WebKit's
+ * FrameSelection to emit a fresh caretRect to UIKit while restoring the exact
+ * (start, end, direction). For empty text (len === 0), there is no distinct
+ * offset to move to without mutating value or blurring; alignment there relies
+ * on reconciled viewport geometry and synchronous useLayoutEffect takeover,
+ * backed by a layout read and selection reaffirmation.
+ */
+export function resyncComposerCaret(element, { isComposing = false, focusSelector = ".ps-prompt-input" } = {}) {
+    if (!element || element.disabled) return false;
+    if (typeof document !== "undefined" && document.activeElement !== element) return false;
+    if (focusSelector && typeof element.matches === "function" && !element.matches(focusSelector)) return false;
+
+    const prevScrollTop = element.scrollTop;
+    const prevScrollLeft = element.scrollLeft;
+
+    void element.offsetHeight;
+
+    if (!isComposing && typeof element.setSelectionRange === "function") {
+        const start = typeof element.selectionStart === "number" ? element.selectionStart : 0;
+        const end = typeof element.selectionEnd === "number" ? element.selectionEnd : start;
+        const dir = element.selectionDirection || "none";
+        const len = typeof element.value === "string" ? element.value.length : 0;
+        try {
+            if (len === 0) {
+                element.setSelectionRange(0, 0, dir);
+            } else if (start !== end) {
+                const nudgeEnd = end > start ? end - 1 : end;
+                element.setSelectionRange(start, nudgeEnd, dir);
+                element.setSelectionRange(start, end, dir);
+            } else {
+                const alt = start > 0 ? start - 1 : 1;
+                element.setSelectionRange(alt, alt, dir);
+                element.setSelectionRange(start, end, dir);
+            }
+        } catch {
+            // Non-selectable control or detached element.
+        }
+    }
+
+    if (typeof prevScrollTop === "number") element.scrollTop = prevScrollTop;
+    if (typeof prevScrollLeft === "number") element.scrollLeft = prevScrollLeft;
+    return true;
+}
+
+// Single shared IME composition tracker used by both App and PilotSwarmWebApp.
+// Skipped caret resyncs during composition replay once compositionend fires;
+// focusout resets state so a missed compositionend cannot wedge the tracker.
+let activeComposerCompositionCount = 0;
+let pendingCaretResyncSelector = null;
+let compositionTrackerRefCount = 0;
+let compositionTrackerTarget = null;
+
+function handleComposerCompositionStart() {
+    activeComposerCompositionCount += 1;
+}
+
+function handleComposerCompositionEnd() {
+    activeComposerCompositionCount = Math.max(0, activeComposerCompositionCount - 1);
+    if (activeComposerCompositionCount === 0 && pendingCaretResyncSelector) {
+        const focusSelector = pendingCaretResyncSelector;
+        pendingCaretResyncSelector = null;
+        if (typeof document !== "undefined") {
+            resyncComposerCaret(document.activeElement, { isComposing: false, focusSelector });
+        }
+    }
+}
+
+function handleComposerCompositionFocusOut() {
+    activeComposerCompositionCount = 0;
+    pendingCaretResyncSelector = null;
+}
+
+export function attachComposerCompositionTracker(win = typeof window !== "undefined" ? window : null) {
+    if (!win || typeof win.addEventListener !== "function") return () => {};
+    if (compositionTrackerRefCount === 0) {
+        compositionTrackerTarget = win;
+        win.addEventListener("compositionstart", handleComposerCompositionStart, true);
+        win.addEventListener("compositionend", handleComposerCompositionEnd, true);
+        win.addEventListener("focusout", handleComposerCompositionFocusOut, true);
+    }
+    compositionTrackerRefCount += 1;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        compositionTrackerRefCount = Math.max(0, compositionTrackerRefCount - 1);
+        if (compositionTrackerRefCount === 0 && compositionTrackerTarget) {
+            compositionTrackerTarget.removeEventListener("compositionstart", handleComposerCompositionStart, true);
+            compositionTrackerTarget.removeEventListener("compositionend", handleComposerCompositionEnd, true);
+            compositionTrackerTarget.removeEventListener("focusout", handleComposerCompositionFocusOut, true);
+            compositionTrackerTarget = null;
+            activeComposerCompositionCount = 0;
+            pendingCaretResyncSelector = null;
+        }
+    };
+}
+
+export function requestComposerCaretResync(element, { focusSelector = ".ps-prompt-input" } = {}) {
+    if (activeComposerCompositionCount > 0) {
+        if (
+            element
+            && !element.disabled
+            && (typeof document === "undefined" || document.activeElement === element)
+            && (!focusSelector || typeof element.matches !== "function" || element.matches(focusSelector))
+        ) {
+            pendingCaretResyncSelector = focusSelector;
+        }
+        return resyncComposerCaret(element, { isComposing: true, focusSelector });
+    }
+    pendingCaretResyncSelector = null;
+    return resyncComposerCaret(element, { isComposing: false, focusSelector });
+}
+
+/**
  * True while the on-screen keyboard is up AND a matching control has focus.
  * Both conditions matter: height alone would fire for a modal's text field
  * and collapse the workspace behind the modal; focus alone would fire for
@@ -9146,9 +9331,10 @@ export function evaluateKeyboardTakeover(baseline, viewportWidth, viewportHeight
  * itself, so it reverts the moment the keyboard goes away — including the
  * iOS swipe-dismiss that closes the keyboard without blurring the input.
  */
+
 function useKeyboardTakeover(enabled, focusSelector = ".ps-prompt-input") {
     const [takeover, setTakeover] = React.useState(false);
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!enabled || typeof window === "undefined" || !window.visualViewport) {
             setTakeover(false);
             return undefined;
@@ -9157,24 +9343,28 @@ function useKeyboardTakeover(enabled, focusSelector = ".ps-prompt-input") {
         let baseline = { width: viewport.width, height: viewport.height };
         let frame = 0;
         const evaluate = () => {
-            frame = 0;
+            if (frame) {
+                cancelAnimationFrame(frame);
+                frame = 0;
+            }
             const composerFocused = Boolean(document.activeElement?.matches?.(focusSelector));
             const next = evaluateKeyboardTakeover(baseline, viewport.width, viewport.height, composerFocused);
             baseline = next.baseline;
             setTakeover(next.takeover);
         };
-        // rAF-deferred: focusout fires while activeElement is mid-transition,
-        // and visualViewport resize storms during the keyboard animation.
-        const schedule = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
+        // focusout fires while activeElement is mid-transition; defer only it.
+        const scheduleFocusOut = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
         evaluate();
-        viewport.addEventListener("resize", schedule);
-        window.addEventListener("focusin", schedule);
-        window.addEventListener("focusout", schedule);
+        viewport.addEventListener("resize", evaluate);
+        window.addEventListener("resize", evaluate);
+        window.addEventListener("focusin", evaluate);
+        window.addEventListener("focusout", scheduleFocusOut);
         return () => {
             if (frame) cancelAnimationFrame(frame);
-            viewport.removeEventListener("resize", schedule);
-            window.removeEventListener("focusin", schedule);
-            window.removeEventListener("focusout", schedule);
+            viewport.removeEventListener("resize", evaluate);
+            window.removeEventListener("resize", evaluate);
+            window.removeEventListener("focusin", evaluate);
+            window.removeEventListener("focusout", scheduleFocusOut);
         };
     }, [enabled, focusSelector]);
     return enabled ? takeover : false;
@@ -9644,6 +9834,17 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         try { frameWindow.postMessage(message, "*"); } catch { /* frame mid-teardown */ }
     }, []);
     const canvasDownloadRef = React.useRef(false);
+    // canvas-artifact: the page windows that watch the session's artifacts, each while it is the live canvas document.
+    const artifactWatches = React.useMemo(() => createCanvasArtifactWatches({
+        controller,
+        sessionId,
+        post: postToCanvas,
+        isCurrent: (frameWindow) => {
+            const el = liveIframeElRef.current;
+            return Boolean(el && el.contentWindow === frameWindow && !el.dataset.leftPage);
+        },
+    }), [controller, sessionId, postToCanvas]);
+    React.useEffect(() => () => artifactWatches.releaseAll(), [artifactWatches]);
     // canvas-ws: why the server refused this app's manifest, shown until a redraw.
     // A page shows only its own guess; the owner needs the real reason.
     const [brokenManifest, setBrokenManifest] = React.useState(null);
@@ -9886,6 +10087,21 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                 fail(`unknown canvas-kv op ${op}`, "INVALID_REQUEST");
                 return;
             }
+            // The artifact bridge (canvas-artifact): read-only text artifacts of
+            // THIS frame's session, for anyone who may read the session. The
+            // page never names the session; the server checks session:read.
+            if (payload.type === "canvas-artifact") {
+                const source = event.source;
+                void handleCanvasArtifactMessage({
+                    payload,
+                    sessionId,
+                    fromLive,
+                    controller,
+                    post: (message) => postToCanvas(source, message),
+                    onWatch: (filenames) => artifactWatches.watch(source, filenames),
+                });
+                return;
+            }
             // The workspace bridge (canvas-ws): the session's folders, and the
             // commands the app's manifest declared. The SERVER checks every
             // call against that declaration, read from the drawn document;
@@ -9948,7 +10164,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-    }, [controller, sessionId, slot, postToCanvas]);
+    }, [controller, sessionId, slot, postToCanvas, artifactWatches]);
 
     // canvas-ws watch: tell a page that asked when the session's files may
     // have changed — an agent tool call finished, or someone changed files
@@ -9983,6 +10199,13 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
             window.removeEventListener(WORKSPACE_CHANGED_EVENT, onChange);
         };
     }, [sessionId, tellWatchers]);
+
+    // canvas-artifact: a watch belongs to one live canvas document. A replacement revision, or the page leaving
+    // for another one, ends the old document's watch (and, with the last one, the live subscription).
+    React.useEffect(() => {
+        const el = liveIframeElRef.current;
+        artifactWatches.releaseExcept(el && !leftPage && !el.dataset.leftPage ? el.contentWindow : null);
+    }, [artifactWatches, live?.url, leftPage]);
 
     // Live KV changes for this slot → the page, as `canvas-kv-change`. A
     // pointer-only ping (value too big for the notify) fetches that one key.
@@ -16685,6 +16908,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showPackages = view.section === "packages";
     const showWorkers = view.section === "workers";
     const showFeatures = view.section === "features";
+    const showWebhooks = view.section === "webhooks";
     const showAppearance = view.section === "appearance";
     const showMotd = view.section === "motd";
     const motdSection = showMotd
@@ -16695,6 +16919,13 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
         ? React.createElement(FeatureFlagsPanel, { controller, features, mobile,
             workers: featureWorkers?.list || [], workersError: featureWorkers?.error,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
+        : null;
+    const webhookSection = showWebhooks
+        ? React.createElement(WebhookPanel, {
+            controller,
+            isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous"),
+            activeSessionId: controller?.getState?.()?.activeSessionId ?? null,
+        })
         : null;
     const [providerSheet, setProviderSheet] = React.useState(null);
     const [providerSheetBusy, setProviderSheetBusy] = React.useState(false);
@@ -16832,7 +17063,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     if (mobile) {
         const section = mobilePath[1]?.section;
         const sectionTitles = { appearance: "Appearance", providers: "Model Providers", features: "Feature flags",
-            packages: "Packages", workers: "Workers", motd: "Message of the day" };
+            webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
             : mobilePath.length > 1 ? sectionTitles[section] : view.isAdmin ? "Admin Console" : "Settings";
@@ -16852,7 +17083,10 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
-                : section === "motd" ? motdSection : section === "features" ? featureSection : providerSection;
+                : section === "motd" ? motdSection
+                : section === "features" ? featureSection
+                : section === "webhooks" ? webhookSection
+                : providerSection;
         }
         return React.createElement("div", { className: "ps-admin-console is-mobile" },
             React.createElement("header", { className: "ps-admin-mobile-header" },
@@ -16904,7 +17138,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                         ? React.createElement(AdminWorkersPane, { controller, view })
                         : showAppearance
                             ? React.createElement(AppearanceSettingsPane, { controller })
-                            : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
+                            : showMotd ? motdSection : showFeatures ? featureSection : showWebhooks ? webhookSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
@@ -17003,7 +17237,8 @@ function highlightPackageQuery(text, query) {
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
     const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
-        features: "Deployment capabilities", agents: "Browse and manage published packages",
+        features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
+        agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
     const rows = (view.settingsTree || []).filter(row => row.kind === "section");
     const deployment = row => view.isAdmin && ["features", "workers"].includes(row.id);
@@ -17055,6 +17290,8 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                     controller.setAdminModelProviderPage("shared");
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
+                } else if (row.id === "webhooks") {
+                    controller.setAdminSection("webhooks");
                 } else if (row.id === "appearance") {
                     controller.setAdminSection("appearance");
                 } else if (row.id === "motd") {
@@ -18161,6 +18398,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             window.removeEventListener("orientationchange", onResize);
         };
     }, [controller]);
+    // A watched artifact that changed or was deleted drops its cached thumbnail, so the next render reads it again.
+    React.useEffect(() => controller.registerArtifactInvalidationListener?.((sid, fname) => evictArtifactThumbCache(sid, fname)), [controller]);
     // The phone's Main layout: split | chat | sessions (cycled by the Main
     // toolbar button). Desktop has real columns and needs no such cycle.
     const [mobileSessionsOpen, setMobileSessionsOpen] = React.useState(false);
@@ -18339,10 +18578,27 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // context strip (session title · status · model), and tapping anywhere
     // outside the composer dismisses the keyboard and restores everything.
     const keyboardTakeover = useKeyboardTakeover(mobile && mobilePane === "workspace" && !state.adminVisible);
-    React.useEffect(() => {
+    const prevKeyboardTakeoverRef = React.useRef(keyboardTakeover);
+    React.useEffect(() => attachComposerCompositionTracker(), []);
+    React.useLayoutEffect(() => {
         if (typeof document === "undefined") return undefined;
         document.body.classList.toggle("ps-kb-takeover", keyboardTakeover);
-        return () => document.body.classList.remove("ps-kb-takeover");
+        const changed = prevKeyboardTakeoverRef.current !== keyboardTakeover;
+        prevKeyboardTakeoverRef.current = keyboardTakeover;
+        let frame = 0;
+        if (changed) {
+            requestComposerCaretResync(document.activeElement);
+            if (typeof requestAnimationFrame === "function") {
+                frame = requestAnimationFrame(() => {
+                    frame = 0;
+                    requestComposerCaretResync(document.activeElement);
+                });
+            }
+        }
+        return () => {
+            if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+            document.body.classList.remove("ps-kb-takeover");
+        };
     }, [keyboardTakeover]);
     React.useEffect(() => {
         if (!keyboardTakeover) return;

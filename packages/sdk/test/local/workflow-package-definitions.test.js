@@ -441,23 +441,18 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
         }
     });
 
-    it("A2: an agent state may not use an agent that names definitions: refused at save and at Start", { timeout: TIMEOUT }, async () => {
+    it("Issue #570 Option A: an agent state may use a packaged agent that names definitions (AGENT_HAS_WORKFLOWS lifted)", { timeout: TIMEOUT }, async () => {
         const { h, host, session, release } = await harness();
         try {
             const resolving = { ...host, resolveAgent: createRegistryWorkflowAgentResolver(h.catalog) };
             const save = (yaml, onHost, name = "delegate") => saveSessionWorkflowDefinition(onHost, { ownerSessionId: session, name, yaml, expected: null,
                 actor: sessionActor(session), operationId: `save-${randomUUID()}`, by: "session" });
-            const atSave = await refused(save(DELEGATE("release-watcher", release), resolving), "AGENT_HAS_WORKFLOWS");
-            expect(atSave.message).toMatch(/^State 'ask' uses agent "release-watcher", which names Workflow Definitions it can start\. .* Nothing was saved\.$/);
-            // A host that resolves no agents saves it (Start pins every named agent)...
-            const saved = (await save(DELEGATE("release-watcher", release), { ...host })).receipt;
+            const saved = (await save(DELEGATE("release-watcher", release), resolving)).receipt;
             expect(saved).toMatchObject({ revision: 1, valid: true });
-            // ...and Start refuses it, writing nothing.
-            const atStart = await refused(startSessionWorkflowDefinition(resolving, { ownerSessionId: session, definition: { definitionId: saved.definitionId },
-                inputs: {}, actor: ENGINE, operationId: "start-a2" }), "AGENT_HAS_WORKFLOWS");
-            expect(atStart.message).toMatch(/Nothing was changed\.$/);
-            expect((await h.store.sessionDefinitions.listWorkflows({ definitionId: saved.definitionId }))).toEqual([]);
-            // The package's other agent names none: saved and started.
+            const started = await startSessionWorkflowDefinition(resolving, { ownerSessionId: session, definition: { definitionId: saved.definitionId },
+                inputs: {}, actor: ENGINE, operationId: "start-a2" });
+            expect(started.revision).toBe(1);
+            // The package's other agent names none: saved and started as before.
             const helper = (await save(DELEGATE("release-helper", release).replace("name: delegate", "name: helper"), resolving, "helper")).receipt;
             expect(helper.valid).toBe(true);
             const ok = await startSessionWorkflowDefinition(resolving, { ownerSessionId: session, definition: { definitionId: helper.definitionId }, inputs: {},

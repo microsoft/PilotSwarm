@@ -41,6 +41,7 @@ There are three core areas:
 | Session resurrection (FB-046, CMS 0094) | `workflow/resurrection/` | `SessionResurrection` | migration 0094 (`cms_create_session` overloads, `cms_create_workflow_session`) | `dbfb61a7` | 2026-11-13: rs3 28 of 28 as expected; FB-052 adoption kept as a finding |
 | Session hydration and dehydration | `session-orchestration/` | the existing modules (1.0.82); `RehydrationNotice`, `SnapshotWarmDrop`; `RuntimeLoss`; `TurnCut` | `session-proxy.ts`, `session-manager.ts`, `session-lifecycle.ts`, `orchestration/lifecycle.ts`, `orchestration/queue.ts` | 1.0.82 as above; `e76a6133` for the two new modules; `f4ef5cd8` for `RuntimeLoss` rl1 and `0b338528` for rl2 (rebased onto main `1f6af957`, 0.8.18); `e4cc41b7` for `RuntimeLoss` and `TurnCut` together (#382 with main #410 and its second review) | 2026-11-08, so2: 16 of 16 as expected, one code finding (a queued prompt cancelled at dispatch loses the rehydration notice); the 1.0.83 fix is bound to `bb162ed8` and passes (so5b, `CarriedGiveBack`, which also covers the carried child digest) and the worker shutdown's release sweep (`WorkerShutdown`). The hydration mechanism is unchanged since 1.0.81. In 1.0.82, already on main, a compact timer item keeps `shouldRehydrate` and an unqueued prompt gives back the rehydration notice. This line adds two edits, both modelled: in 1.0.83 a given-up hydration records an intake attempt, and in every session the warm session is dropped before the snapshot commit after an unsettled aborted run. rl1 (2026-11-23, re-run 2026-11-24 at `261ea6c7`, then at `f4ef5cd8` on 0.8.18, issue #329, `RuntimeLoss`): a turn whose Copilot runtime died is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit on a fresh runtime; 15 of 15 as expected. rl2 (2026-11-24 at `dd1029c6`, re-run at `0b338528` on 0.8.18, review M1 of #376): no legacy publish (the eviction sweep, the dehydrate activity, the drain's dehydrate, the safety checkpoint) archives a dir whose turn sentinel is dirty; the sweep deletes such a dir and the store keeps its last commit; 23 of 23 as expected. tc2 (2026-11-24, `TurnCut`): a turn cut by a drain, a lost activity lock or a terminal cancel is never saved or adopted and runs again; no legacy dehydrate, checkpoint or sweep publishes the cut files; a draining worker keeps a cut session, a live one reclaims it, and a session that ends clears its mark; 26 of 26 as expected. tc3 (2026-11-30, review of #382): every exit of a cut attempt reads the cancellation then, not the cancel poll's last sample; on the code before the fix (`e028109f`) the shutdown releases, a retry adopts, or a live sweep publishes a cut turn. Both fixes at `e4cc41b7` (`CORRESPONDENCE-e4cc41b7-rltc.md`): 236 of 236 as expected. |
 | Turn consistency across runtime memory, worker disk, the snapshot store, the CMS and the orchestration history, under store, CMS, lock, worker and runtime failures (issue \#507) | `session-consistency/` | `TurnConsistency` | `session-proxy.ts`, `session-lifecycle.ts`, `session-manager.ts`, `blob-store.ts`, `session-store.ts`, `cms.ts`, the turn-control migrations 0082, 0083, 0107 and 0109, `orchestration/turn.ts` | `6951613a` | 2026-12-14 (issue \#520 guard): 193 cases — 22 of 22 directed cases as expected at `6951613a` (plus 17 unchanged directed cases at `b48d49b6` and 154 unchanged unreachable cases); F11 without a lost lock closed, F1–F10, F11 stale-lock (`wit.520-stale-lossy-delete`), and F12–F15 open in its README |
+| Durable session signals and atomic webhook coalescing (issue \#25, orchestration 1.0.89, migration 0112) | `session-signals/` | `SignalWait`, `WebhookCoalescing` | `orchestration/signals.ts`, `orchestration/queue.ts`, `orchestration/turn.ts`, `migrations/webhooks-0112.ts`, `webhook-store.ts`, `webhook-runtime.ts` | `65cc78cd1` | 8 cases: 2 PASS (safety), 4 expected deliberate faults (gate bypass, child-digest timeout drop, takeover orphan, creator self-follow), 2 non-vacuity witnesses |
 
 ### Turn-control attempt-scoped writeback fence (issue #386, migration 0109, 2026-12-12)
 
@@ -76,6 +77,38 @@ a condition on the legacy upload, and a reaper and an install that are renames o
 89 as expected (48 PASS, 41 expected safety violations, 0 PARTIAL, 0 VOID; the largest case has 37,732,727 distinct
 states). The five cases that failed on purpose in batch ss2 pass on the third pass's code, and the same cases on the
 second pass's code (Mode `pass2`) still fail.
+
+### Workflow script test fixtures and admission compatibility (2026-12-16)
+
+[`workflow/test-fixtures/`](workflow/test-fixtures/README.md) binds code
+`c9304a390c33e4a7efff8e6836730557cbb79da4`: legacy/new admission call-number
+alignment through refusals and modeled crash/redelivery, execution namespaces,
+and selector ordering/reuse on assumed eligibility. The executed packet is
+`3e39a2bac9417d8563368dd892ed3792b7c0f80b` (same runtime). TLC 2.19 /
+TLA+ 1.7.4: 24 of 24 expectations matched, 14 complete safety passes and
+10 expected comparison/fault/witness violations, no partial/model-error
+results in the final run. Bounds: 16 selector tiers with two entries each,
+one or two node executions, two recorded calls after refusals, one crash;
+largest positive search 5,184 distinct states. Both the pre-fix mismatch and
+silent identical-call shifted-row collision are reproduced. Deterministic
+model replies do not independently check stored-response precedence or row
+survival; the actual PostgreSQL X/Y replay test supplies response-precedence
+evidence. Namespace/error-tag/invalid-admission variants include isomorphic
+anchors, not independent semantic proofs. The folder records exact query
+domains, the shared eligibility assumption, code correspondence, search depths,
+hashes, historical SQL NULL/JSON `null` normalization, rollout limits and the
+corrected initial model error. Code checks: 66 units at `e7474466`, 17 native
+tests plus eight distinct guide checks at `69f78ea6`; the compiled old `a8a2e2fc`
+reader/activity refuses version-2 fixtures from a stubbed store before entry.
+This is bounded evidence, not an implementation proof.
+
+The later storage-depth fix at `f7f18066994414698a7b90e6fc4ebe70909b2a46`
+preserves the legacy fixture-list depth budget across version-2 serialization
+and persisted reads. Its unit and PostgreSQL regressions are separate from
+TLC: JSON depth/size remain outside the model. See the
+[depth correspondence](workflow/test-fixtures/CORRESPONDENCE.md#storage-depth-follow-up).
+The executable model packet and call-number/selector semantics did not change;
+TLC was not rerun for this fix.
 
 ### Workflow custom-tool callback lifetime (2026-12-07)
 

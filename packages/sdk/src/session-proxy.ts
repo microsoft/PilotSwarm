@@ -1,4 +1,4 @@
-import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
+import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, SIGNALS_TURN_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerSignalsTurnActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeSignalsActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
@@ -107,7 +107,7 @@ import { workflowDefinitionFromTool } from "./workflow/definition-tool.js";
 import { createPackageWorkflowSource, manifestAgentWorkflows } from "./workflow/session-packages.js";
 import { requireWorkflowScriptsInYaml } from "./workflow/scripts-gate.js";
 import { authorizeWorkflowTestNotice, workflowTestAgentScope, workflowTestAgentToolCall } from "./workflow/test-agent-tools.js";
-import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefusal, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
+import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
 import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from "./workflow/service.js";
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
@@ -1263,7 +1263,8 @@ export function createSessionProxy(
             // runTurnEpochV5, on the turn-control path, with the workflow-
             // request tag only; their input may carry the invocation's
             // `intake` field.
-            const toolComposition = routingContract === "tool-composition-v1";
+            const signalsV1 = routingContract === "signals-v1";
+            const toolComposition = routingContract === "tool-composition-v1" || signalsV1;
             const workflowIntake = routingContract === "workflow-intake-v1" || toolComposition;
             const turnControl = routingContract === "turn-control-v1" || workflowIntake;
             const task = ctx.scheduleActivityOnSession(
@@ -1272,7 +1273,9 @@ export function createSessionProxy(
                 // require a capability tag: activity names alone do not stop
                 // old workers from dequeuing work they cannot execute.
                 // Session turn control (1.0.81): runTurnV4 / runTurnEpochV4.
-                toolComposition
+                signalsV1
+                    ? SIGNALS_TURN_ACTIVITY_NAMES[turnMeta?.epochStart ? "runTurn2" : "runTurn"]
+                    : toolComposition
                     ? COMPOSITION_TURN_ACTIVITY_NAMES[turnMeta?.epochStart ? "runTurn2" : "runTurn"]
                     : workflowIntake
                     ? WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES[turnMeta?.epochStart ? "runTurn2" : "runTurn"]
@@ -1337,6 +1340,7 @@ export function createSessionProxy(
             // Workflow intake (1.0.83): only workers that declare the
             // workflow-request capability run these turns; an older worker
             // would ignore the `intake` field and drop its items.
+            if (signalsV1) return routeSignalsActivity(task);
             if (toolComposition) return routeToolCompositionActivity(task);
             if (workflowIntake) return routeWorkflowRequestActivity(task);
             // Session turn control (1.0.81): every turn goes only to workers
@@ -2197,6 +2201,7 @@ export function registerActivities(
          */
         workflowRequestTurn = false,
         toolCompositionTurn = false,
+        signalsTurn = false,
     ): Promise<TurnResult> => {
         // Attachment count is traced unconditionally: a 2026-07-21 incident
         // showed turns whose ActivityScheduled input carried refs executing
@@ -2285,6 +2290,7 @@ export function registerActivities(
         // tools while it runs under a real-agent test.
         if (workflowRequestTurn) (runConfig as ManagedSessionConfig).workflowMilestoneTurn = true;
         if (toolCompositionTurn) (runConfig as ManagedSessionConfig).toolCompositionTurn = true;
+        if (signalsTurn) (runConfig as ManagedSessionConfig).signalsTurn = true;
         // Session workspaces: a cleared workspace still sends its revision;
         // the worker then passes an explicit folder and keeps hooks off.
         if (!runConfig.workspace && (input.workspaceRevision ?? 0) > 0) {
@@ -3588,11 +3594,9 @@ export function registerActivities(
             }
             return { packageName: null, refs: [] };
         };
-        // A1 (Workflow Simplified, spec 14; E4): a session inside a Workflow (an agent node's session or one of its sub-agents)
-        // may not create or change workflow definitions. The server decides by the stored lineage, whatever this worker runs
-        // and whatever the session was declared; a lineage that cannot be read refuses the call (it throws).
-        const definitionToolsRefused = async (): Promise<boolean> => {
-            if (workflowLineage) return workflowDefinitionToolsRefused(workflowLineage);
+        // Stored-lineage inside-Workflow check (used for title-lock enforcement such as SESSION_TITLE_REFUSED).
+        const insideWorkflow = async (): Promise<boolean> => {
+            if (workflowLineage) return Boolean(workflowLineage.agentRoot);
             if (!catalog?.workflowStore) return false;
             return await sessionInsideWorkflow(catalog.workflowStore(), input.sessionId);
         };
@@ -3809,6 +3813,46 @@ export function registerActivities(
                 ...(args.extras ? { extras: args.extras } : {}),
                 ...(args.skipWorkingFolder ? { skipWorkingFolder: true } : {}),
             }),
+            createSignalWebhook: (
+                catalog?.webhooks
+                && ["1", "true", "yes", "on"].includes(String(process.env.PILOTSWARM_WEBHOOKS_ENABLED ?? "").toLowerCase())
+            ) ? async (args: {
+                signal_name: string;
+                label?: string;
+                expires_in_seconds?: number;
+                max_uses?: number;
+                wake?: boolean;
+            }) => {
+                const owner = catalogSessionRow?.owner
+                    ? {
+                        provider: catalogSessionRow.owner.provider,
+                        subject: catalogSessionRow.owner.subject,
+                        ...(catalogSessionRow.owner.displayName ? { displayName: catalogSessionRow.owner.displayName } : {}),
+                        ...(catalogSessionRow.owner.email ? { email: catalogSessionRow.owner.email } : {}),
+                    }
+                    : { provider: "session", subject: input.sessionId };
+                const minted = await catalog.webhooks!.createSignalEndpoint(
+                    { principal: owner, isAdmin: false },
+                    {
+                        sessionId: input.sessionId,
+                        signalName: args.signal_name,
+                        label: args.label,
+                        expiresInSeconds: args.expires_in_seconds,
+                        maxUses: args.max_uses,
+                        wake: args.wake,
+                        publicOrigin: process.env.PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN || null,
+                    },
+                );
+                return JSON.stringify({
+                    endpoint_id: minted.endpointId,
+                    signal_name: minted.signalName,
+                    url: minted.url,
+                    expires_at: minted.expiresAt,
+                    max_uses: minted.maxUses,
+                    wake: minted.wake,
+                    note: "The capability URL is shown once and is not stored in plaintext or transcripts.",
+                });
+            } : undefined,
             /**
              * Send a message to a session AS ITS USER.
              *
@@ -3949,7 +3993,6 @@ export function registerActivities(
                 parentSessionId: input.sessionId,
                 nestingLevel: input.nestingLevel ?? 0,
                 enabled: () => sessionManager.workflowScriptsEnabled,
-                definitionToolsRefused,
                 resolveOwner: async () => catalog
                     ? resolveEffectiveSpawnOwner((id) => catalog!.getSession(id), input.sessionId)
                     : null,
@@ -3964,18 +4007,14 @@ export function registerActivities(
              * never as a failed tool call.
              */
             updateWorkflow: async (args: Record<string, unknown>) => {
-                // A1: refused inside a Workflow, before anything else is read.
-                try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return updateWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
             },
             /**
-             * Stage 2.1: workflow_definition, this session's own definitions (definition-tool.ts). The calling session is the session;
-             * refused inside a Workflow (A1, by the stored lineage).
+             * Stage 2.1 / Issue #570 (Option A): workflow_definition, this session's own definitions (definition-tool.ts).
              */
             workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }) => {
-                try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 // A save's scripts gate from its YAML alone, before the host is made (e02ec6f8 run); a start's is decided on the
                 // stored revision it starts, before its binding is captured (session-definitions.ts).
                 if (args.operation === "save") {
@@ -4620,7 +4659,7 @@ export function registerActivities(
                         );
                         if (!row) return failure("session no longer exists.");
                         if (row.isSystem) return failure("SESSION_TITLE_REFUSED: system sessions cannot rename themselves.");
-                        if (row.sessionKind === "workflow" || await definitionToolsRefused()) {
+                        if (row.sessionKind === "workflow" || await insideWorkflow()) {
                             return failure("SESSION_TITLE_REFUSED: Workflow sessions and their agent children cannot rename themselves.");
                         }
                         if (args.title === "") {
@@ -6757,12 +6796,13 @@ export function registerActivities(
         turnIntake: IntakeTurnField | null = null,
         workflowRequestTurn = false,
         toolCompositionTurn = false,
+        signalsTurn = false,
     ) => {
         const usage: RuntimeMetricUsage = { tokensInput: 0, tokensOutput: 0, tokensCacheRead: 0, tokensCacheWrite: 0 };
         const finish = runtimeMetrics().startTurn();
         let result: TurnResult | null = null;
         try {
-            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn);
+            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn);
             return result;
         } finally {
             let cancelled = false;
@@ -6789,6 +6829,10 @@ export function registerActivities(
         observeRunTurn(true, activityCtx, input, parseIntakeTurnField(input.intake), true, true);
     registerToolCompositionTurnActivity(runtime, "runTurn", runTurnV6Handler);
     registerToolCompositionTurnActivity(runtime, "runTurn2", runTurnV6Handler);
+    const runTurnV7Handler = async (activityCtx: any, input: Parameters<typeof runTurnImpl>[2] & { intake?: unknown }) =>
+        observeRunTurn(true, activityCtx, input, parseIntakeTurnField(input.intake), true, true, true);
+    registerSignalsTurnActivity(runtime, "runTurn", runTurnV7Handler);
+    registerSignalsTurnActivity(runtime, "runTurn2", runTurnV7Handler);
     runtime.registerActivity("captureSpawnToolsV1", async (activityCtx: any, input: {
         parentSessionId: string; parentConfig?: SerializableSessionConfig; childConfig: SerializableSessionConfig;
         parentContext?: { transcriptEpoch: number; workspaceRevision: number; turnIndex?: number };
@@ -8127,6 +8171,22 @@ export function registerActivities(
             () => catalog!.recordEvents(input.sessionId, input.events, workerNodeId),
             (msg) => activityCtx.traceInfo(msg),
         );
+        // Explicit signal disposition updates (no cross-subsystem DB trigger on session_events).
+        const webhookStore = (catalog as any)?.webhooks;
+        if (webhookStore && typeof webhookStore.recordSignalDisposition === "function") {
+            for (const ev of input.events) {
+                if (ev.eventType !== "session.signal_consumed" && ev.eventType !== "session.signal_dropped") continue;
+                const receiptId = (ev.data as any)?.source?.receiptId;
+                if (typeof receiptId === "string" && receiptId) {
+                    const disposition = ev.eventType === "session.signal_consumed" ? "consumed" : "dropped";
+                    await cmsRetryBestEffort(
+                        `recordSignalDisposition receipt=${receiptId} disposition=${disposition}`,
+                        () => webhookStore.recordSignalDisposition(receiptId, disposition, input.sessionId),
+                        (msg) => activityCtx.traceInfo(msg),
+                    );
+                }
+            }
+        }
     });
 
     // -- computeCronAtNextFire --------------------------------

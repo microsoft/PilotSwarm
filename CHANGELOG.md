@@ -2,53 +2,26 @@
 
 ## Unreleased
 
-**Upgrade:** CMS migration 0111 runs when the first new worker starts. It keeps
-the earlier `cms_provider_delete` signature callable; keep it in place on
-rollback.
+### Copilot integration id on a github provider type
 
-### Deleting a provider moves its sessions to their default model
+A `github` provider type may set `copilotIntegrationId`. Sessions of that type
+run on the type's own pooled Copilot runtime process, started with
+`GITHUB_COPILOT_INTEGRATION_ID` set to that value, so they can reach a model
+that Copilot offers only to that client. This covers session create and resume,
+the image-support model lookup and the opt-in LLM distiller. Sessions of every
+other type keep the runtime's default id. The catalog load refuses the field
+on a non-`github` type and refuses a malformed value. See
+`docs/developer/reference/configuration.md`.
 
-Deleting a provider used to leave every session that named it waiting on a
-name that no longer existed. Now the delete moves each live session among
-them, in the same transaction, to its first usable default:
+### Safari 27.3 mobile composer viewport pan and layout height
 
-| Session | Candidates, in order |
-|---|---|
-| Ordinary session | The owner's personal default, then the cluster default |
-| System session | Its agent's override, the system-session default, then the cluster default |
-
-A session that has ended (completed, failed, error or cancelled) keeps its
-model and its transcript, as the waiting count already leaves it out.
-A default is usable when its model names the provider stored beside it, that
-provider exists, the session may run it, and the worker's model catalog lists
-the model. Its reasoning effort and context tier go with it. Each moved
-session shows "provider X deleted" next to the model change in its
-transcript. Sessions paused on the provider's limit or hold wake and run on
-the new model. A session with no usable default waits on the name as before.
-The management API, MCP and agent tool answer `movedSessions` next to
-`waitingSessions`. The portal confirmation says that sessions move, and the
-status line reports the counts.
-
-The delete acts on the provider instance it authorized. If that instance is
-deleted and its name reused while the delete waits, the delete changes
-nothing. It waits only for the provider's row and takes every other lock
-without waiting, retrying the whole attempt when one is busy. So it cannot
-deadlock with a session create, an admission or a limit change. After about
-8.5 seconds of retries it answers `PROVIDER_CONFLICT`, names what stayed
-busy, and changes nothing.
-
-CMS migration 0111 adds `cms_provider_delete_moving_sessions` and
-`ProviderStore.deleteProviderMovingSessions`, which take the model catalog
-(`runnableModelsByType`). `cms_provider_delete` and
-`ProviderStore.deleteProvider` keep their signatures and do the same work
-without the catalog check. There is no orchestration version: a moved
-session's next turn adopts the catalog model, and a later model switch
-keeps the moved session's effort and tier. A child that a moved session
-spawns without a model inherits the model it moved to, unless the parent
-is a system session on a provider that only system sessions may use: then
-the child takes its own default. The orchestration's spawn path follows the
-same rule. Sessions that an earlier delete left waiting stay as they are:
-switch them, or create a provider with the old name.
+Removed `interactive-widget=resizes-content` from the portal viewport meta tag
+to avoid Safari 27.3 layout-shrink and offset-caret regressions (WebKit Bug
+332686), returning to standard `resizes-visual` behavior on mobile browsers.
+`reconcileVisualViewport` and `readBrowserViewportSample` now use
+`Math.max(window.innerHeight, document.documentElement.clientHeight)` as the
+layout height so `--ps-app-top` tracks the full keyboard pan when
+`window.innerHeight` dips below `documentElement.clientHeight` on iOS Safari.
 
 ### Keyless managed embeddings for HorizonDB
 
@@ -168,6 +141,92 @@ forward-only: a build without 0015 refuses to start against a migrated schema
 ("A newer deployment owns this schema"). Roll back by deploying a newer build,
 not the previous one.
 
+## 0.8.27 — 2026-12-20
+
+**Upgrade:** Session orchestration stays `1.0.88` (`1.0.82`–`1.0.87` remain
+registered for replay) and the Workflow controller stays `1.3.0`, so workers
+and the portal can roll normally without stopping workers first. CMS migration
+`0111` (`cms_provider_delete_moving_sessions`) runs when the first new worker
+starts, keeps the earlier `cms_provider_delete` signature callable, and makes
+no table or data changes; keep it in place on rollback. Pending Workflow
+revision tests admitted on `0.8.26` replay without renumbering; once a `0.8.27`
+worker admits a new revision test (`#536` version-2 fixture envelope), `0.8.26`
+workers refuse `workflow_definition` `test` reads of that retained test with
+`WORKFLOW_STORE_CORRUPT` (live Workflow runs and `read_workflow` are
+unaffected; fix forward after admitting version-2 tests).
+
+### Canvas apps can read shared artifacts and reload live
+
+Canvas pages can now read their own session's text artifacts through the
+`canvas-artifact` bridge (`read`, `watch`) and reload automatically when an
+artifact changes (`#560`, `#562`). Viewers with `session:read` access see
+shared documents instead of hitting owner-only `canvas-ws` `403` refusals.
+Artifact writes, copies, and deletions publish `{ [filename]: sha256 | null }`
+on the unlogged `"artifacts"` live topic; `copyArtifact` supports optional
+`expectedSha256` verification before upload (`409 SHA_MISMATCH`); and
+`write_artifact` / `read_artifact` accept paths inside the calling session's
+own folders, including extra folders attached earlier in the same turn.
+
+### Script test fixtures can scope by state and call number
+
+Workflow `tool.call` test fixtures now accept optional `state` and `call`
+selectors (`#536`). Matching preserves `arguments` and `visit` precedence, then
+prefers `state`, `call`, and list order, with call counters local to each
+script visit and branch. New test admissions store a version-2 fixture
+envelope, reject oversized arguments before consuming a call number, and
+preserve the 64-level JSON depth budget and legacy replay behavior.
+
+### Readable native `<select>` menus across dark themes
+
+Portal `<select>` `<option>` elements now declare explicit theme background and
+foreground colors instead of inheriting light text over the browser's default
+white popup list, restoring WCAG AA contrast across all 20 dark themes while
+leaving light themes unchanged (`#563`, `#564`).
+
+### Deleting a provider moves its sessions to their default model
+
+Deleting a provider used to leave every session that named it waiting on a
+name that no longer existed. Now the delete moves each live session among
+them, in the same transaction, to its first usable default:
+
+| Session | Candidates, in order |
+|---|---|
+| Ordinary session | The owner's personal default, then the cluster default |
+| System session | Its agent's override, the system-session default, then the cluster default |
+
+A session that has ended (completed, failed, error or cancelled) keeps its
+model and its transcript, as the waiting count already leaves it out.
+A default is usable when its model names the provider stored beside it, that
+provider exists, the session may run it, and the worker's model catalog lists
+the model. Its reasoning effort and context tier go with it. Each moved
+session shows "provider X deleted" next to the model change in its
+transcript. Sessions paused on the provider's limit or hold wake and run on
+the new model. A session with no usable default waits on the name as before.
+The management API, MCP and agent tool answer `movedSessions` next to
+`waitingSessions`. The portal confirmation says that sessions move, and the
+status line reports the counts.
+
+The delete acts on the provider instance it authorized. If that instance is
+deleted and its name reused while the delete waits, the delete changes
+nothing. It waits only for the provider's row and takes every other lock
+without waiting, retrying the whole attempt when one is busy. So it cannot
+deadlock with a session create, an admission or a limit change. After about
+8.5 seconds of retries it answers `PROVIDER_CONFLICT`, names what stayed
+busy, and changes nothing.
+
+CMS migration 0111 adds `cms_provider_delete_moving_sessions` and
+`ProviderStore.deleteProviderMovingSessions`, which take the model catalog
+(`runnableModelsByType`). `cms_provider_delete` and
+`ProviderStore.deleteProvider` keep their signatures and do the same work
+without the catalog check. There is no orchestration version: a moved
+session's next turn adopts the catalog model, and a later model switch
+keeps the moved session's effort and tier. A child that a moved session
+spawns without a model inherits the model it moved to, unless the parent
+is a system session on a provider that only system sessions may use: then
+the child takes its own default. The orchestration's spawn path follows the
+same rule. Sessions that an earlier delete left waiting stay as they are:
+switch them, or create a provider with the old name.
+
 ### Sub-agents can call their MCP servers again
 
 PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP
@@ -180,6 +239,34 @@ PilotSwarm now reads the method from a matching prompt request or removes
 one `<server>-` prefix. It uses that method to check grants, declared tools,
 tool ceilings and restrictions on changing Workflow definitions. No settings,
 events, public signatures or orchestration versions change.
+
+### Mobile composer caret and visual-viewport layout on phones
+
+On mobile Safari, keyboard pans and Dynamic Island viewport drift could leave a
+blinking cursor below the composer and a black gap above the keyboard (#567).
+`useVisualViewportHeight` now clamps negative pan offsets, reconciles layout
+shrink under `interactive-widget=resizes-content`, and stretches to
+`innerHeight` when the keyboard is closed. `body.ps-kb-takeover` runs before
+paint, folds `.portal-mobile-status`, and resyncs the focused composer caret.
+
+### Skill folder paths in `load_skill` and preloaded skills
+
+When a skill folder ships supporting files alongside `SKILL.md` (and optional
+`tools.json`), `load_skill` by name and preloaded `skills:` prompt blocks now
+append `(Skill folder: <dir>. ...)` (#569). Capability `cap1.` skill loads
+return the same path in `dir` with a `notice` field. Metadata-only skill
+folders and sessions without worker disk-read tools omit the folder path.
+
+### Sessions inside a Workflow can run their own Workflows
+
+Agent step sessions and their sub-agents now receive built-in
+`workflow_definition` and `update_workflow` for their own definitions and child
+Workflows (#570).
+`type: agent` steps can also invoke packaged agents declaring `workflows:`
+(`AGENT_HAS_WORKFLOWS` lifted). Enclosing Workflows stay read-only, and depth
+(`<= 2`), child-limit (`100`), approval, workspace, title, and person-route
+guards stay enforced. Aborted `session: continue` visits cancel active direct
+child Workflows.
 
 ## 0.8.26 — 2026-12-14
 
