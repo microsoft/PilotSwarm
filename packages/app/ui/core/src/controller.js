@@ -10496,7 +10496,8 @@ export class PilotSwarmUiController {
         const allowGeneric = sessionPolicy?.creation?.allowGeneric ?? true;
         if (!Array.isArray(agents)) agents = [];
 
-        if (agents.length === 0 && workflowItems.length === 0) {
+        if (agents.length === 0 && workflowItems.length === 0
+            && (!allowGeneric || typeof this.transport.listBindableIdentities !== "function")) {
             dismiss();
             if (!allowGeneric) {
                 this.dispatch({

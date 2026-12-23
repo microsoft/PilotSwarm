@@ -199,6 +199,12 @@ Two things identity is **never** used for:
   for their own work, and cannot swap the session onto theirs. One session, one
   credential owner. "Share" means share, not delegate your credentials.
 
+## Choosing a new session's identity
+
+The model-and-agent creation flow offers an Identity section even when the deployment lists no agents or Workflows.
+Choose an available identity, then select **Create Session**. Each new picker starts with the deployment's default identity selected.
+If identity discovery is loading or fails, creation stays disabled. Use **Retry** after a failure; retrying does not create a session.
+
 ## Deployment settings
 
 Operators control the posture with these environment variables:
