@@ -4840,12 +4840,15 @@ export class PilotSwarmUiController {
     /** Settings "Connected sessions": load the owner's session trees that hold their token. */
     async refreshConnectedSessions() {
         if (this.getState().admin?.connectedSessions?.available !== true) return;
+        const seq = this._connectedSessionsReadSeq = (this._connectedSessionsReadSeq || 0) + 1;
         this.dispatch({ type: "admin/connectedSessions", patch: { loading: true, error: null } });
         try {
             const result = await this.transport.listIdentityTokens();
+            if (seq !== this._connectedSessionsReadSeq) return;
             this.dispatch({ type: "admin/connectedSessions", patch: { loading: false, fetchedAt: Date.now(),
                 rows: (Array.isArray(result?.rows) ? result.rows : []).map(pickConnectedSessionRow) } });
         } catch (error) {
+            if (seq !== this._connectedSessionsReadSeq) return;
             this.dispatch({ type: "admin/connectedSessions", patch: { loading: false,
                 error: identityRefusalText(error) ?? "Could not load your connected sessions. Try again." } });
         }
@@ -4889,8 +4892,10 @@ export class PilotSwarmUiController {
             return;
         }
         // The revoke takes effect at once; the server then removes the rows in the background.
+        // Reads begun before that acknowledgement must not restore revoked rows or obsolete errors.
+        this._connectedSessionsReadSeq = (this._connectedSessionsReadSeq || 0) + 1;
         const rows = keep(this.getState().admin?.connectedSessions?.rows ?? []);
-        this.dispatch({ type: "admin/connectedSessions", patch: { busy: false, rows,
+        this.dispatch({ type: "admin/connectedSessions", patch: { busy: false, loading: false, rows,
             revoke: { state: "revoking", auditFailed: result?.audit === "failed" } } });
         await this._connectedSessionsAwaitSweep();
     }

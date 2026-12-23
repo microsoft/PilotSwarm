@@ -348,6 +348,10 @@ for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
 resources. The Allow prompt and Connected sessions show the resource's
 `displayName`. The browser asks Entra for `<resource>/.default` only.
 
+In **Settings > Connected sessions**, a successful revoke removes the affected tree's rows.
+An older pending refresh cannot restore those rows or replace newer information with an obsolete error.
+Fresh reads can show a later approval. Revocation does not recall credentials already issued to a provider.
+
 **How a tool declares its credential.** Each tool the application registers
 declares one of:
 
