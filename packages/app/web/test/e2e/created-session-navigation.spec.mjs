@@ -27,8 +27,8 @@ for (const mobile of [false, true]) {
             if (path.endsWith("/sessions/with-identity") && req.method() === "POST") {
                 expect(req.postDataJSON().identity).toBe("default");
                 creations++;
-                if (!mobile) return new Promise(resolve => { releaseCreate = () => resolve(answer({ sessionId: newId })); });
-                return answer({ sessionId: newId });
+                if (!mobile) return new Promise(resolve => { releaseCreate = () => resolve(answer({ sessionId: newId, identityId: "default" })); });
+                return answer({ sessionId: newId, identityId: "default" });
             }
             if (path.endsWith("/sessions") && req.method() === "POST") {
                 creations++;

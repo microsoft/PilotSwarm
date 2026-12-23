@@ -84,6 +84,7 @@ test("generic-only creation retains identity selection, default reset and exact 
     expect(state.creates[0]).toEqual({
         path: "/api/v1/sessions/with-identity", body: { model: "test:model", identity: "personal" },
     });
+    await expect(page.locator(".ps-chat-panel")).toContainText("Created session");
 });
 
 test("loading or failed discovery sends no create and retry requires a fresh explicit confirmation", async ({ page }) => {
@@ -114,4 +115,5 @@ test("loading or failed discovery sends no create and retry requires a fresh exp
     await expect.poll(() => state.creates.length).toBe(1);
     expect(state.creates[0].path).toBe("/api/v1/sessions/with-identity");
     expect(state.creates[0].body.identity).toBe("base");
+    await expect(page.locator(".ps-chat-panel")).toContainText("Created session");
 });
