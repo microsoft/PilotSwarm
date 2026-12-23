@@ -2331,10 +2331,40 @@ export function appendEventToHistory(history, event) {
     return next;
 }
 
+// Durable events that show a turn at work: after a turn end, a newer turn runs.
+const TURN_WORK_EVENTS = new Set(["user.message", "session.turn_started", "assistant.turn_start", "assistant.message"]);
+
 /**
- * Add durable events a loaded window lacks, in order, and rebuild its chat and
- * activity. Live previews and per-message view state (preview identity,
- * reasoning) stay. The cursor never moves back.
+ * Take the change that inserted events make to a rebuilt list (`before` to
+ * `after`) over to the list on screen. What they do not change stays as it is,
+ * also items whose events already left the window: those come after the items
+ * of `earlier` (events inserted before the window) and before all others.
+ */
+function applyRebuiltItems(shown, { earlier, before, after }, replacements = new Map()) {
+    const shownById = new Map(shown.map((item) => [item.id, item]));
+    const beforeById = new Map(before.map((item) => [item.id, item]));
+    const afterIds = new Set(after.map((item) => item.id));
+    const earlierIds = new Set(earlier.map((item) => item.id));
+    const left = shown.filter((item) => !beforeById.has(item.id) && !afterIds.has(item.id));
+    const items = [];
+    let leftAt = -1;
+    for (const item of after) {
+        const previous = beforeById.get(item.id);
+        const held = shownById.get(item.id);
+        if (leftAt < 0 && !earlierIds.has(item.id)) leftAt = items.length;
+        if (previous && JSON.stringify(previous) === JSON.stringify(item)) {
+            if (held) items.push(held);
+        } else {
+            items.push({ ...(held || replacements.get(item.id)), ...item });
+        }
+    }
+    items.splice(leftAt < 0 ? items.length : leftAt, 0, ...left);
+    return items;
+}
+
+/**
+ * Add durable events a loaded window lacks, in order. The chat and activity
+ * change only where these events change them. The cursor never moves back.
  */
 export function mergeHistoryEvents(history, events) {
     const loaded = Array.isArray(history?.events) ? history.events : [];
@@ -2356,19 +2386,46 @@ export function mergeHistoryEvents(history, events) {
     }
     combined.push(...added.slice(next));
 
-    const rebuilt = buildHistoryModel(combined, { requestedLimit: combined.length });
-    const chat = history?.chat || [];
-    const chatById = new Map(chat.map((item) => [item.id, item]));
+    // A live preview ends as it does on append: its saved message takes over
+    // its identity, and the end of its turn removes it.
+    let base = history || {};
+    const settled = new Map();
+    for (const event of added) {
+        const messageId = event.eventType === "assistant.message" ? event.data?.messageId : null;
+        const preview = messageId && base.chat?.find((item) => item.liveTurn && item.messageId === messageId);
+        if (!preview) continue;
+        const message = appendEventToHistory({ chat: [preview], activity: [], events: [], lastSeq: 0 }, event).chat[0];
+        if (message) settled.set(message.id, message);
+        base = clearLiveTurnFromHistory(base, messageId);
+    }
+    const oldest = loaded.find((event) => Number.isFinite(event?.seq))?.seq;
+    const turnEnd = added.findLast((event) => event.seq > oldest
+        && ["session.turn_completed", "session.turn_stopped"].includes(event.eventType));
+    if (turnEnd) {
+        const newerTurn = combined.some((event) => event.seq > turnEnd.seq && TURN_WORK_EVENTS.has(event.eventType));
+        const streams = (base.chat || []).filter((item) => item.liveTurn).map((item) => item.streamId);
+        if (!newerTurn) base = clearLiveTurnFromHistory(base);
+        // The newest preview belongs to the newer turn; other streams ended.
+        else for (const streamId of new Set(streams)) {
+            if (streamId && streamId !== streams.at(-1)) base = clearLiveTurnFromHistory(base, null, streamId);
+        }
+    }
+
+    const [earlier, before, after] = [added.filter((event) => event.seq < oldest), loaded, combined]
+        .map((list) => buildHistoryModel(list, { requestedLimit: list.length }));
+    const rebuilt = (key) => ({ earlier: earlier[key], before: before[key], after: after[key] });
+    const isLocal = (item) => item.liveTurn || item.optimistic;
+    const chat = base.chat || [];
     return {
-        ...history,
+        ...base,
         chat: dedupeChatMessages([
-            ...rebuilt.chat.map((item) => ({ ...chatById.get(item.id), ...item })),
-            ...chat.filter((item) => item.liveTurn || item.optimistic),
+            ...applyRebuiltItems(chat.filter((item) => !isLocal(item)), rebuilt("chat"), settled),
+            ...chat.filter(isLocal),
         ]),
-        activity: rebuilt.activity,
+        activity: applyRebuiltItems(base.activity || [], rebuilt("activity")),
         events: combined,
-        lastSeq: Math.max(Number(history?.lastSeq) || 0, added.at(-1).seq),
-        loadedEventCount: Math.max(Number(history?.loadedEventCount) || 0, combined.length),
+        lastSeq: Math.max(Number(base.lastSeq) || 0, added.at(-1).seq),
+        loadedEventCount: Math.max(Number(base.loadedEventCount) || 0, combined.length),
     };
 }
 

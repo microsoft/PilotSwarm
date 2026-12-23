@@ -1,6 +1,6 @@
 // A sent prompt must always be on screen: in the pending strip or in the
 // transcript. It leaves the strip only when the transcript shows it, or when it
-// is cancelled.
+// is cancelled. Some tests first run a control case that also worked before.
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { PilotSwarmUiController } from "../src/controller.js";
@@ -99,13 +99,13 @@ function assertVisible(t, view) {
 
 // ── A: the 10-second receipt re-check ───────────────────────────────────────
 
-for (const [name, delivered, socketOpen] of [
-    ["live event delivered (control)", true, true],
-    ["live event missing, socket closed (control: the catalog poll syncs)", false, false],
-    ["live event missing, socket still OPEN", false, true],
-]) {
-    test(`A: 10 s receipt re-check, ${name}`, async (t) => {
-        mockTimers(t);
+test("A: after the 10 s receipt re-check the prompt is in the transcript", async (t) => {
+    mockTimers(t);
+    for (const [name, delivered, socketOpen] of [
+        ["control: live event delivered", true, true],
+        ["control: live event missing, socket closed (the catalog poll syncs)", false, false],
+        ["live event missing, socket still OPEN", false, true],
+    ]) {
         const h = setup({ socketOpen });
         await h.send();
         if (delivered) await h.push(1004, "user.message", h.receipt());
@@ -114,10 +114,27 @@ for (const [name, delivered, socketOpen] of [
         await settle();
         await h.controller.refreshSessions();
         await settle();
-        assertVisible(t, h.view());
-        assert.deepEqual([h.view().strip, h.view().inChat], [[], 1]);
-    });
-}
+        t.diagnostic(`${name}: ${JSON.stringify(h.view())}`);
+        assert.deepEqual([h.view().strip, h.view().inChat], [[], 1], name);
+    }
+});
+
+test("A: the re-check clears a prompt only by its own message id, never by equal text", async (t) => {
+    mockTimers(t);
+    const h = setup();
+    await h.send();
+    const first = h.receipt();
+    h.controller.setPrompt("yes");
+    await h.controller.sendPrompt();
+    await settle();
+    assert.equal(h.view().strip.length, 2);
+    h.record(1004, "user.message", first);
+    h.record(1005, "user.message", { content: "yes", clientMessageIds: ["sent-from-another-tab"] });
+    mock.timers.tick(10_000);
+    await settle();
+    assert.equal(h.view().inChat, 1);
+    assert.deepEqual(h.controller.getSessionOutbox(SID).map((item) => [item.text, item.phase]), [["yes", "queued"]]);
+});
 
 test("A: the re-check reads up to the receipt, so the events before it are loaded too", async (t) => {
     mockTimers(t);
@@ -157,10 +174,15 @@ test("A: the prompt stays in the strip when the re-check cannot read the transcr
 
 // ── A: a stream that is open but silent ─────────────────────────────────────
 
-test("a silent open stream: the catalog poll reads the events of a session that changed, once per change", async (t) => {
+test("the catalog poll reads the events of a changed session when its open stream is silent, once per change", async (t) => {
     const h = setup();
     await h.send();
     await h.push(1004, "user.message", h.receipt());
+    // Control: a stream that delivered lately.
+    h.rowChanged();
+    h.reads.length = 0;
+    await h.controller.refreshSessions({ mode: "full" });
+    assert.deepEqual(h.reads, []);
     const heard = Date.now();
     t.mock.method(Date, "now", () => heard + 11_000);
     h.record(1005, "assistant.message", { content: "the answer the stream never delivered" });
@@ -171,18 +193,6 @@ test("a silent open stream: the catalog poll reads the events of a session that 
     assert.ok(h.history().chat.some((m) => m.text.includes("the answer the stream never delivered")));
     await h.controller.refreshSessions({ mode: "full" });
     assert.deepEqual(h.reads, [1004], "an unchanged session is not read again");
-});
-
-test("a stream that delivers: the catalog poll reads no events", async (t) => {
-    const h = setup();
-    await h.send();
-    const now = Date.now();
-    t.mock.method(Date, "now", () => now + 11_000);
-    await h.push(1004, "user.message", h.receipt());
-    h.rowChanged();
-    h.reads.length = 0;
-    await h.controller.refreshSessions({ mode: "full" });
-    assert.deepEqual(h.reads, []);
 });
 
 // ── B: older history loads while the session is live ────────────────────────
@@ -307,6 +317,125 @@ for (const path of ["sync after a reconnect", "catch-up when the session is open
     });
 }
 
+/** A transport whose next forward read is held or fails, over the server's events. */
+function gate(server) {
+    const g = { mode: "open", held: [] };
+    g.getSessionEvents = async (_id, after, limit) => {
+        const rows = after ? server.filter((e) => e.seq > after).slice(0, limit) : server.slice(-limit);
+        if (g.mode === "fail") throw new Error("network");
+        if (g.mode === "hold") { g.mode = "open"; await new Promise((resolve) => { g.held.push(resolve); }); }
+        return rows;
+    };
+    return g;
+}
+
+test("the reconnect read fails and a later live event arrives: the re-check still shows the prompt", async (t) => {
+    mockTimers(t);
+    const server = [], g = gate(server);
+    const h = setup({ server, transport: { getSessionEvents: g.getSessionEvents } });
+    await h.send();
+    h.record(1004, "user.message", h.receipt());
+    g.mode = "fail";
+    h.reconnect();
+    await settle();
+    await h.push(1005, "assistant.turn_start");
+    assert.deepEqual(h.view().strip, ["queued"]);
+    g.mode = "open";
+    mock.timers.tick(10_000);
+    await settle();
+    assert.deepEqual([h.view().strip, h.view().inChat], [[], 1]);
+    assert.deepEqual(h.loadedSeqs(), [1001, 1002, 1003, 1004, 1005]);
+});
+
+test("a prompt the open stream skipped without a reconnect is shown by the re-check", async (t) => {
+    mockTimers(t);
+    const h = setup();
+    await h.send();
+    h.record(1004, "user.message", h.receipt());
+    await h.push(1005, "assistant.turn_start");
+    mock.timers.tick(10_000);
+    await settle();
+    assert.deepEqual([h.view().strip, h.view().inChat], [[], 1]);
+    assert.deepEqual(h.loadedSeqs(), [1001, 1002, 1003, 1004, 1005]);
+});
+
+test("the catalog poll repeats a reconnect read that failed", async () => {
+    const server = [], g = gate(server);
+    const h = setup({ server, transport: { getSessionEvents: g.getSessionEvents } });
+    await h.send();
+    h.record(1004, "user.message", h.receipt());
+    g.mode = "fail";
+    h.reconnect();
+    await settle();
+    await h.push(1005, "assistant.turn_start");
+    g.mode = "open";
+    await h.controller.refreshSessions({ mode: "full" });
+    assert.deepEqual([h.view().strip, h.view().inChat], [[], 1]);
+    assert.deepEqual(h.loadedSeqs(), [1001, 1002, 1003, 1004, 1005]);
+});
+
+test("a live event that overtakes a read of several pages leaves no hole", async () => {
+    const server = [], g = gate(server);
+    const h = setup({ server, transport: { getSessionEvents: g.getSessionEvents } });
+    await h.send();
+    for (let seq = 1004; seq < 1204; seq++) h.record(seq, "session.info", { message: `m${seq}` });
+    h.record(1204, "user.message", h.receipt());
+    h.record(1205, "assistant.turn_start");
+    g.mode = "hold";
+    h.reconnect();
+    await settle();
+    await h.push(1206, "session.info", { message: "live" });
+    g.held[0]();
+    await settle();
+    assert.deepEqual([h.view().strip, h.view().inChat], [[], 1]);
+    assert.deepEqual(h.loadedSeqs(), server.map((e) => e.seq));
+});
+
+test("inserting an event keeps chat messages whose events left the raw window", async () => {
+    const h = setup();
+    await h.controller.loadSession(SID);
+    await h.push(1, "user.message", { content: "the opening question" });
+    for (let seq = 2; seq <= 310; seq++) await h.push(seq, "session.info", { message: `m${seq}` });
+    assert.ok(!h.loadedSeqs().includes(1), "the raw event left the window");
+    h.record(311, "user.message", { content: "missed" });
+    await h.push(312, "session.info", { message: "m312" });
+    h.controller.mergeSessionEvents(SID, h.server.filter((e) => e.seq === 311));
+    assert.deepEqual(h.history().chat.filter((m) => m.role === "user").map((m) => m.text), ["the opening question", "missed"]);
+});
+
+test("an inserted final answer replaces its live preview and keeps the preview of another message", async () => {
+    const h = setup();
+    await h.send();
+    const tick = (messageId, text) => h.controller.mergeSessionEvent(SID, { transient: true, eventType: "assistant.live_tick",
+        data: { phase: "live", messageId, text, streamId: "turn-1" } });
+    tick("m1", "draft one");
+    await h.push(1005, "assistant.message", { messageId: "m2", content: "answer two" });
+    tick("m3", "draft three");
+    h.controller.mergeSessionEvents(SID, [h.record(1004, "assistant.message", { messageId: "m1", content: "answer one" })]);
+    const shown = () => h.history().chat.filter((m) => ["m1", "m2", "m3"].includes(m.messageId)).map((m) => [m.messageId, m.text, m.liveTurn === true]);
+    const expected = [["m1", "answer one", false], ["m2", "answer two", false], ["m3", "draft three", true]];
+    assert.deepEqual(shown(), expected);
+    tick("m1", "draft one, late");
+    assert.deepEqual(shown(), expected, "a late preview does not come back");
+});
+
+test("an inserted turn end removes the previews of the ended turn only", async () => {
+    const h = setup();
+    await h.send();
+    const tick = (messageId, streamId) => h.controller.mergeSessionEvent(SID, { transient: true, eventType: "assistant.live_tick",
+        data: { phase: "live", messageId, text: messageId, streamId } });
+    const previews = () => h.history().chat.filter((m) => m.liveTurn).map((m) => m.messageId);
+    tick("stopped-draft", "turn-1");
+    await h.push(1006, "user.message", { content: "next" });
+    tick("new-draft", "turn-2");
+    assert.deepEqual(previews(), ["stopped-draft", "new-draft"]);
+    h.controller.mergeSessionEvents(SID, [h.record(1005, "session.turn_stopped", {})]);
+    assert.deepEqual(previews(), ["new-draft"]);
+    await h.push(1008, "session.info", { message: "x" });
+    h.controller.mergeSessionEvents(SID, [h.record(1007, "session.turn_completed", { iteration: 2 })]);
+    assert.deepEqual(previews(), []);
+});
+
 test("the first prompt of a new session survives the same overtaking", async () => {
     const server = [];
     let release, held = false;
@@ -370,6 +499,7 @@ test("C: a prompt that ran before the page restarted is only in the transcript",
     const sentPrompts = fakeSentPrompts();
     const before = setup({ sentPrompts, principal: ANN });
     await before.send();
+    assert.equal(sentPrompts.rows.size, 1);
     before.record(1004, "user.message", before.receipt());
     const after = setup({ server: before.server, sentPrompts, principal: ANN });
     await after.controller.loadSession(SID);
@@ -377,32 +507,108 @@ test("C: a prompt that ran before the page restarted is only in the transcript",
     assert.equal(sentPrompts.rows.size, 0);
 });
 
-test("C: a send whose answer was lost is sent again with the same message id", async (t) => {
-    mockTimers(t);
-    const sentPrompts = fakeSentPrompts();
-    const before = setup({ sentPrompts, principal: ANN, transport: { sendMessage: () => new Promise(() => {}) } });
+/** A page that ends while the answer to its send is still out. */
+async function lostAnswer(sentPrompts) {
+    const calls = [];
+    const before = setup({ sentPrompts, principal: ANN, transport: {
+        sendMessage: (_id, text, options) => { calls.push({ text, ids: options.clientMessageIds }); return new Promise(() => {}); },
+    } });
+    before.record(1001, "assistant.message", { content: "previous answer" });
     await before.controller.loadSession(SID);
     before.controller.setPrompt(TEXT);
     void before.controller.sendPrompt();
     await settle();
-    const [kept] = [...sentPrompts.rows.values()];
+    assert.equal(calls.length, 1);
+    assert.equal(sentPrompts.rows.size, 1, "the page kept the prompt");
+    return { before, sent: calls[0] };
+}
+
+test("C: a send whose answer was lost and that never ran is sent again with the same message id", async (t) => {
+    mockTimers(t);
+    const sentPrompts = fakeSentPrompts();
+    const { before, sent } = await lostAnswer(sentPrompts);
     const after = setup({ server: before.server, sentPrompts, principal: ANN });
     await after.controller.loadSession(SID);
     assert.deepEqual(after.view().strip, ["pending"]);
+    await settle();
     mock.timers.tick(1_000);
     await settle();
-    assert.deepEqual(after.sends, [{ text: TEXT, ids: kept.clientMessageIds }]);
+    assert.deepEqual(after.sends, [sent]);
     assert.deepEqual(after.view().strip, ["queued"]);
+});
+
+test("C: a send whose answer was lost and that ran long ago is not sent again", async (t) => {
+    mockTimers(t);
+    const sentPrompts = fakeSentPrompts();
+    const { before, sent } = await lostAnswer(sentPrompts);
+    before.record(1002, "user.message", { content: TEXT, clientMessageIds: sent.ids });
+    // Past the 20 ids the server remembers, the 300 loaded events and one page of receipts.
+    for (let seq = 1003; seq < 1503; seq++) {
+        if (seq % 5 === 0) before.record(seq, "user.message", { content: `other ${seq}`, clientMessageIds: [`other-${seq}`] });
+        else before.record(seq, "session.info", { message: `m${seq}` });
+    }
+    const after = setup({ server: before.server, sentPrompts, principal: ANN });
+    await after.controller.loadSession(SID);
+    await settle();
+    mock.timers.tick(60_000);
+    await settle();
+    assert.deepEqual(after.sends, []);
+    assert.deepEqual(after.view().strip, []);
+    assert.equal(sentPrompts.rows.size, 0);
+});
+
+test("C: a lost send stays visible and unsent until the receipts could be read", async (t) => {
+    mockTimers(t);
+    const sentPrompts = fakeSentPrompts();
+    const { before, sent } = await lostAnswer(sentPrompts);
+    let offline = true;
+    const after = setup({ server: before.server, sentPrompts, principal: ANN, transport: {
+        getSessionEventsBefore: async (_id, seq, limit, types) => {
+            if (offline) throw new Error("network");
+            return before.server.filter((e) => e.seq < seq && (!types || types.includes(e.eventType))).slice(-limit);
+        },
+    } });
+    await after.controller.loadSession(SID);
+    await settle();
+    // Other work of the session must not send it either.
+    await after.push(1002, "session.info", { message: "x" });
+    mock.timers.tick(1_000);
+    await settle();
+    assert.deepEqual([after.view().strip, after.sends], [["pending"], []]);
+    offline = false;
+    mock.timers.tick(10_000);
+    await settle();
+    mock.timers.tick(1_000);
+    await settle();
+    assert.deepEqual(after.sends, [sent]);
+});
+
+test("C: a lost send is not sent again when its receipts are too many to read", async (t) => {
+    mockTimers(t);
+    const sentPrompts = fakeSentPrompts();
+    const { before } = await lostAnswer(sentPrompts);
+    for (let seq = 1002; seq < 2202; seq++) before.record(seq, "user.message", { content: `other ${seq}`, clientMessageIds: [`other-${seq}`] });
+    const after = setup({ server: before.server, sentPrompts, principal: ANN });
+    await after.controller.loadSession(SID);
+    await settle();
+    mock.timers.tick(60_000);
+    await settle();
+    assert.deepEqual([after.view().strip, after.sends], [["pending"], []]);
+    const [item] = after.controller.getSessionOutbox(SID);
+    await after.controller.cancelOutboxItem(SID, item.id);
+    assert.deepEqual([after.view().strip, sentPrompts.rows.size], [[], 0]);
 });
 
 test("C: another user of the same tab does not see the prompt", async () => {
     const sentPrompts = fakeSentPrompts();
     const before = setup({ sentPrompts, principal: ANN });
     await before.send();
-    const after = setup({ server: before.server, sentPrompts, principal: BOB });
-    await after.controller.loadSession(SID);
-    assert.deepEqual(after.view().strip, []);
-    assert.deepEqual(after.sends, []);
+    const bob = setup({ server: before.server, sentPrompts, principal: BOB });
+    await bob.controller.loadSession(SID);
+    assert.deepEqual([bob.view().strip, bob.sends], [[], []]);
+    const ann = setup({ server: before.server, sentPrompts, principal: ANN });
+    await ann.controller.loadSession(SID);
+    assert.deepEqual(ann.view().strip, ["queued"]);
 });
 
 test("C: a cancelled or refused prompt is not kept", async (t) => {
@@ -430,6 +636,18 @@ test("C: a prompt of a session that is gone is not kept", async () => {
     const sentPrompts = fakeSentPrompts();
     const h = setup({ sentPrompts, principal: ANN });
     await h.send();
+    assert.equal(sentPrompts.rows.size, 1);
     h.controller.handleSessionGone(SID);
+    assert.equal(sentPrompts.rows.size, 0);
+});
+
+test("C: a new page that may not read the session removes its kept prompts", async () => {
+    const sentPrompts = fakeSentPrompts();
+    const before = setup({ sentPrompts, principal: ANN });
+    await before.send();
+    assert.equal(sentPrompts.rows.size, 1);
+    const refuse = async () => { throw Object.assign(new Error("Forbidden"), { code: "FORBIDDEN", status: 403 }); };
+    const after = setup({ server: before.server, sentPrompts, principal: ANN, transport: { getSessionEvents: refuse, getSession: refuse } });
+    await after.controller.loadSession(SID).catch(() => {});
     assert.equal(sentPrompts.rows.size, 0);
 });

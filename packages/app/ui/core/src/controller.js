@@ -14,7 +14,6 @@ import {
 import { UI_COMMANDS, FOCUS_REGIONS, INSPECTOR_TABS, cycleValue } from "./commands.js";
 import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, CANVAS_SLOT_MAX, canvasKey as canvasPrefKey, canvasSlotOf, isCanvasSlot } from "./state.js";
 import { parseAgentSourceLink } from "./repo-links.js";
-import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
 import {
@@ -163,6 +162,8 @@ const SESSION_REFRESH_PAGE_LIMIT = 200;
 // re-read of the session's latest receipts (by exact client message id).
 const OUTBOX_RECHECK_MS = 10_000;
 const OUTBOX_RECHECK_LIMIT = 50;
+// Pages of receipts read, back to the time of a send, before it may be repeated.
+const RESEND_CHECK_MAX_PAGES = 20;
 const OUTBOX_RECEIPT_EVENT_TYPES = ["user.message", "system.message", "pending_messages.cancelled"];
 // Pages of 200 events read to reach a receipt or to catch up with a silent
 // stream, before the history is loaded again.
@@ -1988,6 +1989,9 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        // Per session: the events after `after` may be unread, although a later
+        // live event moved the history's cursor on. `failed`: read them soon.
+        this._unreadEvents = new Map();
         this.logUnsubscribe = null;
         this.promptReferenceSignature = null;
         this.promptReferenceSyncVersion = 0;
@@ -2169,7 +2173,7 @@ export class PilotSwarmUiController {
     keepSentPrompts(sessionId, previous) {
         const kept = this.sentPrompts;
         if (!kept) return;
-        const owner = ownerKeyForPrincipal(this.getState().auth?.principal) || "";
+        const owner = this._sentPromptOwner();
         const waiting = this.getSessionOutbox(sessionId).filter((item) => WAITING_PROMPT_PHASES.has(item.phase));
         for (const item of previous) {
             if (!waiting.some((candidate) => candidate.id === item.id)) kept.remove(owner, sessionId, item.id);
@@ -2182,19 +2186,20 @@ export class PilotSwarmUiController {
     /**
      * Show the prompts again that waited when an earlier page of this tab
      * ended. Call it after the history load: a receipt in the history settles
-     * its prompt at once. An accepted prompt is never sent again; one whose
-     * send got no answer goes out with its own message ids, which the server
-     * accepts once.
+     * its prompt at once. An accepted prompt is never sent again. One whose
+     * send got no answer is `unconfirmed`: it goes out again only when
+     * settleRestoredPrompts finds that it did not run.
      */
     restoreSentPrompts(sessionId) {
         const kept = this.sentPrompts;
         if (!kept || !sessionId) return;
         const current = this.getSessionOutbox(sessionId);
-        const owner = ownerKeyForPrincipal(this.getState().auth?.principal) || "";
-        const restored = kept.list(owner, sessionId)
+        const restored = kept.list(this._sentPromptOwner(), sessionId)
             .filter((item) => !current.some((held) => held.id === item.id))
-            // A cancel or a steer under way settles by its own event.
-            .map((item) => ({ ...item, phase: item.phase === "pending" ? "pending" : "queued" }));
+            .map((item) => (item.phase === "pending"
+                ? { ...item, ...(item.attempted ? { unconfirmed: true } : {}) }
+                // A cancel or a steer under way settles by its own event.
+                : { ...item, phase: "queued" }));
         if (restored.length === 0) return;
         this.batch(() => {
             this.setSessionOutboxItems(sessionId, [...restored, ...current]);
@@ -2205,7 +2210,48 @@ export class PilotSwarmUiController {
         for (const item of restored) {
             if (item.phase === "queued") this.scheduleOutboxRecheck(sessionId, item.id);
         }
+        void this.settleRestoredPrompts(sessionId, restored.map((item) => item.id));
         this.maybeFlushQueuedOutbox(sessionId);
+    }
+
+    /**
+     * Read every receipt recorded since these restored prompts were sent. A
+     * prompt with a receipt ran. An unconfirmed one without a receipt did not
+     * run: the server holds it still, and drops a copy by its message id, or
+     * never got it. Only then is it sent again. A failed read is repeated; too
+     * many receipts leave the prompt visible and unsent.
+     */
+    async settleRestoredPrompts(sessionId, itemIds) {
+        const held = () => this.getSessionOutbox(sessionId).filter((item) => itemIds.includes(item.id));
+        if (held().length === 0 || typeof this.transport.getSessionEventsBefore !== "function") return;
+        const sentAfter = Math.min(...held().map((item) => Number(item.sentAfterSeq) || 0));
+        try {
+            const receipts = [];
+            let before = Number.MAX_SAFE_INTEGER;
+            let complete = false;
+            for (let page = 0; page < RESEND_CHECK_MAX_PAGES && !complete; page += 1) {
+                const rows = await this.transport.getSessionEventsBefore(
+                    sessionId, before, OUTBOX_RECHECK_LIMIT, OUTBOX_RECEIPT_EVENT_TYPES,
+                );
+                receipts.unshift(...rows);
+                complete = rows.length < OUTBOX_RECHECK_LIMIT || rows[0].seq <= sentAfter;
+                before = rows[0]?.seq;
+            }
+            await this.applyOutboxReceipts(sessionId, receipts);
+            if (!complete) return;
+        } catch (error) {
+            if (isSessionGoneError(error)) this.handleSessionGone(sessionId);
+            for (const item of held()) if (item.unconfirmed) this.scheduleOutboxRecheck(sessionId, item.id);
+            return;
+        }
+        for (const item of held()) {
+            if (item.unconfirmed) this._updateOutboxItem(sessionId, item.id, { unconfirmed: false });
+        }
+        this.maybeFlushQueuedOutbox(sessionId);
+    }
+
+    _sentPromptOwner() {
+        return ownerKeyForPrincipal(this.getState().auth?.principal) || "";
     }
 
     buildOutboxItem(prompt, phase = "pending") {
@@ -2222,7 +2268,7 @@ export class PilotSwarmUiController {
     }
 
     getPendingOutboxItems(sessionId) {
-        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending");
+        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed);
     }
 
     getQueuedOutboxItems(sessionId) {
@@ -2669,42 +2715,49 @@ export class PilotSwarmUiController {
             this._outboxRecheckTimers.delete(timer);
             const item = this.getSessionOutbox(sessionId).find((entry) => entry.id === itemId);
             if (item?.phase === "queued") this.recheckOutboxReceipts(sessionId).catch(() => {});
+            else if (item?.unconfirmed) void this.settleRestoredPrompts(sessionId, [itemId]);
         }, OUTBOX_RECHECK_MS);
         timer.unref?.();
         this._outboxRecheckTimers.add(timer);
     }
 
-    /**
-     * Re-read the session's latest receipts and reconcile the outbox by exact
-     * client message id. A receipt the transcript has not reached yet does not
-     * clear its prompt: the events up to it are read first, so the prompt moves
-     * from the strip to the transcript. If that read fails, the prompt stays in
-     * the strip.
-     */
+    /** Re-read the session's latest receipts and reconcile the outbox by exact client message id. */
     async recheckOutboxReceipts(sessionId) {
         if (!sessionId || typeof this.transport.getSessionEventsBefore !== "function") return;
         const rows = await this.transport.getSessionEventsBefore(
             sessionId, Number.MAX_SAFE_INTEGER, OUTBOX_RECHECK_LIMIT, OUTBOX_RECEIPT_EVENT_TYPES,
         );
-        const receipts = Array.isArray(rows) ? rows : [];
-        const unread = () => {
-            const lastSeq = Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq) || 0;
+        await this.applyOutboxReceipts(sessionId, Array.isArray(rows) ? rows : []);
+    }
+
+    /**
+     * Reconcile the outbox with receipts that were read apart from the history.
+     * A receipt the transcript does not hold does not clear its prompt: the
+     * unread events are read first, so the prompt moves from the strip to the
+     * transcript. If that read fails, the prompt stays in the strip.
+     */
+    async applyOutboxReceipts(sessionId, receipts) {
+        const missing = () => {
+            const history = this.getState().history.bySessionId.get(sessionId);
+            const loaded = new Set((history?.events || []).map((event) => event.seq).filter(Number.isFinite));
+            // Older than a window with older pages: the user scrolls up to it.
+            const oldest = history?.hasOlderEvents ? Math.min(...loaded) : 0;
             const waiting = new Set(this.getSessionOutbox(sessionId).flatMap((item) => item.clientMessageIds || []));
-            return receipts.filter((event) => event.seq > lastSeq
+            return receipts.filter((event) => !loaded.has(event.seq) && event.seq >= oldest
                 && event.eventType !== "pending_messages.cancelled"
                 && [event.data?.clientMessageIds, event.data?.clientMessageId].flat().some((id) => waiting.has(id)));
         };
-        const ahead = unread();
+        const unread = missing();
         for (const event of receipts) {
-            if (!ahead.includes(event)) this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+            if (!unread.includes(event)) this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
         }
-        if (ahead.length === 0) return;
+        if (unread.length === 0) return;
         // A history load in flight may have read before the receipt was stored.
         await this.sessionHistoryLoads.get(sessionId);
         await this.syncSessionEvents(sessionId, { maxPages: CATCH_UP_SYNC_PAGES });
-        // Everything after the cursor is read: a receipt still missing cannot
-        // leave a hole, so it joins the transcript itself.
-        this.mergeSessionEvents(sessionId, unread());
+        // All later events are read. A receipt still missing was skipped by the
+        // stream; it joins the transcript itself.
+        this.mergeSessionEvents(sessionId, missing());
     }
 
     acknowledgeCancelledOutboxPrompt(sessionId, clientMessageIds = []) {
@@ -2837,6 +2890,9 @@ export class PilotSwarmUiController {
         ));
         const mergedItem = {
             id: pendingItems[0].id,
+            // Its receipt can only come after the events recorded before the first try.
+            sentAfterSeq: attemptedItem?.sentAfterSeq
+                ?? (Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq) || 0),
             text: mergedText,
             createdAt: pendingItems[0].createdAt || Date.now(),
             phase: "pending",
@@ -3326,7 +3382,10 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
-        if (this.getSessionOutbox(sessionId).length > 0) this.setSessionOutboxItems(sessionId, []);
+        this._unreadEvents.delete(sessionId);
+        // Also prompts of an earlier page that this one never showed.
+        const owner = this._sentPromptOwner();
+        for (const item of this.sentPrompts?.list(owner, sessionId) || []) this.sentPrompts.remove(owner, sessionId, item.id);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -3804,7 +3863,7 @@ export class PilotSwarmUiController {
             if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
                 await this.syncSessionDetail(selected).catch(() => {});
             }
-            if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
+            if (!hasLiveSub || !this.isLiveSessionStreamOpen() || this._unreadEvents.get(selected)?.failed) {
                 await this.syncSessionEvents(selected).catch(() => {});
             } else if (this.readsBehindSilentStream(selected)) {
                 const changedAt = sessionUpdatedAtMs(this.getState().sessions.byId[selected]);
@@ -4061,10 +4120,17 @@ export class PilotSwarmUiController {
         // older history (and its cursor) survives switching sessions. Fall
         // back to a full window reload when the delta hits the server's
         // 1000-row page clamp (too far behind to append reliably).
-        const catchUpFrom = Number(existingHistory?.lastSeq) || 0;
+        const unread = this._unreadEvents.get(sessionId);
+        const allRead = () => {
+            if (unread && this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+        };
+        const catchUpFrom = unread?.after ?? (Number(existingHistory?.lastSeq) || 0);
         if (force && catchUpFrom > 0 && Array.isArray(existingHistory?.events) && existingHistory.events.length > 0) {
             const caughtUp = await this.catchUpSessionHistory(sessionId, existingHistory, catchUpFrom);
-            if (caughtUp) return caughtUp;
+            if (caughtUp) {
+                allRead();
+                return caughtUp;
+            }
         }
 
         const loadPromise = (async () => {
@@ -4110,6 +4176,7 @@ export class PilotSwarmUiController {
                 }
             }
             history = preserveNativeTaskProgress(history, current, sessionId);
+            allRead();
             this.batch(() => {
                 this.dispatch({
                     type: "history/set",
@@ -5710,6 +5777,8 @@ export class PilotSwarmUiController {
                     : null;
                 tokenKind = "bearer";
             }
+            // On demand: the portal's startup bundle does not need the importer.
+            const { importPackageFilesFromLink, readImportedPackageName } = await import("./repo-import.js");
             const { files } = await importPackageFilesFromLink(link, {
                 token,
                 tokenKind,
@@ -7255,8 +7324,9 @@ export class PilotSwarmUiController {
                     // Older workers classified a merged internal + user turn
                     // from its leading protocol marker. The preserved IDs are
                     // still an exact receipt. Never text-match a system event:
-                    // its content can quote unrelated pending user input.
-                    this.acknowledgeOutboxPrompt(sessionId, event.eventType === "user.message" && !exact ? content : undefined, id);
+                    // its content can quote unrelated pending user input. Nor
+                    // a message with ids: another tab can send the same text.
+                    this.acknowledgeOutboxPrompt(sessionId, undefined, id);
                 }
             } else if (!exact && event.eventType === "user.message" && typeof content === "string" && content.trim()) {
                 // Fallback: text-match acknowledgement until clientMessageId is
@@ -9009,27 +9079,47 @@ export class PilotSwarmUiController {
     async syncSessionEvents(sessionId, { maxPages = 1 } = {}) {
         if (!sessionId || typeof this.transport.getSessionEvents !== "function") return;
         const SYNC_PAGE = 200;
-        for (let page = 0; page < maxPages; page += 1) {
-            const existing = this.getState().history.bySessionId.get(sessionId);
-            if (!existing?.events) {
-                await this.ensureSessionHistory(sessionId, { force: true });
-                return;
-            }
-            const afterSeq = Number(existing.lastSeq || 0);
+        const lastLoaded = () => Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq || 0);
+        if (!this.getState().history.bySessionId.get(sessionId)?.events) {
+            await this.ensureSessionHistory(sessionId, { force: true });
+            return;
+        }
+        // The live stream can move the history's cursor past events this read
+        // still has to bring, so the read keeps its own. It stays noted until a
+        // read reached the end: the next one then starts there, not at lastSeq.
+        const unread = { after: this._unreadEvents.get(sessionId)?.after ?? lastLoaded(), failed: false };
+        this._unreadEvents.set(sessionId, unread);
+        for (let page = 1; ; page += 1) {
             let events = null;
             try {
-                events = await this.transport.getSessionEvents(sessionId, afterSeq > 0 ? afterSeq : undefined, SYNC_PAGE);
+                events = await this.transport.getSessionEvents(sessionId, unread.after > 0 ? unread.after : undefined, SYNC_PAGE);
             } catch (error) {
                 if (isSessionGoneError(error)) {
                     this.handleSessionGone(sessionId);
                     return;
                 }
+                unread.failed = true;
                 throw error;
             }
-            if (!Array.isArray(events) || events.length === 0) return;
-            this.mergeSessionEvents(sessionId, events);
-            if (events.length < SYNC_PAGE || maxPages <= 1) return;
+            const rows = Array.isArray(events) ? events : [];
+            this.mergeSessionEvents(sessionId, rows);
+            if (rows.length < SYNC_PAGE) {
+                // A newer read inherited the note and decides for itself.
+                if (this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+                return;
+            }
+            unread.after = Number(rows.at(-1).seq);
+            // A live event overtook this read: go on, or the rest is lost.
+            const overtaken = lastLoaded() > unread.after;
+            if (page >= maxPages && !overtaken) {
+                if (maxPages > 1) break;
+                unread.failed = true;
+                return;
+            }
+            if (page >= Math.max(maxPages, CATCH_UP_SYNC_PAGES)) break;
         }
+        // The load starts at the note and clears it; if it fails, the poll repeats it.
+        unread.failed = true;
         await this.ensureSessionHistory(sessionId, { force: true });
     }
 

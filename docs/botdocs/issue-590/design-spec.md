@@ -55,9 +55,9 @@ The rule: a prompt leaves the strip only when the transcript shows it, or when i
 | 5 | The re-check reads receipt 1004. It is above `lastSeq`, so the strip is not cleared yet. | prompt | no | 1003 |
 | 6 | **Now differs:** the re-check syncs the events after 1003. Event 1004 joins the transcript, and that clears the strip. | empty | prompt | 1004 |
 
-The user sees the prompt move from the strip to the transcript.
+The user sees the prompt move from the strip to the transcript. A receipt clears only the prompt with its message id, never another prompt with the same text.
 
-**When the sync fails.** The phone has no network at step 6. The strip keeps the prompt. The next successful sync shows it in the transcript.
+**When the sync fails.** The phone has no network at step 6. The strip keeps the prompt. The browser notes that the events after 1003 are unread. The catalog poll repeats the read from 1003, also when live events have moved `lastSeq` on.
 
 **While the stream stays silent.** The answer of the turn must also appear. The catalog poll now reads events when two things are true. The stream delivered nothing for 10 seconds, and the session's row changed since the last such read. A stream that delivers causes no extra reads.
 
@@ -67,18 +67,22 @@ The other paths follow the same rule:
 |---|---|
 | B | After the wait, the older page is merged into the transcript as it is now. `lastSeq` never moves back. If the transcript was reloaded meanwhile, the page is dropped, and the user can pull again. |
 | C | The portal keeps waiting prompts in the browser tab's `sessionStorage`, per user and session. A reloaded page puts them back in the strip when it opens the session. |
-| D | A read event below `lastSeq` that the transcript does not hold is inserted at its place. |
+| D | A read keeps its own position, so a live event cannot make it skip a page. An event below `lastSeq` that the transcript does not hold is inserted at its place. The insertion changes only what that event changes. |
 
 Path C in detail:
 
 | State when the page died | After the reload |
 |---|---|
 | The server accepted the prompt | It is shown as queued. It is not sent again. |
-| The answer to the send was lost | It is shown as pending and sent again with the same message id. The server drops the copy if it has the first one. |
-| The receipt is already in the loaded transcript | Only the transcript shows it. |
+| The answer to the send was lost | It is shown as pending. The browser reads all receipts since the send. Without a receipt, the prompt did not run, and it is sent again with the same message id. |
+| The receipt is already stored | Only the transcript shows it. |
 | A cancel was under way | It is shown as queued until the server confirms the cancel. |
 
-A kept prompt is removed when it leaves the strip, when the server refuses it, or after 24 hours. Closing the tab removes all of them.
+The second send is safe. The first copy can still wait on the server, or have run a moment ago. Both have the same message id, so the server drops the second. If the receipts cannot be read, the prompt stays pending and unsent, and the read is repeated every 10 seconds.
+
+A kept prompt is removed when it leaves the strip, when the server refuses it, or after 24 hours. It is also removed when the user may no longer read the session. Closing the tab removes all of them.
+
+**Panels.** The portal can show several sessions side by side in panels. A panel and the main chat share the strip, but each has its own transcript. When the main chat shows a prompt first, the panel keeps it in its strip until the panel's own transcript has it.
 
 ## (f) What the fix does not cover
 
@@ -88,7 +92,7 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 | A browser without `sessionStorage` | Storage is blocked or full. A reload loses the waiting prompt from the screen, as before. |
 | The silent socket is not reconnected | Stored events arrive through the catalog poll within seconds. The word-by-word preview of an answer stays off until the socket reconnects. |
 | An event without a change of the session row | On a silent stream it is read at the next row change, such as the end of the turn. |
-| A lost send that is hours old | The server remembers the last 20 message ids. A tab restored within 24 hours, after more than 20 other prompts and 300 events, could send a prompt twice. |
+| A lost send with more than 1,000 receipts after it | The browser does not read further. The prompt stays pending and is not sent. The user can cancel it. |
 | A receipt older than the loaded transcript | The strip clears. The user scrolls up to see the prompt. |
 | Side effects of an inserted event | An event of path D is added to the transcript only. For example, it does not open an artifact preview. |
 | Client logging | The issue notes that page loads and socket state are not logged. This change adds no logging. |
@@ -108,19 +112,52 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 - No existing export, route, event, setting or stored server state changes. No SQL migration and no orchestration version is added.
 - A host that does not pass the new `sentPrompts` option keeps today's behavior for path C.
 - Prompt text now stays in the tab's `sessionStorage` while a prompt waits. The key holds the signed-in user, so another user of the same tab does not see it in the portal. The text goes away with the tab.
-- The activity list is rebuilt from the loaded events after an older page loads. It is the same list that a page reload builds.
+- A message with an id no longer clears a strip item by equal text. A message without an id still does, for older servers.
 - No formal model covers the portal's client state. `docs/formal` models the server side only, and this change does not touch it.
+
+The portal's startup code has a size limit in a test. The agent-package importer, used only from the admin console, now loads on demand to make room:
+
+| Startup code | Bytes |
+|---|---|
+| Limit | 1,850,000 |
+| `main` | 1,845,307 |
+| This change without the on-demand importer | 1,852,036 |
+| This change | about 1,846,300 |
 
 ## What this adds
 
+No server route, event, SQL object or setting is added.
+
 | Kind | Name | Location |
 |---|---|---|
-| Module | `sent-prompt-store.js` with `createSentPromptStore` | `packages/app/web/src/lib/` |
-| Optional option `sentPrompts` | An object with `list`, `put` and `remove`, for `PilotSwarmUiController` and `createWebPilotSwarmController` | `packages/app/ui/core/src/controller.js`, `packages/app/ui/react/src/web-app.js` |
-| Controller methods | `restoreSentPrompts`, `keepSentPrompts`, `readsBehindSilentStream` | `packages/app/ui/core/src/controller.js` |
-| History functions | `mergeHistoryEvents`, `insertOvertakenEvents` | `packages/app/ui/core/src/history.js` |
-| Browser storage key | `pilotswarm.sent-prompt:<user>:<session>:<prompt>` | `sessionStorage` |
-| Tests | Two unit test files and one browser spec | See `test-spec.md` |
+| Option | `sentPrompts`, an object with `list`, `put` and `remove`, for `PilotSwarmUiController` and `createWebPilotSwarmController` | `packages/app/ui/core/src/controller.js`, `packages/app/ui/react/src/web-app.js` |
+| Controller methods | `keepSentPrompts`, `restoreSentPrompts`, `settleRestoredPrompts`, `applyOutboxReceipts`, `readsBehindSilentStream` | `packages/app/ui/core/src/controller.js` |
+| Exported functions | `mergeHistoryEvents`, `insertOvertakenEvents` | `packages/app/ui/core/src/history.js` |
+| Modules | `sent-prompt-store.js` (new), `session-outbox-link.js` (`linkSessionOutbox`, moved out of `MoaWorkspace.jsx`) | `packages/app/web/src/lib/`, `packages/app/web/src/moa/` |
+| On-demand chunk | `repo-import.js`, before part of the startup code | Portal bundle |
+| Controller state, in memory | `_unreadEvents` (per session: `after`, `failed`), `_liveStreamHeardAt`, `_silentStreamReadAt` | `packages/app/ui/core/src/controller.js` |
+| Strip item fields | `sentAfterSeq` (the last loaded event at the first try), `unconfirmed` (a restored send without an answer) | The same |
+| Tests | Three unit test files and one browser spec | See `test-spec.md` |
+
+Stored in the tab's `sessionStorage`, one key for each waiting prompt, for at most 24 hours:
+
+| Part | Content |
+|---|---|
+| Key | `pilotswarm.sent-prompt:<user>:<session>:<prompt>` |
+| Value | `id`, `text`, `createdAt`, `phase`, `attempted`, `sentAfterSeq`, `clientMessageIds`, `attachments` (file names only) |
+| Phases kept | `pending`, `queued`, `cancelling`, `steering` |
+
+Extra reads, all over existing routes:
+
+| When | Read | Bound |
+|---|---|---|
+| The re-check finds a receipt that the transcript lacks | Events after the last read one | 5 pages of 200, then one history load |
+| A read failed, or stopped at a full page | The same, from where it stopped | Once for each catalog poll (4 s) until it succeeds |
+| A live event overtook a full page | The next pages | 5 pages of 200, then one history load |
+| The stream was silent for 10 s and the session row changed | The same as the re-check | Once for each row change |
+| A session with kept prompts is opened | Receipts since the oldest kept send | 20 pages of 50; repeated every 10 s only after a failure |
+| The main chat shows a prompt before a panel does | One sync of the panel | Once for each such prompt |
+| A session is opened or removed | The keys of `sessionStorage` | No network |
 
 ## (i) Rules relaxed for this change
 
@@ -139,3 +176,5 @@ Lines are at `d96843fa8`.
 | The reconnect starts a sync while live delivery resumes | `packages/app/ui/core/src/controller.js:8964-8977`, `packages/sdk/api/src/api-client.js:516-536` |
 | The strip lives in the store only | `packages/app/ui/core/src/state.js:656`, `packages/app/ui/core/src/reducer.js:3437` |
 | The server drops a repeated message id, last 20 | `packages/sdk/src/orchestration/queue.ts:536-566` |
+| A receipt read by id clears another prompt by equal text | `packages/app/ui/core/src/controller.js:7145-7152` |
+| A panel mirrors the main strip only | `packages/app/web/src/moa/MoaWorkspace.jsx:36-66` |

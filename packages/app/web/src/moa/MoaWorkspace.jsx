@@ -7,6 +7,7 @@ import "./moa.css";
 import { panelRects, clockwisePanels, canSwipeFrom } from "./geometry.js";
 import { paneLayout, boxStyle, emptySessionPanes, MOA_PANE_GAP_PX } from "./pane-layout.js";
 import { usePaneDrag } from "./use-pane-drag.js";
+import { linkSessionOutbox } from "./session-outbox-link.js";
 import { clearSessionPanes, draftListeners, restoringDraft, createRefreshScheduler, sameDraft, publishDraft, restoreDraft, useMoa } from "./use-moa.js";
 
 export { useMoa };
@@ -31,41 +32,6 @@ function restoreOutbox(store, key, controller) {
     retainedOutboxes.get(store).delete(key);
     controller.setSessionOutboxItems(key, [...new Map([...controller.getSessionOutbox(key), ...items].map(item => [item.id, item])).values()]);
     controller.maybeFlushQueuedOutbox(key);
-}
-
-// Each panel has its own controller, but queued prompts belong to the session.
-// Mirror the parent controller's outbox so the main chat and every panel show
-// the same envelopes (and therefore preserve their deduplication IDs).
-function linkSessionOutbox(parent, child, sessionId) {
-    const setChildItems = child.setSessionOutboxItems.bind(child);
-    // Prompts kept across a reload belong to the parent alone; a session open
-    // only in a panel gets them here.
-    parent.restoreSentPrompts(sessionId);
-    let parentItems = parent.getState().outbox?.bySessionId?.[sessionId] || null;
-    setChildItems(sessionId, parentItems || []);
-    const unsubscribe = parent.subscribe(() => {
-        const current = parent.getState().outbox?.bySessionId?.[sessionId] || null;
-        if (current === parentItems) return;
-        parentItems = current;
-        setChildItems(sessionId, current || []);
-    });
-    const mirroredSet = (targetSessionId, items) => {
-        if (targetSessionId === sessionId) parent.setSessionOutboxItems(sessionId, items);
-        else setChildItems(targetSessionId, items);
-    };
-    child.setSessionOutboxItems = mirroredSet;
-    // The panel loaded its history before it held these items: a receipt in
-    // that history must still clear the parent's queued item.
-    for (const event of child.getState().history.bySessionId.get(sessionId)?.events || []) {
-        child.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-    }
-    let linked = true;
-    return () => {
-        if (!linked) return;
-        linked = false;
-        unsubscribe();
-        if (child.setSessionOutboxItems === mirroredSet) child.setSessionOutboxItems = setChildItems;
-    };
 }
 
 // One icon treatment for MoA actions; names remain available to keyboard and
