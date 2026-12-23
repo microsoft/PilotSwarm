@@ -32,6 +32,8 @@ test("a value the record does not hold is null, never guessed", async () => {
     const { events } = await reader([
         // The cut text holds the look-alike fields here, as real JSON keys.
         { eventType: "tool.execution_complete", data: { result: { a: lookalike, content: LONG } } },
+        // A stored value of another type is returned as stored.
+        { eventType: "tool.execution_complete", data: { result: LONG, toolName: { a: 1 }, toolCallId: 7, success: "true" } },
         { eventType: "tool.execution_complete", data: LONG },
         { eventType: "tool.execution_complete", data: [LONG] },
         { eventType: "tool.execution_start", data: { arguments: LONG } },
@@ -40,6 +42,7 @@ test("a value the record does not hold is null, never guessed", async () => {
     const none = { toolName: null, toolCallId: null, durableSessionId: null };
     assert.deepEqual(events.map((e) => e.toolCall), [
         { ...none, success: null },
+        { toolName: { a: 1 }, toolCallId: 7, durableSessionId: null, success: "true" },
         { ...none, success: null },
         { ...none, success: null },
         { ...none, omittedFields: ["arguments"] },

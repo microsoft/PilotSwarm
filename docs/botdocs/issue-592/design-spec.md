@@ -135,7 +135,7 @@ Rules for `toolCall`:
 | Page over 64 KB | It now holds the newest events that fit, not the oldest. This matches the documented first page ("most recent page"). |
 | `nextCursor`, `hasMore` | Same rules as before. |
 | Limits | The 4,096-character cut and the 64 KB page limit are unchanged. `toolCall` counts toward the page limit, so a page of shortened tool records can hold fewer events. A page that only just fit before can now need a second page. No event is lost. A shortened tool event can have 4,096 characters of `data` plus 2,048 for each field. One event over 64 KB is returned alone. |
-| Call ID over 2,048 characters | It is `null` and named in `omittedFields`, because a cut ID would not match its start event. |
+| Call ID over 2,048 characters as JSON text | It is `null` and named in `omittedFields`, because a cut ID would not match its start event. |
 | Access checks, stored data, database schema | No change. Events that are already stored benefit too. |
 | Tool name, arguments and description | No change. |
 

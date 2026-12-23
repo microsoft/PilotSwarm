@@ -52,13 +52,14 @@ Not run: the HorizonDB pass. The new PostgreSQL test file joins it automatically
 | 1 | First version | The review step failed: the model quota was exceeded. No findings. |
 | 2 | First version | Two reviewers of different model families. One approved it with minor findings. One asked for changes. |
 | 3 | Generic field rule | Approved with minor findings. |
+| 4 | One size limit for every field | The code was accepted. One false sentence in the proposal document was fixed, and one test case was added. |
 
 What was done with the findings:
 
 | Finding | Result |
 |---|---|
 | A long call ID could make one event larger than a page. | Fixed. The size limit now applies to every field. |
-| A value of an unexpected type was returned as `null`. | Fixed. Every value is returned as stored. |
+| A value of an unexpected type was returned as `null`. | Fixed. Every value is returned as stored, and a test covers it. |
 | "Pages that fit are the same" ignored the size of `toolCall`. | Fixed in the documents. |
 | No test for look-alike keys in the cut text, for the page limit with `toolCall`, or for one event over the limit. | Tests added. |
 | Some records name the tool in `name`, not `toolName`. | The generic rule returns `name`. |
@@ -67,6 +68,7 @@ What was done with the findings:
 | A stored field named `omittedFields` or `__proto__` would collide. | Not changed. No writer stores these names. |
 | A value that is not JSON would throw. | Not changed. The event store returns only JSON values. |
 | The page limit counts characters, not bytes, and not the outer object. | Not changed. It was so before this change. |
+| `hasMore` can be `true` when the next page is empty. | Not changed. It was so before this change. |
 | A `limit` between 0 and 1 can end paging early. | Not changed. It was so before this change. |
 
 ## Compatibility

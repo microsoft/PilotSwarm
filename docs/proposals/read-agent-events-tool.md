@@ -76,7 +76,9 @@ Semantics:
 - `prevCursor` walks **older**. `nextCursor` is only populated when the
   caller passed an explicit `cursor`, allowing forward re-scan toward the
   tail.
-- `prevCursor` is the oldest event read for the page. When the response cap
+- When older events
+  may remain, `prevCursor` is the oldest event read for the page. Otherwise it
+  is `null`. When the response cap
   dropped events, it is the oldest event *returned*, so walking `prevCursor`
   returns each matching event exactly once.
 - `hasMore = true` means older events still exist (independent of forward
