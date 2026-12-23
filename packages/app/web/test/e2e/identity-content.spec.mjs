@@ -74,7 +74,14 @@ async function fixture(page) {
             state.downloads.push({ id, filename });
             return route.fulfill({ contentType: "text/html", body: html });
         }
-        if (path.endsWith("/artifacts")) return answer([]);
+        const files = path.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/);
+        if (files) {
+            const index = sessions.findIndex(row => row.sessionId === files[1]);
+            return answer([{
+                filename: `report-${index}.html`, contentType: "text/html",
+                sizeBytes: documentFor(files[1], `report-${index}.html`).length, isBinary: false,
+            }]);
+        }
         return route.continue();
     });
     await page.goto(`${base}/?session=${sessionId(0)}`);
@@ -127,18 +134,19 @@ test("mounted canvases follow each session's identity across allowed, denied and
     expect(state.external).toEqual([]);
 });
 
-test("HTML artifact previews use the source session's identity, not the current chat's permission", async ({ page }) => {
+test("opening cross-session HTML artifacts follows the source session's identity policy", async ({ page }) => {
     const state = await fixture(page);
-    await selectSession(page, 2);
-    await selectSession(page, 0);
     const chat = page.locator(".ps-chat-panel");
-    await chat.getByTitle("Open report-2.html", { exact: true }).click();
-    await expectSource(page.locator(".ps-artifact-pane"), "Restricted content: report-2.html");
-    await selectSession(page, 2);
-    await chat.getByTitle("Open report-0.html", { exact: true }).click();
-    await expectRendered(page.locator(".ps-artifact-pane"), "Default content: report-0.html");
+    for (const index of [2, 1, 3, 0]) {
+        await chat.getByTitle(`Open report-${index}.html`, { exact: true }).click();
+        await expect(chat).toContainText(sessions[index].title);
+        const title = `${sessions[index].title}: report-${index}.html`;
+        if (index < 2) await expectRendered(page.locator(".ps-artifact-pane"), title);
+        else await expectSource(page.locator(".ps-artifact-pane"), title);
+    }
     const executed = await page.evaluate(() => window.identityContentProof);
     expect(executed.some(row => row.sessionId === sessionId(0) && row.filename === "report-0.html")).toBe(true);
-    expect(executed.filter(row => row.sessionId === sessionId(2))).toEqual([]);
+    expect(executed.some(row => row.sessionId === sessionId(1) && row.filename === "report-1.html")).toBe(true);
+    expect(executed.filter(row => [sessionId(2), sessionId(3)].includes(row.sessionId))).toEqual([]);
     expect(state.external).toEqual([]);
 });
