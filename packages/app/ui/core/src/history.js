@@ -1384,6 +1384,7 @@ export function applyLiveTurnToHistory(history, payload, meta = {}) {
         ...(reasoningId ? { reasoningId } : {}),
         liveKey: previous?.liveKey || liveKey,
         liveTurn: true,
+        ...(meta.updatedAt ? { liveUpdatedAt: meta.updatedAt } : {}),
         streamId: payload.streamId || previous?.streamId || null,
         streaming: true,
         truncated: payload.truncated === true,
@@ -2331,9 +2332,6 @@ export function appendEventToHistory(history, event) {
     return next;
 }
 
-// Durable events that show a turn at work: after a turn end, a newer turn runs.
-const TURN_WORK_EVENTS = new Set(["user.message", "session.turn_started", "assistant.turn_start", "assistant.message"]);
-
 /**
  * Take the change that inserted events make to a rebuilt list (`before` to
  * `after`) over to the list on screen. What they do not change stays as it is,
@@ -2398,19 +2396,16 @@ export function mergeHistoryEvents(history, events) {
         if (message) settled.set(message.id, message);
         base = clearLiveTurnFromHistory(base, messageId);
     }
-    const oldest = loaded.find((event) => Number.isFinite(event?.seq))?.seq;
-    const turnEnd = added.findLast((event) => event.seq > oldest
-        && ["session.turn_completed", "session.turn_stopped"].includes(event.eventType));
-    if (turnEnd) {
-        const newerTurn = combined.some((event) => event.seq > turnEnd.seq && TURN_WORK_EVENTS.has(event.eventType));
-        const streams = (base.chat || []).filter((item) => item.liveTurn).map((item) => item.streamId);
-        if (!newerTurn) base = clearLiveTurnFromHistory(base);
-        // The newest preview belongs to the newer turn; other streams ended.
-        else for (const streamId of new Set(streams)) {
-            if (streamId && streamId !== streams.at(-1)) base = clearLiveTurnFromHistory(base, null, streamId);
+    // The turn end was missed, so previews of a newer turn may be here already.
+    // Both times are the server's: a preview updated later is not of that turn.
+    const turnEnd = added.findLast((event) => ["session.turn_completed", "session.turn_stopped"].includes(event.eventType));
+    for (const item of turnEnd ? base.chat || [] : []) {
+        if (item.liveTurn && item.streamId && Date.parse(item.liveUpdatedAt) <= eventTimeMs(turnEnd)) {
+            base = clearLiveTurnFromHistory(base, null, item.streamId);
         }
     }
 
+    const oldest = loaded.find((event) => Number.isFinite(event?.seq))?.seq;
     const [earlier, before, after] = [added.filter((event) => event.seq < oldest), loaded, combined]
         .map((list) => buildHistoryModel(list, { requestedLimit: list.length }));
     const rebuilt = (key) => ({ earlier: earlier[key], before: before[key], after: after[key] });

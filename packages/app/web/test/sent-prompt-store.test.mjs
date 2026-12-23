@@ -16,7 +16,7 @@ function fakeStorage() {
 }
 
 const prompt = (id, createdAt = 1_000, extra = {}) => (
-    { id, text: `text of ${id}`, createdAt, phase: "queued", attempted: true, sentAfterSeq: 7, clientMessageIds: [id], ...extra });
+    { id, text: `text of ${id}`, createdAt, phase: "queued", attempted: true, clientMessageIds: [id], ...extra });
 
 test("lists the prompts of one user and session, oldest first, and removes one by id", () => {
     const storage = fakeStorage();

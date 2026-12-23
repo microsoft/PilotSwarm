@@ -102,7 +102,7 @@ test("a waiting prompt is on screen after a reload, is not sent again, and joins
     expect(await keptPrompts(page)).toBe(0);
 });
 
-test("a session open only in a MoA panel shows its waiting prompt after a reload, until the panel's transcript has it", async ({ page }) => {
+test("a session open only in a MoA panel shows its waiting prompt after a reload, then its transcript shows it", async ({ page }) => {
     const profile = { themeId: "terminal-green", moa: { version: 2, aspectRatio: 2, composerMode: "shared",
         tree: { id: "split", type: "split", direction: "row", ratio: 50,
             first: { id: "pa", type: "chat", sessionId: SID_A }, second: { id: "pb", type: "chat", sessionId: SID_B } } } };
@@ -118,14 +118,13 @@ test("a session open only in a MoA panel shows its waiting prompt after a reload
     expect(await keptPrompts(page)).toBe(1);
 
     // The main controller reads the receipt first, 10 s after the reload. The
-    // panel keeps the prompt until its own transcript has it.
+    // prompt moves to the panel's transcript although the panel cannot read.
     portal.holdPanelReads();
     portal.recordReceipt();
     await expect.poll(() => keptPrompts(page), { timeout: 15_000 }).toBe(0);
-    await expect(panel).toContainText(PROMPT);
-    await expect(status).toContainText("queued");
-    portal.releasePanelReads();
     await expect(status).not.toContainText("queued");
+    await expect(panel.getByText(PROMPT)).toHaveCount(1);
+    portal.releasePanelReads();
     await expect(panel.getByText(PROMPT)).toHaveCount(1);
     expect(portal.sends).toHaveLength(1);
 });

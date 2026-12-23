@@ -31,10 +31,10 @@ export function createSentPromptStore({ storage = () => window.sessionStorage, n
                 return items.sort((a, b) => a.createdAt - b.createdAt);
             }, []);
         },
-        put(owner, sessionId, { id, text, createdAt, phase, attempted, sentAfterSeq, clientMessageIds, attachments }) {
+        put(owner, sessionId, { id, text, createdAt, phase, attempted, clientMessageIds, attachments }) {
             attempt((store) => store.setItem(
                 keyOf(owner, sessionId, id),
-                JSON.stringify({ id, text, createdAt, phase, attempted, sentAfterSeq, clientMessageIds, attachments }),
+                JSON.stringify({ id, text, createdAt, phase, attempted, clientMessageIds, attachments }),
             ));
         },
         remove(owner, sessionId, id) {

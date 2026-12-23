@@ -47,17 +47,18 @@ The evidence is in the Source References table. Section (e) shows the fix for A.
 
 ## (e) The fix
 
-The rule: a prompt leaves the strip only when the transcript shows it, or when it is cancelled. Every read of events must therefore add what it read to the transcript first.
+The rule: a prompt leaves the strip only when the transcript shows it, or when it is cancelled. Whatever learns first that a prompt ran puts its receipt into the transcript, and then clears the strip.
 
 | Step | What happens | Strip | Transcript | `lastSeq` |
 |---|---|---|---|---|
 | 1 to 4 | The same as before. | prompt | no | 1003 |
-| 5 | The re-check reads receipt 1004. It is above `lastSeq`, so the strip is not cleared yet. | prompt | no | 1003 |
-| 6 | **Now differs:** the re-check syncs the events after 1003. Event 1004 joins the transcript, and that clears the strip. | empty | prompt | 1004 |
+| 5 | The re-check reads receipt 1004 over HTTP. | prompt | no | 1003 |
+| 6 | **Now differs:** the re-check puts event 1004 into the transcript, and that clears the strip. It notes that the events after 1003 may be unread. | empty | prompt | 1004 |
+| 7 | The browser syncs from the note, after 1003. Events that were missed join the transcript at their place. | empty | prompt | 1004 |
 
 The user sees the prompt move from the strip to the transcript. A receipt clears only the prompt with its message id, never another prompt with the same text.
 
-**When the sync fails.** The phone has no network at step 6. The strip keeps the prompt. The browser notes that the events after 1003 are unread. The catalog poll repeats the read from 1003, also when live events have moved `lastSeq` on.
+**When the sync fails.** The phone has no network at step 7. The prompt is already in the transcript. The note stays, and the catalog poll repeats the read from 1003 until it succeeds.
 
 **While the stream stays silent.** The answer of the turn must also appear. The catalog poll now reads events when two things are true. The stream delivered nothing for 10 seconds, and the session's row changed since the last such read. A stream that delivers causes no extra reads.
 
@@ -74,15 +75,16 @@ Path C in detail:
 | State when the page died | After the reload |
 |---|---|
 | The server accepted the prompt | It is shown as queued. It is not sent again. |
-| The answer to the send was lost | It is shown as pending. The browser reads all receipts since the send. Without a receipt, the prompt did not run, and it is sent again with the same message id. |
+| The answer to the send was lost | It is shown as pending, with a notice. It is never sent again by itself. When its receipt arrives, it moves to the transcript. Otherwise the user can cancel it and send it again. |
+| It waited behind another send and was never sent | It is sent once. |
 | The receipt is already stored | Only the transcript shows it. |
 | A cancel was under way | It is shown as queued until the server confirms the cancel. |
 
-The second send is safe. The first copy can still wait on the server, or have run a moment ago. Both have the same message id, so the server drops the second. If the receipts cannot be read, the prompt stays pending and unsent, and the read is repeated every 10 seconds.
+The browser cannot find out whether a send without an answer arrived. A missing receipt proves nothing, because the prompt can still wait on the server. The server remembers only 20 message ids, so a copy could run twice. That decision stays with the user.
 
 A kept prompt is removed when it leaves the strip, when the server refuses it, or after 24 hours. It is also removed when the user may no longer read the session. Closing the tab removes all of them.
 
-**Panels.** The portal can show several sessions side by side in panels. A panel and the main chat share the strip, but each has its own transcript. When the main chat shows a prompt first, the panel keeps it in its strip until the panel's own transcript has it.
+**Panels.** The portal can show several sessions side by side in panels. A panel and the main chat share the strip, but each has its own transcript. The first one that shows a prompt gives its receipt to the others, so the prompt moves to every transcript at once. Each then reads what it still misses.
 
 ## (f) What the fix does not cover
 
@@ -92,7 +94,8 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 | A browser without `sessionStorage` | Storage is blocked or full. A reload loses the waiting prompt from the screen, as before. |
 | The silent socket is not reconnected | Stored events arrive through the catalog poll within seconds. The word-by-word preview of an answer stays off until the socket reconnects. |
 | An event without a change of the session row | On a silent stream it is read at the next row change, such as the end of the turn. |
-| A lost send with more than 1,000 receipts after it | The browser does not read further. The prompt stays pending and is not sent. The user can cancel it. |
+| A send whose answer was lost, and that never arrived | It stays in the strip with its notice until the user cancels it. After 24 hours, a reload no longer shows it. |
+| A prompt that ran while the page was gone, more than 50 prompts and 300 events ago | The re-check does not reach its receipt. It stays in the strip until the user cancels it, or a reload after 24 hours. |
 | A receipt older than the loaded transcript | The strip clears. The user scrolls up to see the prompt. |
 | Side effects of an inserted event | An event of path D is added to the transcript only. For example, it does not open an artifact preview. |
 | Client logging | The issue notes that page loads and socket state are not logged. This change adds no logging. |
@@ -101,7 +104,8 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 
 | Alternative | Why not |
 |---|---|
-| Add only the receipt event to the transcript | `lastSeq` would jump over the events between, and no later sync would read them. |
+| Add only the receipt event to the transcript | `lastSeq` would jump over the events between, and no later sync would read them. The fix also notes the gap. |
+| Send a prompt again after a reload when no receipt is found | The prompt can wait on the server behind more than 20 others. Its id is then forgotten, and it would run twice. |
 | A heartbeat in the WebSocket protocol | It needs a protocol change on the client and the server. The catalog poll already runs and covers the stored events. |
 | A server read for queued prompts | It needs a new API over the durable queue. The browser already has the text. |
 | `localStorage` for path C | Two tabs would show and resend each other's prompts, and the text would outlive the tab. |
@@ -121,8 +125,8 @@ The portal's startup code has a size limit in a test. The agent-package importer
 |---|---|
 | Limit | 1,850,000 |
 | `main` | 1,845,307 |
-| This change without the on-demand importer | 1,852,036 |
-| This change | about 1,846,300 |
+| This change without the on-demand importer | about 1,851,500 |
+| This change | about 1,845,800 |
 
 ## What this adds
 
@@ -131,12 +135,15 @@ No server route, event, SQL object or setting is added.
 | Kind | Name | Location |
 |---|---|---|
 | Option | `sentPrompts`, an object with `list`, `put` and `remove`, for `PilotSwarmUiController` and `createWebPilotSwarmController` | `packages/app/ui/core/src/controller.js`, `packages/app/ui/react/src/web-app.js` |
-| Controller methods | `keepSentPrompts`, `restoreSentPrompts`, `settleRestoredPrompts`, `applyOutboxReceipts`, `readsBehindSilentStream` | `packages/app/ui/core/src/controller.js` |
+| Controller methods | `keepSentPrompts`, `restoreSentPrompts`, `showReceipts`, `readsBehindSilentStream` | `packages/app/ui/core/src/controller.js` |
 | Exported functions | `mergeHistoryEvents`, `insertOvertakenEvents` | `packages/app/ui/core/src/history.js` |
-| Modules | `sent-prompt-store.js` (new), `session-outbox-link.js` (`linkSessionOutbox`, moved out of `MoaWorkspace.jsx`) | `packages/app/web/src/lib/`, `packages/app/web/src/moa/` |
+| Module with export | `sent-prompt-store.js`: `createSentPromptStore` | `packages/app/web/src/lib/` |
+| Module with export | `session-outbox-link.js`: `linkSessionOutbox`, moved out of `MoaWorkspace.jsx` | `packages/app/web/src/moa/` |
 | On-demand chunk | `repo-import.js`, before part of the startup code | Portal bundle |
-| Controller state, in memory | `_unreadEvents` (per session: `after`, `failed`), `_liveStreamHeardAt`, `_silentStreamReadAt` | `packages/app/ui/core/src/controller.js` |
-| Strip item fields | `sentAfterSeq` (the last loaded event at the first try), `unconfirmed` (a restored send without an answer) | The same |
+| Controller state, in memory | `_unreadEvents` (per session: `after`, `failed`), `_liveStreamHeardAt`, `_silentStreamReadAt`, `_stopped` | `packages/app/ui/core/src/controller.js` |
+| Strip item field, in memory | `unconfirmed`: a restored send without an answer | The same |
+| Live preview field, in memory | `liveUpdatedAt`: the server time of its last update | `packages/app/ui/core/src/history.js` |
+| Strip notice | "The page reloaded before the server answered. If this message does not run, copy it, cancel it and send it again." | `packages/app/ui/core/src/selectors.js` |
 | Tests | Three unit test files and one browser spec | See `test-spec.md` |
 
 Stored in the tab's `sessionStorage`, one key for each waiting prompt, for at most 24 hours:
@@ -144,19 +151,19 @@ Stored in the tab's `sessionStorage`, one key for each waiting prompt, for at mo
 | Part | Content |
 |---|---|
 | Key | `pilotswarm.sent-prompt:<user>:<session>:<prompt>` |
-| Value | `id`, `text`, `createdAt`, `phase`, `attempted`, `sentAfterSeq`, `clientMessageIds`, `attachments` (file names only) |
+| Value | `id`, `text`, `createdAt`, `phase`, `attempted`, `clientMessageIds`, `attachments` (file names only) |
 | Phases kept | `pending`, `queued`, `cancelling`, `steering` |
 
 Extra reads, all over existing routes:
 
 | When | Read | Bound |
 |---|---|---|
-| The re-check finds a receipt that the transcript lacks | Events after the last read one | 5 pages of 200, then one history load |
+| The re-check finds a receipt that the transcript lacks | Events after the last one loaded before it | 5 pages of 200, then one history load |
 | A read failed, or stopped at a full page | The same, from where it stopped | Once for each catalog poll (4 s) until it succeeds |
 | A live event overtook a full page | The next pages | 5 pages of 200, then one history load |
 | The stream was silent for 10 s and the session row changed | The same as the re-check | Once for each row change |
-| A session with kept prompts is opened | Receipts since the oldest kept send | 20 pages of 50; repeated every 10 s only after a failure |
-| The main chat shows a prompt before a panel does | One sync of the panel | Once for each such prompt |
+| A kept prompt is shown again and still waits 10 s later | The latest 50 receipts, as after a normal send | Once for each such prompt; not repeated |
+| A read without a position returns a full page, and the transcript holds an earlier event | One history load | Once |
 | A session is opened or removed | The keys of `sessionStorage` | No network |
 
 ## (i) Rules relaxed for this change
@@ -178,3 +185,4 @@ Lines are at `d96843fa8`.
 | The server drops a repeated message id, last 20 | `packages/sdk/src/orchestration/queue.ts:536-566` |
 | A receipt read by id clears another prompt by equal text | `packages/app/ui/core/src/controller.js:7145-7152` |
 | A panel mirrors the main strip only | `packages/app/web/src/moa/MoaWorkspace.jsx:36-66` |
+| A prompt can wait after its id left the last 20 | `packages/sdk/src/orchestration/queue.ts:389-394`, `1543-1547`, `packages/sdk/src/orchestration/state.ts:661-713` |

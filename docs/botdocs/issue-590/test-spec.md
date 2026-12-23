@@ -17,7 +17,9 @@ node --test web/test/sent-prompt-store.test.mjs web/test/moa-session-outbox-link
 | A | The live event is delivered (control), missing with a closed socket (control), and missing with an open socket |
 | A | Two waiting prompts, and another tab's prompt with equal text: only the prompt with the receipt's id leaves |
 | A | The receipt is 450 events ahead: the window has no hole |
-| A | The sync fails: the strip keeps the prompt, and the next sync shows it |
+| A | The events before the receipt cannot be read: the prompt is shown, and the poll fills the hole |
+| A | The stream skipped the prompt and the next read fails: the prompt is shown at its place |
+| A | A re-check answered after `stop()` changes nothing |
 | A | The poll reads nothing on a stream that delivers (control), and reads a silent one once per change |
 | B | The receipt arrives while a page loads: prompt, page and later events are all there |
 | B | An empty page; a window replaced during the read; a transport without paged reads |
@@ -25,19 +27,27 @@ node --test web/test/sent-prompt-store.test.mjs web/test/moa-session-outbox-link
 | D | The reconnect read fails, then a later live event arrives: the re-check and the poll repair it |
 | D | The open stream skips the prompt without a reconnect |
 | D | A live event overtakes a read of several pages: the whole sequence is loaded |
-| D | The first prompt of a new session |
+| D | The first prompt of a new session; also with 251 and 1,000 missed events, without a hole |
+| D | A reconnect after 251 events of a new session: the older ones can be reached by scrolling up |
 | D | An insertion keeps chat messages whose raw events left the window |
-| D | An inserted final message replaces its preview; an inserted turn end removes only its turn's previews |
+| D | An inserted final message replaces its preview |
+| D | An inserted turn end removes the ended preview, also when no newer preview exists. It keeps a newer preview that came before its turn's events. |
 | D | An inserted event keeps the live progress of a running native task |
 | C | Reload: the prompt is queued again, is not sent again, and leaves with its receipt |
 | C | The prompt was kept, then ran before the reload: only the transcript shows it |
-| C | A lost answer: sent again with the id of the first call, after the receipt read |
-| C | A lost answer, and the prompt ran more than 20 prompts and 300 events ago: not sent |
-| C | A lost answer: unsent while the receipts cannot be read, or are too many; the user can cancel it |
+| C | A lost answer: the prompt stays visible with its notice, is never sent again by itself, and leaves with its receipt |
+| C | A lost answer: the user can cancel the prompt |
+| C | A prompt that waited behind the lost send goes out once |
 | C | Another user does not see the kept prompt, and its owner does |
 | C | A cancelled, refused or removed session's prompt was kept and then is not; also on a page that is refused at once |
 
-`moa-session-outbox-link.test.mjs` links two real controllers. A panel keeps a prompt until its own read brings it, reads at once, and drops a cancelled prompt with the main chat. The first two cases fail with the old link. The third guards the behavior that stays.
+`moa-session-outbox-link.test.mjs` links a main controller and two panels whose reads fail. Each test fails with the old link:
+
+| Test |
+|---|
+| The main chat or a panel shows a prompt first: it moves to all three transcripts. A cancelled prompt leaves all three. |
+| A panel whose stream skipped the prompt shows it at its place |
+| A panel's send that is answered after its receipt goes out once |
 
 `sent-prompt-store.test.mjs` covers the storage module: user and session separation, order, expiry, damaged entries and blocked storage. The module does not exist on `origin/main`, so it fails there.
 
