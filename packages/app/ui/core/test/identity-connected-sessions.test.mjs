@@ -151,3 +151,72 @@ test("CS-07 the view links an emergency help page; the page lists the Entra step
     assert.match(page, /Continuous Access Evaluation/);
     assert.match(page, /Entra admin/);
 });
+
+test("Connected sessions keeps the latest refresh when older reads succeed or fail later", async () => {
+    for (const lateFailure of [false, true]) {
+        const { controller, store } = makeController();
+        await controller.openAdminConsole();
+        await controller.refreshConnectedSessions();
+        const older = Promise.withResolvers(), newer = Promise.withResolvers();
+        let calls = 0;
+        controller.transport.listIdentityTokens = () => (++calls === 1 ? older.promise : newer.promise);
+        const oldRead = controller.refreshConnectedSessions();
+        const newRead = controller.refreshConnectedSessions();
+        newer.resolve({ rows: [{ ...ROW, sessionTitle: "Latest approval" }] });
+        await newRead;
+        if (lateFailure) older.reject(new Error("obsolete read failed"));
+        else older.resolve({ rows: [ROW] });
+        await oldRead;
+        assert.equal(store.getState().admin.connectedSessions.rows[0].sessionTitle, "Latest approval");
+        assert.equal(store.getState().admin.connectedSessions.error, null);
+        assert.equal(store.getState().admin.connectedSessions.loading, false);
+    }
+});
+
+test("successful revoke invalidates reads started before and during the revoke without losing other trees", async () => {
+    for (const all of [false, true]) {
+        for (const lateFailure of [false, true]) {
+            const other = { ...ROW, sessionId: "99999999-0000-0000-0000-000000000000", sessionTitle: "Other tree" };
+            const { controller, store } = makeController({ rows: [ROW, other] });
+            await controller.openAdminConsole();
+            await controller.refreshConnectedSessions();
+            const before = Promise.withResolvers(), during = Promise.withResolvers(), revoke = Promise.withResolvers();
+            let reads = 0;
+            controller.transport.listIdentityTokens = () => (++reads === 1 ? before.promise : during.promise);
+            controller.transport.revokeIdentityToken = () => revoke.promise;
+            controller.transport.revokeAllIdentityTokens = () => revoke.promise;
+            const beforeRead = controller.refreshConnectedSessions();
+            const revoking = all ? controller.revokeAllConnectedSessions() : controller.revokeConnectedSession(ROW.sessionId);
+            const duringRead = controller.refreshConnectedSessions();
+            revoke.resolve({ revoked: true, state: "revoking", audit: "recorded" });
+            await revoking;
+            const expected = all ? [] : [other.sessionId];
+            assert.deepEqual(store.getState().admin.connectedSessions.rows.map(row => row.sessionId), expected);
+            assert.equal(store.getState().admin.connectedSessions.loading, false, "revocation settles obsolete loading");
+            before.resolve({ rows: [ROW, other] });
+            if (lateFailure) during.reject(new Error("obsolete list failed"));
+            else during.resolve({ rows: [ROW, other] });
+            await Promise.all([beforeRead, duringRead]);
+            assert.deepEqual(store.getState().admin.connectedSessions.rows.map(row => row.sessionId), expected);
+            assert.equal(store.getState().admin.connectedSessions.error, null);
+            controller.transport.listIdentityTokens = async () => ({ rows: [{ ...ROW, sessionTitle: "Approved again" }] });
+            await controller.refreshConnectedSessions();
+            assert.equal(store.getState().admin.connectedSessions.rows[0].sessionTitle, "Approved again", "a fresh read remains usable");
+        }
+    }
+});
+
+test("current read and revoke failures remain visible and preserve the last known rows", async () => {
+    const { controller, store } = makeController();
+    await controller.openAdminConsole();
+    await controller.refreshConnectedSessions();
+    controller.transport.listIdentityTokens = async () => { throw new Error("current read failed"); };
+    await controller.refreshConnectedSessions();
+    assert.match(store.getState().admin.connectedSessions.error, /Could not load/);
+    assert.equal(store.getState().admin.connectedSessions.rows[0].sessionId, ROW.sessionId);
+    controller.transport.revokeIdentityToken = async () => { throw new Error("revoke refused"); };
+    await controller.revokeConnectedSession(ROW.sessionId);
+    assert.match(store.getState().admin.connectedSessions.error, /revoke did not finish/i);
+    assert.equal(store.getState().admin.connectedSessions.rows[0].sessionId, ROW.sessionId);
+    assert.equal(store.getState().admin.connectedSessions.busy, false);
+});
