@@ -478,9 +478,34 @@ it("unwinds a partially started fixture even when one stop fails, retaining both
 it("R8 persisted API updates reject rebinding as a whole; ordinary owner renames still work",
     { timeout: TIMEOUT }, async () => {
         const env = getEnv();
-        runAsMeRegistry();
+        const store = new URL(env.store);
+        const storage = resolveStorageConfig({ options: { store: env.store } });
+        if (!["postgres:", "postgresql:"].includes(store.protocol)
+            || !["127.0.0.1", "localhost", "[::1]"].includes(store.hostname)
+            || ["host", "hostaddr", "service", "options"].some(key => store.searchParams.has(key))
+            || storage.runtime.provider !== "postgres" || storage.duroxide.provider !== "postgres"
+            || storage.runtime.useManagedIdentity || storage.runtime.graph?.enabled
+            || [storage.runtime.url, storage.duroxide.url, storage.runtime.sessionCatalogUrl, storage.runtime.factStoreUrl]
+                .some(url => url !== undefined && url !== env.store)
+            || [process.env.HORIZON_DATABASE_URL, process.env.PILOTSWARM_CMS_FACTS_DATABASE_URL,
+                process.env.AZURE_STORAGE_ACCOUNT_URL, process.env.AZURE_STORAGE_CONNECTION_STRING].some(Boolean)) {
+            throw new Error("Identity rebind integration requires isolated loopback PostgreSQL and local artifact storage");
+        }
+        const sdk = await import("pilotswarm-sdk");
+        const registry = await import("../../dist/identity-registry.js");
+        const { registerRunAsMeIdentities: registerBuiltIdentities } = await import("../helpers/identity-registry.mjs");
         await withFixtureResources(async cleanup => {
-            const h = cleanup.adopt(await harness(env), fixture => fixture.close());
+            registry.resetIdentityRegistryForTests();
+            cleanup.defer(() => registry.resetIdentityRegistryForTests());
+            registerBuiltIdentities();
+            sdk.sealIdentityRegistry({ env: {} });
+            const h = cleanup.adopt(await harness(env, sdk), fixture => fixture.close());
+            const previousArtifactDir = process.env.ARTIFACT_DIR;
+            process.env.ARTIFACT_DIR = h.artifactDir;
+            cleanup.defer(() => {
+                if (previousArtifactDir === undefined) delete process.env.ARTIFACT_DIR;
+                else process.env.ARTIFACT_DIR = previousArtifactDir;
+            });
             const [{ default: express }, { PortalRuntime }, { createApiRouter }] = await Promise.all([
                 import("express"), import("../../../app/web/runtime.js"), import("../../../app/web/api/router.js"),
             ]);
@@ -553,7 +578,7 @@ it("R8 persisted API updates reject rebinding as a whole; ordinary owner renames
                 if (identityId === "user") {
                     const hidden = await patch(sessionId, { title: "must-not-apply", identity: other }, "bob");
                     expect(hidden.status).toBe(404);
-                    expect(hidden.body.code).toBe("NOT_FOUND");
+                    expect(hidden.body.error.code).toBe("NOT_FOUND");
                     expect(await snapshot(), "another principal neither learns a binding conflict nor changes storage").toEqual(before);
                 }
                 const finalTitle = `${title}-after-refusals`;
