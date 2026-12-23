@@ -233,10 +233,11 @@ describe("issue 584: the stored turn visit", () => {
             await starting.query(`SELECT "${schema}".cms_turn_start($1, 1, '[]'::jsonb, 'w', 't1', $2::jsonb)`, [run.session, JSON.stringify([run.pid(b)])]);
             let settled = false;
             report = reportWorkflowAgentTurnFailure({ store: run.store, client: null }, input(b)).finally(() => { settled = true; });
-            // PostgreSQL's own lock graph: the statement that waits for the start's backend is the report's read of the stored visit.
+            // PostgreSQL's own lock graph: the statement of this schema that waits for the start's backend is the report's read of
+            // the stored visit. Another suite's CREATE INDEX CONCURRENTLY waits for every open transaction, so for this one too.
             await vi.waitFor(async () => {
                 const { rows } = await pool.query("SELECT query FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [starting.processID]);
-                expect(rows.map(({ query }) => query)).toEqual([expect.stringMatching(/^SELECT workflow_turn_visit .* FOR UPDATE$/)]);
+                expect(rows.map(({ query }) => query).filter((query) => query.includes(`"${schema}".`))).toEqual([expect.stringMatching(/^SELECT workflow_turn_visit .* FOR UPDATE$/)]);
             }, { timeout: 10_000 });
             expect(settled).toBe(false);
             await starting.query("COMMIT");

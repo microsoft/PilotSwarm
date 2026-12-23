@@ -1,6 +1,6 @@
 # Implementation report: issue #584
 
-Status: **in review**. The findings of the third review are all fixed. The fourth review reads this version. The full suite runs again on the final commit before it is published.
+Status: **in review**. The findings of all four reviews are fixed. The fifth review reads this version. The full suite runs again on the final commit before it is published.
 
 Base: `main` at `d96843fa80eed1fd8514f2aeb0f3b6e33b5fb580`.
 
@@ -33,12 +33,16 @@ All runs use Node 24.22.1 and a disposable PostgreSQL 16, except the HorizonDB r
 | On HorizonDB: `workflow-turn-visit-store`, `workflow-branch-session-continue-store`, `workflow-simplified-session-continue`, `turn-control-cms`, `pg-migrator` | 82 passed, 0 failed. This applies migration 0113, its backfill and the older worker's call. |
 | The third round's new tests on the second round's source | 16 failed, 133 passed. The failures are the defects of review 2. |
 | The fourth round's new tests on the third round's source | 6 failed, 1 passed. The failures are findings 1, 4 and 5 of review 3. The test that passed pins the other order of the two deadlines. |
-| 231 files of `test/local` for orchestration, workflow, turn, provider, child, signal and CMS code, on `2f6e81574` | 2,492 passed, 3 failed, 3 expected failures, 2 skipped. Two failures are the same on `main`: `orchestration-composition-rebuild` and `orchestration-workspace-compat`. The third, in `workflow-parent-notification`, passed in two runs alone, on this branch and on `main`. |
+| The fifth round's new tests on the fourth round's source | 4 failed, 1 passed. The failures are the two findings of review 4. The test that passed pins that a newer answer replaces the old one. |
+| 231 files of `test/local` for orchestration, workflow, turn, provider, child, signal and CMS code, on `f312b4a0f` | 2,495 passed, 5 failed, 3 expected failures, 2 skipped. Two failures are the same on `main`: `orchestration-composition-rebuild` and `orchestration-workspace-compat`. Two were timeouts of real-model tests, in `cms-events` and `turn-control`. Both files pass alone, on this branch and on `main`. The fifth was this change's overlap test, see below. |
+| `workflow-turn-visit-store.test.js` after the last correction of the overlap test, while index builds run | 10 passed, in each of 3 runs. With `FOR UPDATE` removed: 1 failed, 9 passed, as it must. |
 | `fault-injection-live.test.js` under load, 12 runs on `2f6e81574` and 12 on `main` | 8 of 12 runs failed on each. See "Why `fault-injection-live` fails under load". |
 | `tsc --noEmit -p packages/sdk` | No error |
 | `node scripts/check-repository-privacy.mjs` | 0 findings |
 
 The full suite ran before the fourth round. It runs again on the final commit.
+
+**The overlap test.** It lists the statements that wait for the start's transaction. `CREATE INDEX CONCURRENTLY` in another suite waits for every open transaction, so it was in the list too. The test now reads only the statements of its own schema. The product code was right.
 
 **Correction.** The unit tests load `dist`. In rounds 1 and 2 that build was older than the change, so their unit results did not test it. The unit suite now runs after a build.
 
@@ -94,7 +98,7 @@ An earlier batch on `72b69e941` did not record the errors of every run. There 10
 | `DeliveryIdentity`, `CarriedGiveBack` | 8 of 8, 39 of 39 |
 | `TurnConsistency`, the visit cases | 7 of 7 |
 
-The fourth version changed no model. The modules treat a report as a token, and the length of a wait is not in them. `CORRESPONDENCE-issue584.md` says so, and names the tests that cover these points.
+The fourth and fifth versions changed no model. The modules treat a report as a token, and the length of a wait is not in them. `CORRESPONDENCE-issue584.md` says so, and names the tests that cover these points.
 
 ## Gates
 
@@ -104,7 +108,7 @@ The fourth version changed no model. The modules treat a report as a token, and 
 | 2. Existing tests | Three setup lines and one comment, with the owner's approval. No expected value and no assertion changed. |
 | 3. No workaround | The visit is a stored fact. The search of message records is removed, not repaired. |
 | 4. The component's own model | `WfTurnVisit` 31 of 31 cases as expected. The seven models that already covered the code are updated. |
-| 5. Independent review | Three rounds with findings, all fixed. The fourth review is pending. |
+| 5. Independent review | Four rounds with findings, all fixed. The fifth review is pending. |
 | 6. What the change adds | The design, section (e), "What this adds" |
 | 7. No email address of a person | Searched in the whole diff: none |
 
@@ -115,6 +119,7 @@ The fourth version changed no model. The modules treat a report as a token, and 
 | 1 | `a9cdd3649` | `changes_required` | 15 | All fixed: reports behind a queued prompt, the schedule, the resume package, repeated wakes, duplicates, a full queue, migration tests, models |
 | 2 | `159be09af` | `changes_required` | 8 | All fixed: the report's own timer, the check in the decision's transaction, released workers, two sub-agents, an older note, a regeneration, two models, the inventory |
 | 3 | `df961e6cf` | `changes_required` | 5 | All fixed. In `f3ed16b89`: the exact lock in the overlap test, the missing field in the inventory. In `2f6e81574`: the settled status of an agent wait, the earlier of two deadlines, the full text of an answer. |
+| 4 | `5323d221d` | `changes_required` | 2 | All fixed in `f312b4a0f`: a late copy of an answer keeps it whole, and a due report does not wait for a quiet queue. |
 
 ## Compatibility
 
