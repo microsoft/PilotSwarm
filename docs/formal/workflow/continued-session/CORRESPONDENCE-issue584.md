@@ -10,7 +10,7 @@ Paths are under `packages/sdk/src/`.
 | `Admit`, `Decide` | `workflow/store.ts` `enterNode`, `completeAgentNode` (and the deadline). `WfContinuedSession` models them in detail. |
 | `Send`, `SendAgain` | `workflow/agent-host.ts` sends the visit's prompt with its id. `Arrive` is `orchestration/queue.ts` `drain`: the waiting updates go into the arriving prompt (given-back ones do not), and a gate's wait of a refused turn ends. `copyKnown` is `duplicateClientMessageIds`: the ids of the owed turn and of every queued prompt are known. |
 | `Arrive` at a full queue | `queue.ts` `reportUnstoredItems`; `workflow-turn-failure.ts` `oweWorkflowPromptLoss`. |
-| `ReportLoss`, `ReportFails` | `workflow-turn-failure.ts` `settleWorkflowPromptLoss`, the activity `reportWorkflowAgentTurnFailure` with `undelivered`, and `queue.ts` `promptLossReportFirst`, `dequeueOrReportPromptLoss`: the report's own timer. `drain` compares it with every other deadline of the session: the armed timer, the reports' window and the intake's write. |
+| `ReportLoss`, `ReportFails` | `workflow-turn-failure.ts` `settleWorkflowPromptLoss`, the activity `reportWorkflowAgentTurnFailure` with `undelivered`, and `queue.ts` `promptLossReportFirst`, `dequeueOrReportPromptLoss`: the report's own timer. `drain` compares it with every other deadline of the session: the armed timer, the reports' window and the intake's write. `reportDuePromptLoss` makes a due report at the start of each pass of `drain`, which takes at most 50 messages. This is the fairness that `LiveSpec` gives `ReportLoss`. |
 | `ReportDecides` | `workflow/agent-turn-failure.ts` `reportWorkflowAgentTurnFailure` with `undelivered`; `workflow/store.ts` `completeNode` with `unlessStartedIn`: the check and the decision under the session row's lock, which turn start takes too. |
 | `Regenerate`, `pack` | `lifecycle.ts` `advanceRegenPipeline` (the flip) with any owed turn, refused or failed, and `state.epochBootstrap`; `turn.ts` sends it before the turn's own note until the epoch is proven. |
 | `Report` | `orchestration/lifecycle.ts` `bufferChildUpdate`. Given-back updates stay apart from the new one. |
@@ -68,6 +68,6 @@ Paths are under `packages/sdk/src/`.
 
 31 of 31 as expected. The nine faults from `queued-leaves-returned` on, in this table, are behaviors of earlier versions of this change. The cases of `WfContinuedSession` and `WfBranchContinuedSession` were not run: their modules and settings did not change.
 
-Not modelled: the lengths of the waits, the intake's write, and what a report says (its status, its length). A report is a token here: it is told or not. Tests cover them, in `test/local/workflow-refused-turn-session.test.js`: the earlier deadline, the settled status of an agent wait, and a long answer given back.
+Not modelled: the lengths of the waits, the intake's write, and what a report says (its status, its length). A report is a token here: it is told or not. Tests cover them, in `test/local/workflow-refused-turn-session.test.js`: the earlier deadline, the settled status of an agent wait, a long answer given back, and the same answer that comes twice.
 
 The stored write itself, with stale, overlapping and repeated turn starts, is in `../../session-consistency/TurnConsistency.tla` (`TStart`, `Visit`).

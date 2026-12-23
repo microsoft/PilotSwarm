@@ -694,6 +694,15 @@ function promptLossReportFirst(runtime: DurableSessionRuntime): boolean {
     return other === null || other.remainingMs > 0;
 }
 
+/** Issue 584: make the owed report of a lost prompt now, if it is due. A failed one is due again only after its wait. */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportLoss
+function* reportDuePromptLoss(runtime: DurableSessionRuntime): Generator<any, void, any> {
+    const { workflowPromptLoss } = runtime.state;
+    if (!workflowPromptLoss) return;
+    const now: number = yield runtime.ctx.utcNow();
+    if ((workflowPromptLoss.retryAtMs ?? now) <= now) yield* settleWorkflowPromptLoss(runtime);
+}
+
 /** Issue 584: the next message, or null after the owed report of a lost prompt came due first and was made again. */
 // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportLoss
 function* dequeueOrReportPromptLoss(runtime: DurableSessionRuntime): Generator<any, any, any> {
@@ -934,6 +943,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
     let digestsTaken = 0;
     const updateChronology = (entry: object) => digestTakenAt.get(entry) ?? Number.MAX_SAFE_INTEGER;
     let drainedIterations = 0;
+
+    // Issue 584: a report of a lost prompt that is due is made at the start of a pass. The timer below fires only when no
+    // message comes, and a pass takes at most MAX_DRAIN_PER_TURN of them.
+    yield* reportDuePromptLoss(runtime);
 
     for (let i = 0; i < MAX_DRAIN_PER_TURN; i++) {
         drainedIterations = i + 1;

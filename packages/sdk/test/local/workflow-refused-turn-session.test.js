@@ -120,9 +120,10 @@ async function agentRun(session = "continue") {
 /**
  * The session `sessionId` under the real orchestration. `script` answers the model's runs in order: a result, or a function of
  * the prompt. `quiet` steps run in order, each when the session would wait for a long timer or for a message: a step returns
- * "fire" to let the timer fire, or puts messages in the queue (`send`); the drive ends when no step is left.
+ * "fire" to let the timer fire, or puts messages in the queue (`send`); the drive ends when no step is left. Each message that
+ * the session takes costs `dequeueMs` of its time.
  */
-function agentSession({ sessionId, parentSessionId, script = [], gate = null, blobEnabled = false, retryScheduleMs, childStatus = { status: "running" }, input = {} }) {
+function agentSession({ sessionId, parentSessionId, script = [], gate = null, blobEnabled = false, retryScheduleMs, dequeueMs = 0, childStatus = { status: "running" }, input = {} }) {
     const workspaceProvider = createFakeWorkspaceProvider({ roots: [{ name: "a", path: folder }] });
     const runs = [];
     const answers = [...script];
@@ -189,7 +190,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
             const result = await h.handlers[name](actx, wire);
             const answered = result === undefined ? undefined : JSON.parse(JSON.stringify(result));
             if (turn) attempts.push({ input: wire, result: answered });
-            if (wire?.undelivered) reports.push({ input: wire, result: answered });
+            if (wire?.undelivered) reports.push({ input: wire, result: answered, queued: queue.length });
             return answered;
         } catch (error) {
             if (turn) attempts.push({ input: wire, error: error.message });
@@ -240,7 +241,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
                         fires = (await steps.shift()()) === "fire";
                         if (fires && timer < 0) throw new Error("no timer is armed");
                     }
-                    if (queue.length > 0) answer = effect.effect === "race" ? { index: dequeue, value: queue.shift() } : queue.shift();
+                    if (queue.length > 0) { now += dequeueMs; answer = effect.effect === "race" ? { index: dequeue, value: queue.shift() } : queue.shift(); }
                     else { now += sides[timer].ms; answer = { index: timer }; }
                 } else answer = await settle(effect);
             } catch (error) {
@@ -463,6 +464,58 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         expect(session.runs[0]).toContain("The task of cycle 3.");
         expect(times(session.runs[0], answer)).toBe(1);
     });
+
+    const LONG = `${"x".repeat(1_900)}\nVERDICT: pass`;
+    const SUMMARY = `the tests ran ${"s".repeat(400)}`;
+    const notification = (content, meta = "") => ({ prompt: `[CHILD_UPDATE from=${CHILD} type=completed iter=1 state=idle${meta}]\n${content.slice(0, 2_000)}` });
+    for (const [name, late, verdicts] of [
+        ["the same answer", notification(LONG), 1],
+        ["the same answer, cut to make room for a summary", notification(`Summary: ${SUMMARY}\n${LONG}`, " summary=1"), 1],
+        ["a newer long answer", notification(`${"y".repeat(1_900)}\nVERDICT: fail`), 0]]) {
+        it(`a long answer that a poll found is given back, and the sub-agent's own message comes late with ${name}: the next cycle reads the ${verdicts ? "whole answer once" : "newer one only"}`, { timeout: TIMEOUT }, async () => {
+            const { run, session } = await refusedWaitResult({ childStatus: { status: "idle", result: LONG } });
+            const second = await run.visit(2);
+            session.shut();
+            session.send(late, second.message);
+            await session.drive();
+            // The turn that brings it is not run either: the whole answer goes on to the next one.
+            await run.end(second.id);
+            session.open();
+            await session.drive(fire);
+            const third = await run.visit(3);
+            session.send(third.message);
+            await session.drive();
+            expect(session.runs).toHaveLength(1);
+            expect(session.attempts).toHaveLength(5);
+            expect(session.attempts[2].result.type).toBe("wait");
+            expect(JSON.stringify(session.attempts[2].input).includes("VERDICT: pass")).toBe(verdicts === 1);
+            expect(times(session.runs[0], LONG)).toBe(verdicts);
+            expect(times(session.runs[0], "VERDICT: fail")).toBe(1 - verdicts);
+            if (late.prompt.includes("summary=1")) expect(times(session.runs[0], SUMMARY)).toBe(1);
+        });
+    }
+
+    for (const kind of ["sub-agents' updates behind a shut gate", "messages that each start a turn"]) {
+        it(`the report of a lost prompt is due while messages never stop (${kind}): it is made within the next pass`, { timeout: TIMEOUT }, async () => {
+            const gated = kind.includes("gate");
+            const { run, session } = await start({ gate: "workspace", dequeueMs: 1_000, retryScheduleMs: [6 * 3_600_000] });
+            const first = await run.visit(1);
+            if (gated) session.shut();
+            session.send(first.message);
+            await session.drive();
+            await run.end(first.id);
+            const second = await run.visit(2, "t".repeat(70_000));
+            session.reportFailures.push(new Error("the store did not answer"));
+            session.send(second.message, ...Array.from({ length: 300 }, (_, n) => (gated
+                ? { prompt: `[CHILD_UPDATE from=${CHILD} type=wait iter=${n} state=running]\nstep ${n}` }
+                : { prompt: `word ${n}`, clientMessageIds: [`m-${n}`], sender: SENDER })));
+            await session.drive();
+            expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [second.id], reason: "decided" }]);
+            // Due after 60 messages; one pass takes at most 50.
+            expect(300 - session.reports[0].queued).toBeGreaterThanOrEqual(59);
+            expect(300 - session.reports[0].queued).toBeLessThanOrEqual(111);
+        });
+    }
 
     it("the report of a lost prompt has a tag that no released worker declares; the report of a failed turn keeps its own", () => {
         const scheduled = [];

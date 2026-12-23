@@ -92,6 +92,13 @@ Cases added after the third review. They fail on the third version of this chang
 | 34 | An agent wait's answer has 1,914 characters, and its last line is the verdict. Two turns that hold it are not run. The third visit gets the whole answer. | R |
 | 35 | No timer is armed. A report of a lost prompt is due in 60 s, and an intake write in 900 s or in 30 s. The session waits for the earlier one. The intake's write keeps its own time. | R |
 
+Cases added after the fourth review. They fail on the fourth version of this change, except the third value of case 36, which pins the other answer.
+
+| # | Case | Tests |
+|---|---|---|
+| 36 | A long answer that a poll found is given back. Then the sub-agent's own message comes with the same answer, with the same answer cut by a summary, or with a newer answer. The turn that brings it is not run either. The third visit reads the whole answer once, or the newer one only. | R |
+| 37 | A failed report of a lost prompt comes due while 300 messages wait. They are sub-agents' updates behind a shut gate, or messages that each start a turn. The report is made within the next pass, while messages still wait. | R |
+
 `O` has more cases:
 
 - what ends a gate's wait: the provider's wake, "retry now", a workspace change, a model switch and a context regeneration;

@@ -522,7 +522,7 @@ export function* processPrompt(
     }
     if (!ownedRetryMayAdopt) {
         // Issue 584: the updates that a turn that was not run gave back go with this one.
-        const returned = takeReturnedChildDigest(runtime, childDigest);
+        const returned = takeReturnedChildDigest(runtime, childDigest, mergePrompt(prompt, turnSystemPrompt) ?? "");
         turnSystemPrompt = mergePrompt(turnSystemPrompt, returned.note);
         childDigest = returned.digest;
     }
