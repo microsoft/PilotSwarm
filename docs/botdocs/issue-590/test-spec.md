@@ -24,6 +24,7 @@ node --test web/test/sent-prompt-store.test.mjs
 | B | An empty page; a window replaced during the read; a transport without paged reads | Fail |
 | D | A later live event overtakes the read, after a reconnect and on a second open | Fail |
 | D | The same for the first prompt of a new session | Fail |
+| D | An inserted event keeps the live progress of a running native task | Fail |
 | C | Reload: the prompt is queued again, is not sent again, and leaves with its receipt | Fail |
 | C | Reload after a lost answer: sent again with the same id | Fail |
 | C | A cancelled or refused prompt is not kept | Fail |
@@ -33,12 +34,14 @@ node --test web/test/sent-prompt-store.test.mjs
 
 ## Browser check of the wiring
 
-One new spec reloads the portal while a prompt waits, in the main chat and in a panel. The existing receipt spec covers the same strip.
+One new spec reloads the portal while a prompt waits, in the main chat and in a panel. The three existing specs cover the same strip and the older-history load.
 
 ```bash
 npm run build:web --workspace=pilotswarm
 cd packages/app
-npx playwright test --config=web/playwright.config.mjs web/test/e2e/sent-prompt-reload.spec.mjs web/test/e2e/outbox-receipts.spec.mjs
+npx playwright test --config=web/playwright.config.mjs \
+  web/test/e2e/sent-prompt-reload.spec.mjs web/test/e2e/outbox-receipts.spec.mjs \
+  web/test/e2e/history-loading-gesture.spec.mjs web/test/e2e/history-reachability.spec.mjs
 ```
 
 ## Existing tests that cover the touched code
@@ -48,7 +51,8 @@ cd packages/app
 npm run test:ui
 npm run test:web
 cd ../sdk
-npx vitest run test/local/chat-history-type-filter-ui.test.js
+npx vitest run test/local/chat-history-type-filter-ui.test.js \
+  test/local/portal-browser-contracts.test.js test/local/session-refresh-ui.test.js
 ```
 
 | File in `ui/core/test` | Covers |

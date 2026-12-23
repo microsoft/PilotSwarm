@@ -38,6 +38,9 @@ function restoreOutbox(store, key, controller) {
 // the same envelopes (and therefore preserve their deduplication IDs).
 function linkSessionOutbox(parent, child, sessionId) {
     const setChildItems = child.setSessionOutboxItems.bind(child);
+    // Prompts kept across a reload belong to the parent alone; a session open
+    // only in a panel gets them here.
+    parent.restoreSentPrompts(sessionId);
     let parentItems = parent.getState().outbox?.bySessionId?.[sessionId] || null;
     setChildItems(sessionId, parentItems || []);
     const unsubscribe = parent.subscribe(() => {

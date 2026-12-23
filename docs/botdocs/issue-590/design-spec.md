@@ -106,7 +106,7 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 ## (h) Compatibility and risks
 
 - No existing export, route, event, setting or stored server state changes. No SQL migration and no orchestration version is added.
-- Hosts without the new storage hook, such as the terminal UI, keep today's behavior for path C.
+- A host that does not pass the new `sentPrompts` option keeps today's behavior for path C.
 - Prompt text now stays in the tab's `sessionStorage` while a prompt waits. The key holds the signed-in user, so another user of the same tab does not see it in the portal. The text goes away with the tab.
 - The activity list is rebuilt from the loaded events after an older page loads. It is the same list that a page reload builds.
 - No formal model covers the portal's client state. `docs/formal` models the server side only, and this change does not touch it.
@@ -116,8 +116,7 @@ A kept prompt is removed when it leaves the strip, when the server refuses it, o
 | Kind | Name | Location |
 |---|---|---|
 | Module | `sent-prompt-store.js` with `createSentPromptStore` | `packages/app/web/src/lib/` |
-| Optional transport property | `sentPrompts` with `list`, `put` and `remove` | Read by the UI controller, set by the portal |
-| Optional constructor option | `sentPrompts` of `BrowserPortalTransport` | `packages/app/web/src/browser-transport.js` |
+| Optional option `sentPrompts` | An object with `list`, `put` and `remove`, for `PilotSwarmUiController` and `createWebPilotSwarmController` | `packages/app/ui/core/src/controller.js`, `packages/app/ui/react/src/web-app.js` |
 | Controller methods | `restoreSentPrompts`, `keepSentPrompts`, `readsBehindSilentStream` | `packages/app/ui/core/src/controller.js` |
 | History functions | `mergeHistoryEvents`, `insertOvertakenEvents` | `packages/app/ui/core/src/history.js` |
 | Browser storage key | `pilotswarm.sent-prompt:<user>:<session>:<prompt>` | `sessionStorage` |

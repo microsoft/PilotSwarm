@@ -24,8 +24,9 @@ import {
     CHAT_HISTORY_EVENT_TYPES,
     clearLiveTurnFromHistory,
     DEFAULT_HISTORY_EVENT_LIMIT,
-    dedupeChatMessages,
     getNextHistoryEventLimit,
+    insertOvertakenEvents,
+    mergeHistoryEvents,
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
@@ -129,6 +130,12 @@ function preserveNativeTaskProgress(history, current, sessionId) {
     }, { sessionId, seq: retained.liveSeq });
 }
 
+/** The window with the events of a server read that a later live event overtook. */
+function withOvertakenEvents(history, events, sessionId) {
+    const complete = insertOvertakenEvents(history, events);
+    return complete === history ? history : preserveNativeTaskProgress(complete, history, sessionId);
+}
+
 /**
  * The copy selector for a package LIST row: which same-named copy it is.
  * Scope shadowing means one name can be a shared package AND a user copy at
@@ -157,6 +164,15 @@ const SESSION_REFRESH_PAGE_LIMIT = 200;
 const OUTBOX_RECHECK_MS = 10_000;
 const OUTBOX_RECHECK_LIMIT = 50;
 const OUTBOX_RECEIPT_EVENT_TYPES = ["user.message", "system.message", "pending_messages.cancelled"];
+// Pages of 200 events read to reach a receipt or to catch up with a silent
+// stream, before the history is loaded again.
+const CATCH_UP_SYNC_PAGES = 5;
+// An open live stream that delivered nothing for this long may be stalled: the
+// socket still reports OPEN, and the client has no heartbeat.
+const LIVE_STREAM_SILENT_MS = 10_000;
+// Outbox phases of a prompt that waits for its turn. A page that starts again
+// shows them again (sentPrompts).
+const WAITING_PROMPT_PHASES = new Set(["pending", "queued", "cancelling", "steering"]);
 const FULLSCREENABLE_PANES = new Set([
     FOCUS_REGIONS.SESSIONS,
     FOCUS_REGIONS.CHAT,
@@ -1953,9 +1969,15 @@ function boundedWorkflowReadError(error) {
 }
 
 export class PilotSwarmUiController {
-    constructor({ store, transport }) {
+    /**
+     * `sentPrompts` (optional) keeps the prompts that wait for their turn for
+     * the next page of a browser tab: { list, put, remove } by owner and
+     * session. Give it to one controller per page.
+     */
+    constructor({ store, transport, sentPrompts = null }) {
         this.store = store;
         this.transport = transport;
+        this.sentPrompts = sentPrompts;
         this.catalogTimer = null;
         this.activeSessionUnsub = null;
         this.activeSessionSubscriptionId = null;
@@ -2134,11 +2156,56 @@ export class PilotSwarmUiController {
 
     setSessionOutboxItems(sessionId, items) {
         if (!sessionId) return;
+        const previous = this.getSessionOutbox(sessionId);
         this.dispatch({
             type: "outbox/setSessionItems",
             sessionId,
             items: Array.isArray(items) ? items : [],
         });
+        this.keepSentPrompts(sessionId, previous);
+    }
+
+    /** Keep the waiting prompts where the next page of this tab finds them. */
+    keepSentPrompts(sessionId, previous) {
+        const kept = this.sentPrompts;
+        if (!kept) return;
+        const owner = ownerKeyForPrincipal(this.getState().auth?.principal) || "";
+        const waiting = this.getSessionOutbox(sessionId).filter((item) => WAITING_PROMPT_PHASES.has(item.phase));
+        for (const item of previous) {
+            if (!waiting.some((candidate) => candidate.id === item.id)) kept.remove(owner, sessionId, item.id);
+        }
+        for (const item of waiting) {
+            if (!previous.includes(item)) kept.put(owner, sessionId, item);
+        }
+    }
+
+    /**
+     * Show the prompts again that waited when an earlier page of this tab
+     * ended. Call it after the history load: a receipt in the history settles
+     * its prompt at once. An accepted prompt is never sent again; one whose
+     * send got no answer goes out with its own message ids, which the server
+     * accepts once.
+     */
+    restoreSentPrompts(sessionId) {
+        const kept = this.sentPrompts;
+        if (!kept || !sessionId) return;
+        const current = this.getSessionOutbox(sessionId);
+        const owner = ownerKeyForPrincipal(this.getState().auth?.principal) || "";
+        const restored = kept.list(owner, sessionId)
+            .filter((item) => !current.some((held) => held.id === item.id))
+            // A cancel or a steer under way settles by its own event.
+            .map((item) => ({ ...item, phase: item.phase === "pending" ? "pending" : "queued" }));
+        if (restored.length === 0) return;
+        this.batch(() => {
+            this.setSessionOutboxItems(sessionId, [...restored, ...current]);
+            for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+            }
+        });
+        for (const item of restored) {
+            if (item.phase === "queued") this.scheduleOutboxRecheck(sessionId, item.id);
+        }
+        this.maybeFlushQueuedOutbox(sessionId);
     }
 
     buildOutboxItem(prompt, phase = "pending") {
@@ -2607,15 +2674,37 @@ export class PilotSwarmUiController {
         this._outboxRecheckTimers.add(timer);
     }
 
-    /** Re-read the session's latest receipts and reconcile the outbox by exact client message id. */
+    /**
+     * Re-read the session's latest receipts and reconcile the outbox by exact
+     * client message id. A receipt the transcript has not reached yet does not
+     * clear its prompt: the events up to it are read first, so the prompt moves
+     * from the strip to the transcript. If that read fails, the prompt stays in
+     * the strip.
+     */
     async recheckOutboxReceipts(sessionId) {
         if (!sessionId || typeof this.transport.getSessionEventsBefore !== "function") return;
         const rows = await this.transport.getSessionEventsBefore(
             sessionId, Number.MAX_SAFE_INTEGER, OUTBOX_RECHECK_LIMIT, OUTBOX_RECEIPT_EVENT_TYPES,
         );
-        for (const event of Array.isArray(rows) ? rows : []) {
-            this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+        const receipts = Array.isArray(rows) ? rows : [];
+        const unread = () => {
+            const lastSeq = Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq) || 0;
+            const waiting = new Set(this.getSessionOutbox(sessionId).flatMap((item) => item.clientMessageIds || []));
+            return receipts.filter((event) => event.seq > lastSeq
+                && event.eventType !== "pending_messages.cancelled"
+                && [event.data?.clientMessageIds, event.data?.clientMessageId].flat().some((id) => waiting.has(id)));
+        };
+        const ahead = unread();
+        for (const event of receipts) {
+            if (!ahead.includes(event)) this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
         }
+        if (ahead.length === 0) return;
+        // A history load in flight may have read before the receipt was stored.
+        await this.sessionHistoryLoads.get(sessionId);
+        await this.syncSessionEvents(sessionId, { maxPages: CATCH_UP_SYNC_PAGES });
+        // Everything after the cursor is read: a receipt still missing cannot
+        // leave a hole, so it joins the transcript itself.
+        this.mergeSessionEvents(sessionId, unread());
     }
 
     acknowledgeCancelledOutboxPrompt(sessionId, clientMessageIds = []) {
@@ -3237,6 +3326,7 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
+        if (this.getSessionOutbox(sessionId).length > 0) this.setSessionOutboxItems(sessionId, []);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -3266,6 +3356,16 @@ export class PilotSwarmUiController {
             return Boolean(api.socket && api.socket.readyState === openState);
         }
         return true;
+    }
+
+    /**
+     * The active stream is open but delivered nothing lately, and the session
+     * changed since its events were last read. One read per change: a quiet
+     * session costs nothing.
+     */
+    readsBehindSilentStream(sessionId) {
+        return Date.now() - this._liveStreamHeardAt >= LIVE_STREAM_SILENT_MS
+            && sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]) !== this._silentStreamReadAt;
     }
 
     shouldSyncSessionDetail(sessionId) {
@@ -3706,6 +3806,10 @@ export class PilotSwarmUiController {
             }
             if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
                 await this.syncSessionEvents(selected).catch(() => {});
+            } else if (this.readsBehindSilentStream(selected)) {
+                const changedAt = sessionUpdatedAtMs(this.getState().sessions.byId[selected]);
+                await this.syncSessionEvents(selected, { maxPages: CATCH_UP_SYNC_PAGES })
+                    .then(() => { this._silentStreamReadAt = changedAt; }, () => {});
             }
             // Review UI2-F1: the Workflow button's dot reads the Workflows' models; read changed ones whether or not shown.
             this.refreshWorkflowAttention();
@@ -3875,7 +3979,11 @@ export class PilotSwarmUiController {
         if (newEvents.length === 0) {
             return existingHistory;
         }
-        let history = this.getState().history.bySessionId.get(sessionId) || existingHistory;
+        let history = withOvertakenEvents(
+            this.getState().history.bySessionId.get(sessionId) || existingHistory,
+            newEvents,
+            sessionId,
+        );
         // Events a live update already added are re-reads: exact ids only.
         const appended = new Set();
         for (const event of newEvents) {
@@ -8929,6 +9037,9 @@ export class PilotSwarmUiController {
         if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
         let merged = 0;
         this.batch(() => {
+            const loaded = this.getState().history.bySessionId.get(sessionId);
+            const history = withOvertakenEvents(loaded, events, sessionId);
+            if (history !== loaded) this.dispatch({ type: "history/set", sessionId, history });
             for (const event of events) {
                 if (this.mergeSessionEvent(sessionId, event)) merged += 1;
             }
@@ -8967,7 +9078,11 @@ export class PilotSwarmUiController {
         }
         this.detachActiveSession();
         this.activeSessionSubscriptionId = sessionId;
+        this.restoreSentPrompts(sessionId);
+        this._liveStreamHeardAt = Date.now();
+        this._silentStreamReadAt = sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]);
         this.activeSessionUnsub = this.transport.subscribeSession(sessionId, (event) => {
+            this._liveStreamHeardAt = Date.now();
             this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
@@ -13669,56 +13784,37 @@ export class PilotSwarmUiController {
                 ? options.eventTypes
                 : undefined;
             if (typeof this.transport.getSessionEventsBefore === "function" && oldestSeq > 0) {
-                history = currentHistory || buildHistoryModel([], { requestedLimit: currentLimit });
-                for (let pageIndex = 0; pageIndex < pagesToLoad; pageIndex += 1) {
-                    const pageOldestSeq = Array.isArray(history?.events) && history.events.length > 0
-                        ? Number(history.events[0]?.seq || 0)
-                        : 0;
-                    if (!history?.hasOlderEvents || pageOldestSeq <= 1) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
+                const olderEvents = [];
+                let hasOlderEvents = true;
+                let pageOldestSeq = oldestSeq;
+                let loadedCount = Number(currentHistory.loadedEventCount || 0);
+                for (let pageIndex = 0; pageIndex < pagesToLoad && hasOlderEvents; pageIndex += 1) {
+                    if (loadedCount >= AUTO_HISTORY_EVENT_SOFT_CAP) break;
+                    const page = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
+                    if (!Array.isArray(page) || page.length === 0) {
+                        hasOlderEvents = false;
                         break;
                     }
-                    if (Number(history.loadedEventCount || 0) >= AUTO_HISTORY_EVENT_SOFT_CAP) {
-                        break;
-                    }
-                    const olderEvents = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
-                    if (!Array.isArray(olderEvents) || olderEvents.length === 0) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
-                        break;
-                    }
-                    const olderHistory = buildHistoryModel(olderEvents, { requestedLimit: pageLimit });
-                    const combinedEvents = [
-                        ...(olderHistory.events || []),
-                        ...(history?.events || []),
-                    ];
-                    // A page can split an assistant message from its turn
-                    // boundary. Reclassify the combined durable window while
-                    // retaining this visit's preview identity and reasoning.
-                    const existingChatById = new Map((history?.chat || []).map((item) => [item.id, item]));
-                    const combinedHistory = buildHistoryModel(combinedEvents, { requestedLimit: combinedEvents.length });
-                    history = {
-                        ...history,
-                        chat: dedupeChatMessages([
-                            ...combinedHistory.chat.map((item) => ({ ...existingChatById.get(item.id), ...item })),
-                            ...(history?.chat || []).filter((item) => item.liveTurn || item.optimistic),
-                        ]),
-                        activity: [
-                            ...(olderHistory.activity || []),
-                            ...(history?.activity || []),
-                        ],
-                        events: combinedEvents,
-                        lastSeq: history?.lastSeq || history?.events?.[history?.events?.length - 1]?.seq || olderEvents[olderEvents.length - 1]?.seq || 0,
-                        loadedEventLimit: combinedEvents.length,
-                        loadedEventCount: combinedEvents.length,
-                        hasOlderEvents: olderEvents.length >= pageLimit && Number(olderEvents[0]?.seq || 0) > 1,
-                    };
-                    if (!history.hasOlderEvents) break;
+                    olderEvents.unshift(...page);
+                    pageOldestSeq = Number(page[0]?.seq || 0);
+                    loadedCount = currentHistory.events.length + olderEvents.length;
+                    hasOlderEvents = page.length >= pageLimit && pageOldestSeq > 1;
+                }
+                // The session stays live during the reads: merge into the window
+                // as it is now, never write back the one the reads started from.
+                const latest = this.getState().history.bySessionId.get(sessionId);
+                const current = latest?.events ? latest : currentHistory;
+                const currentSeqs = new Set(current.events.map((event) => event.seq));
+                // A window that shares no event with the starting one was loaded
+                // again further on; these pages would leave a hole before it.
+                if (!currentHistory.events.some((event) => Number.isFinite(event.seq) && currentSeqs.has(event.seq))) return;
+                // A page can split an assistant message from its turn boundary;
+                // the merge reclassifies the combined durable window.
+                history = { ...current, hasOlderEvents };
+                if (olderEvents.length > 0) {
+                    history = mergeHistoryEvents(history, [...olderEvents, ...currentHistory.events]);
+                    history.loadedEventLimit = history.events.length;
+                    history.loadedEventCount = history.events.length;
                 }
             } else {
                 const nextLimit = getNextHistoryEventLimit(currentLimit);
@@ -13736,6 +13832,10 @@ export class PilotSwarmUiController {
                     ...buildHistoryModel(events, { requestedLimit: nextLimit }),
                     lastSeq: events[events.length - 1]?.seq || 0,
                 };
+                // Keep what the live stream added during the read.
+                for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                    if (event.seq > history.lastSeq) history = appendEventToHistory(history, event);
+                }
             }
             history = preserveNativeTaskProgress(history, this.getState().history.bySessionId.get(sessionId), sessionId);
             this.batch(() => {

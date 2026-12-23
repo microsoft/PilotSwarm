@@ -2331,6 +2331,63 @@ export function appendEventToHistory(history, event) {
     return next;
 }
 
+/**
+ * Add durable events a loaded window lacks, in order, and rebuild its chat and
+ * activity. Live previews and per-message view state (preview identity,
+ * reasoning) stay. The cursor never moves back.
+ */
+export function mergeHistoryEvents(history, events) {
+    const loaded = Array.isArray(history?.events) ? history.events : [];
+    const known = new Set(loaded.map((event) => event?.seq));
+    const added = [];
+    for (const event of events || []) {
+        if (!Number.isFinite(event?.seq) || known.has(event.seq)) continue;
+        known.add(event.seq);
+        added.push(event);
+    }
+    if (added.length === 0) return history;
+    added.sort((a, b) => a.seq - b.seq);
+    // A loaded event without a seq keeps its place.
+    const combined = [];
+    let next = 0;
+    for (const event of loaded) {
+        while (next < added.length && added[next].seq < event?.seq) combined.push(added[next++]);
+        combined.push(event);
+    }
+    combined.push(...added.slice(next));
+
+    const rebuilt = buildHistoryModel(combined, { requestedLimit: combined.length });
+    const chat = history?.chat || [];
+    const chatById = new Map(chat.map((item) => [item.id, item]));
+    return {
+        ...history,
+        chat: dedupeChatMessages([
+            ...rebuilt.chat.map((item) => ({ ...chatById.get(item.id), ...item })),
+            ...chat.filter((item) => item.liveTurn || item.optimistic),
+        ]),
+        activity: rebuilt.activity,
+        events: combined,
+        lastSeq: Math.max(Number(history?.lastSeq) || 0, added.at(-1).seq),
+        loadedEventCount: Math.max(Number(history?.loadedEventCount) || 0, combined.length),
+    };
+}
+
+/**
+ * Events of a server read at or below the cursor are normally loaded already.
+ * One that is not was overtaken: a later live event moved the cursor past it
+ * while the read was in flight (a reconnect), and no later sync reads it again.
+ * A read that ends before a window with older pages is left out: the events
+ * between them are unknown, and the hole would never be filled.
+ */
+export function insertOvertakenEvents(history, events) {
+    const lastSeq = Number(history?.lastSeq) || 0;
+    const overtaken = (events || []).filter((event) => event?.seq <= lastSeq);
+    if (overtaken.length === 0) return history;
+    const oldest = history.events?.find((event) => Number.isFinite(event?.seq))?.seq;
+    if (history.hasOlderEvents && !events.some((event) => event?.seq >= oldest)) return history;
+    return mergeHistoryEvents(history, overtaken);
+}
+
 export function createSplashCard(branding, session = null, { loading = false } = {}) {
     const sessionSplash = typeof session?.splash === "string" && session.splash.trim()
         ? session.splash
