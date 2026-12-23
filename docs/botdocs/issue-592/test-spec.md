@@ -10,7 +10,7 @@ npm run build --workspace=packages/sdk
 
 ## What the tests must prove
 
-The rule is generic, so the tests check the rule and not only today's fields. Test 5 stores a field name that no code knows, `aFieldAddedLater`, and expects it back. It also checks both sides of the size limit. The oversized values that are left out have no concrete use case today, so the tests check only that they are named.
+The rule is generic, so the tests check the rule and not only today's fields. Test 6 stores a field name that no code knows, `aFieldAddedLater`, and expects it back. It also checks both sides of the size limit. The oversized values that are left out have no concrete use case today, so the tests check only that they are named.
 
 ## New tests through the real event store
 
@@ -33,11 +33,13 @@ File: `packages/sdk/test/unit/read-agent-events-tool-call.test.mjs`. A fake cata
 
 | # | Test | Fails before the fix because |
 |---|---|---|
-| 4 | A shortened completion with no stored name, ID, session or success value gives `null` for each. | `toolCall` is missing. |
-| 5 | Every other stored field up to 2,048 characters is returned whole, with its type: booleans, `null`, arrays, objects and unknown fields. A field of 2,049 characters is named in `omittedFields`. `result` is never copied. | `toolCall` is missing. |
-| 6 | A page over 64 KB keeps the newest events in ascending order, and `prevCursor` is the oldest one returned. | The page keeps the oldest events. |
-| 7 | A full page with no matching event still moves the cursor to the oldest event read. | It passes before the fix. It guards the rule that the fix must keep. |
-| 8 | Tool events that are not shortened, and other shortened events, are returned exactly as before. | It passes before the fix. It guards against an unwanted change. |
+| 4 | A shortened completion with no stored name, ID, session or success value gives `null` for each. The cut text holds look-alike fields as real JSON keys, and they are ignored. | `toolCall` is missing. |
+| 5 | A call ID of 70,000 characters is `null` and named in `omittedFields`. | `toolCall` is missing. |
+| 6 | Every other stored field up to 2,048 characters is returned whole, with its type: booleans, `null`, arrays, objects and unknown fields. A field of 2,049 characters is named in `omittedFields`. `result` is never copied. | `toolCall` is missing. |
+| 7 | A page over 64 KB keeps the newest events in ascending order, and `prevCursor` is the oldest one returned. | The page keeps the oldest events. |
+| 8 | `toolCall` counts toward the 64 KB limit. An event over the limit is returned alone, and the next page follows it. | The first page holds the oldest events. |
+| 9 | A full page with no matching event still moves the cursor to the oldest event read. | It passes before the fix. It guards the rule that the fix must keep. |
+| 10 | Tool events that are not shortened, and other shortened events, are returned exactly as before. | It passes before the fix. It guards against an unwanted change. |
 
 ```bash
 cd packages/sdk && node --test test/unit/read-agent-events-tool-call.test.mjs

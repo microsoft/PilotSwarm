@@ -105,7 +105,7 @@ Semantics:
   `toolCall`: every stored field except `result`. A field over 2,048
   characters is left out and named in `omittedFields`. `toolName`,
   `toolCallId` and `durableSessionId`, plus `success` on a completion, are
-  always there; a value that was never stored is `null`.
+  always there, as `null` when never stored or left out for size.
 
   ```jsonc
   {
@@ -127,7 +127,8 @@ Semantics:
   ```
 
 - Total response capped at ~64 KB; the newest events that fit are kept, the
-  older ones are left for the next page, and `hasMore` is set true.
+  older ones are left for the next page, and `hasMore` is set true. A single
+  event over the cap is returned alone.
 
 ### Why no separate activity
 

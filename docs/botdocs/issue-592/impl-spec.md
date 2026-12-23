@@ -13,30 +13,25 @@ The product change is in one file, `packages/sdk/src/inspect-tools.ts`. The tool
 
 ## Design rule
 
-Copy every field by default. Do not add a list of fields to keep. Only `result` is skipped by name, and only size leaves out another field. The code names the four identifying values for one reason. They must be present, as `null`, even when the record does not hold them.
+Copy every field by default. Do not add a list of fields to keep. Only `result` is skipped by name, and only size leaves out another field. The code names the four identifying fields for one reason. They must be present, as `null`, even when there is no value to return.
 
 ## Steps
 
 1. Write both test files. Run them on the unchanged code and confirm that each regression test fails for the expected reason.
-2. Add the constant `MAX_TOOL_FIELD_CHARS` (2,048) and the interface `ToolCallFields`:
-
-   ```ts
-   interface ToolCallFields {
-       toolName: string | null;
-       toolCallId: string | null;
-       durableSessionId: string | null;
-       /** Completions only. */
-       success?: boolean | null;
-       omittedFields?: string[];
-       [field: string]: unknown;
-   }
-   ```
-
+2. Add the constant `MAX_TOOL_FIELD_CHARS` (2,048) and the type `ToolCallFields`, a plain record of field names and values.
 3. Add the optional field `toolCall?: ToolCallFields` to `SerializedEvent`.
 4. Add the function `toolCallFields(event)`. It returns `undefined` unless the type is a tool start or completion, with or without the `native.` prefix. It reads the top-level fields of `event.data`:
-   - `toolName`, `toolCallId` and `durableSessionId`, plus `success` for a completion, are always set. A missing value, or a value of another type, gives `null`.
-   - `result` is skipped.
-   - Every other field is copied when its JSON text has at most 2,048 characters. Otherwise its name goes into `omittedFields`.
+   - Start with `toolName`, `toolCallId` and `durableSessionId`, plus `success` for a completion, all `null`.
+   - Skip `result`.
+   - Copy every other field as stored when its JSON text has at most 2,048 characters. Otherwise add its name to `omittedFields`.
+
+   ```ts
+   for (const [name, value] of Object.entries(event.data)) {
+       if (name === "result") continue;
+       if (JSON.stringify(value).length <= MAX_TOOL_FIELD_CHARS) fields[name] = value;
+       else omittedFields.push(name);
+   }
+   ```
 5. In `serializeEvents`, when `truncated` is true, add `toolCall` if `toolCallFields(event)` returns an object.
 6. In `serializeEvents`, loop from the last event to the first. Stop when the next event does not fit and at least one event is kept. Reverse the kept events before the return, so the page stays in ascending order.
 7. In the `read_agent_events` handler, compute the oldest `seq` for `prevCursor`. When events were dropped for size, use the oldest returned event. Otherwise use the oldest event read, as before. The filter case needs the second rule: a page where no event matches must still move the cursor.
@@ -51,4 +46,4 @@ Copy every field by default. Do not add a list of fields to keep. Only `result` 
 | Equal to `limit` | No | `true` | Oldest event read (as before) |
 | Any | Yes | `true` | Oldest event returned (new) |
 
-A dropped event is always older than `prevCursor`, so the next page reads it again. At least one event is kept on each page, so the cursor always moves.
+A dropped event is always older than `prevCursor`, so the next page reads it again. A page with matching events keeps at least one of them, and a page with none uses the oldest event read. So the cursor always moves.

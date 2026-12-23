@@ -92,19 +92,10 @@ const MAX_TOOL_FIELD_CHARS = 2 * 1024;
 
 /**
  * The stored fields of a truncated tool record, without its `result`.
- * The identifying values are always present: `null` means the record does not hold the value.
+ * `toolName`, `toolCallId`, `durableSessionId` and, on a completion, `success` are always present,
+ * as `null` when there is no value to return. `omittedFields` names the fields over the size limit.
  */
-interface ToolCallFields {
-    toolName: string | null;
-    toolCallId: string | null;
-    durableSessionId: string | null;
-    /** Completions only. */
-    success?: boolean | null;
-    /** Names of the fields left out because they are longer than MAX_TOOL_FIELD_CHARS. */
-    omittedFields?: string[];
-    /** Every other stored field that fits. */
-    [field: string]: unknown;
-}
+type ToolCallFields = Record<string, unknown>;
 
 interface SerializedEvent {
     seq: number;
@@ -147,18 +138,16 @@ function truncateData(data: unknown): { data: unknown; truncated: boolean } {
 function toolCallFields(event: SessionEvent): ToolCallFields | undefined {
     const kind = /^(?:native\.)?tool\.execution_(start|complete)$/.exec(event.eventType)?.[1];
     if (!kind) return undefined;
-    const isRecord = event.data !== null && typeof event.data === "object" && !Array.isArray(event.data);
-    const stored = (isRecord ? event.data : {}) as Record<string, unknown>;
-    const text = (value: unknown) => (typeof value === "string" ? value : null);
     const fields: ToolCallFields = {
-        toolName: text(stored.toolName),
-        toolCallId: text(stored.toolCallId),
-        durableSessionId: text(stored.durableSessionId),
-        ...(kind === "complete" ? { success: typeof stored.success === "boolean" ? stored.success : null } : {}),
+        toolName: null,
+        toolCallId: null,
+        durableSessionId: null,
+        ...(kind === "complete" ? { success: null } : {}),
     };
+    if (event.data === null || typeof event.data !== "object" || Array.isArray(event.data)) return fields;
     const omittedFields: string[] = [];
-    for (const [name, value] of Object.entries(stored)) {
-        if (name === "result" || Object.hasOwn(fields, name)) continue;
+    for (const [name, value] of Object.entries(event.data)) {
+        if (name === "result") continue;
         if (JSON.stringify(value).length <= MAX_TOOL_FIELD_CHARS) fields[name] = value;
         else omittedFields.push(name);
     }

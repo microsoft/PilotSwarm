@@ -28,12 +28,15 @@ function reader(events) {
 }
 
 test("a value the record does not hold is null, never guessed", async () => {
+    const lookalike = { toolName: "fake", toolCallId: "call_fake", durableSessionId: "fake", success: true };
     const { events } = await reader([
-        { eventType: "tool.execution_complete", data: { result: { content: LONG, toolName: "nested", success: true } } },
-        { eventType: "tool.execution_complete", data: { result: LONG, toolName: { a: 1 }, toolCallId: 7, success: "true" } },
+        // The cut text holds the look-alike fields here, as real JSON keys.
+        { eventType: "tool.execution_complete", data: { result: { a: lookalike, content: LONG } } },
         { eventType: "tool.execution_complete", data: LONG },
+        { eventType: "tool.execution_complete", data: [LONG] },
         { eventType: "tool.execution_start", data: { arguments: LONG } },
     ])();
+    assert.match(events[0].data, /"toolName":"fake"/);
     const none = { toolName: null, toolCallId: null, durableSessionId: null };
     assert.deepEqual(events.map((e) => e.toolCall), [
         { ...none, success: null },
@@ -41,6 +44,16 @@ test("a value the record does not hold is null, never guessed", async () => {
         { ...none, success: null },
         { ...none, omittedFields: ["arguments"] },
     ]);
+});
+
+test("the size limit applies to the identifying fields too", async () => {
+    const [event] = (await reader([{
+        eventType: "tool.execution_complete",
+        data: { toolName: "bash", toolCallId: "i".repeat(70_000), durableSessionId: "child", success: true },
+    }])()).events;
+    assert.deepEqual(event.toolCall, {
+        toolName: "bash", toolCallId: null, durableSessionId: "child", success: true, omittedFields: ["toolCallId"],
+    });
 });
 
 test("every stored field up to 2,048 characters is returned whole, a longer one is named, and result is left out", async () => {
@@ -77,6 +90,23 @@ test("a page over 64 KB keeps the newest events, and prevCursor is the oldest on
     assert.deepEqual(second.events.map((e) => e.seq), [1, 2, 3, 4, 5]);
     assert.equal(second.prevCursor, null);
     assert.equal(second.hasMore, false);
+});
+
+test("toolCall counts toward the 64 KB limit, and an event over it is returned alone", async () => {
+    const wide = (fields) => ({
+        eventType: "tool.execution_complete",
+        data: { result: LONG, ...Object.fromEntries(Array.from({ length: fields }, (_, i) => [`field${i}`, "y".repeat(2000)])) },
+    });
+    const page = await reader(Array.from({ length: 20 }, () => wide(3)))();
+    const size = page.events.reduce((sum, e) => sum + JSON.stringify(e).length, 0);
+    assert.ok(size <= 64 * 1024, `the events hold ${size} characters`);
+    assert.equal(page.prevCursor, page.events[0].seq);
+
+    const read = reader([wide(1), wide(40)]);
+    const first = await read();
+    assert.deepEqual(first.events.map((e) => e.seq), [2]);
+    assert.equal(first.prevCursor, 2);
+    assert.deepEqual((await read({ cursor: 2 })).events.map((e) => e.seq), [1]);
 });
 
 test("a full page with no matching event still moves the cursor", async () => {

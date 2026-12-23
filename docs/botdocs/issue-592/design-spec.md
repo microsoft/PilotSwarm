@@ -23,7 +23,7 @@ PilotSwarm stores what each agent session does as a list of numbered events. A p
 
 ## (c) Repro
 
-A child session ran the `bash` tool 20 times. Each call returned 5,000 characters. Calls with an even number failed. The 20 completions have `seq` 2, 4, 6 and so on up to 40. The parent asks for `tool.execution_complete` events with `limit` 50.
+A child session ran the `bash` tool 20 times. Each call returned 5,000 characters. Calls with an even number failed. The 20 completions have `seq` 2, 4, 6 and so on up to 40. To keep the example short, the child has no other events. The odd numbers belong to another session. The parent asks for `tool.execution_complete` events with `limit` 50.
 
 | Step | What happens | Value after it |
 |---|---|---|
@@ -95,8 +95,9 @@ Rules for `toolCall`:
 - It appears only on a shortened `tool.execution_start` or `tool.execution_complete`, and on their `native.` forms. Those are the calls of a task agent that runs inside the session.
 - It holds every top-level field of the stored record except `result`, which can be of any length.
 - A field longer than 2,048 characters as JSON text is left out, and its name is listed in `omittedFields`. No value is ever cut. `omittedFields` is absent when nothing was left out.
-- `toolName`, `toolCallId`, `durableSessionId` and, on a completion, `success` are always present and never left out for size. A value that the record does not hold is `null`. Nothing is guessed.
-- A start has no `success` field, because the outcome is not known yet.
+- `toolName`, `toolCallId`, `durableSessionId` and, on a completion, `success` are always present. Each is `null` when the record does not hold it, or when it is over the size limit. In the second case `omittedFields` names it. Nothing is guessed.
+- Every value is returned exactly as it was stored.
+- A start is stored without `success`, because the outcome is not known yet. So `toolCall` has none.
 - A field that the runtime adds to these records later is included with no code change.
 - The values come from the top level of the stored record. Text inside a result that looks like `"success": true` is never read.
 
@@ -130,11 +131,11 @@ Rules for `toolCall`:
 |---|---|
 | Events that are not shortened | No change. |
 | Shortened events | Same `data` string and `_truncated`. Tool starts and completions gain `toolCall`. |
-| Page that fits in 64 KB | Same events and same cursors. |
+| Page that fits in 64 KB, counting `toolCall` | Same events and same cursors. |
 | Page over 64 KB | It now holds the newest events that fit, not the oldest. This matches the documented first page ("most recent page"). |
 | `nextCursor`, `hasMore` | Same rules as before. |
-| Limits | The 4,096-character cut and the 64 KB page limit are unchanged. `toolCall` counts toward the page limit, so a page over 64 KB can hold fewer events than with the cut text alone. |
-| Call ID longer than usual | It is returned whole, because a cut ID would not match its start event. |
+| Limits | The 4,096-character cut and the 64 KB page limit are unchanged. `toolCall` counts toward the page limit, so a page of shortened tool records can hold fewer events. A page that only just fit before can now need a second page. No event is lost. A shortened tool event can have 4,096 characters of `data` plus 2,048 for each field. One event over 64 KB is returned alone. |
+| Call ID over 2,048 characters | It is `null` and named in `omittedFields`, because a cut ID would not match its start event. |
 | Access checks, stored data, database schema | No change. Events that are already stored benefit too. |
 | Tool name, arguments and description | No change. |
 
