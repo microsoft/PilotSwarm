@@ -143,6 +143,7 @@ sees the same "not found" as for a session that does not exist, never the reason
 
 If sharing becomes unavailable while Access is open, the dialog clears draft changes that would widen access.
 After a rejected visibility change, pending grant removals remain available to apply.
+Opening Access when sharing is already unavailable does not mark existing grants for removal.
 Review the displayed grants before applying cleanup; a failed grant operation can refresh them from the server.
 
 ## System sessions

@@ -8026,9 +8026,13 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     // Dirty = staged access differs from the committed baseline (the `:level`
     // suffix catches a grant whose access level changed).
     const baselineVisibility = access?.visibility || "private";
+    const previousSharingBlocked = React.useRef(sharingBlocked);
     React.useEffect(() => {
-        if (!sharingBlocked) return;
+        const wasBlocked = previousSharingBlocked.current;
+        previousSharingBlocked.current = sharingBlocked;
+        if (!sharingBlocked || wasBlocked) return;
         // A policy refusal invalidates widening drafts, not staged cleanup of existing access.
+        // Initial grant hydration is not a permission change and must not stage removals.
         setVisibility((current) => current === "private" ? current : baselineVisibility);
         const committed = new Map(shares.map((row) => [shareKey(row), row]));
         setDraftShares((current) => current.flatMap((row) => {
