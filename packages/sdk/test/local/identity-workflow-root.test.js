@@ -353,10 +353,16 @@ it("only omission defaults across SDK, REST and guarded MCP; invalid selectors n
                 const payload = JSON.parse(messages[0][2]);
                 if (workflow) expect(payload).toMatchObject({ bootstrap: true, sender: { kind: "system", display: `${h.ref} kickoff` } });
                 expect(payload.prompt).toContain(prompt);
-                expect((await h.db.query(`SELECT instance_id FROM ${queue}.instances WHERE instance_id = $1`, [instance])).rowCount).toBe(1);
+                const workItem = row => JSON.parse(JSON.parse(row).work_item);
+                const persisted = await queueRows(instance);
+                expect(persisted.map(workItem).filter(item => item.StartOrchestration))
+                    .toMatchObject([{ StartOrchestration: { instance } }]);
                 const added = queued.get(instance);
-                expect(added?.length).toBeGreaterThan(0);
-                expect(await queueRows(instance)).toEqual(expect.arrayContaining(added));
+                // Duroxide JSON-encodes the event data, even when the caller supplies a string.
+                expect(added?.map(workItem)).toEqual([
+                    { QueueMessage: { instance, name: "messages", data: JSON.stringify(messages[0][2]) } },
+                ]);
+                expect(persisted).toEqual(expect.arrayContaining(added));
             };
             const seen = new Set();
             const stored = async (id, identity, owner) => {
