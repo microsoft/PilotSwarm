@@ -2494,7 +2494,7 @@ export class PilotSwarmManagementClient {
                 ...(writesContextTier ? { contextTier: nextContextTier } : {}),
                 source: opts?.source ?? "user",
             },
-        });
+        }, { identityAccess: opts?.identityAccess });
     }
 
     /**
@@ -2541,7 +2541,7 @@ export class PilotSwarmManagementClient {
             cmd: "set_workspace",
             id,
             args: { expectedRevision: input.expectedRevision, workspace, extraMode, source: "external" },
-        });
+        }, opts?.identityAccess);
         const resp = await this._awaitCommandResponse(sessionId, id, commandWaitMs(opts?.timeoutMs, 120_000));
         if (!resp) return { status: "pending", commandId: id };
         const result = (resp.result ?? {}) as Record<string, any>;
@@ -4116,7 +4116,7 @@ export class PilotSwarmManagementClient {
         await this._assertIdentityContact(sessionId, opts?.identityAccess, "retrySessionWorkspace");
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "workspace");
         const id = buildLifecycleCommandId("retry-workspace");
-        await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id });
+        await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id }, opts?.identityAccess);
         const resp = await this._awaitCommandResponse(sessionId, id, commandWaitMs(opts?.timeoutMs, 60_000));
         if (!resp) return { status: "pending", commandId: id };
         if (resp.error) throw new Error(resp.error);
@@ -4128,9 +4128,10 @@ export class PilotSwarmManagementClient {
      * run its first turn has no orchestration to answer it yet; that is a
      * WORKSPACE_SESSION_NOT_STARTED error (409) that says what to do instead.
      */
-    private async _sendWorkspaceCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }): Promise<void> {
+    private async _sendWorkspaceCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> },
+        identityAccess: IdentityAccess | undefined): Promise<void> {
         try {
-            await this.sendCommand(sessionId, command);
+            await this.sendCommand(sessionId, command, { identityAccess });
         } catch (error: any) {
             if (error?.orchestrationNotStarted !== true) throw error;
             throw Object.assign(new Error(
@@ -4273,7 +4274,7 @@ export class PilotSwarmManagementClient {
                 ...(opts?.force ? { force: true } : {}),
                 source: opts?.source ?? "operator",
             },
-        });
+        }, { identityAccess: opts?.identityAccess });
         return { attemptId };
     }
 
