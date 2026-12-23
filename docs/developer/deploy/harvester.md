@@ -312,6 +312,15 @@ crawl frequency or replica count, or widen each crawl's `facts_read_uncrawled({ 
 concurrent init is safe). Keep the harvester and reader deployments on compatible
 store versions so their migrations converge.
 
+Store migrations are forward-only. An older store build refuses to start against a
+schema that a newer build has migrated ("A newer deployment owns this schema"), so
+upgrade every service that shares the HorizonDB by stop, deploy, start when a release
+adds a store migration, and roll back by restoring a database backup taken before
+the upgrade, not by deploying the older build. Each migration commits on its own: if
+an upgrade stops partway, the schema keeps the migrations that committed and the next
+start applies the rest. Rolling upgrades across store versions are tracked in
+[#542](https://github.com/microsoft/PilotSwarm/issues/542).
+
 ## Checklist
 
 - [ ] Harvester deployment has its **own** `DATABASE_URL`; `HORIZON_*` points at the

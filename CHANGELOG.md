@@ -138,8 +138,14 @@ EXCLUSIVE) until the transaction commits, so fact reads and writes on that
 schema wait while the new partial index is built, which scans `facts`. On a
 large store, start the first upgraded worker at a quiet time. The migration is
 forward-only: a build without 0015 refuses to start against a migrated schema
-("A newer deployment owns this schema"). Roll back by deploying a newer build,
-not the previous one.
+("A newer deployment owns this schema"). Deploy this release by stop, deploy,
+start (`docs/developer/deploy/aks.md`): during a rolling update, an old worker
+that restarts after the first new one has migrated the schema cannot start.
+Roll back by deploying a newer build, or by restoring a database backup taken
+before the upgrade, not by deploying the previous one. 0015 and 0016 each
+commit on their own; if the upgrade stops between or inside them, the schema
+keeps the migrations that committed and the next start finishes the upgrade.
+Rolling upgrades across store versions are tracked in #542.
 
 ## 0.8.27 — 2026-12-20
 
