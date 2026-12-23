@@ -1,0 +1,118 @@
+import { test, expect } from "@playwright/test";
+import { startStubServer } from "./stub-server.mjs";
+
+test.use({ browserName: process.env.PS_TEST_BROWSER || "chromium" });
+const ID = "11111111-2222-3333-4444-555555555551";
+const OWNER = { provider: "dev", subject: "alice" };
+const BOB = { provider: "dev", subject: "bob", displayName: "Bob", access: "read" };
+const DISABLED = {
+    allowed: false,
+    reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY",
+    reason: "Sharing is off for chats that run as you.",
+};
+let stub, base;
+test.beforeAll(async () => {
+    stub = await startStubServer(0, { sessionCount: 2 });
+    base = `http://127.0.0.1:${stub.port}`;
+});
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "wait" }); });
+test.afterAll(async () => { await new Promise(resolve => stub.server.close(resolve)); });
+
+async function fixture(page, { sharing, visibility = "private", refuseNextVisibility = false }) {
+    const state = { sharing, visibility, grants: [{ ...BOB }], writes: [], refused: 0 };
+    const row = () => ({
+        sessionId: ID, title: "Identity sharing", status: "idle", owner: OWNER, isSystem: false,
+        identityId: "user", identityMode: "user", sharing: state.sharing, visibility: state.visibility,
+        model: "fixture:model", createdAt: 1785000000000, updatedAt: 1785000000000,
+    });
+    await page.route("**/*", async route => {
+        const request = route.request(), url = new URL(request.url());
+        if (url.origin !== base) return route.abort("blockedbyclient");
+        const reply = result => route.fulfill({ json: { ok: true, result } });
+        if (url.pathname === "/api/v1/bootstrap") return route.fulfill({ json: {
+            ok: true, workflows: { schema: 1, enabled: true },
+            auth: { principal: OWNER, authorization: { role: "user", allowed: true } },
+        } });
+        if (url.pathname === "/api/v1/management/sessions") return reply({ sessions: [row()], hasMore: false, nextCursor: null });
+        if (url.pathname === `/api/v1/sessions/${ID}`) return reply({ ...row(), messages: [], events: [], pendingMessages: [] });
+        if (url.pathname === `/api/v1/sessions/${ID}/access`) return reply({
+            isSystem: false, canManage: true, canWrite: true, relation: "owner",
+            owner: OWNER, visibility: state.visibility, sharing: state.sharing,
+        });
+        if (url.pathname === `/api/v1/sessions/${ID}/visibility`) {
+            const body = request.postDataJSON();
+            state.writes.push(["visibility", body.visibility]);
+            if (refuseNextVisibility) {
+                refuseNextVisibility = false;
+                state.sharing = DISABLED;
+                state.refused++;
+                return route.fulfill({ status: 403, json: {
+                    ok: false, code: DISABLED.reasonCode, error: DISABLED.reason,
+                    identityId: "user", identityLabel: "Run as me", sharing: DISABLED,
+                } });
+            }
+            state.visibility = body.visibility;
+            return reply({ sessionId: ID, visibility: state.visibility });
+        }
+        if (url.pathname === `/api/v1/sessions/${ID}/shares`) {
+            if (request.method() === "GET") return reply(state.grants);
+            const body = request.postDataJSON();
+            state.writes.push(["grant", body]);
+            return reply({});
+        }
+        if (url.pathname === `/api/v1/sessions/${ID}/shares/revoke`) {
+            const body = request.postDataJSON();
+            state.writes.push(["revoke", body.user]);
+            state.grants = state.grants.filter(g => g.provider !== body.user.provider || g.subject !== body.user.subject);
+            return reply({});
+        }
+        return route.continue();
+    });
+    await page.goto(`${base}/?session=${ID}`);
+    await page.getByRole("button", { name: /^Manage session/ }).first().click();
+    const modal = page.locator(".ps-share-modal");
+    await modal.getByRole("tab", { name: "Access", exact: true }).click();
+    await expect(modal.getByText("Bob", { exact: true })).toBeVisible();
+    return { state, modal };
+}
+
+test("identity sharing explains disabled controls and allows narrowing and grant removal", async ({ page }) => {
+    const { state, modal } = await fixture(page, { sharing: DISABLED, visibility: "shared_read" });
+    const reason = modal.locator('[role="note"]');
+    await expect(reason).toHaveText(DISABLED.reason);
+    for (const index of [1, 2]) {
+        await expect(modal.getByRole("radio").nth(index)).toBeDisabled();
+        await expect(modal.getByRole("radio").nth(index)).toHaveAttribute("aria-describedby", await reason.getAttribute("id"));
+    }
+    await expect(modal.getByPlaceholder("Name, email, or id")).toBeDisabled();
+    await expect(modal.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+    expect(state.writes).toEqual([]);
+    await modal.getByRole("radio").first().check();
+    await modal.getByRole("button", { name: "Remove", exact: true }).click();
+    await modal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+    expect(state.writes).toEqual([["visibility", "private"], ["revoke", { provider: "dev", subject: "bob" }]]);
+    expect(state.visibility).toBe("private");
+    expect(state.grants).toEqual([]);
+});
+
+test("a stale sharing refusal discards widening drafts without preventing cleanup", async ({ page }) => {
+    const { state, modal } = await fixture(page, { sharing: { allowed: true }, refuseNextVisibility: true });
+    await modal.getByRole("radio").nth(2).check();
+    await modal.getByPlaceholder("Name, email, or id").fill("carol");
+    await modal.getByRole("button", { name: "Add", exact: true }).click();
+    await modal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(modal.locator('[role="note"]')).toHaveText(DISABLED.reason);
+    await expect(modal.getByRole("radio").nth(2)).toBeDisabled();
+    await expect(modal.getByRole("radio").first()).toBeChecked();
+    await expect(modal.getByText("carol", { exact: true })).toHaveCount(0);
+    await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+    expect(state.refused).toBe(1);
+    expect(state.writes).toEqual([["visibility", "shared_write"]]);
+    expect(state.visibility).toBe("private");
+    await modal.getByRole("button", { name: "Remove", exact: true }).click();
+    await modal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(modal.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+    expect(state.writes).toEqual([["visibility", "shared_write"], ["revoke", { provider: "dev", subject: "bob" }]]);
+    expect(state.grants).toEqual([]);
+});
