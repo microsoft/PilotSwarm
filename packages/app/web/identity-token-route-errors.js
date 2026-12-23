@@ -31,7 +31,7 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     IDENTITY_TOKEN_REVOKE_NOT_MARKED: { status: 409, message: "The revoke was not recorded." },
     IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_POLICY_ASYNC: { status: 503, message: "User tokens are not configured." },
-    IDENTITY_AUDIT_UNAVAILABLE: { status: 503, message: "The record of calls made as you is unavailable." },
+    IDENTITY_AUDIT_UNAVAILABLE: { status: 503, message: "The record of calls made with your sign-in is unavailable." },
     IDENTITY_TOKEN_STOPPED: { status: 503, message: "Calls made as users are stopped by an administrator." },
     IDENTITY_TOKEN_STOP_UNAVAILABLE: { status: 503, message: "The stop state of user tokens is unavailable." },
     IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED: {

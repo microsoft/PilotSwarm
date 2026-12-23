@@ -2312,7 +2312,7 @@ export class PilotSwarmWorker {
         try {
             await publishIdentityEligibility(store, this.runAsMeEligibilitySnapshot());
         } catch {
-            console.warn("[PilotSwarmWorker] Run-as-me eligibility was not published");
+            console.warn("[PilotSwarmWorker] owner-bound eligibility was not published");
         }
     }
 

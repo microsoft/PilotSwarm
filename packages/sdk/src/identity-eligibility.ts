@@ -107,22 +107,22 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
             const route = identityToolRoute(name, ctx.context, opts.flags, opts.callerIdentityId);
             switch (route) {
                 case "run": return OK;
-                case "delegated": return opts.flags.delegatedApp ? OK : { ok: false, reason: "acts as you, but user tokens are off on this deployment" };
-                case "refuse-denied": return { ok: false, reason: `not available as you: ${IDENTITY_DENIED_TOOLS[name.replace(/^custom:/, "")]}` };
-                case "refuse-stamp": return { ok: false, reason: "uses the cluster identity" };
-                case "refuse-flag-facts": return { ok: false, reason: "the fact store is off as you" };
-                case "refuse-flag-canvas-kv": return { ok: false, reason: "canvas KV is off as you on this deployment" };
-                case "refuse-flag-canvas-apps": return { ok: false, reason: "canvas apps are off as you on this deployment" };
-                case "refuse-flag-canvas": return { ok: false, reason: "canvases are off as you on this deployment" };
-                case "refuse-flag-workflows": return { ok: false, reason: "Workflows are off as you on this deployment" };
-                default: return { ok: false, reason: "not supported as you" };
+                case "delegated": return opts.flags.delegatedApp ? OK : { ok: false, reason: "uses your sign-in, but user tokens are off on this deployment" };
+                case "refuse-denied": return { ok: false, reason: `not available with this identity: ${IDENTITY_DENIED_TOOLS[name.replace(/^custom:/, "")]}` };
+                case "refuse-stamp": return { ok: false, reason: "uses the deployment's own credentials" };
+                case "refuse-flag-facts": return { ok: false, reason: "the fact store is off for this identity" };
+                case "refuse-flag-canvas-kv": return { ok: false, reason: "canvas KV is off for this identity on this deployment" };
+                case "refuse-flag-canvas-apps": return { ok: false, reason: "canvas apps are off for this identity on this deployment" };
+                case "refuse-flag-canvas": return { ok: false, reason: "canvases are off for this identity on this deployment" };
+                case "refuse-flag-workflows": return { ok: false, reason: "Workflows are off for this identity on this deployment" };
+                default: return { ok: false, reason: "not supported with this identity" };
             }
         },
         mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
             const judged = opts.identityIds ?? runAsMeIdentityIds();
             const members = cfg?.identityContexts ?? [];
-            if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "serves the cluster identity only" };
+            if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
             return OK;
@@ -150,7 +150,7 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
     }
     for (const server of servers) {
         if (!Object.hasOwn(opts.catalog, server)) {
-            if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs as you" });
+            if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs with this identity" });
             else warnings.push(`MCP server ${server} is not in the deployment catalog`);
             continue;
         }
@@ -164,7 +164,7 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
 export function runAsMeBlockerSummary(blockers: readonly RunAsMeBlocker[], limit = 3): string {
     const shown = blockers.slice(0, limit).map(b => `${b.name} (${b.reason})`);
     const more = blockers.length - shown.length;
-    return `Off as you: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+    return `Off for this identity: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
 export const RUN_AS_ME_SNAPSHOT_SCHEMA = 2;
@@ -241,8 +241,8 @@ export function buildRunAsMeEligibilitySnapshot(
     };
 }
 
-const NOT_PUBLISHED = "Run as me availability for agents is not published on this deployment yet";
-const NOT_KNOWN = "Run as me availability is not known for this agent";
+const NOT_PUBLISHED = "Which agents this identity can use is not published on this deployment yet";
+const NOT_KNOWN = "Whether this identity can use this agent is not known";
 
 /**
  * One copy's eligibility as a published snapshot records it. Fails closed: a missing, older or unreadable snapshot,
@@ -258,7 +258,7 @@ export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: strin
         return { eligible: false, unsupported: [], reason: NOT_KNOWN };
     }
     if (entry.eligible) return { eligible: true, unsupported: [], reason: null };
-    return { eligible: false, unsupported: entry.unsupported, reason: entry.unsupported.length > 0 ? runAsMeBlockerSummary(entry.unsupported) : "Not available as you" };
+    return { eligible: false, unsupported: entry.unsupported, reason: entry.unsupported.length > 0 ? runAsMeBlockerSummary(entry.unsupported) : "Not available with this identity" };
 }
 
 export interface RunAsMeWorkerFence {
@@ -283,10 +283,10 @@ export function runAsMeWorkerFence(
         const at = w.updatedAt instanceof Date ? w.updatedAt.getTime() : Date.parse(String(w.updatedAt ?? ""));
         return Number.isFinite(at) && now - at <= staleMs;
     });
-    if (live.length === 0) return { ok: false, reason: "No worker is serving, so Run as me cannot be checked.", blockingWorkers: [] };
+    if (live.length === 0) return { ok: false, reason: "No worker is serving, so this identity cannot be checked.", blockingWorkers: [] };
     const blocking = live.filter(w => !(Number(w.info?.runAsMeAgentCheck) >= RUN_AS_ME_WORKER_CHECK)).map(w => String(w.workerNodeId ?? "unknown"));
     return blocking.length > 0
-        ? { ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: blocking }
+        ? { ok: false, reason: "A worker that cannot check this identity is still serving. Try again after the rollout finishes.", blockingWorkers: blocking }
         : { ok: true, reason: null, blockingWorkers: [] };
 }
 

@@ -281,7 +281,7 @@ export function catalogHasIdentityLookup(catalog: SessionIdentityCatalog | null 
 }
 
 function identityLookupUnavailable(): Error {
-    return Object.assign(new Error("The session catalog cannot report session identities, so Run-as-me facts cannot be kept private."), {
+    return Object.assign(new Error("The session catalog cannot report session identities, so owner-bound facts cannot be kept private."), {
         code: IDENTITY_LOOKUP_UNAVAILABLE,
     });
 }
@@ -730,12 +730,12 @@ export interface IdentitySessionOfferedTools {
 /** What a Run-as-me session is told about its Workflows when they are offered. */
 export const IDENTITY_SESSION_WORKFLOWS_NOTE = `## Workflows in this session
 
-Workflows are available in this Run-as-me session, with these limits:
+Workflows are available in this owner-bound session, with these limits:
 
 - A Workflow you start runs inside this session tree. Unless the deployment allows interaction across trees, you cannot read, change or answer another tree's Workflows.
-- Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
-- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. Scripts can call tools that act as the user (TOOLS_ACTING_AS_USER), gated by the same Allow prompt and approval as an agent step's call. The call runs outside the sandbox, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
-- The deployment's step-kind policy can turn off script or agent steps in Run-as-me sessions. A run that uses a step kind it turns off is refused, also after a restart.
+- Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use the deployment's own credentials.
+- Script steps run in a sandbox with no network and no credentials: neither the deployment's own nor a user token. Scripts can call tools that act as the user (TOOLS_ACTING_AS_USER), gated by the same Allow prompt and approval as an agent step's call. The call runs outside the sandbox, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
+- The deployment's step-kind policy can turn off script or agent steps in owner-bound sessions. A run that uses a step kind it turns off is refused, also after a restart.
 - If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
@@ -748,7 +748,7 @@ export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedT
     if (missing.length) {
         parts.push(`## Not available in this session
 
-${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
+${list} ${plural ? "are" : "is"} not available in this owner-bound session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
     }
     if (offered?.workflows) {
         const names = identityOwnerTokenToolNames().map((n) => `\`${n}\``);
@@ -786,7 +786,7 @@ export function identityToolActsAsSessionUser(tool: { name?: string; identityCre
 }
 
 const CLUSTER_IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/i;
-const IDENTITY_TOOL_ACTS_AS_USER_LEAD = "In this Run-as-me session this tool acts as the signed-in user, after the user approves.";
+const IDENTITY_TOOL_ACTS_AS_USER_LEAD = "In this owner-bound session this tool acts as the signed-in user, after the user approves.";
 const AS_CLUSTER_IDENTITY = /\b(?:the\s+)?(?:[A-Z][\w-]*\s+)?(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/;
 
 /**
@@ -842,7 +842,7 @@ export function identitySessionActsAsNotice(principal: IdentitySessionPrincipal 
     const who = name && email && name !== email ? `${name} (${email})` : name ?? email ?? "the signed-in user";
     return `## Who this session acts as
 
-The signed-in user for this Run-as-me session is ${who}. When a tool needs to authenticate, it acts only as this user or does not make the call. It never uses a cluster, managed, or workload identity, even if a tool description says otherwise. When approval is required, only this user can grant it in the portal. If the user declines, report that the call was not made and stop. If the approval request expires, offer to ask again.`;
+The signed-in user for this owner-bound session is ${who}. When a tool needs to authenticate, it acts only as this user or does not make the call. It never uses the deployment's own credentials, such as a managed or workload identity, even if a tool description says otherwise. When approval is required, only this user can grant it in the portal. If the user declines, report that the call was not made and stop. If the approval request expires, offer to ask again.`;
 }
 
 /** A Run-as-me session's base instructions: the sections for absent tools removed, one plain note in their place, and who the session acts as. */
@@ -951,8 +951,8 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
         return { ...tool, handler };
     }
     const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
-        `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity. `
-        + "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).");
+        `Tool ${name} cannot use your sign-in on this worker: user tokens are not configured, and an owner-bound session never uses the deployment's own credentials. `
+        + "Next: ask an administrator to turn on user tokens, or use a regular session (it uses the deployment's own credentials, not your sign-in).");
     return { ...tool, handler: async () => ({ ...refusal }), [IDENTITY_UNDELEGATED_TOOL]: true };
 }
 

@@ -5,7 +5,7 @@ import { formatLocalTime } from "./formatting.js";
 /** Plain text for the Settings "Connected sessions" pane. */
 export const CONNECTED_SESSIONS_TEXT = Object.freeze({
     title: CONNECTED_SESSIONS_TITLE,
-    intro: "These Run as me sessions hold a provider credential. Revoke stops a session from acting as you.",
+    intro: "These sessions hold a credential from your sign-in. Revoke stops a session from using it.",
     empty: "You have no connected sessions.",
     note: "Revoke stops this cluster from using your credential. A credential already issued can remain valid at its provider until it expires.",
     emergencyHelp: "Emergency? Open provider account controls",

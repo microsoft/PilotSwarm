@@ -5,8 +5,8 @@ import { formatLocalTime } from "./formatting.js";
 /** Plain text for the "As you" tab of a Run as me session. */
 export const IDENTITY_TOOL_CALLS_TEXT = Object.freeze({
     title: IDENTITY_TOOL_CALLS_TAB_LABEL,
-    intro: "Each call a tool made as you in this session and its sub-sessions, newest first: when, which tool, the host and service it reached, and how it ended. Never its arguments, its result or the full address.",
-    empty: "No calls made as you in this session yet. If this deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off), this list stays empty.",
+    intro: "Each call a tool made with your sign-in in this session and its sub-sessions, newest first: when, which tool, the host and service it reached, and how it ended. Never its arguments, its result or the full address.",
+    empty: "No calls made with your sign-in in this session yet. If this deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off), this list stays empty.",
     loading: "Loading…",
     loadFailed: IDENTITY_TOOL_CALLS_LOAD_FAILED,
     refresh: "Refresh",

@@ -1,25 +1,25 @@
 /** Shared identity-session helpers (the Identity picker, bound identities, "Run as me") for the portal and the host. */
 // Plain status text for identity refusals. The code stays on ui.statusCode.
-export const IDENTITY_CREATE_OPTION_REFUSED = "Run as me sessions cannot use this create option. The session was not created.";
+export const IDENTITY_CREATE_OPTION_REFUSED = "Sessions with this identity cannot use this create option. The session was not created.";
 export const IDENTITY_SHARE_REFUSED = "This session cannot be shared.";
 
 export function identityRefusalText(error) {
     const code = error?.code;
     const status = Number(error?.status);
-    if (code === "IDENTITY_SESSIONS_DISABLED") return "Run as me is unavailable on this deployment. The session was not created.";
+    if (code === "IDENTITY_SESSIONS_DISABLED") return "This identity is unavailable on this deployment. The session was not created.";
     if (code === "IDENTITY_SESSION_DENIED") {
         // The server names why an agent cannot run as you; show it as it is.
-        if (status === 400 && /^Run as me is not available /.test(String(error?.message ?? ""))) {
+        if (status === 400 && /^This identity is not available /.test(String(error?.message ?? ""))) {
             return `${String(error.message).replace(/\.?\s*$/, "")}. The session was not created.`;
         }
         return status === 400 ? IDENTITY_CREATE_OPTION_REFUSED : "This action is not allowed for the signed-in owner.";
     }
-    if (code === "IDENTITY_FACTS_DISABLED") return "The fact store is off in this Run as me session.";
+    if (code === "IDENTITY_FACTS_DISABLED") return "The fact store is off in this session.";
     return null;
 }
 
-export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot run as you";
-export const RUN_AS_ME_AGENT_UNKNOWN = "Not available as you on this deployment";
+export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot use this identity";
+export const RUN_AS_ME_AGENT_UNKNOWN = "Not available with this identity on this deployment";
 
 /**
  * Why the highlighted picker row cannot run as you, or null when it can. Generic always can; a Workflow or a named agent
@@ -55,6 +55,7 @@ export function normalizeBindableIdentities(response) {
             id: row.id,
             label: textOrNull(row.label) ?? row.id,
             description: textOrNull(row.description),
+            notice: Array.isArray(row.notice) ? row.notice.map(textOrNull).filter(Boolean) : [],
             default: row.default === true,
             available: row.available !== false,
             unavailableReason: textOrNull(row.unavailableReason),
@@ -77,7 +78,7 @@ export function identityOptionsForSelection(identity, selectedItem) {
     const rowOff = runAsMeOffReason(selectedItem);
     return options.map((row) => {
         const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? rowOff : null);
-        return { id: row.id, label: row.label, description: row.description ?? null, default: row.default, enabled: reason === null,
+        return { id: row.id, label: row.label, description: row.description ?? null, notice: row.notice ?? [], default: row.default, enabled: reason === null,
             reason, fix: !row.available ? row.fix ?? null : null };
     });
 }
@@ -209,8 +210,8 @@ export function pickConnectedSessionRow(row) {
 
 /** The Inspector tab of a Run as me session that lists the calls made as its owner; its text and rows are in identity-tool-calls.js. */
 export const IDENTITY_TOOL_CALLS_TAB = "asYou";
-export const IDENTITY_TOOL_CALLS_TAB_LABEL = "As you";
-export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made as you. Try again.";
+export const IDENTITY_TOOL_CALLS_TAB_LABEL = "Your sign-in";
+export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made with your sign-in. Try again.";
 
 /**
  * The "As you" tab is offered only for a session bound to a non-default identity (sessionBoundToNonDefaultIdentity),

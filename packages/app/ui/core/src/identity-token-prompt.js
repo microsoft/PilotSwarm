@@ -22,7 +22,7 @@ const APPROVAL_FIELDS = [
 /** The request fields the prompt shows about the tool call; copied from the sanitized event. */
 export const IDENTITY_TOKEN_CONTEXT_FIELDS = APPROVAL_FIELDS.slice(9);
 
-export const IDENTITY_TOKEN_APPROVAL_TITLE = "Allow as you?";
+export const IDENTITY_TOKEN_APPROVAL_TITLE = "Allow with your sign-in?";
 const SESSION_TITLE_LIMIT = 80;
 
 /** The service the prompt names: the resource's display name (the event's provider), else its key. */
@@ -56,7 +56,7 @@ export function identityTokenApprovalMessage(data) {
     const service = identityTokenServiceLabel(data.resource, data.provider);
     const agent = data.agent ? String(data.agent) : "the agent";
     const action = data.action ? String(data.action) : "a tool";
-    return `This session needs your sign-in for the next tool call. Allow ${agent} to call ${service} (${action}) as you? `
+    return `This session needs your sign-in for the next tool call. Allow ${agent} to call ${service} (${action}) with your sign-in? `
         + "Your sign-in gives a short-lived token for this session only.";
 }
 

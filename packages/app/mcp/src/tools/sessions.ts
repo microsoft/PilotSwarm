@@ -57,7 +57,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         {
             title: "List Bindable Identities",
             description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default, description? }] }, default first. "
-                + "Display only: create_session checks again. Owner-bound identities (As Me) are available only to a personal "
+                + "Display only: create_session checks again. Owner-bound identities are available only to a personal "
                 + "`pilotswarm auth login` in Web API mode; never over a static credential, a shared connection or direct mode.",
             inputSchema: {},
         },
@@ -97,7 +97,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
                 identity: z.unknown().optional()
-                    .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities (As Me) only for a personal pilotswarm auth login in Web API mode"),
+                    .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities only for a personal pilotswarm auth login in Web API mode"),
                 identity_id: z.unknown().optional().describe("Deprecated: use identity (the same single name; both together are refused)"),
                 identity_mode: z.unknown().optional().describe("Retired: refused. Use identity"),
             }).passthrough(),

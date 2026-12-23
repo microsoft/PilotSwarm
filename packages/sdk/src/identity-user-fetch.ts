@@ -74,7 +74,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
 const NEXT_RETRY = "wait a minute, then ask again.";
 /** Asking an administrator is the only way forward when this worker has no user tokens. */
-export const IDENTITY_NEXT_ENABLE_TOKENS = "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).";
+export const IDENTITY_NEXT_ENABLE_TOKENS = "Next: ask an administrator to turn on user tokens, or use a regular session (it uses the deployment's own credentials, not your sign-in).";
 
 /** One plain next step for the user, per refusal code. */
 export function identityTokenNextStep(code: string): string {
@@ -431,7 +431,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             : `The request was cancelled because calls made as users were stopped. ${identityTokenNextStep(code)}`);
     };
     const unavailable = (label: string, code: string) => new Err(code,
-        `Your ${label} token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
+        `Your ${label} token is not available, and an owner-bound session never uses the deployment's own credentials; nothing was sent. ${identityTokenNextStep(code)}`);
     const expired = (label: string) => new Err(IDENTITY_SIGNIN_EXPIRED,
         `Your ${label} token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
     const signInPending = (label: string, err: any) => {
@@ -480,7 +480,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(IDENTITY_TOOL_NOT_SUPPORTED, "The request headers are not valid; nothing was sent.");
         }
         if (REFUSED_HEADERS.some((name) => headers.has(name))) {
-            throw new Err(IDENTITY_TOOL_NOT_SUPPORTED, "A credential, cookie or method override header is not supported in a Run-as-me session; nothing was sent.");
+            throw new Err(IDENTITY_TOOL_NOT_SUPPORTED, "A credential, cookie or method override header is not supported in an owner-bound session; nothing was sent.");
         }
         const maxBytes = typeof init.maxResponseBytes === "number" && init.maxResponseBytes > 0
             ? Math.min(init.maxResponseBytes, IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES) : IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES;
@@ -498,7 +498,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
         if (!identity || !identity.rootSessionId || !identity.provider || !identity.subject
             || !ownerTokenIdentityValid(identity)) {
-            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
         await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
         // The complete token configuration is checked again at every call, before the broker opens anything.
@@ -528,7 +528,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 rootSessionId: identity.rootSessionId,
                 owner: { provider: identity.provider, subject: identity.subject },
                 resourceKey: resource.key,
-                action: cleanAction(action, `Use ${label} as you (${toolName} ${method})`),
+                action: cleanAction(action, `Use ${label} with your sign-in (${toolName} ${method})`),
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                 call: { toolName, httpMethod: method, httpPath: url.pathname, url: url.href, describe },
                 ...(init.deferApproval === true ? { deferApproval: true,
@@ -589,7 +589,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
             || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
             release();
-            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
         // From here to the send nothing is awaited. A stopped run sends nothing.
         if (sendGateStopped(gate)) {
@@ -660,7 +660,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
         if (!identity || !identity.rootSessionId || !identity.provider || !identity.subject
             || !ownerTokenIdentityValid(identity)) {
-            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
         await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
         try { identityTokenConfigFromEnv(env, { providers }); } catch (err: any) {
@@ -687,7 +687,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                     rootSessionId: identity.rootSessionId,
                     owner: { provider: identity.provider, subject: identity.subject },
                     resourceKey: resource.key,
-                    action: cleanAction(action, `Use ${label} as you (${toolName} ${method})`),
+                    action: cleanAction(action, `Use ${label} with your sign-in (${toolName} ${method})`),
                     agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                     call: { toolName, httpMethod: method, httpPath: url?.pathname ?? "", url: url?.href ?? "", describe },
                     ...(opts.deferApproval === true ? { deferApproval: true,
@@ -722,7 +722,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
             if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
                 || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
-                throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
+                throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
             }
             if (sendGateStopped(gate)) throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
             if (controller.signal.aborted) {

@@ -17547,7 +17547,7 @@ function highlightPackageQuery(text, query) {
 }
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
-    const summaries = { appearance: "Touch size and theme", connected: "Sessions that act as you, and revoke", providers: "Your model connections and defaults",
+    const summaries = { appearance: "Touch size and theme", connected: "Sessions that use your sign-in, and revoke", providers: "Your model connections and defaults",
         features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
         agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };

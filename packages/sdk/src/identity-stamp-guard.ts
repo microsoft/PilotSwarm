@@ -49,7 +49,7 @@ export function isInIdentityTree(): boolean {
 export class IdentityStampCredentialError extends Error {
     readonly code = IDENTITY_STAMP_CREDENTIAL_REFUSED;
     constructor(source: string) {
-        super(`${IDENTITY_STAMP_CREDENTIAL_REFUSED}: a Run-as-me session cannot use the cluster identity (${source}). `
+        super(`${IDENTITY_STAMP_CREDENTIAL_REFUSED}: an owner-bound session cannot use the deployment's own credentials (${source}). `
             + "Only the user's own token may be used in this session.");
         this.name = "IdentityStampCredentialError";
     }

@@ -361,6 +361,11 @@ export interface IdentityRegistration {
     label: string;
     /** Optional one-line display text for pickers (trimmed, 1-200 characters, no control characters). Display only. */
     description?: string;
+    /**
+     * Optional lines a picker shows when this identity is chosen, for example limits a person should know before they
+     * start (1-6 lines, each trimmed, 1-200 characters, no control characters). The deployment's wording; display only.
+     */
+    notice?: readonly string[];
     provider: IdentityTokenProvider;
     default?: boolean;
     policy?: IdentityPolicy;
@@ -371,6 +376,8 @@ export interface RegisteredIdentity {
     readonly label: string;
     /** Present only when the registration gave one, trimmed. */
     readonly description?: string;
+    /** Present only when the registration gave one, each line trimmed. */
+    readonly notice?: readonly string[];
     readonly default: boolean;
     readonly provider: IdentityTokenProvider;
     readonly providerKind: IdentityProviderKind;
@@ -442,8 +449,8 @@ export type CrossTreeMessagePredicate = (parties: CrossTreeMessageParties) => bo
 const MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "response", "input"]);
 
 export interface ListBindableIdentitiesResult {
-    identities: Array<{ id: string; label: string; default: boolean; description?: string }
-        | { id: string; label: string; default: boolean; description?: string; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
+    identities: Array<{ id: string; label: string; default: boolean; description?: string; notice?: readonly string[] }
+        | { id: string; label: string; default: boolean; description?: string; notice?: readonly string[]; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
 }
 
 /** Selectors a create request may carry. Only presence counts: an omitted field is not false. */
@@ -541,6 +548,14 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
             throw invalid(`identity ${reg.id}: description must be text of 1-200 characters without control characters.`);
         }
     }
+    if (reg.notice !== undefined) {
+        const lines: unknown[] | null = Array.isArray(reg.notice) ? [...reg.notice] : null;
+        // eslint-disable-next-line no-control-regex
+        const valid = (line: unknown) => typeof line === "string" && line.trim() !== "" && line.trim().length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/.test(line);
+        if (!lines || lines.length < 1 || lines.length > 6 || !lines.every(valid)) {
+            throw invalid(`identity ${reg.id}: notice must be 1-6 lines of 1-200 characters without control characters.`);
+        }
+    }
     const provider = reg.provider as unknown;
     if (identityProviderKind(provider) === "custom") {
         const p = provider as Partial<IdentityTokenProvider> | null;
@@ -633,7 +648,7 @@ export interface DefaultIdentityConfiguration {
 }
 
 /**
- * Set the display label of the implicit "default" identity (for example "As Cluster"). Trusted startup code only, once,
+ * Set the display label of the implicit "default" identity (for example "Shared"). Trusted startup code only, once,
  * before the registry seals; a call after that throws IDENTITY_REGISTRY_SEALED. Display only: it confers no authority and
  * changes no bind, visibility or interaction decision. Like a registered identity's label it is part of the configuration
  * fingerprint. Without it the label is "Default".
@@ -715,6 +730,7 @@ function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFe
         id: reg.id,
         label: reg.label,
         ...(typeof reg.description === "string" ? { description: reg.description.trim() } : {}),
+        ...(reg.notice !== undefined ? { notice: Object.freeze(reg.notice.map((line) => line.trim())) } : {}),
         default: reg.default === true,
         provider: reg.provider,
         providerKind: identityProviderKind(reg.provider),
@@ -934,7 +950,8 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
                 const visible = ordered().filter((identity) => !withheld(identity, ctx) && bindable(identity, principal, ctx));
                 const rows = visible.map((identity) => {
                     const shown = { id: identity.id, label: identity.label, default: identity.default,
-                        ...(identity.description !== undefined ? { description: identity.description } : {}) };
+                        ...(identity.description !== undefined ? { description: identity.description } : {}),
+                        ...(identity.notice !== undefined ? { notice: identity.notice } : {}) };
                     return prerequisite(identity, principal, ctx)
                         ? shown
                         : { ...shown, available: false as const, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX };
@@ -1153,7 +1170,7 @@ export function identitySessionsDisabledReason(
     env: Record<string, string | undefined> = process.env,
     opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
 ): string | null {
-    if (!runAsMeRegistered()) return "identity sessions are disabled (no Run-as-me identity is registered)";
+    if (!runAsMeRegistered()) return "identity sessions are disabled (no owner-bound identity is registered)";
     const refusal = identityPlatformRefusal(env, opts);
     return refusal ? `identity sessions are disabled: ${refusal}` : null;
 }

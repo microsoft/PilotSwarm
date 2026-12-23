@@ -119,7 +119,7 @@ export function ConnectedSessionsPane(props) {
 export function IdentityToolCallsPane(props) {
     return React.createElement(
         LazySurfaceErrorBoundary,
-        { label: "Calls made as you" },
+        { label: "Calls made with your sign-in" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteIdentityToolCallsPane, props)),
     );
 }

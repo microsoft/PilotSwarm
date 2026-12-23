@@ -23,7 +23,7 @@ export function ConnectedSessionsPane({ controller, mobile = false, buildSession
             void controller.revokeConnectedSession(row.sessionId);
     };
     const confirmRevokeAll = () => {
-        if (window.confirm("Revoke your approval for every connected session? Each one asks you to Allow again before it acts as you."))
+        if (window.confirm("Revoke your approval for every connected session? Each one asks you to Allow again before it uses your sign-in."))
             void controller.revokeAllConnectedSessions();
     };
     const openLink = (row) => React.createElement("a", { href: buildSessionLink(row.sessionId) || undefined,

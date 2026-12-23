@@ -1862,8 +1862,8 @@ export class NodeSdkTransport {
         try {
             return runAsMeWorkerFence(await this.mgmt.listWorkers(), { now: new Date() });
         } catch (error) {
-            console.warn(`[transport] worker registry unavailable for the Run-as-me fence: ${error?.message || error}`);
-            return { ok: false, reason: "The worker registry cannot be read, so Run as me cannot be checked.", blockingWorkers: [] };
+            console.warn(`[transport] worker registry unavailable for the owner-bound fence: ${error?.message || error}`);
+            return { ok: false, reason: "The worker registry cannot be read, so this identity cannot be checked.", blockingWorkers: [] };
         }
     }
 

@@ -6880,7 +6880,7 @@ export function registerActivities(
             const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;
             if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError || stepKindRefused) {
                 const message = err.message || String(err);
-                activityCtx.traceInfo(`[runTurn] deterministic ${stepKindRefused ? "step-kind policy" : err instanceof IdentitySessionError ? "Run-as-me" : "package-tool binding"} failure: ${message}`);
+                activityCtx.traceInfo(`[runTurn] deterministic ${stepKindRefused ? "step-kind policy" : err instanceof IdentitySessionError ? "owner-bound" : "package-tool binding"} failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
                 return finalTurnResult;
             }

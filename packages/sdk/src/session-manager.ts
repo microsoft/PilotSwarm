@@ -3203,7 +3203,7 @@ export class SessionManager {
         if (!principal) {
             // A Run-as-me session always has an owner: without one it never runs on the worker's default token.
             if (lineage?.identityRestricted) {
-                throw new IdentitySessionError(`Session ${sessionId}: its owner could not be established, so it cannot run as you; nothing was run.`,
+                throw new IdentitySessionError(`Session ${sessionId}: its owner could not be established, so it cannot run with this identity; nothing was run.`,
                     IDENTITY_LOOKUP_UNAVAILABLE, 503);
             }
             return undefined;
@@ -3219,7 +3219,7 @@ export class SessionManager {
         // A session without the ambient provider never runs on the worker's default token: no stored key refuses.
         if (lineage?.identityRestricted && (typeof userKey !== "string" || userKey.length === 0)) {
             throw new IdentitySessionError(
-                `Session ${sessionId}: its owner has no GitHub Copilot key stored, so it cannot run as you; nothing was run. `
+                `Session ${sessionId}: its owner has no GitHub Copilot key stored, so it cannot run with this identity; nothing was run. `
                 + "Set your per-user GitHub Copilot key in Admin, then try again.",
                 GHCP_KEY_MISSING, 400);
         }
@@ -4105,7 +4105,7 @@ export class SessionManager {
      */
     private async _workflowStepIdentityRestricted(sessionId: string, workflowSessionId: string): Promise<boolean> {
         const refuse = (why: string) => new IdentitySessionError(
-            `Workflow step ${sessionId}: ${why}, so it does not run (it never runs as the cluster identity). Nothing was run.`,
+            `Workflow step ${sessionId}: ${why}, so it does not run (it never runs with the deployment's own credentials). Nothing was run.`,
             IDENTITY_LOOKUP_UNAVAILABLE, 503);
         const modeOf = async (id: string) => {
             let mode: unknown;
@@ -4118,7 +4118,7 @@ export class SessionManager {
             return mode;
         };
         const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
-        if (stepMode === DEFAULT_IDENTITY_MODE && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
+        if (stepMode === DEFAULT_IDENTITY_MODE && workflowMode === "user") throw refuse("its Workflow is owner-bound but the step is not marked owner-bound");
         if (stepMode !== "user" && workflowMode !== "user") {
             // Default-mode step and Workflow: each stored identity id must still resolve, as at any other turn start.
             await this._assertStoredIdentityRegistered(sessionId);
@@ -4207,8 +4207,8 @@ export class SessionManager {
             throw new IdentitySessionError(!identityRestricted
                 ? `Session ${sessionId}: its identity does not allow a Workflow binding. Nothing was run.`
                 : identityTreeWorkflows
-                ? `Session ${sessionId} is a Run-as-me session; a Workflow script cannot open a tool session in a Run-as-me session. Scripts run only in the sandbox. Nothing was run.`
-                : `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
+                ? `Session ${sessionId} is an owner-bound session; a Workflow script cannot open a tool session in an owner-bound session. Scripts run only in the sandbox. Nothing was run.`
+                : `Session ${sessionId} is an owner-bound session; a Workflow cannot run in an owner-bound session. Nothing was run.`);
         }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
@@ -5232,9 +5232,9 @@ export class SessionManager {
                         !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts, mcpServerCaller));
                     if (refusedServer !== undefined) {
                         throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
-                            + "is not served to Run-as-me sessions by this deployment, or more than one source defines it. Nothing was done. "
+                            + "is not served to owner-bound sessions by this deployment, or more than one source defines it. Nothing was done. "
                             + "Next: use a regular session for it "
-                            + "(it runs as the cluster identity, not as you).");
+                            + "(it uses the deployment's own credentials, not your sign-in).");
                     }
                 }
                 // Removal can clear a revoked or deleted source without restoring its visibility.
@@ -7270,10 +7270,10 @@ export class SessionManager {
         const check = this.workerDefaults.runAsMeAgentEligibility;
         const result = check ? check({ name, packageId }) : null;
         if (result?.eligible) return null;
-        const why = !check ? "This worker cannot check which agents may run as you."
+        const why = !check ? "This worker cannot check which agents this identity may use."
             : !result ? `This worker does not have the agent ${name}.`
             : runAsMeBlockerSummary(result.blockers);
-        return new IdentitySessionError(`Run as me is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
+        return new IdentitySessionError(`This identity is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
     }
 
     /** Refuse a named child in a Run-as-me tree that may not run as you, before the child exists. Unnamed children pass. */

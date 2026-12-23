@@ -476,7 +476,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         }
     };
     const treeRefusal = (action: string, tail = "Nothing was drawn.") => ({
-        error: `${action} refused: a Run-as-me session can use only its own canvas or an ancestor's in its tree. ${tail}`,
+        error: `${action} refused: an owner-bound session can use only its own canvas or an ancestor's in its tree. ${tail}`,
         code: IDENTITY_CANVAS_FORBIDDEN,
     });
     /** The writer's identity (null for a managed session), or a refusal when the lookup fails. Never cached on failure. */
@@ -570,10 +570,10 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             if (drawWriter.identity) {
                 // Display-only, and only the session's own artifacts: refused before anything is read.
                 if (args.responseContract !== undefined) {
-                    return { error: "draw_canvas refused: a Run-as-me canvas is display-only, so it takes no responseContract. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
+                    return { error: "draw_canvas refused: an owner-bound session's canvas is display-only, so it takes no responseContract. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
                 }
                 if (args.fromArtifact?.sessionId && String(args.fromArtifact.sessionId) !== deps.writerSessionId) {
-                    return { error: "draw_canvas refused: a Run-as-me session draws only its own artifacts. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
+                    return { error: "draw_canvas refused: an owner-bound session draws only its own artifacts. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
                 }
             }
             // Identity sessions: no artifact is pulled across an identity tree boundary.
@@ -645,7 +645,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                 // be checked, is refused before any revision, upload or event.
                 if (drawWriter.identity && (extraction.error || extraction.interactiveKeys?.length)) {
                     return {
-                        error: "draw_canvas refused: a Run-as-me canvas is display-only, and this page's CANVAS-APP-MANIFEST asks for actions, a workspace or KV (or cannot be checked). Nothing was drawn.",
+                        error: "draw_canvas refused: an owner-bound session's canvas is display-only, and this page's CANVAS-APP-MANIFEST asks for actions, a workspace or KV (or cannot be checked). Nothing was drawn.",
                         code: IDENTITY_CANVAS_FORBIDDEN,
                     };
                 }

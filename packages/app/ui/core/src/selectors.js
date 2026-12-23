@@ -8184,12 +8184,12 @@ export function workflowPickerDetailsLines(item, chosenModel = null) {
 }
 
 // The badge names the bound identity (the view's identityLabel, else the list's label, else the raw id); a legacy row
-// without a label, or one without an id, reads "Run as me".
+// without a label, or one without an id, reads "Not default".
 function identityBadgeRun(state, session) {
     const id = session?.identityId;
     const legacy = id === LEGACY_MANAGED_IDENTITY_ID || id === LEGACY_USER_IDENTITY_ID;
     const label = (session?.identityLabel || !legacy) ? sessionIdentityLabel(state, session) : null;
-    return { text: ` ${label || "Run as me"}`, color: "yellow", role: "identityBadge" };
+    return { text: ` ${label || "Not default"}`, color: "yellow", role: "identityBadge" };
 }
 
 function identityPendingRun() {
@@ -8248,13 +8248,6 @@ function identityApprovalPending(state, sessionId) {
     if (!sessionId || !Array.isArray(queue) || queue.length === 0) return false;
     return queue.some((request) => request.sessionId === sessionId || request.rootSessionId === sessionId);
 }
-
-const RUN_AS_ME_BETA_LINES = [
-    "Run as me is in beta.",
-    "- Many tools are off: facts, sharing, credential and cluster tools.",
-    "- Tools stop when your sign-in expires.",
-    "- Not for long or fully autonomous work. Use a managed identity session for that.",
-];
 
 export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const modal = state.ui.modal;
@@ -8343,18 +8336,17 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedItem = items[selectedIndex] || null;
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
-    // The Identity line, and the yellow beta block when a non-default identity is chosen.
+    // The Identity line, and the notice its deployment registered for the chosen identity.
     const identityView = identityPickerView(modal.identity, selectedItem);
     const chosenIdentity = identityView?.options.find((row) => row.id === identityView.selectedId) || null;
-    const nonDefaultChosen = Boolean(chosenIdentity && !chosenIdentity.default);
     const identityLines = [
         [{
             text: chosenIdentity
-                ? `Identity: ${chosenIdentity.label}${nonDefaultChosen ? " (private, no sharing)" : ""}`
+                ? `Identity: ${chosenIdentity.label}`
                 : identityView ? `Identity: ${identityView.message || "none chosen"}` : "Identity: the deployment's default",
             color: identityView?.status === "error" ? "red" : "gray",
         }],
-        ...(nonDefaultChosen ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
+        ...(chosenIdentity?.notice ?? []).map((line) => [{ text: line, color: "yellow" }]),
     ];
     const detailsLines = selectedItem?.kind === "workflow"
         ? [...workflowPickerDetailsLines(selectedItem, selectedModel), [{ text: "", color: "gray" }], ...identityLines]

@@ -123,7 +123,7 @@ export function workflowStepKindRefusalText(kind: WorkflowStepKind, nodes: reado
 /** The refusal's words when an owner-bound tree's identity does not declare Workflows. */
 export function userSessionWorkflowsOffText(kind: WorkflowStepKind, nodes: readonly string[]): string {
     return `${kind} steps are not allowed in this session: its identity does not declare Workflows (policy.features.workflows), `
-        + `so its Run-as-me tree runs no Workflow steps (state${nodes.length === 1 ? "" : "s"} ${stateList(nodes)}).`;
+        + `so its owner-bound tree runs no Workflow steps (state${nodes.length === 1 ? "" : "s"} ${stateList(nodes)}).`;
 }
 
 /** The first kind of `ir` the deployment's list does not run, with its states; null when every governed state is allowed. */

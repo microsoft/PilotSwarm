@@ -419,22 +419,22 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
     switch (route) {
         case "refuse-flag-canvas-kv":
         case "refuse-flag-canvas-apps":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: its canvases are `
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in an owner-bound session: its canvases are `
                 + "display-only and stay in its tree. Nothing was done. Next: use a regular session for interactive or shared canvases "
-                + "(it runs as the cluster identity, not as you)." };
+                + "(it uses the deployment's own credentials, not your sign-in)." };
         case "refuse-denied":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: `
-                + `${IDENTITY_DENIED_TOOLS[tool]}. Nothing was done. Next: use a regular session for it (it runs as the cluster identity, not as you).` };
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in an owner-bound session: `
+                + `${IDENTITY_DENIED_TOOLS[tool]}. Nothing was done. Next: use a regular session for it (it uses the deployment's own credentials, not your sign-in).` };
         case "refuse-stamp":
-            return { code: IDENTITY_POLICY_CODES.userAuthUnavailable, message: `Tool ${tool} cannot run as you: it would use a stamp credential `
-                + "or reach data outside this session tree, and a Run-as-me session never uses the cluster identity. Nothing was done. "
-                + "Next: use a regular session for it (it runs as the cluster identity, not as you)." };
+            return { code: IDENTITY_POLICY_CODES.userAuthUnavailable, message: `Tool ${tool} cannot run with this identity: it would use a stamp credential `
+                + "or reach data outside this session tree, and an owner-bound session never uses the deployment's own credentials. Nothing was done. "
+                + "Next: use a regular session for it (it uses the deployment's own credentials, not your sign-in)." };
         case "refuse-flag-canvas":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this Run-as-me session: this `
-                + "deployment does not offer canvases in Run-as-me sessions, or cannot keep them inside the session tree. Nothing was done." };
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this owner-bound session: this `
+                + "deployment does not offer canvases in owner-bound sessions, or cannot keep them inside the session tree. Nothing was done." };
         case "refuse-flag-workflows":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this Run-as-me session: this `
-                + "deployment does not run Workflows in Run-as-me sessions. Nothing was started. Next: use a regular session for Workflows (it runs as the cluster identity, not as you)." };
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this owner-bound session: this `
+                + "deployment does not run Workflows in owner-bound sessions. Nothing was started. Next: use a regular session for Workflows (it uses the deployment's own credentials, not your sign-in)." };
         case "refuse-flag-facts":
             return { code: IDENTITY_POLICY_CODES.factsDisabled, message: `Tool ${tool} is not available in an identity session: facts, graph `
                 + "and skill search are off." };

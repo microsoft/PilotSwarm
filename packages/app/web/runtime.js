@@ -1529,7 +1529,7 @@ export class PortalRuntime {
         try {
             return await this.transport.readRunAsMeEligibility();
         } catch (error) {
-            console.warn(`[portal] Run-as-me eligibility could not be read: ${error?.message ?? error}`);
+            console.warn(`[portal] owner-bound eligibility could not be read: ${error?.message ?? error}`);
             return null;
         }
     }
@@ -1537,17 +1537,17 @@ export class PortalRuntime {
     /** The worker fence; a transport that cannot report workers closes it. */
     async _runAsMeWorkerFence() {
         if (typeof this.transport.runAsMeWorkerFence !== "function") {
-            return { ok: false, reason: "This deployment cannot check its workers for Run as me.", blockingWorkers: [] };
+            return { ok: false, reason: "This deployment cannot check whether its workers support this identity.", blockingWorkers: [] };
         }
         try {
             const fence = await this.transport.runAsMeWorkerFence();
             if (fence && !fence.ok && fence.blockingWorkers?.length) {
-                console.warn(`[portal] Run-as-me fence closed by workers without the check: ${fence.blockingWorkers.join(", ")}`);
+                console.warn(`[portal] owner-bound fence closed by workers without the check: ${fence.blockingWorkers.join(", ")}`);
             }
-            return fence?.ok === true ? fence : { ok: false, reason: fence?.reason || "Run as me cannot be checked right now.", blockingWorkers: fence?.blockingWorkers ?? [] };
+            return fence?.ok === true ? fence : { ok: false, reason: fence?.reason || "This identity cannot be checked right now.", blockingWorkers: fence?.blockingWorkers ?? [] };
         } catch (error) {
-            console.warn(`[portal] Run-as-me fence could not be read: ${error?.message ?? error}`);
-            return { ok: false, reason: "Run as me cannot be checked right now.", blockingWorkers: [] };
+            console.warn(`[portal] owner-bound fence could not be read: ${error?.message ?? error}`);
+            return { ok: false, reason: "This identity cannot be checked right now.", blockingWorkers: [] };
         }
     }
 
@@ -1642,7 +1642,7 @@ export class PortalRuntime {
                 const fence = await this._runAsMeWorkerFence();
                 if (!fence.ok) {
                     const what = ctx.agentName ? `for ${ctx.agentName}` : "right now";
-                    throw Object.assign(new Error(`Run as me is not available ${what}. ${fence.reason}`), { code: "IDENTITY_SESSION_DENIED", status: 400 });
+                    throw Object.assign(new Error(`This identity is not available ${what}. ${fence.reason}`), { code: "IDENTITY_SESSION_DENIED", status: 400 });
                 }
             }
         }
@@ -1896,7 +1896,7 @@ export class PortalRuntime {
             const kvOn = snapshot?.identityMode === "user" && (await this._sessionIdentityFeatures(safeParams.sessionId)).canvasKv === true;
             if (snapshot?.identityMode === "user" && !(kvOn && IDENTITY_CANVAS_KV_METHODS.has(method))) {
                 throw new IdentitySessionError(
-                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Run-as-me canvases are display-only; ${kvOn ? "canvas files and page actions are" : "canvas KV, canvas files and page actions are"} off. Nothing was changed.`,
+                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Owner-bound sessions' canvases are display-only; ${kvOn ? "canvas files and page actions are" : "canvas KV, canvas files and page actions are"} off. Nothing was changed.`,
                     IDENTITY_TOOL_NOT_SUPPORTED, 403);
             }
         }
@@ -2333,7 +2333,7 @@ export class PortalRuntime {
                     const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
                     const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey);
                     if (!eligibility.eligible) {
-                        throw Object.assign(new Error(`Run as me is not available for ${safeParams.agentName}. ${eligibility.reason}`),
+                        throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
                     }
                 }

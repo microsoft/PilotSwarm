@@ -82,7 +82,7 @@ export function runAsMeAdmittingPaths(
     if (declaring.length === 0) blocked.push("root-named, child: no named agent declares it");
     for (const agent of declaring) {
         if (!admits(agent)) blocked.push(`root-named, child: ${restriction} does not admit ${agentLabel(agent)}`);
-        else if (agent.eligible !== true) blocked.push(`root-named, child: ${agentLabel(agent)} cannot run as you`);
+        else if (agent.eligible !== true) blocked.push(`root-named, child: ${agentLabel(agent)} cannot run with this identity`);
         else paths.push({ path: "root-named", agent: agentLabel(agent) }, { path: "child", agent: agentLabel(agent) });
     }
     return { server, paths, blocked };

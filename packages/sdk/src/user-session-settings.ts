@@ -13,7 +13,7 @@
 
 export const USER_SESSION_SETTINGS_RETIRED = "USER_SESSION_SETTINGS_RETIRED";
 /** The refusal of a create that would run a Workflow as you when its identity does not declare Workflows. */
-export const WORKFLOWS_NOT_AS_YOU = "This deployment does not run Workflows as you.";
+export const WORKFLOWS_NOT_AS_YOU = "This deployment does not run Workflows with this identity.";
 export const USER_SESSION_SETTING_PREFIX = "PILOTSWARM_USER_SESSION_";
 
 export type UserSessionInteraction = "isolated" | "open";

@@ -131,7 +131,7 @@ export function assertClientRestrictionConfigured(env = process.env, providerId)
             + "that are not client ids (GUIDs). The portal does not start until every entry is a GUID."), { code: "PORTAL_CONFIG_INVALID" });
     }
     if (ids.size > 0) return;
-    throw Object.assign(new Error(`${RESTRICTED_CLIENT_IDS_SETTING} is not set. With Run-as-me registered and Entra `
-        + `sign-in, set it to the client ids (azp or appid) that may never act as you, such as the MCP server's app registration. `
+    throw Object.assign(new Error(`${RESTRICTED_CLIENT_IDS_SETTING} is not set. With an owner-bound identity registered and Entra `
+        + `sign-in, set it to the client ids (azp or appid) that may never use a person's sign-in, such as the MCP server's app registration. `
         + "The portal does not start without it."), { code: "PORTAL_CONFIG_INVALID" });
 }

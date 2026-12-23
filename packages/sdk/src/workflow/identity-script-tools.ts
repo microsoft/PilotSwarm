@@ -75,7 +75,7 @@ export interface IdentityScriptCallContext {
 
 type Bound = { provider: string; subject: string; rootSessionId: string; incarnation: string | null };
 
-const MISMATCH_TAIL = ". Nothing was sent; a script in a Run-as-me tree acts only as its owner, inside its own tree, and never as the cluster identity.";
+const MISMATCH_TAIL = ". Nothing was sent; a script in an owner-bound tree acts only as its owner, inside its own tree, and never with the deployment's own credentials.";
 
 class Refusal extends Error {
     constructor(readonly code: string, message: string) { super(message); }
@@ -120,7 +120,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
         if (!wf || !parent || !ownerTokenPathPermits(asAuthority(wf), asAuthority(parent))) {
             throw scriptToolError(`${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: the Workflow and its parent are not in one `
-                + `Run-as-me tree of one identity${MISMATCH_TAIL}`);
+                + `owner-bound tree of one identity${MISMATCH_TAIL}`);
         }
         const result: any = await deps.canvas!(name, args, { workflowSessionId: ctx.workflowSessionId, signal: ctx.signal });
         if (result && typeof result === "object" && typeof result.error === "string") {
@@ -162,9 +162,9 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
             const mismatch = (why: string) => new Refusal(IDENTITY_TREE_MISMATCH, `${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: ${why}${MISMATCH_TAIL}`);
             if (!wf || !parent) throw mismatch("the identity of the Workflow or its parent could not be established");
-            if (!sessionIsOwnerBound(wf) || !sessionIsOwnerBound(parent)) throw mismatch("the Workflow or its parent is not a Run-as-me session");
+            if (!sessionIsOwnerBound(wf) || !sessionIsOwnerBound(parent)) throw mismatch("the Workflow or its parent is not an owner-bound session");
             if (!ownerTokenPathPermits(asAuthority(wf), asAuthority(parent))) {
-                throw mismatch("the Workflow and its parent are not in one Run-as-me tree of one identity");
+                throw mismatch("the Workflow and its parent are not in one owner-bound tree of one identity");
             }
             const now: Bound = { provider: wf.provider!, subject: wf.subject!, rootSessionId: wf.rootSessionId!, incarnation: wf.incarnation ?? null };
             if (bound === null) bound = now;
