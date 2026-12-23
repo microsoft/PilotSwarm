@@ -387,6 +387,11 @@ test('asynchronous session creation becomes a history destination', async ({page
         if(path.endsWith('/providers')) return answer({providers:[{name:'test',typeId:'test',class:'shared',hasCredential:true,usableByMe:true}]});
         if(path.endsWith('/providers/status')) return answer({providers:[]});
         if(path.endsWith('/defaults')) return answer({});
+        if(path.endsWith('/identities/bindable')) return answer({identities:[{id:'default',label:'Default',default:true}]});
+        if(path.endsWith('/sessions/with-identity') && request.method()==='POST') {
+            expect(request.postDataJSON().identity).toBe('default');
+            return answer({sessionId:created,identityId:'default'});
+        }
         if(path.endsWith('/sessions') && request.method()==='POST') return answer({sessionId:created});
         if(path.endsWith(`/sessions/${created}`)) return answer({sessionId:created,title:'Created during navigation test',status:'idle',events:[],messages:[]});
         return route.fallback();
@@ -394,6 +399,8 @@ test('asynchronous session creation becomes a history destination', async ({page
     await page.getByRole('button',{name:'New session — choose model and agent',exact:true}).click();
     await expect(page.getByText('Select model for new session',{exact:true})).toBeVisible();
     await page.keyboard.press('Enter');
+    await expect(page.locator('.ps-identity-readonly')).toContainText('Default');
+    await page.getByRole('button',{name:'Create Session',exact:true}).click();
     await expect(main(page)).toContainText('Created during navigation test');
     await expect.poll(async () => { const h=await saved(page); return h.entries[h.index].sessionId; }).toBe(created);
     await back(page).click(); await expect(main(page)).toContainText('Session 1');
