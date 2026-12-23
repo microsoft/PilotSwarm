@@ -1019,8 +1019,9 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 msg = typeof raced.value === "string" ? JSON.parse(raced.value) : raced.value;
             }
 
-        } else if ((state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready)) && promptLossReportFirst(runtime)) {
-            // Issue 584: the report of a lost prompt is due before the armed timer (a gate's can take hours).
+        } else if ((state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready) || intakeDueAtMs(state.intake) !== null)
+            && promptLossReportFirst(runtime)) {
+            // Issue 584: the report of a lost prompt is due before the armed timer (a gate's can take hours) and the intake's write.
             msg = yield* dequeueOrReportPromptLoss(runtime);
 
         } else if (intakeDeadlineFirst(runtime)) {

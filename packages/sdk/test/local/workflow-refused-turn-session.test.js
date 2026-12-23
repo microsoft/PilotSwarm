@@ -39,6 +39,7 @@ const SENDER = systemSender("workflow agent");
 const CHILD = "child-1";
 const REPORT = "all 42 tests pass";
 const GATES = ["workspace", "budget"];
+const START_MS = Date.parse("2026-12-22T11:42:20.000Z");
 const LOST = "Session not found: the live session is gone";
 
 const yamlOf = (session) => `
@@ -159,7 +160,7 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
     const attempts = [];
     const reports = [];
     const reportFailures = [];
-    let now = Date.parse("2026-12-22T11:42:20.000Z");
+    let now = START_MS;
     let guid = 0;
     const send = (...messages) => { for (const message of messages) queue.push(JSON.stringify(message)); };
     const activity = (name, value) => ({ effect: "activity", name, input: value, withTag() { return this; } });
@@ -263,6 +264,9 @@ function agentSession({ sessionId, parentSessionId, script = [], gate = null, bl
 }
 
 const fire = () => "fire";
+/** A typed message of a Workflow that the session's durable intake has not claimed yet. */
+const envelope = { v: 1, exchangeId: `nx-${"a".repeat(40)}`, workflowSessionId: randomUUID(), runId: randomUUID(), recipientSessionId: randomUUID(),
+    contract: "Note@1", payloadSha256: "b".repeat(64), envelopeSha256: "c".repeat(64) };
 const report = (content = REPORT) => ({ prompt: `[CHILD_UPDATE from=${CHILD} type=completed iter=1 state=idle]\n${content}` });
 const withChild = { subAgents: [{ orchId: `session-${CHILD}`, sessionId: CHILD, task: "run the tests", status: "running" }] };
 const times = (text, part) => text.split(part).length - 1;
@@ -385,6 +389,79 @@ describe("a continued Workflow agent session's turns (issue 584)", () => {
         expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [first.id], reason: "decided" }]);
         expect(session.attempts).toEqual([]);
         expect(session.waiting().effect).toBe("dequeue");
+    });
+
+    for (const [intakeMs, dueMs] of [[15 * 60_000, 60_000], [30_000, 30_000]]) {
+        it(`a report of a lost prompt is due in 60 s and an intake write in ${intakeMs / 1_000} s, with no timer armed: the session waits for the earlier one`, { timeout: TIMEOUT }, async () => {
+            const { run, session } = await start({ gate: "budget", input: { intake: { v: 1, invocation: null, heldCancelRetry: null,
+                queue: [{ kind: "unclaimed", claimId: "claim-1", envelope, retry: { attempts: 1, nextAttemptAtMs: START_MS + intakeMs }, cancel: false }] } } });
+            const first = await run.visit(1, "t".repeat(70_000));
+            session.reportFailures.push(new Error("the store did not answer"));
+            session.send(first.message);
+            await session.drive();
+            const timer = () => session.waiting().sides.find((side) => side.effect === "timer").ms;
+            expect(timer()).toBe(dueMs);
+            if (intakeMs < 60_000) return;
+            await session.drive(fire);
+            expect(session.reports.map(({ result }) => result)).toEqual([{ decided: [first.id], reason: "decided" }]);
+            // The intake's write keeps its own time.
+            expect(timer()).toBe(intakeMs - 60_000);
+        });
+    }
+
+    /** An agent wait whose poll finds `childStatus` while a note of the sub-agent still waits; the turn that tells it is refused, and its cycle ends. */
+    const refusedWaitResult = async ({ childStatus, result }) => {
+        const { run, session } = await start({ gate: "budget", childStatus, input: { waitingForAgentIds: [`session-${CHILD}`],
+            subAgents: [{ ...withChild.subAgents[0], ...(result ? { result } : {}) }],
+            activeTimerState: { remainingMs: 25_000, originalDurationMs: 30_000, reason: "waiting for 1 agent", type: "agent-poll", agentIds: [`session-${CHILD}`] },
+            pendingChildDigest: { startedAtMs: START_MS, updates: [{ sessionId: CHILD, updateType: "wait", state: "running", next: "2026-12-22T12:00:00.000Z",
+                summary: "half of the build is done", content: "still compiling", observedAtMs: 1 }] } } });
+        const first = await run.visit(1);
+        await catalog.turnStart(run.sessionId, 0, [], "w", "t0", [first.promptId]);
+        session.shut();
+        // The poll is due, then the note's window closes.
+        await session.drive(fire, fire);
+        expect(session.attempts).toHaveLength(1);
+        await run.end(first.id);
+        session.open();
+        await session.drive(fire);
+        expect(session.attempts.at(-1).result).toMatchObject({ type: "stopped", notRun: true });
+        return { run, session };
+    };
+
+    for (const [status, text, update] of [["failed", undefined, "failed"], ["failed", "still compiling", "failed"], ["cancelled", undefined, "cancelled"], ["idle", undefined, "completed"]]) {
+        it(`a poll finds a sub-agent ${status} with ${text ? "the same text as" : "no text after"} its last note: a turn that is not run gives back the settled status, not the note's`, { timeout: TIMEOUT }, async () => {
+            const { run, session } = await refusedWaitResult({ childStatus: { status, ...(text ? { result: text } : {}) }, result: "still compiling" });
+            expect(session.attempts[0].input.prompt).toContain(`Status: ${status}`);
+            const second = await run.visit(2);
+            session.send(second.message);
+            await session.drive();
+            expect(session.runs).toHaveLength(1);
+            expect(session.runs[0]).toContain(`Update: ${update}\n    Status: ${status}\n`);
+            expect(times(session.runs[0], "still compiling")).toBe(1);
+            expect(session.runs[0]).toContain("half of the build is done");
+            expect(session.runs[0]).not.toMatch(/Status: running|Next wake/);
+        });
+    }
+
+    it("a long result of an agent wait is given back in full, also by a second turn that is not run", { timeout: TIMEOUT }, async () => {
+        const answer = `${"x".repeat(1_900)}\nVERDICT: pass`;
+        const { run, session } = await refusedWaitResult({ childStatus: { status: "idle", result: answer } });
+        expect(session.attempts[0].input.prompt).toContain(answer);
+        const second = await run.visit(2);
+        session.shut();
+        session.send(second.message);
+        await session.drive();
+        await run.end(second.id);
+        session.open();
+        await session.drive(fire);
+        expect(session.runs).toEqual([]);
+        const third = await run.visit(3);
+        session.send(third.message);
+        await session.drive();
+        expect(session.runs).toHaveLength(1);
+        expect(session.runs[0]).toContain("The task of cycle 3.");
+        expect(times(session.runs[0], answer)).toBe(1);
     });
 
     it("the report of a lost prompt has a tag that no released worker declares; the report of a failed turn keeps its own", () => {

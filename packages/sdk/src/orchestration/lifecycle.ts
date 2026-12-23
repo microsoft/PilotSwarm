@@ -547,6 +547,7 @@ export function clearPendingChildDigest(runtime: DurableSessionRuntime): void {
 export function buildPendingChildDigestSystemPrompt(
     runtime: DurableSessionRuntime,
     digest: PendingChildDigest | null = runtime.state.pendingChildDigest,
+    maxResultChars = 600,
 ): string | undefined {
     if (!digest || digest.updates.length === 0) return undefined;
 
@@ -556,7 +557,7 @@ export function buildPendingChildDigestSystemPrompt(
         const task = agent?.task ? `Task: "${agent.task.slice(0, 120)}"\n` : "";
         const status = update.state ?? agent?.status ?? update.updateType;
         const resultText = update.content ?? (update.state ? "" : agent?.result);
-        const result = resultText?.slice(0, 600) || "(no response)";
+        const result = resultText?.slice(0, maxResultChars) || "(no response)";
         return `  - Agent ${label}\n` +
             `    ${task}` +
             `    Update: ${update.updateType}\n` +
@@ -589,7 +590,8 @@ export function takeChildDigestForTurn(runtime: DurableSessionRuntime, prompt: s
  * Issue 584: every turn that starts takes the updates that earlier turns gave back, whatever started it, also when they were
  * given back after its prompt was queued. They are apart from the buffered updates, so a new update of another child does not
  * keep them from this turn. `carried` is what the turn's text holds already: an entry that it holds as new or newer for the
- * same child is not told again. `note` is the text of the rest, and `digest` both as one, for the turn to give back.
+ * same child is not told again. `note` is the text of the rest, and `digest` both as one, for the turn to give back. The note
+ * holds each result in full, as the data does: the text of an agent wait, which can be what was given back, is not a preview.
  */
 // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla TakeOwed, TakeQueued
 // TLA+: docs/formal/session-orchestration/DigestWindow.tla Dispatch, OtherTurn
@@ -600,7 +602,7 @@ export function takeReturnedChildDigest(runtime: DurableSessionRuntime, carried:
     runtime.state.returnedChildDigest = null;
     const digest = carried ? joinChildDigests(returned, carried, observedChronology) : returned;
     const untold = returned.updates.filter((entry) => digest.updates.includes(entry));
-    return { note: buildPendingChildDigestSystemPrompt(runtime, { ...returned, updates: untold }), digest };
+    return { note: buildPendingChildDigestSystemPrompt(runtime, { ...returned, updates: untold }, Infinity), digest };
 }
 
 /** Issue 584: a turn that was not run gives back the updates that its text held. */

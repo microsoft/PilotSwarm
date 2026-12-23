@@ -84,6 +84,14 @@ Cases added after the second review. They fail on the second version of this cha
 | 31 | The report of a lost prompt has a tag that a released worker does not declare. The report of a failed turn keeps its own. | R |
 | 32 | A queued prompt with no room for its report's data crosses a continue-as-new, and is then not run or cancelled. The report is told once, and no data stays behind. | O |
 
+Cases added after the third review. They fail on the third version of this change, except the second value of case 35, which pins the other order.
+
+| # | Case | Tests |
+|---|---|---|
+| 33 | A poll finds a sub-agent failed, cancelled or idle while its last note says "running". It brings no text, or the text of the note. The turn is refused, then not run. The next visit gets the settled status and update type, once, and no next wake. | R |
+| 34 | An agent wait's answer has 1,914 characters, and its last line is the verdict. Two turns that hold it are not run. The third visit gets the whole answer. | R |
+| 35 | No timer is armed. A report of a lost prompt is due in 60 s, and an intake write in 900 s or in 30 s. The session waits for the earlier one. The intake's write keeps its own time. | R |
+
 `O` has more cases:
 
 - what ends a gate's wait: the provider's wake, "retry now", a workspace change, a model switch and a context regeneration;

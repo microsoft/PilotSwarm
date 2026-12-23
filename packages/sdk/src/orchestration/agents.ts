@@ -744,21 +744,23 @@ export function* finalizePendingShutdown(runtime: DurableSessionRuntime): Genera
 
 /**
  * Issue 584: the follow-up of an agent wait holds the sub-agents' results as text. Keep them as data too, so that its turn can
- * give them back when it is not run: for each target the settled result that the follow-up tells, and every other buffered
- * update. A target's buffered update can be an older note: a poll finds the result before its update arrives.
+ * give them back when it is not run: for each target the settled status and result that the follow-up tells, and every other
+ * buffered update. A target's buffered update can be an older note: a poll finds how it ended before its update arrives. So the
+ * note never gives the status or the next wake, and gives its summary only when its text is still the newest.
  */
 function keepAgentWaitResults(runtime: DurableSessionRuntime, targetIds: readonly string[]): void {
     const { state } = runtime;
     const buffered = state.pendingChildDigest?.updates ?? [];
     const told = state.subAgents.filter((agent) => targetIds.includes(agent.orchId)).map((agent) => {
         const update = buffered.find((entry) => entry.sessionId === agent.sessionId);
-        if (update && (!agent.result || update.content === agent.result)) return update;
         const { status } = agent;
+        const content = agent.result ?? update?.content;
         return {
             sessionId: agent.sessionId,
             updateType: status === "failed" || status === "cancelled" ? status : "completed",
             ...(status === "input_required" || status === "waiting" ? {} : { state: status }),
-            ...(agent.result ? { content: agent.result } : {}),
+            ...(content ? { content } : {}),
+            ...(update?.summary && update.content === content ? { summary: update.summary } : {}),
             observedAtMs: update?.observedAtMs ?? 0,
         };
     });
