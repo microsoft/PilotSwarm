@@ -137,3 +137,94 @@ test("T1.8: validation runs again on reload; a failed reload keeps the last vali
     const again = validateToolIdentityDeclarations({ builtins: [], tools: TOOLS });
     assert.deepEqual([...again.get("tool:alpha").visibleTo], ["reader"]);
 });
+
+test("a retained handler rechecks live visibility and caller authority without trusting invocation claims", async (t) => {
+    setup();
+    t.after(() => resetIdentityRegistryForTests());
+    const calls = [];
+    let caller = "reader";
+    let lookupError = false;
+    let lookups = 0;
+    const tool = registry.declareBuiltinToolIdentities({
+        name: "write_artifact",
+        handler: async (args, invocation) => {
+            calls.push({ args, caller: invocation.callerIdentityId, executor: invocation.runAsIdentityId });
+            return "handled";
+        },
+    });
+    const setVisibility = visibleTo => validateToolIdentityDeclarations({
+        builtins: ["write_artifact"], tools: [], toolScopeOverrides: { write_artifact: visibleTo },
+    });
+    setVisibility(["reader"]);
+    const [guarded] = check.guardToolIdentityHandlers([tool], { resolveCaller: async () => {
+        lookups++;
+        if (lookupError) throw new Error("caller lookup unavailable");
+        return caller;
+    } });
+    const args = { callerIdentityId: "writer", runAsIdentityId: "writer" };
+    const invocation = { callerIdentityId: "writer", runAsIdentityId: "writer" };
+    assert.equal(await guarded.handler(args, invocation), "handled");
+    assert.deepEqual(calls, [{ args, caller: "reader", executor: "default" }]);
+    assert.deepEqual(invocation, { callerIdentityId: "writer", runAsIdentityId: "writer" }, "input claims are not mutated");
+
+    setVisibility([]);
+    const denied = await guarded.handler(args, invocation);
+    assert.equal(denied.code, "TOOL_CALLER_DENIED");
+    assert.equal(denied.resultType, "failure");
+    assert.equal(calls.length, 1, "the retained handler cannot use its earlier admission");
+
+    setVisibility(["reader"]);
+    assert.equal(await guarded.handler(args, invocation), "handled", "the same handler sees restored access");
+    caller = "ghost";
+    assert.equal((await guarded.handler(args, invocation)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
+    caller = "reader";
+    lookupError = true;
+    assert.equal((await guarded.handler(args, invocation)).code, "IDENTITY_LOOKUP_UNAVAILABLE");
+    assert.equal(calls.length, 2, "unknown or failed caller lookup never invokes the underlying handler");
+    lookupError = false;
+    assert.equal(await guarded.handler(args, invocation), "handled");
+    assert.equal(lookups, 6, "every invocation resolves authority again");
+    assert.deepEqual(calls.map(({ caller, executor }) => [caller, executor]),
+        [["reader", "default"], ["reader", "default"], ["reader", "default"]]);
+});
+
+test("a retained handler observes revocation while its caller lookup is in flight", async (t) => {
+    setup();
+    t.after(() => resetIdentityRegistryForTests());
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const calls = [];
+    const tool = registry.declareBuiltinToolIdentities({
+        name: "write_artifact",
+        handler: async (_args, invocation) => {
+            calls.push([invocation.callerIdentityId, invocation.runAsIdentityId]);
+            return "handled";
+        },
+    });
+    const setVisibility = visibleTo => validateToolIdentityDeclarations({
+        builtins: ["write_artifact"], tools: [], toolScopeOverrides: { write_artifact: visibleTo },
+    });
+    setVisibility(["reader"]);
+    const [guarded] = check.guardToolIdentityHandlers([tool], { resolveCaller: async () => {
+        entered.resolve();
+        await release.promise;
+        return "reader";
+    } });
+    const pending = guarded.handler({}, { callerIdentityId: "reader", runAsIdentityId: "default" });
+    const settled = pending.then(value => ({ value }), error => ({ error }));
+    try {
+        await entered.promise;
+        setVisibility([]);
+    } finally {
+        release.resolve();
+    }
+    const result = await settled;
+    assert.ifError(result.error);
+    assert.equal(result.value.code, "TOOL_CALLER_DENIED");
+    assert.equal(result.value.resultType, "failure");
+    assert.deepEqual(calls, [], "policy must be read after asynchronous caller lookup, before dispatch");
+
+    setVisibility(["reader"]);
+    assert.equal(await guarded.handler({}, {}), "handled", "a later admitted call still works");
+    assert.deepEqual(calls, [["reader", "default"]]);
+});
