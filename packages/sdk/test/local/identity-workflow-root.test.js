@@ -18,6 +18,7 @@ import path from "node:path";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { once, on } from "node:events";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
@@ -25,7 +26,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { registerScriptedProvider } from "../helpers/scripted-workers.js";
 import { makeTestPackageFiles } from "../helpers/workflow-surface-scenario.mjs";
 import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
-import { PilotSwarmClient, PilotSwarmManagementClient, FilesystemArtifactStore } from "../../src/index.ts";
+import { PilotSwarmClient, PilotSwarmManagementClient, FilesystemArtifactStore, resolveStorageConfig } from "../../src/index.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
@@ -56,48 +57,55 @@ async function caught(call) {
     try { await call(); return null; } catch (error) { return error; }
 }
 
-async function harness(env, sdk = { PilotSwarmClient, PilotSwarmManagementClient, FilesystemArtifactStore, PgSessionCatalog }) {
-    const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-w3-artifacts-"));
-    // No worker runs, so the model is never called; the provider only names a model for the create.
-    const modelProvidersPath = await registerScriptedProvider(env, "http://127.0.0.1:9");
-    const common = { store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema, modelProvidersPath };
-    const client = new sdk.PilotSwarmClient(common);
-    await client.start();
-    const mgmt = new sdk.PilotSwarmManagementClient({ ...common, artifactStore: new sdk.FilesystemArtifactStore(artifactDir), workflowCommands: {} });
-    await mgmt.start();
-    const attaches = [];
-    const attach = mgmt.attachSessionWorkflowPackage.bind(mgmt);
-    mgmt.attachSessionWorkflowPackage = async (sessionId, ...rest) => { attaches.push(sessionId); return attach(sessionId, ...rest); };
-    const catalog = await sdk.PgSessionCatalog.create(env.store, env.cmsSchema);
-    await catalog.initialize();
-    const db = new pg.Client({ connectionString: env.store });
-    await db.connect();
-    const count = async sql => Number((await db.query(sql)).rows[0].n);
-    const definitionTables = (await db.query(
-        `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE '%definition%'`, [env.cmsSchema])).rows
-        .map(r => r.table_name);
-    const counts = async () => ({
-        sessions: await count(`SELECT count(*) AS n FROM "${env.cmsSchema}".sessions`),
-        definitions: (await Promise.all(definitionTables.map(t => count(`SELECT count(*) AS n FROM "${env.cmsSchema}"."${t}"`)))).reduce((a, b) => a + b, 0),
-        instances: await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".instances`),
-        queued: await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".orchestrator_queue`),
-        attaches: attaches.length,
+async function withFixtureResources(run) {
+    await using resources = new AsyncDisposableStack();
+    return await run(resources);
+}
+
+async function harness(env, sdk = { PilotSwarmClient, PilotSwarmManagementClient, FilesystemArtifactStore, PgSessionCatalog },
+    prepareModel = registerScriptedProvider) {
+    return withFixtureResources(async resources => {
+        const artifactDir = resources.adopt(fs.mkdtempSync(path.join(os.tmpdir(), "ps-w3-artifacts-")),
+            dir => fs.rmSync(dir, { recursive: true, force: true }));
+        // No worker runs, so the model is never called; the provider only names a model for the create.
+        const modelProvidersPath = await prepareModel(env, "http://127.0.0.1:9");
+        const common = { store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema, modelProvidersPath };
+        const client = resources.adopt(new sdk.PilotSwarmClient(common), handle => handle.stop());
+        await client.start();
+        const mgmt = resources.adopt(new sdk.PilotSwarmManagementClient({
+            ...common, artifactStore: new sdk.FilesystemArtifactStore(artifactDir), workflowCommands: {},
+        }), handle => handle.stop());
+        await mgmt.start();
+        const attaches = [];
+        const attach = mgmt.attachSessionWorkflowPackage.bind(mgmt);
+        mgmt.attachSessionWorkflowPackage = async (sessionId, ...rest) => { attaches.push(sessionId); return attach(sessionId, ...rest); };
+        const catalog = resources.adopt(await sdk.PgSessionCatalog.create(env.store, env.cmsSchema), handle => handle.close());
+        await catalog.initialize();
+        const db = resources.adopt(new pg.Client({ connectionString: env.store }), handle => handle.end());
+        await db.connect();
+        const count = async sql => Number((await db.query(sql)).rows[0].n);
+        const definitionTables = (await db.query(
+            `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE '%definition%'`, [env.cmsSchema])).rows
+            .map(r => r.table_name);
+        const counts = async () => ({
+            sessions: await count(`SELECT count(*) AS n FROM "${env.cmsSchema}".sessions`),
+            definitions: (await Promise.all(definitionTables.map(t => count(`SELECT count(*) AS n FROM "${env.cmsSchema}"."${t}"`)))).reduce((a, b) => a + b, 0),
+            instances: await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".instances`),
+            queued: await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".orchestrator_queue`),
+            attaches: attaches.length,
+        });
+        const instanceOf = async sessionId => await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".instances WHERE instance_id = 'session-${sessionId}'`)
+            + await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".orchestrator_queue WHERE instance_id = 'session-${sessionId}'`);
+        const pkgName = `w3pkg${randomUUID().slice(0, 8)}`;
+        const wfName = "echo";
+        await mgmt.uploadAgentPackage(makeTestPackageFiles(pkgName, wfName), "shared", null, true);
+        resources.defer(() => mgmt.deleteAgentPackage(pkgName, null, true, { scope: "shared" }));
+        const ref = `${pkgName}/${wfName}`;
+        // Transfer the already registered disposers only after setup completed.
+        const owned = resources.move();
+        const close = () => owned.disposeAsync();
+        return { client, mgmt, catalog, db, artifactDir, counts, instanceOf, ref, close, common };
     });
-    const instanceOf = async sessionId => await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".instances WHERE instance_id = 'session-${sessionId}'`)
-        + await count(`SELECT count(*) AS n FROM "${env.duroxideSchema}".orchestrator_queue WHERE instance_id = 'session-${sessionId}'`);
-    const pkgName = `w3pkg${randomUUID().slice(0, 8)}`;
-    const wfName = "echo";
-    await mgmt.uploadAgentPackage(makeTestPackageFiles(pkgName, wfName), "shared", null, true);
-    const ref = `${pkgName}/${wfName}`;
-    const close = async () => {
-        await db.end().catch(() => {});
-        await catalog.close?.().catch(() => {});
-        await mgmt.deleteAgentPackage(pkgName, null, true, { scope: "shared" }).catch(() => {});
-        await mgmt.stop().catch(() => {});
-        await client.stop().catch(() => {});
-        fs.rmSync(artifactDir, { recursive: true, force: true });
-    };
-    return { client, mgmt, catalog, db, artifactDir, counts, instanceOf, ref, close, common };
 }
 
 async function expectAdmittedAsOwner(h, created, owner) {
@@ -222,9 +230,13 @@ async function selectorIngress(h, env, cleanup) {
         req.auth = { principal: ALICE, authorization: { allowed: true, role: "user" } };
         next();
     } }));
-    const http = app.listen(0, "127.0.0.1");
+    let listened = false;
+    const http = cleanup.adopt(createServer(app), server => new Promise((resolve, reject) => {
+        server.close(error => error && (listened || error.code !== "ERR_SERVER_NOT_RUNNING") ? reject(error) : resolve());
+    }));
+    http.listen(0, "127.0.0.1");
     await once(http, "listening");
-    cleanup.defer(() => new Promise((resolve, reject) => http.close(err => err ? reject(err) : resolve())));
+    listened = true;
     const post = async (route, args) => {
         const reply = await fetch(`http://127.0.0.1:${http.address().port}/api/v1/sessions${route}`, {
             method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args),
@@ -233,10 +245,10 @@ async function selectorIngress(h, env, cleanup) {
         return { status: reply.status, body: await reply.json() };
     };
 
-    const stdin = new PassThrough(), stdout = new PassThrough();
-    const guarded = guardStdin(stdin, stdout);
-    const reader = createInterface({ input: stdout });
-    cleanup.defer(() => { reader.close(); stdin.destroy(); guarded.destroy(); stdout.destroy(); });
+    const stdin = cleanup.adopt(new PassThrough(), stream => stream.destroy());
+    const stdout = cleanup.adopt(new PassThrough(), stream => stream.destroy());
+    const guarded = cleanup.adopt(guardStdin(stdin, stdout), stream => stream.destroy());
+    const reader = cleanup.adopt(createInterface({ input: stdout }), lines => lines.close());
     const server = createMcpServer({ client: h.client, mgmt: h.mgmt, webMode: false, transport: "stdio",
         admin: false, role: "user", agentMgmt: "off", workflowCommands: false, skills: [], systemAgentIds: new Set() });
     cleanup.defer(() => server.close());
@@ -272,10 +284,14 @@ it("only omission defaults across SDK, REST and guarded MCP; invalid selectors n
     { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const store = new URL(env.store);
-        if (env.store !== process.env.PS_TEST_DATABASE_URL || !["postgres:", "postgresql:"].includes(store.protocol)
+        const { runtime, duroxide: queueStore } = resolveStorageConfig({ options: { store: env.store } });
+        // Validate the destination local-env actually selected, including its ordinary loopback fallback.
+        if (!["postgres:", "postgresql:"].includes(store.protocol)
             || !["127.0.0.1", "localhost", "[::1]"].includes(store.hostname)
             || ["host", "hostaddr", "service", "options"].some(k => store.searchParams.has(k))
-            || (process.env.PILOTSWARM_RUNTIME_PROVIDER && process.env.PILOTSWARM_RUNTIME_PROVIDER !== "postgres")
+            || runtime.provider !== "postgres" || queueStore.provider !== "postgres" || runtime.useManagedIdentity
+            || runtime.graph?.enabled || [runtime.url, queueStore.url, runtime.sessionCatalogUrl, runtime.factStoreUrl]
+                .some(url => url !== undefined && url !== env.store)
             || [process.env.HORIZON_DATABASE_URL, process.env.PILOTSWARM_CMS_FACTS_DATABASE_URL,
                 process.env.AZURE_STORAGE_ACCOUNT_URL, process.env.AZURE_STORAGE_CONNECTION_STRING].some(Boolean)) {
             throw new Error("Selector integration requires an isolated loopback PostgreSQL fixture and local artifact storage");
@@ -284,8 +300,7 @@ it("only omission defaults across SDK, REST and guarded MCP; invalid selectors n
         const sdk = await import("pilotswarm-sdk");
         const registry = await import("../../dist/identity-registry.js");
         expect(sdk.identityRegistry).toBe(registry.identityRegistry);
-        const cleanup = new AsyncDisposableStack();
-        try {
+        return withFixtureResources(async cleanup => {
             registry.resetIdentityRegistryForTests();
             cleanup.defer(() => registry.resetIdentityRegistryForTests());
             for (const id of ["cluster", "default"]) sdk.registerIdentity({ id, label: id, provider: sdk.ambientProvider(),
@@ -426,5 +441,30 @@ it("only omission defaults across SDK, REST and guarded MCP; invalid selectors n
             await queuedPrompt(sessionId, h.ref, true);
             expect(calls(), "seven roots, one attachment, two orchestration starts and two messages enqueues")
                 .toEqual([7, 1, 2, 2]);
-        } finally { await cleanup.disposeAsync(); }
+        });
     });
+
+it("unwinds a partially started fixture even when one stop fails, retaining both errors", async () => {
+    const startError = new Error("management start failed");
+    const stopError = new Error("management stop failed");
+    const calls = [];
+    let artifactDir;
+    const error = await caught(() => harness({}, {
+        FilesystemArtifactStore: class {
+            constructor(dir) { artifactDir = dir; expect(fs.statSync(dir).isDirectory()).toBe(true); }
+        },
+        PilotSwarmClient: class {
+            async start() { calls.push("client.start"); }
+            async stop() { calls.push("client.stop"); }
+        },
+        PilotSwarmManagementClient: class {
+            async start() { calls.push("management.start"); throw startError; }
+            async stop() { calls.push("management.stop"); throw stopError; }
+        },
+    }, async () => "unused-in-cleanup-case"));
+    expect(error?.error).toBe(stopError);
+    expect(error?.suppressed).toBe(startError);
+    expect(calls).toEqual(["client.start", "management.start", "management.stop", "client.stop"]);
+    expect(typeof artifactDir).toBe("string");
+    expect(fs.existsSync(artifactDir)).toBe(false);
+});
