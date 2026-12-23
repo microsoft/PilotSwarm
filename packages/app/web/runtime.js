@@ -46,17 +46,26 @@ function packageSelectorParams(params, opts = {}) {
 // Run-as-me canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
 /**
  * An identity-by-identity answer for a creatable row, or nothing when one answer is right for every non-default identity
- * (only one is registered and it is owner-bound).
+ * (only one is registered and it is owner-bound) or no viewer is known. It names only the identities this viewer may
+ * discover, by the rule of listBindableIdentities; `discovery` is that rule's { principal, ctx }.
  */
-function perIdentityAnswers(answer) {
-    const ids = ownerBoundIdentityIds();
-    return identityRegistry().ids().length === 2 && ids.length === 1 ? {} : { identities: Object.fromEntries(ids.map((id) => [id, answer(id)])) };
+function perIdentityAnswers(discovery, answer) {
+    const registry = identityRegistry();
+    const owners = ownerBoundIdentityIds();
+    if (!discovery || registry.ids().length < 2) return {};
+    if (registry.ids().length === 2 && owners.length === 1 && registry.defaultIdentity().id !== owners[0]) return {};
+    let visible;
+    try { visible = new Set(registry.listBindable(discovery.principal, discovery.ctx).identities.map((row) => row.id)); } catch { return {}; }
+    return { identities: Object.fromEntries(owners.filter((id) => visible.has(id)).map((id) => [id, answer(id)])) };
 }
 
-/** With no owner-bound identity registered but several identities to choose from, a row says that none of them is limited. */
-function withoutOwnerBoundLimits(rows) {
-    if (identityRegistry().ids().length < 2) return rows;
-    return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe: { eligible: true, reason: null, identities: {} } } : row));
+/** Rows while owner-bound sessions are off: where there are other identities to choose from, only the owner-bound ones are off. */
+function rowsWithOwnerBoundOff(rows, discovery) {
+    const off = { eligible: false, reason: "This identity is unavailable on this deployment" };
+    const answers = perIdentityAnswers(discovery, () => off);
+    if (!answers.identities) return rows;
+    const combined = ownerBoundIdentityIds().length ? off : { eligible: true, reason: null };
+    return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe: { ...combined, ...answers } } : row));
 }
 
 const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
@@ -1549,6 +1558,11 @@ export class PortalRuntime {
         }
     }
 
+    /** Whose identities a list may name: the authenticated caller, and whether a person signed in for this request. */
+    _identityDiscovery(owner, person) {
+        return { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, ctx: discoveryContext("portal", person) };
+    }
+
     /** The worker fence; a transport that cannot report workers closes it. */
     async _runAsMeWorkerFence() {
         if (typeof this.transport.runAsMeWorkerFence !== "function") {
@@ -1580,35 +1594,36 @@ export class PortalRuntime {
      * With more than one identity registered, each creatable agent row says whether its own copy can run under an owner-bound
      * identity, and why not. Where one answer cannot be right for every non-default identity, `identities` gives each
      * owner-bound identity's own; an identity it does not name has no such limit. `eligible` and `reason` stay the combined
-     * answer, for clients that do not read `identities`.
+     * answer, for clients that do not read `identities`. An exact answer may be wider than the combined one only when every
+     * live worker checks exact identities (fence.exact).
      */
-    async _withRunAsMeRows(rows) {
+    async _withRunAsMeRows(rows, discovery = null) {
         if (!Array.isArray(rows)) return rows;
-        if (!identitySessionsEnabled(process.env)) return withoutOwnerBoundLimits(rows);
+        if (!identitySessionsEnabled(process.env)) return rowsWithOwnerBoundOff(rows, discovery);
         const fence = await this._runAsMeWorkerFence();
         const snapshot = fence.ok ? await this._readRunAsMeEligibility() : null;
         return rows.map((row) => {
             if (!row || typeof row.name !== "string") return row;
             if (!fence.ok) {
                 const off = { eligible: false, reason: fence.reason };
-                return { ...row, runAsMe: { ...off, ...perIdentityAnswers(() => off) } };
+                return { ...row, runAsMe: { ...off, ...perIdentityAnswers(discovery, () => off) } };
             }
             const key = typeof row.packageId === "string" && row.packageId
                 ? runAsMeCopyKey({ name: row.name, packageId: row.packageId }) : runAsMeCopyKey({ name: row.name });
-            const answer = (id) => { const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key, id); return { eligible, reason }; };
-            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(answer) } };
+            const answer = (id) => { const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key, fence.exact ? id : null); return { eligible, reason }; };
+            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(discovery, answer) } };
         });
     }
 
     /** With identity sessions on, each creatable Workflow row says whether it can run as you (the create decides again). */
-    async _withWorkflowRunAsMeRows(rows) {
+    async _withWorkflowRunAsMeRows(rows, discovery = null) {
         if (!Array.isArray(rows)) return rows;
-        if (!identitySessionsEnabled(process.env)) return withoutOwnerBoundLimits(rows);
+        if (!identitySessionsEnabled(process.env)) return rowsWithOwnerBoundOff(rows, discovery);
         const fence = await this._runAsMeWorkerFence();
         const answer = (features) => (!fence.ok ? { eligible: false, reason: fence.reason }
             : features.workflows !== true ? { eligible: false, reason: WORKFLOWS_NOT_AS_YOU } : { eligible: true, reason: null });
         const runAsMe = { ...answer(ownerBoundIdentitiesFeatures()),
-            ...perIdentityAnswers((id) => answer(registeredIdentityFeatures(id))) };
+            ...perIdentityAnswers(discovery, (id) => answer(registeredIdentityFeatures(id))) };
         return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe } : row));
     }
 
@@ -2346,8 +2361,8 @@ export class PortalRuntime {
             });
             case "listBindableIdentities": {
                 // Display only: filtered by the sealed bind rule for the authenticated caller; create checks again.
-                const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
-                return identityRegistry().listBindable(principal, discoveryContext("portal", person));
+                const { principal, ctx } = this._identityDiscovery(owner, person);
+                return identityRegistry().listBindable(principal, ctx);
             }
             case "createSessionForAgent":
             case "createSessionForAgentWithIdentity": return this._inRefusalOrder(restriction, async () => {
@@ -2361,7 +2376,8 @@ export class PortalRuntime {
                 if (prepared.mode === "user") {
                     // Only the copy this viewer would start is judged; another owner's copy reads like an unknown name.
                     const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
-                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey, prepared.id);
+                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey,
+                        (await this._runAsMeWorkerFence()).exact ? prepared.id : null);
                     if (!eligibility.eligible) {
                         throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
@@ -2387,11 +2403,11 @@ export class PortalRuntime {
                 return this._ensureCreatedPlacement(assertNamedEcho(created, selection, named), safeParams.groupId, authContext, isAdmin);
             });
             case "listCreatableAgents":
-                return this._withRunAsMeRows(await this.transport.listCreatableAgents(owner, resourceAdmin));
+                return this._withRunAsMeRows(await this.transport.listCreatableAgents(owner, resourceAdmin), this._identityDiscovery(owner, person));
             // Stage 2.3 (P1, P2): the package Workflow Definitions the caller can make a session for, and making one. The caller's
             // own packages and the shared ones; the session is theirs.
             case "listCreatableWorkflows":
-                return this._withWorkflowRunAsMeRows(await this.transport.listCreatableWorkflows(owner));
+                return this._withWorkflowRunAsMeRows(await this.transport.listCreatableWorkflows(owner), this._identityDiscovery(owner, person));
             case "createSessionForWorkflow":
             case "createSessionForWorkflowWithIdentity": return this._inRefusalOrder(restriction, async () => {
                 const named = method === "createSessionForWorkflowWithIdentity";

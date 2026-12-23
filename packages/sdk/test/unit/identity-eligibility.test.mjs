@@ -165,4 +165,8 @@ test("the snapshot answers for one exact identity, and only the combined answer 
     assert.deepEqual([ask(snap), ask(snap, "mine"), ask(snap, "other"), ask(snap, "unknown")], [false, true, false, false]);
     const { identities: _dropped, ...older } = snap;
     assert.equal(ask(older, "mine"), false, "an older worker's snapshot is not widened");
+    for (const identities of [null, [], "x", { mine: null }, { mine: [] }, {}]) assert.equal(ask({ ...snap, agents: { "deployment:assistant": { eligible: true, unsupported: [] } }, identities }, "mine"), false, JSON.stringify(identities));
+    const now = new Date();
+    const fence = (...checks) => runAsMeWorkerFence(checks.map((runAsMeAgentCheck, i) => ({ workerNodeId: `w${i}`, phase: "ready", updatedAt: now, info: { runAsMeAgentCheck } })), { now });
+    assert.deepEqual([fence(2, 2).exact, fence(1, 2).exact, fence(1, 2).ok, fence(0, 2).ok], [true, undefined, true, false]);
 });

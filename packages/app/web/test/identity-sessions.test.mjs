@@ -559,7 +559,7 @@ const SNAPSHOT = { schema: 2, catalogHash: "h", workerVersion: "t", computedAt: 
 const COPIES = { reader: "deployment:reader", alpha: "deployment:alpha" };
 const copyKeyFor = (name, owner) => COPIES[name]
     ?? (name === "helper" && owner?.subject === "alice" ? "package:pa:helper" : name === "helper" && owner?.subject === "bob" ? "package:pb:helper" : null);
-const FENCE_OK = async () => ({ ok: true, reason: null, blockingWorkers: [] });
+const FENCE_OK = async () => ({ ok: true, reason: null, exact: true, blockingWorkers: [] });
 
 function eligibilityFixture() {
     const fx = fixture();
@@ -821,9 +821,28 @@ test("P25f: each identity gets its own answer in agent and Workflow rows and at 
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "other" }, alice), denied(/wiki/));
     assert.deepEqual(agentCalls.map(([, opts]) => opts.identityId), ["mine"]);
 
+    // While one live worker checks only the combined answer, an exact approval is not used: that worker would refuse the bind.
+    runtime.transport.runAsMeWorkerFence = async () => ({ ok: true, reason: null, blockingWorkers: [] });
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice), denied(/wiki/));
+    assert.equal((await rowsOf(runtime))[0].identities.mine.eligible, false);
+    runtime.transport.runAsMeWorkerFence = FENCE_OK;
+
     // An older worker publishes only the combined answer: it is used, never widened.
     runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, agents: { "deployment:reader": no } });
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice), denied(/wiki/));
+
+    // A row names only what this viewer may discover, and the viewer-less bootstrap names nothing.
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "base", label: "Base", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+    for (const id of ["mine", "secret"]) registerIdentity({ id, label: id, provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "private", canBind: () => id === "mine" } });
+    declareNoInteractionPolicy();
+    const hidden = eligibilityFixture().runtime;
+    const seen = await hidden.call("listBindableIdentities", {}, alice);
+    for (const row of await rowsOf(hidden)) {
+        assert.ok(!JSON.stringify(row).includes("secret"));
+        assert.deepEqual(Object.keys(row.identities), seen.identities.map((i) => i.id).filter((id) => id !== "base"));
+    }
+    assert.ok(!JSON.stringify(await hidden.getBootstrap()).includes("secret"));
 
     register();
     const unlimited = { eligible: true, reason: null, identities: {} };

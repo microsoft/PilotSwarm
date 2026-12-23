@@ -613,6 +613,7 @@ test("R20 the picker applies each identity's own limits; an identity the row doe
     assert.deepEqual(enabled({ kind: "agent", runAsMe: { ...off, identities: { mine: { eligible: true, reason: null }, other: off } } }), ["base", "robot", "mine"]);
     assert.deepEqual(enabled({ kind: "workflow", runAsMe: { eligible: true, reason: null, identities: {} } }), ["base", "robot", "mine", "other"]);
     assert.deepEqual(enabled({ kind: "agent", runAsMe: off }), ["base"], "an older server's one answer covers them all");
+    assert.deepEqual(enabled({ kind: "agent", runAsMe: { ...off, identities: { base: off } } }), ["robot", "mine", "other"], "a default with limits follows them too");
     const transport = { listIdentityToolCalls: async () => [] };
     assert.equal(ui.identityToolCallsTabVisible({ identityMode: "default", identityId: "robot" }, transport, "base"), false, "an ordinary identity makes no sign-in calls");
     assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user", identityId: "mine" }, transport, "base"), true);

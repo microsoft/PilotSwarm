@@ -169,8 +169,12 @@ export function runAsMeBlockerSummary(blockers: readonly RunAsMeBlocker[], limit
 
 export const RUN_AS_ME_SNAPSHOT_SCHEMA = 2;
 
-/** A worker advertises this in its registry info when it runs the Run-as-me agent check (bind and spawn). */
-export const RUN_AS_ME_WORKER_CHECK = 1;
+/**
+ * A worker advertises this in its registry info when it runs the agent check of owner-bound sessions (bind and spawn).
+ * 1: with the combined answer of all owner-bound identities. 2: with the session's exact identity.
+ */
+export const RUN_AS_ME_WORKER_CHECK = 2;
+const FIRST_WORKER_CHECK = 1;
 
 export interface RunAsMeAgentEligibility {
     eligible: boolean;
@@ -267,8 +271,11 @@ export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: strin
     if (!snap || snap.schema !== RUN_AS_ME_SNAPSHOT_SCHEMA || !snap.agents || typeof snap.agents !== "object") {
         return { eligible: false, unsupported: [], reason: NOT_PUBLISHED };
     }
-    const own = identityId && snap.identities && typeof snap.identities === "object" ? snap.identities : null;
-    const agents = !own ? snap.agents : Object.hasOwn(own, identityId!) ? own[identityId!] : {};
+    const isRecord = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
+    // Only a snapshot without the per-identity part falls back to the combined answer; a malformed part answers nothing.
+    const exact = Boolean(identityId) && snap.identities !== undefined;
+    const own = exact && isRecord(snap.identities) && Object.hasOwn(snap.identities, identityId!) ? snap.identities[identityId!] : null;
+    const agents = !exact ? snap.agents : isRecord(own) ? own : {};
     const entry = typeof copyKey === "string" && Object.hasOwn(agents, copyKey) ? agents[copyKey] : undefined;
     if (!entry || typeof entry.eligible !== "boolean" || !Array.isArray(entry.unsupported)) {
         return { eligible: false, unsupported: [], reason: NOT_KNOWN };
@@ -280,6 +287,8 @@ export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: strin
 export interface RunAsMeWorkerFence {
     ok: boolean;
     reason: string | null;
+    /** Every live worker checks a session's exact identity, so an exact answer may be wider than the combined one. */
+    exact?: boolean;
     /** For operators' logs; never shown to people. */
     blockingWorkers: string[];
 }
@@ -300,10 +309,11 @@ export function runAsMeWorkerFence(
         return Number.isFinite(at) && now - at <= staleMs;
     });
     if (live.length === 0) return { ok: false, reason: "No worker is serving, so this identity cannot be checked.", blockingWorkers: [] };
-    const blocking = live.filter(w => !(Number(w.info?.runAsMeAgentCheck) >= RUN_AS_ME_WORKER_CHECK)).map(w => String(w.workerNodeId ?? "unknown"));
+    const blocking = live.filter(w => !(Number(w.info?.runAsMeAgentCheck) >= FIRST_WORKER_CHECK)).map(w => String(w.workerNodeId ?? "unknown"));
     return blocking.length > 0
         ? { ok: false, reason: "A worker that cannot check this identity is still serving. Try again after the rollout finishes.", blockingWorkers: blocking }
-        : { ok: true, reason: null, blockingWorkers: [] };
+        : { ok: true, reason: null, blockingWorkers: [],
+            ...(live.every(w => Number(w.info?.runAsMeAgentCheck) >= RUN_AS_ME_WORKER_CHECK) ? { exact: true } : {}) };
 }
 
 // ── Generic names (ASME-DELEAK): the same contracts, named for any identity; the old names stay until consumers move. ──

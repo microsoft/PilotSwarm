@@ -75,13 +75,13 @@ export function defaultIdentityIdOf(identities) {
 }
 
 /**
- * The picker's identity options for the highlighted row. An unavailable identity is off with its reason. Every
- * non-default identity follows the row's Run as me rules (runAsMeOffReason); the default is always selectable.
+ * The picker's identity options for the highlighted row. An unavailable identity is off with its reason. An identity
+ * follows the row's rules for it (runAsMeOffReason); the default has rules only when the row names it.
  */
 export function identityOptionsForSelection(identity, selectedItem) {
     const options = Array.isArray(identity?.options) ? identity.options : [];
     return options.map((row) => {
-        const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default ? runAsMeOffReason(selectedItem, row.id) : null);
+        const reason = !row.available ? (row.unavailableReason ?? IDENTITY_UNAVAILABLE) : (!row.default || Object.hasOwn(selectedItem?.runAsMe?.identities ?? {}, row.id) ? runAsMeOffReason(selectedItem, row.id) : null);
         return { id: row.id, label: row.label, description: row.description ?? null, notice: row.notice ?? [], default: row.default, enabled: reason === null,
             reason, fix: !row.available ? row.fix ?? null : null };
     });
