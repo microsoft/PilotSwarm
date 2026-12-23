@@ -54,7 +54,7 @@ async function fixture(page) {
         if (path === "/api/v1/management/sessions") return answer({ sessions, hasMore: false, nextCursor: null });
         const detail = path.match(/^\/api\/v1\/sessions\/([^/]+)$/);
         if (detail) return answer({ ...sessions.find(row => row.sessionId === detail[1]), messages: [], events: [], pendingMessages: [] });
-        const events = path.match(/^\/api\/v1\/sessions\/([^/]+)\/events(?:-before)?$/);
+        const events = path.match(/^\/api\/v1\/management\/sessions\/([^/]+)\/events(?:-before)?$/);
         if (events) {
             if (url.search.includes("session.canvas_updated")) return answer([{
                 seq: 1, eventType: "session.canvas_updated",
@@ -62,7 +62,7 @@ async function fixture(page) {
             }]);
             return answer([{
                 seq: 2, timestamp: 1785000000001, eventType: "assistant.message",
-                data: { content: sessions.map(row => `[${row.title} report](artifact://${row.sessionId}/report.html)`).join("\n\n") },
+                data: { content: sessions.map((row, index) => `[${row.title} report](artifact://${row.sessionId}/report-${index}.html)`).join("\n\n") },
             }]);
         }
         const artifact = path.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts\/([^/]+)\/(meta|text|download)$/);
@@ -132,13 +132,13 @@ test("HTML artifact previews use the source session's identity, not the current 
     await selectSession(page, 2);
     await selectSession(page, 0);
     const chat = page.locator(".ps-chat-panel");
-    await chat.locator(".ps-artifact-card", { hasText: "Restricted content report" }).click();
-    await expectSource(page.locator(".ps-artifact-pane"), "Restricted content: report.html");
+    await chat.getByTitle("Open report-2.html", { exact: true }).click();
+    await expectSource(page.locator(".ps-artifact-pane"), "Restricted content: report-2.html");
     await selectSession(page, 2);
-    await chat.locator(".ps-artifact-card", { hasText: "Default content report" }).click();
-    await expectRendered(page.locator(".ps-artifact-pane"), "Default content: report.html");
+    await chat.getByTitle("Open report-0.html", { exact: true }).click();
+    await expectRendered(page.locator(".ps-artifact-pane"), "Default content: report-0.html");
     const executed = await page.evaluate(() => window.identityContentProof);
-    expect(executed.some(row => row.sessionId === sessionId(0) && row.filename === "report.html")).toBe(true);
+    expect(executed.some(row => row.sessionId === sessionId(0) && row.filename === "report-0.html")).toBe(true);
     expect(executed.filter(row => row.sessionId === sessionId(2))).toEqual([]);
     expect(state.external).toEqual([]);
 });
