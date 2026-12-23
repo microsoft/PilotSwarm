@@ -827,6 +827,12 @@ test("P25f: each identity gets its own answer in agent and Workflow rows and at 
     assert.equal((await rowsOf(runtime))[0].identities.mine.eligible, false);
     runtime.transport.runAsMeWorkerFence = FENCE_OK;
 
+    // A fence that closes between the two reads of one create refuses it.
+    let reads = 0;
+    runtime.transport.runAsMeWorkerFence = async () => (++reads === 1 ? FENCE_OK() : { ok: false, reason: "Closed meanwhile.", blockingWorkers: [] });
+    await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice), denied(/Closed meanwhile/));
+    runtime.transport.runAsMeWorkerFence = FENCE_OK;
+
     // An older worker publishes only the combined answer: it is used, never widened.
     runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, agents: { "deployment:reader": no } });
     await assert.rejects(runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "mine" }, alice), denied(/wiki/));

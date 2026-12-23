@@ -2376,8 +2376,10 @@ export class PortalRuntime {
                 if (prepared.mode === "user") {
                     // Only the copy this viewer would start is judged; another owner's copy reads like an unknown name.
                     const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
-                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey,
-                        (await this._runAsMeWorkerFence()).exact ? prepared.id : null);
+                    // The fence is read again here: one that closed since _prepareIdentityCreate refuses too.
+                    const fence = await this._runAsMeWorkerFence();
+                    const eligibility = !fence.ok ? { eligible: false, unsupported: [], reason: fence.reason }
+                        : runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey, fence.exact ? prepared.id : null);
                     if (!eligibility.eligible) {
                         throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
