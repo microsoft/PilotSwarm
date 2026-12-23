@@ -329,6 +329,33 @@ test("a stored config read that configureEmbedder overtakes does not replace the
     assert.deepEqual(urls, [other.url, other.url], "both searches use the config configureEmbedder installed");
 });
 
+test("a reconfigure that lands after the config is resolved does not cache the old endpoint's client", async () => {
+    const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+    const store = await storeWith(db);
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings", model: "other-embedding-model" };
+    const resolve = store.resolveEmbedConfig.bind(store);
+    let reconfigured = false;
+    store.resolveEmbedConfig = async () => {
+        // Only the semantic signal's own read: searchFacts checks for an
+        // embedder first, and a reconfigure before that check is no race.
+        const fromSemanticSignal = new Error().stack.includes("semanticSignal");
+        const cfg = await resolve();
+        if (fromSemanticSignal && !reconfigured) {
+            reconfigured = true;
+            await store.configureEmbedder(other);
+        }
+        return cfg;
+    };
+    const urls = [];
+    stubFetch((url) => { urls.push(String(url)); return vectorOf(DIM); });
+
+    assert.equal((await store.searchFacts("first", { mode: "semantic" })).degraded, undefined);
+    await store.searchFacts("second", { mode: "semantic" });
+    assert.deepEqual(urls, [other.url, other.url], "both searches call the endpoint configureEmbedder installed");
+    assert.deepEqual(db.callsOf("facts_search_semantic").map((c) => c.params[1]), [other.model, other.model],
+        "the query vectors carry that endpoint's model");
+});
+
 test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
     const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
     const store = await storeWith(db);

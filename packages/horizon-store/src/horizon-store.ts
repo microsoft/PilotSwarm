@@ -512,11 +512,19 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         poolN: number,
     ): Promise<{ fact: any; score: number }[] | null> {
         if (this.inQueryEmbedCooldown()) return null;
-        const cfg = await this.resolveEmbedConfig();
+        // A configureEmbedder that lands while the config is resolved would
+        // pair the old config with the new generation, and embedQuery would
+        // cache the old endpoint's client for the new config. Resolve again
+        // until the generation is unchanged across the read.
+        let generation: number;
+        let cfg: EmbeddingEndpointConfig | undefined;
+        do {
+            generation = this.embedConfigGeneration;
+            cfg = await this.resolveEmbedConfig();
+        } while (generation !== this.embedConfigGeneration);
         if (!cfg) {
             throw new Error("semantic search requires a configured embedding endpoint — call configureEmbedder(endpoint) first.");
         }
-        const generation = this.embedConfigGeneration;
         if (isManagedEmbeddingConfig(cfg)) return this.managedSemanticCandidates(query, cfg, generation, opts, access, poolN);
         const queryVector = await this.embedQuery(query, cfg, generation);
         return queryVector ? this.semanticCandidates(queryVector, opts, access, poolN) : null;
