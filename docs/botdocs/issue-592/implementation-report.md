@@ -24,6 +24,8 @@ A reviewer should look first at two points:
 | `docs/proposals/read-agent-events-tool.md` | Describes `toolCall`, the page rule and the cursor rule. | The document described the old behavior. |
 | Two new test files | Five unit tests and three tests through a real PostgreSQL event store. | They cover each point of the issue's "Done when" list. |
 
+The fix is generic. It returns every stored field of a shortened tool record by default, including fields that are added later. It leaves out only `result` and any other field over 2,048 characters, because no concrete use case needs those oversized values today.
+
 The repro of the design spec was run before and after the fix, with 20 long completions in PostgreSQL:
 
 | | Before | After |
@@ -100,4 +102,5 @@ of such a page were never returned.
 
 - Get an independent review of this change before merge.
 - Run `test/local/inspect-tools.test.js` in an environment that has a model credential.
+- Add a tool that reads one full event if a concrete use case for `result` or another oversized field appears.
 - `read_execution_history` still cuts each record at 4,096 characters. The issue does not ask for a change there.

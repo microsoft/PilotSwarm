@@ -7,7 +7,7 @@ Base: `origin/main` at `d96843fa8`.
 
 An agent that reviews another agent's tool calls cannot tell which call finished, or whether it worked, when the tool returned a long result.
 When a page of records is too large, the newest records are also dropped, and paging back never returns them.
-The fix returns every field except the result next to each shortened tool record, and keeps the newest records so that paging returns every record once.
+The fix returns every field except the result next to each shortened record. It keeps the newest records, so paging returns every record once.
 
 ## (b) Background
 
@@ -81,6 +81,15 @@ A shortened completion looks like this:
 }
 ```
 
+**The rule is generic.** It does not list the fields to keep. It returns every field by default, and leaves out only two kinds of oversized value:
+
+| Left out | Why |
+|---|---|
+| `result` | It can be of any length. Its first part is often still in the cut `data`. |
+| Any other field over 2,048 characters | Its size would use up the page. `omittedFields` names it. |
+
+No concrete use case needs these oversized values from this tool today. If one appears, a separate tool that reads one full event can serve it.
+
 Rules for `toolCall`:
 
 - It appears only on a shortened `tool.execution_start` or `tool.execution_complete`, and on their `native.` forms. Those are the calls of a task agent that runs inside the session.
@@ -110,7 +119,7 @@ Rules for `toolCall`:
 | A `metadata_only` argument | The caller must know to ask for it. The default would still lose the values. |
 | Shorten only the long field and keep `data` as an object | `data` of a shortened event is a string today. A caller that reads it as text would break. |
 | Move the identifying values to the front of the cut text | The text is not valid JSON after the cut, so the caller would have to search in it. Text inside a result could then be taken for a real value. |
-| Return only the tool name, call ID, session ID and success value | The other fields, such as `turnId`, `model`, `error` and short `arguments`, would still be lost. |
+| Return a fixed list: the tool name, call ID, session ID and success value | It solves one use case only. The other fields, such as `turnId`, `model`, `error` and short `arguments`, would still be lost, and each new need would be another code change. |
 | Return the other fields with no size limit | `arguments`, `fileEdits`, `mcpMeta` and `toolTelemetry` can be as long as a result. One event could then fill the page. |
 | Cut a field that is too long | A cut value looks like a real one. A name in `omittedFields` cannot be mistaken for the value. |
 | Keep the oldest events and return a cursor to the newer ones | `prevCursor` moves only to older events. A second direction would be a new rule for every caller. |

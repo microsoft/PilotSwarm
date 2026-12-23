@@ -11,6 +11,10 @@ The product change is in one file, `packages/sdk/src/inspect-tools.ts`. The tool
 | `packages/sdk/test/local/read-agent-events-tool-call.test.js` | New tests through the real PostgreSQL event store. |
 | `docs/proposals/read-agent-events-tool.md` | Describe `toolCall` and the page rule. |
 
+## Design rule
+
+Copy every field by default. Do not add a list of fields to keep. Only `result` is skipped by name, and only size leaves out another field. The code names the four identifying values for one reason. They must be present, as `null`, even when the record does not hold them.
+
 ## Steps
 
 1. Write both test files. Run them on the unchanged code and confirm that each regression test fails for the expected reason.

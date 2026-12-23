@@ -8,6 +8,10 @@ The tests import `packages/sdk/dist`, so build first:
 npm run build --workspace=packages/sdk
 ```
 
+## What the tests must prove
+
+The rule is generic, so the tests check the rule and not only today's fields. Test 5 stores a field name that no code knows, `aFieldAddedLater`, and expects it back. It also checks both sides of the size limit. The oversized values that are left out have no concrete use case today, so the tests check only that they are named.
+
 ## New tests through the real event store
 
 File: `packages/sdk/test/local/read-agent-events-tool-call.test.js`. Each test writes events with `recordEvents`, so PostgreSQL stores them as JSONB. It then calls the tool as the parent session.
