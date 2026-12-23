@@ -218,3 +218,56 @@ test("EXPIRY-06 a caller that aborts while the re-approval is open sends nothing
     assert.equal((await w.userFetch(REQ, URL_)).status, 200);
     assert.deepEqual(w.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
 });
+
+test("EXPIRY-07 pending cancellation rejects a late approval; only a fresh approval and explicit retry send once", async () => {
+    const w = await worker();
+    await putExpiredGrant(w);
+    const pending = await caught(w.userFetch(REQ, URL_));
+    assert.equal(pending?.code, "IDENTITY_SIGNIN_PENDING");
+    const cancelled = w.store.requests.get(pending.requestId);
+    assert.ok(cancelled);
+    assert.equal(prompts(w).length, 1);
+    assert.equal(w.sends.length, 0);
+
+    const ac = new AbortController();
+    ac.abort();
+    const aborted = await caught(w.userFetch(REQ, URL_, { signal: ac.signal }));
+    assert.ok(aborted, "an aborted call cannot use a pending approval");
+    assert.equal(w.sends.length, 0);
+    assert.equal(prompts(w).length, 1, "aborting the call does not ask again");
+
+    w.store.bump(TREE);
+    const lateCredential = jwt("CANARY-cancelled-request");
+    await approve(w, pending.requestId, lateCredential);
+    assert.equal(w.sends.length, 0, "a late Allow does not dispatch the cancelled call");
+    const fresh = await caught(w.userFetch(REQ, URL_));
+    assert.equal(fresh?.code, "IDENTITY_SIGNIN_PENDING");
+    assert.notEqual(fresh.requestId, pending.requestId, "a cancelled request cannot be reused");
+    const replacement = w.store.requests.get(fresh.requestId);
+    assert.ok(replacement.generation > cancelled.generation);
+    assert.deepEqual(
+        [replacement.rootSessionId, replacement.resource, replacement.owner.provider, replacement.owner.subject],
+        [TREE, FIXTURE_RESOURCE_KEY, OWNER.provider, OWNER.subject],
+        "the fresh request remains bound to the same tree, resource and owner",
+    );
+    assert.equal(prompts(w).length, 2, "one prompt for each distinct approval request");
+    assert.equal(w.store.tokens.size, 0, "the cancelled request's credential was not cached");
+    assert.ok(w.store.handoffs.has(pending.requestId), "the late cancelled handoff was not consumed");
+    assert.equal(w.sends.length, 0);
+
+    const stillPending = await caught(w.userFetch(REQ, URL_));
+    assert.equal(stillPending?.code, "IDENTITY_SIGNIN_PENDING");
+    assert.equal(stillPending.requestId, fresh.requestId);
+    assert.equal(prompts(w).length, 2, "pending retries do not duplicate the fresh prompt");
+    assert.equal(w.sends.length, 0);
+
+    await approve(w, fresh.requestId);
+    assert.equal(w.sends.length, 0, "fresh approval alone still sends nothing");
+    const response = await w.userFetch(REQ, URL_);
+    assert.equal(response.status, 200);
+    assert.deepEqual(w.sends, [{ url: URL_, authorization: `Bearer ${FRESH}` }],
+        "only the explicit retry sends, with neither the expired nor cancelled credential");
+    assert.equal(fallbacks(w).length, 0);
+    assert.equal(prompts(w).length, 2);
+    assert.equal(w.store.handoffs.has(fresh.requestId), false, "fresh approval is consumed once");
+});
