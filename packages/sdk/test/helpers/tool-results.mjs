@@ -1,7 +1,8 @@
 /**
  * What a session's stored events prove about a tool that a real model called.
  * A name in tool.execution_start, or the right word in the reply, proves
- * neither that the call worked nor that the model read its result.
+ * neither that the call worked nor that the model read its result. A request
+ * for a timer does not prove that the timer ran.
  */
 
 const textOf = (result) => (typeof result === "string" ? result : String(result?.content ?? ""));
@@ -33,7 +34,27 @@ export function childStatusReport(events, childSessionId) {
         .some((entry) => entry.startsWith(`session-${childSessionId}`) && /^\s*Status: \w+/m.test(entry))) ?? null;
 }
 
-/** The first reply after `seq` that `matches`. */
+/** The first reply of the model after `seq` that `matches`. A text that the runtime wrote for a silent model has the mark `synthetic`. */
 export function replyAfter(events, seq, matches) {
-    return events.find((event) => event.eventType === "assistant.message" && event.seq > seq && matches(String(event.data?.content ?? ""))) ?? null;
+    return events.find((event) => event.eventType === "assistant.message" && event.seq > seq && event.data?.synthetic !== true
+        && matches(String(event.data?.content ?? ""))) ?? null;
+}
+
+const firstAfter = (events, seq, eventType, matches = () => true) => events.find((event) => event.eventType === eventType && event.seq > seq && matches(event.data ?? {})) ?? null;
+
+/**
+ * The first timer that the runtime started, and its end: { started, completed }. A wait_started without `preserveAffinity`
+ * is only the model's request. After an interrupt, `completed` names the seconds that were left.
+ */
+export function runtimeTimer(events, matches) {
+    const started = firstAfter(events, 0, "session.wait_started", (data) => typeof data.preserveAffinity === "boolean" && matches(data));
+    return { started, completed: started && firstAfter(events, started.seq, "session.wait_completed") };
+}
+
+/** The model's own reply to a person's message, given before the timer that the message interrupted ended. */
+export function replyDuringTimer(events, prompt, matches) {
+    const { started, completed } = runtimeTimer(events, matches);
+    const asked = started && firstAfter(events, started.seq, "user.message", (data) => String(data.content ?? "").includes(prompt));
+    const reply = asked && replyAfter(events, asked.seq, (text) => text.trim() !== "");
+    return reply && completed && reply.seq < completed.seq ? reply : null;
 }

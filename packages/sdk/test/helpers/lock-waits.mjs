@@ -1,8 +1,8 @@
 /**
  * Which backends wait for a lock that one backend of the test holds.
  *
- * The test files share one database server. A `CREATE INDEX CONCURRENTLY` in
- * any file waits for the transactions on the server that use a snapshot when it
+ * The test files share one database. A `CREATE INDEX CONCURRENTLY` in
+ * any file waits for the transactions of the database that use a snapshot when it
  * looks: a REPEATABLE READ or SERIALIZABLE one at any time, a READ COMMITTED
  * one while it runs a statement. It then waits until that transaction ends, and
  * pg_blocking_pids() names its backend. So the bare question "does

@@ -147,12 +147,28 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
-| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`: what stored events prove about a tool call |
+| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`: what stored events prove about a tool call, a timer and a reply |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
-| New reads in existing tests | `workflow-join-robust` asks `pg_backend_pid()` for the lock holder. `sub-agents/check-agents` reads the transcript until the reply is there. `workflow-definition-test` reads the list of test runs until the clean-up is done. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (23) and `tool-results.test.mjs` (3). One case each in `model-selection`, `session-policy-behavior` and `model-selection-readiness.test.mjs`. |
+| New reads in existing tests | See the next table. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (33), `tool-results.test.mjs` (5) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
+
+An edited test reads something new only where this table says so:
+
+| Test | New read |
+|---|---|
+| `model-selection`, the four switches | The transcript, until the answer to the automatic continuation is there, and then until that turn has ended. After the follow-up, the scripted model's record of the requests. |
+| `model-selection` "Default Model Recorded" | The record of the requests |
+| `turn-control`, three steer cases | The transcript, until the record of the confirmed steer is there. The case with a Stop also reads it until the reply to the steer is there. |
+| `turn-control`, each case that checks the reply to a steer | The transcript, and the record of the requests |
+| `contracts` "Model Request Carries Exact Always-On Toolset" and "Mode Replace Keeps Base Prompt", `tool-name-collisions` session case | The record of the requests |
+| `sub-agents/check-agents` | The transcript and the record of the requests, until the reply is there |
+| `workflow-definition-test`, the retention case that read the list once | The list of test runs, until the clean-up is done, for 15 seconds at most |
+| `workflow-join-robust`, JK-10 | `pg_backend_pid()` of the lock holder |
+| `cms-event-type-filter`, index case | `pg_index` for the test's own table, in place of `pg_indexes` |
+| `live-turn.spec.mjs`, preview | The text of the preview, until its last line is there |
+| `chat-calls.spec.mjs`, layout | The state of the visible groups, before each look |
 
 ## (f) What the fix does not cover
 
@@ -250,11 +266,11 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `workflow-rerun-start`, input accepted while the end waits | The same old check | The same new check | 4 |
 | `workflow-join-robust`, JK-10 | Any connection of the database waits for a lock | Someone waits for a lock that the holder has | 4 |
 | `cms-event-type-filter`, index case | One row of `pg_indexes` | One row of `pg_index` for the test's own table | 4 |
-| `workflow-definition-test`, retention | The list, read once, has at most five entries | The list has at most five entries within 15 seconds, as in the case after it | 5 |
+| `workflow-definition-test`, the retention check in "a test still running when the wait ends answers with its id; test_id reads it to its end; tests beyond the newest 5 are deleted" | The list, read once, has at most five entries | The list has at most five entries within 15 seconds. The case after it already reads the list in this way, and it is unchanged. | 5 |
 | `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
 | `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
 
-`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed. The existing unit test `model-selection-readiness.test.mjs` has one new case and one more name in its import. No check in it changed.
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed. No existing unit test changed.
 
 ## Source references
 

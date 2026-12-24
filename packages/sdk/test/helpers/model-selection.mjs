@@ -9,10 +9,15 @@ export function findSameProviderModel(models, fromModel) {
         && model.modelName !== fromModel.modelName);
 }
 
-/** Another model that a live test can switch to: of the same provider when there is one, else of any provider with a credential. */
-export function findSwitchTarget(models, fromModel, { githubToken } = {}) {
-    return findSameProviderModel(models, fromModel)
-        ?? models.find((model) => model.providerId !== fromModel.providerId && (model.providerType !== "github" || Boolean(githubToken)));
+/**
+ * Another model that a live test can switch to: of the same provider when there is one, else of any other. GitHub Copilot
+ * needs the token of its catalog entry or the worker's own, `githubToken`.
+ */
+export function findSwitchTarget(registry, fromModel, { githubToken } = {}) {
+    const usable = registry.allModels.filter((model) =>
+        model.providerType !== "github" || Boolean(registry.resolve(model.qualifiedName)?.githubToken || githubToken));
+    return findSameProviderModel(usable, fromModel)
+        ?? usable.find((model) => model.providerId !== fromModel.providerId);
 }
 
 export function matchesModel(actual, expected) {

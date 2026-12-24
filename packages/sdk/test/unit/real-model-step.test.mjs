@@ -167,8 +167,43 @@ test("a refusal inside a stream that began with status 200 counts when its event
     await response.body.cancel();
 });
 
-test("the text of an answer that quotes a refusal is not a refusal", async t => {
-    const { post, refusals } = await withGateway(t, () => ({ body: `data: ${JSON.stringify({ delta: JSON.stringify(REFUSAL) })}\n\n` }));
+/** Refusals as the providers write them into a stream, and in a whole answer. */
+const STREAMED_REFUSALS = {
+    "Anthropic rate limit": 'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"no"}}\n\n',
+    "Anthropic overload": 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"no"}}\n\n',
+    "OpenAI Chat Completions, with spaces": 'data: { "error" : { "code" : "rate_limit_exceeded", "message" : "no" } }\n\n',
+    "OpenAI Responses, failed response": 'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"no"}}}\n\n',
+    "OpenAI Responses, error event": 'event: error\ndata: {"type":"error","code":"server_is_overloaded","message":"no"}\n\n',
+    "Azure, a number as the code": 'data: {"error":{"code":"429","message":"no"}}\n\n',
+    "lines that end in CR LF, data in two lines": 'event: error\r\ndata: {"type":"error",\r\ndata: "error":{"type":"insufficient_quota","message":"no"}}\r\n\r\n',
+    "no blank line at the end": 'data: {"error":{"code":"insufficient_quota","message":"no"}}',
+    "a JSON answer without a stream": '{"status":"failed","error":{"code":"rate_limit_exceeded","message":"no"}}',
+};
+for (const [name, text] of Object.entries(STREAMED_REFUSALS)) {
+    test(`a refusal inside an answer with status 200 stays recorded when the next request succeeds: ${name}`, async t => {
+        const { post, refusals } = await withGateway(t, (count, res) => {
+            if (count > 1) return { body: 'data: {"type":"response.completed","response":{"error":null}}\n\n' };
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: {"type":"response.created"}\n\n${text.slice(0, 30)}`);
+            setTimeout(() => res.end(text.slice(30)), 20);
+            return null;
+        });
+        await (await post("a")).text();
+        await (await post("a")).text();
+        assert.deepEqual(await refusals("a"), [{ status: 200, message: "no" }]);
+    });
+}
+
+test("an error that is no refusal, and text that quotes a refusal, are not refusals", async t => {
+    const quoted = JSON.stringify(REFUSAL);
+    const { post, refusals } = await withGateway(t, () => ({ body: [
+        { delta: quoted },
+        { type: "response.output_text.delta", delta: `event: error\ndata: ${quoted}\n\n` },
+        { choices: [{ delta: { tool_calls: [{ function: { arguments: quoted } }] } }] },
+        { type: "response.completed", response: { error: null, output: [{ content: [{ text: quoted }] }] } },
+        { type: "error", error: { type: "invalid_request_error", message: "rate_limit_exceeded is not a field" } },
+        "[DONE]",
+    ].map(event => `data: ${typeof event === "string" ? event : JSON.stringify(event)}\n\n`).join("") }));
     await (await post("a")).text();
     assert.deepEqual(await refusals("a"), []);
 });
@@ -186,14 +221,40 @@ test("only the request that a live test sends without the integration id may be 
         await response.text();
         return (await refusals(file)).map(refusal => refusal.status);
     };
-    const live = "copilot-chat-completions-live";
-    assert.deepEqual(await refusedFor(live, "copilot-chat"), [], "the request that the test wants refused");
-    assert.deepEqual(await refusedFor("copilot-integration-id-live", "copilot", "copilot-sdk"), []);
-    assert.deepEqual(await refusedFor(live, "copilot-chat", "copilot-developer-cli"), [403], "its request with the id");
-    assert.deepEqual(await refusedFor(live, "0"), [403], "another provider");
-    assert.deepEqual(await refusedFor("live-plane", "copilot"), [403], "another file");
-    status = 429;
-    assert.deepEqual(await refusedFor(live, "copilot-chat"), [429], "a rate limit with the same text");
+    const chat = "copilot-chat-completions-live";
+    const byId = "copilot-integration-id-live";
+    const before = process.env.PILOTSWARM_COPILOT_INTEGRATION_ID;
+    t.after(() => {
+        if (before === undefined) delete process.env.PILOTSWARM_COPILOT_INTEGRATION_ID;
+        else process.env.PILOTSWARM_COPILOT_INTEGRATION_ID = before;
+    });
+    // Only copilot-integration-id-live reads the variable. The other file always sends the CLI's id.
+    for (const override of [undefined, "custom-id"]) {
+        if (override) process.env.PILOTSWARM_COPILOT_INTEGRATION_ID = override;
+        else delete process.env.PILOTSWARM_COPILOT_INTEGRATION_ID;
+        const usual = override ?? "copilot-developer-cli";
+        const name = `with the variable ${override}`;
+        status = 403;
+        assert.deepEqual(await refusedFor(chat, "copilot-chat"), [], `the request that the test wants refused, ${name}`);
+        assert.deepEqual(await refusedFor(byId, "copilot", "copilot-sdk"), [], name);
+        assert.deepEqual(await refusedFor(chat, "copilot-chat", "copilot-developer-cli"), [403], `its request with the id, ${name}`);
+        assert.deepEqual(await refusedFor(byId, "copilot", usual), [403], `its request with the id, ${name}`);
+        assert.deepEqual(await refusedFor(chat, "0"), [403], "another provider");
+        assert.deepEqual(await refusedFor(chat, "copilot"), [403], "the route of the other file");
+        assert.deepEqual(await refusedFor(byId, "copilot-chat", "copilot-sdk"), [403], "the route of the other file");
+        assert.deepEqual(await refusedFor("live-plane", "copilot"), [403], "another file");
+        status = 429;
+        assert.deepEqual(await refusedFor(chat, "copilot-chat"), [429], "a rate limit with the same text");
+    }
+
+    // A refusal of the request with the id stays recorded when a later one succeeds.
+    const later = await withGateway(t, count => (count === 1 ? { status: 403, body: NOT_OFFERED } : { body: {} }));
+    for (let i = 0; i < 2; i++) {
+        await (await fetch(`${behindGateway(later.gateway.url, chat, "copilot-chat", later.origin)}/chat/completions`, {
+            method: "POST", headers: { "copilot-integration-id": "copilot-developer-cli" }, body: "{}",
+        })).text();
+    }
+    assert.deepEqual((await later.refusals(chat)).map(refusal => refusal.status), [403]);
 });
 
 test("each provider of a catalog still loads and gets its requests at its own address", async t => {
@@ -262,6 +323,7 @@ test("a request waits until the provider has room, and requests under way count"
     const first = enter("first", 200_000);
     assert.deepEqual(await at(0), ["first sent"], "nothing is known yet");
     first.answered(headers(50_000));
+    first.spent();
     const second = enter("second", 40_000);
     const third = enter("third", 40_000);
     assert.deepEqual(await at(1_000), ["first sent", "second sent"], "the second request is still under way");
@@ -318,6 +380,7 @@ test("the minute of a request starts at its answer, because the provider can cou
     const old = enter("old", 90_000);
     await at(2_000);
     old.answered(headers(210_000));
+    old.spent();
     await at(50_000);
     enter("new", 100_000).answered(headers(10_000));
     const next = enter("next", 60_000);
@@ -334,16 +397,60 @@ test("the minute of a request starts at its answer, because the provider can cou
     assert.deepEqual((await at(260_000)).slice(3), ["last sent"]);
 });
 
-test("a refused request used nothing, so nothing comes back for it", async () => {
-    const { enter, at } = clockedQueue();
-    enter("first", 1).answered(headers(20_000));
-    enter("refused", 20_000).answered(headers(20_000), { refused: true });
-    await at(30_000);
-    enter("later", 10_000).answered(headers(10_000));
-    enter("next", 20_000);
-    assert.equal((await at(60_000)).length, 3);
-    assert.equal((await at(89_999)).length, 3, "only the refused request is a minute old");
-    assert.deepEqual((await at(90_000)).slice(3), ["next sent"]);
+test("tokens come back only for a request that the provider surely counted", async () => {
+    // The first request reserved 90,000 tokens. At 30 seconds, the provider reports 50,000 left.
+    const secondAt = async (firstEnds) => {
+        const { enter, at } = clockedQueue();
+        firstEnds(enter("first", 90_000));
+        await at(30_000);
+        enter("report", 1).answered(headers(50_000));
+        enter("second", 90_000);
+        assert.equal((await at(59_999)).length, 2);
+        if ((await at(60_000)).length === 3) return 60;
+        assert.equal((await at(89_999)).length, 2);
+        assert.equal((await at(90_000)).length, 3, "the whole limit is free a minute after the last answer");
+        return 90;
+    };
+    assert.equal(await secondAt(first => { first.answered(headers(210_000)); first.spent(); }), 60, "its whole answer arrived");
+    assert.equal(await secondAt(first => first.answered()), 90, "it was closed before an answer");
+    assert.equal(await secondAt(first => first.answered(headers(300_000))), 90, "the provider refused it, or its answer broke off");
+});
+
+test("the gateway calls a request spent only when its whole answer arrived and was no refusal", async t => {
+    const calls = [];
+    const createQueue = () => ({
+        enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: () => calls.push("answered"), spent: () => calls.push("spent") }),
+        tick() {},
+    });
+    let reply;
+    const { gateway, origin } = await withGateway(t, (_count, res) => reply(res), { createQueue });
+    /** Sends one request and returns what the gateway told the queue about it. `closeAfter` waits for the time when the client leaves. */
+    const told = async (answer, closeAfter) => {
+        calls.length = 0;
+        reply = answer;
+        const leave = new AbortController();
+        const done = fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "{}", signal: leave.signal })
+            .then(response => response.text()).catch(() => null);
+        if (closeAfter) {
+            await closeAfter;
+            leave.abort();
+        }
+        await done;
+        // The connection to the provider ends in each case, and that is the last call.
+        await until(() => calls.filter(call => call === "answered").length >= (closeAfter?.beforeHeaders ? 1 : 2));
+        return [...new Set(calls)];
+    };
+    const stream = (res, text) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(text); };
+    assert.deepEqual(await told(() => ({ body: { output: "hi" } })), ["answered", "spent"]);
+    assert.deepEqual(await told(() => ({ status: 429, body: REFUSAL })), ["answered"], "refused");
+    assert.deepEqual(await told(() => ({ body: `event: error\ndata: ${JSON.stringify(REFUSAL)}\n\n` })), ["answered"], "refused inside the stream");
+
+    let arrived;
+    const beforeHeaders = Object.assign(new Promise(resolve => { arrived = resolve; }), { beforeHeaders: true });
+    assert.deepEqual(await told(() => { arrived(); return null; }, beforeHeaders), ["answered"], "closed before the headers");
+    let started;
+    const midway = new Promise(resolve => { started = resolve; });
+    assert.deepEqual(await told(res => { stream(res, "data: {}\n\n"); setTimeout(started, 50); return null; }, midway), ["answered"], "closed in the middle");
 });
 
 test("a large request is not overtaken: it waits a minute after the last answer at most", async () => {
@@ -377,7 +484,8 @@ function randomFrom(seed) {
 
 /**
  * Ten minutes of random requests against a provider that counts each one for a minute, at any time between its send and
- * its answer, and reports what was left then. Answers overlap, and some have no headers.
+ * its answer, and reports what was left then. Answers overlap, and some have no headers. Some requests are closed before
+ * the provider counts them, and some are refused inside the answer without being counted.
  */
 async function simulatedProvider(seed) {
     const random = randomFrom(seed);
@@ -399,21 +507,22 @@ async function simulatedProvider(seed) {
                 inLine -= 1;
                 result[outcome] += 1;
                 const lasts = 300 + random() * 6_000;
-                if (outcome === "sent") underway.push({ place, tokens: bytes / (4.6 + random() * 1.2), countsAt: now + random() * lasts, answersAt: now + lasts });
+                const uncounted = random() < 0.1 ? (random() < 0.5 ? "closed" : "refused in the answer") : null;
+                if (outcome === "sent") underway.push({ place, uncounted, tokens: bytes / (4.6 + random() * 1.2), countsAt: now + random() * lasts, answersAt: now + lasts });
             });
         }
         queue.tick();
         await null;
         for (const request of underway) {
             if (request.report === undefined && now >= request.countsAt) {
-                request.refused = request.tokens > left();
-                if (request.refused) result.refused += 1;
-                else counted.push({ at: now, tokens: request.tokens });
+                if (request.uncounted === null && request.tokens > left()) result.refused += 1;
+                else if (request.uncounted === null) counted.push({ at: now, tokens: request.tokens });
                 request.report = Math.floor(left());
             }
             if (now >= request.answersAt) {
                 answers += 1;
-                request.place.answered(answers > 1 && random() < 0.1 ? {} : headers(request.report), { refused: request.refused });
+                request.place.answered(request.uncounted === "closed" || (answers > 1 && random() < 0.1) ? {} : headers(request.report));
+                if (request.uncounted === null) request.place.spent();
             }
         }
         underway = underway.filter(({ answersAt }) => answersAt > now);

@@ -346,7 +346,7 @@ async function testRealModelSwitchesItself(env) {
         const models = worker.modelProviders.allModels;
         const from = findConfiguredModel(models, TEST_GPT_MODEL);
         assertNotNull(from, `configured model for ${TEST_GPT_MODEL}`);
-        const target = findSwitchTarget(models, from, { githubToken: process.env.GITHUB_TOKEN });
+        const target = findSwitchTarget(worker.modelProviders, from, { githubToken: process.env.GITHUB_TOKEN });
         assertNotNull(target, `a second usable model in the catalog, besides ${from.qualifiedName}`);
         const session = await client.createSession({ model: from.qualifiedName });
         const catalog = await createCatalog(env);

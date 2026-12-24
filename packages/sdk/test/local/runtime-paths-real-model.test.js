@@ -22,7 +22,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createNativeToolWorkload } from "../helpers/native-tool-workload.mjs";
-import { childStatusReport, factReadBack, replyAfter } from "../helpers/tool-results.mjs";
+import { childStatusReport, factReadBack, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
 import { awaitOutcome, until } from "../helpers/turn-control-harness.mjs";
 
 const TIMEOUT = 300_000;
@@ -38,10 +38,6 @@ async function withCatalog(env, opts, fn) {
         await catalog.close();
     }
 }
-
-const eventsOf = async (catalog, sessionId, type) => (await catalog.getSessionEvents(sessionId)).filter((event) => event.eventType === type);
-const answersOf = async (catalog, sessionId) => (await eventsOf(catalog, sessionId, "assistant.message"))
-    .map((event) => ({ seq: event.seq, text: String(event.data?.content ?? "").trim() })).filter((answer) => answer.text);
 
 describe("runtime paths on a real model", () => {
     beforeAll(async () => { await preflightChecks(); });
@@ -73,17 +69,13 @@ describe("runtime paths on a real model", () => {
                 },
             });
             await session.send('Start a 20 second timer with the reason "interrupt check".');
-            await until(async () => (await eventsOf(catalog, session.sessionId, "session.wait_started")).length > 0, "the timer started", TURN_TIMEOUT);
-            const beforeInterrupt = (await catalog.getSessionEvents(session.sessionId)).at(-1).seq;
+            const eventsNow = () => catalog.getSessionEvents(session.sessionId);
+            const asked = (data) => data.seconds === 20;
+            await until(async () => runtimeTimer(await eventsNow(), asked).started, "the timer started", TURN_TIMEOUT);
             await session.send("hey are you there?");
-            const [reply] = await until(async () => {
-                const answers = (await answersOf(catalog, session.sessionId)).filter((answer) => answer.seq > beforeInterrupt);
-                return answers.length ? answers : null;
-            }, "the reply to the interrupt", TURN_TIMEOUT);
-            const ended = await until(async () => (await eventsOf(catalog, session.sessionId, "session.wait_completed")).at(-1), "the timer ended", TURN_TIMEOUT);
-            expect(reply.seq, "the reply came before the timer ended").toBeLessThan(ended.seq);
-            await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.seq > ended.seq && answer.text.includes("TIMER-ENDED")),
-                "the turn after the timer", TURN_TIMEOUT);
+            const ended = await until(async () => runtimeTimer(await eventsNow(), asked).completed, "the timer ended", TURN_TIMEOUT);
+            expect(replyDuringTimer(await eventsNow(), "hey are you there?", asked), "the model's own reply came before the timer ended").not.toBeNull();
+            await until(async () => replyAfter(await eventsNow(), ended.seq, (text) => text.includes("TIMER-ENDED")), "the turn after the timer", TURN_TIMEOUT);
         });
     });
 
@@ -94,10 +86,13 @@ describe("runtime paths on a real model", () => {
                 "Your next step depends on a file on this worker's local disk. Wait durably for 5 seconds in the way that keeps you on this worker. "
                 + "After the wait, reply with exactly SAME-WORKER.",
             );
-            const started = await until(async () => (await eventsOf(catalog, session.sessionId, "session.wait_started"))[0], "the wait started", TURN_TIMEOUT);
-            expect(started.data).toMatchObject({ seconds: 5, preserveWorkerAffinity: true });
-            await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.seq > started.seq && answer.text.includes("SAME-WORKER")),
-                "the turn after the wait", TURN_TIMEOUT);
+            const eventsNow = () => catalog.getSessionEvents(session.sessionId);
+            const ended = await until(async () => runtimeTimer(await eventsNow(), () => true).completed, "the wait ended", TURN_TIMEOUT);
+            expect(ended.data.seconds).toBe(5);
+            const [requested, started] = (await eventsNow()).filter((event) => event.eventType === "session.wait_started").map((event) => event.data);
+            expect(requested, "what the model asked for").toMatchObject({ seconds: 5, preserveWorkerAffinity: true });
+            expect(started, "what the runtime started").toMatchObject({ seconds: 5, reason: requested.reason, preserveAffinity: true });
+            await until(async () => replyAfter(await eventsNow(), ended.seq, (text) => text.includes("SAME-WORKER")), "the turn after the wait", TURN_TIMEOUT);
         });
     });
 
@@ -148,7 +143,7 @@ describe("runtime paths on a real model", () => {
                 await workload.close();
                 await session.wait(TURN_TIMEOUT);
                 expect(await awaitOutcome(catalog, session.sessionId, added.seq, "steer")).toBe("delivered");
-                expect((await answersOf(catalog, session.sessionId)).map((answer) => answer.text).join("\n")).toContain("KIWI");
+                expect(replyAfter(await catalog.getSessionEvents(session.sessionId), 0, (text) => text.includes("KIWI")), "the reply to the steer").not.toBeNull();
             } finally {
                 await workload.close();
             }

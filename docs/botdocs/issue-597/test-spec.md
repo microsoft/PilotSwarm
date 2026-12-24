@@ -8,7 +8,7 @@ Set `DATABASE_URL` to a disposable PostgreSQL 16 server with `max_connections` o
 
 | What | Command |
 |---|---|
-| Unit tests of the real-model step and of the helpers for live tests | `node --test packages/sdk/test/unit/real-model-step.test.mjs packages/sdk/test/unit/tool-results.test.mjs packages/sdk/test/unit/model-selection-readiness.test.mjs` |
+| Unit tests of the real-model step and of the helpers for live tests | `node --test packages/sdk/test/unit/real-model-step.test.mjs packages/sdk/test/unit/tool-results.test.mjs packages/sdk/test/unit/switch-target.test.mjs` |
 | Tests of the two helpers | `cd packages/sdk && npx vitest run test/local/lock-waits.test.js test/local/scripted-suite.test.js` |
 | All unit tests | `npm run test:unit --workspace=pilotswarm-sdk` |
 | The tests that moved to the scripted model | `cd packages/sdk && npx vitest run test/local/fault-injection-live.test.js test/local/turn-control.test.js test/local/durability.test.js`, and the other "Scripted" files of `design-spec.md`, section (i) |
@@ -108,7 +108,7 @@ Then 4 of 60 copies failed in the check of the stored order, which is the same a
 | `session-regen` | 16 of 20 | 1 of 1 | 0 | 0 of 1 |
 | `token-manager-new-sessions` | 34 of 43 | 1 of 1 | 0 | 0 of 1 |
 | `wait-content-leak` | 42 of 57 | 1 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
-| All | 263 of 397 | 14 of 23 | 0 of 173 | 0 of 23 |
+| All | 263 of 397 | 14 of 23 | 0 of 178 | 0 of 23 |
 
 The old run took 18 minutes, and the new one 22.
 
@@ -132,7 +132,7 @@ A local server stood in for GitHub Copilot in the two rows of the native path.
 
 **The new real-model cases.** Each one ran three times and passed three times: six in `runtime-paths-real-model`, one in `model-selection` and one in `session-policy-behavior`. The case for the same worker failed at first, because the check read the wrong field of the event. The check is corrected.
 
-The checks of three cases then became stricter, and each passed three times again. The fact check needs the result of the read. The sub-agent check needs the report. The switch check needs the model name in the API usage after the switch. The switch case also passed with two providers that have one model each.
+The checks of five cases then became stricter, and each passed three times again. The fact check needs the result of the read. The sub-agent check needs the report. The switch check needs the model name in the API usage after the switch. The interrupt check needs a reply that the model itself wrote during the timer. The same-worker check needs the timer that the runtime started, its end, and the answer after that. The switch case also passed with two providers that have one model each.
 
 **The first full run on this branch**, before the review: 51 files of the second step in 30 minutes, with no refused request. The other 456 files took 43 minutes. It had 19 failures. Of these, 16 belong to issue 595 or need a Claude model.
 
@@ -147,8 +147,17 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | Two answers arrive in the other order, with 100,000 tokens left | A request of 150,000 goes out | It waits until the minute is over |
 | An answer has no rate headers, with 10,000 tokens left | A request of 40,000 goes out | It waits until the minute is over |
 | The provider counts a request some time after it was sent | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
-| Tokens that came free are already in a later report | The simulated provider refuses a request in schedule 236 | No refusal in 500 schedules |
+| A request is closed before the provider counts it, and its minute ends | Its tokens are added, and a request of 90,000 goes out with 50,000 left | It waits until the last report is a minute old |
+| A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All nine are in the report |
+| `PILOTSWARM_COPILOT_INTEGRATION_ID` has another value, and Copilot refuses a request that must work | The refusal is not in the report | It is in the report |
+| The model gives no reply to the message that interrupts its timer, and the runtime writes one | The live timer case passes | It fails |
+| The model asks for a timer, and the runtime never starts it | The live same-worker case can pass | It fails |
+| Copilot has a token only in the model catalog | The live switch case finds no second model | It finds the Copilot model |
+| Other transactions hold 30 older snapshots | `lock-waits.test.js` reaches its limit of 60 seconds | It passes, 3 of 3 |
+| Tokens that came free are already in a later report | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
 | The turn that starts a child ends between the client's look at the last reply and its next send | `check-agents` fails: it reads `Started.` | `check-agents` passes |
+
+The three rows about a live case were forced in unit tests of its check, with the events or the catalog of that situation.
 
 The model-switch cases now wait for the end of the automatic continuation before they send the next prompt. With the continuation 8 seconds late, the earlier version passed too, because the call before it already waited. So this wait is a clearer check, not the fix of a seen failure.
 
@@ -160,18 +169,18 @@ The model-switch cases now wait for the end of the automatic continuation before
 
 | Test | What it proves |
 |---|---|
-| `runtime-paths-real-model.test.js` | The provider accepts every worker tool. A real model finds an always-on tool, answers during a timer, and keeps its worker for a wait. It asks the user, reads a steer, and checks on a sub-agent. |
+| `runtime-paths-real-model.test.js` | The provider accepts every worker tool. A real model finds an always-on tool, answers during a timer, and asks for a wait that keeps its worker. It asks the user, reads a steer, and checks on a sub-agent. That the session keeps its place is proven by `wait-affinity`, which compares its affinity key before and after the wait. |
 | `model-selection` "A Real Model Calls the Tool" | A real model calls `set_session_model` with the exact id, and the next turn runs on that model. |
 | `session-policy-behavior` "Named Agent Title Comes From a Real Model" | A real model writes the title. The fallback title does not count. |
 | `lock-waits.test.js` | An index build that waits for the test's transaction does not count. The statement that needs the row does. |
 | `scripted-suite.test.js` | A test keeps its requests when another test of the file ends. The script answers a steer also when the CLI adds a notice about a shell after it. |
-| `tool-results.test.mjs` | A fact counts as read back only when a later read returned the stored value. A child counts as checked only when a report has its id and status. The right word in the reply is not enough. |
-| `model-selection-readiness.test.mjs`, one new case | A live switch works with two providers that have one model each. |
+| `tool-results.test.mjs` | A fact counts as read back only when a later read returned the stored value. A child counts as checked only when a report has its id and status. The right word in the reply is not enough. A request for a timer is not a timer that ran. A reply that the runtime wrote is not the model's. |
+| `switch-target.test.mjs` | A live switch works with two providers that have one model each. A GitHub Copilot model counts when its catalog entry or the worker has a token. |
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
-| `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
+| `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
-| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers and refused requests do not bring spent tokens back. The line goes on when the minute is over. |
-| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes, times and missing headers. The queue never sends more than the provider has left, and no request waits too long. |
+| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers, and requests that were refused or closed do not bring tokens back. The line goes on when the minute is over. |
+| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and refusals. The queue never sends more than the provider has left, and no request waits too long. |
 
 ## Three more files to watch
 

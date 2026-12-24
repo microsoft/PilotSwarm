@@ -45,18 +45,40 @@ const USED_AT_LEAST = 2 / 3;
 /** Requests that use tokens. The others (a model list, for example) pass in both steps. */
 const MODEL_PATH = /\/(?:completions|responses|messages|embeddings)(?:[/?]|$)/;
 const REFUSED_STATUS = new Set([401, 403, 429, 503, 529]);
-/** A provider can refuse a request inside a stream that began with status 200. */
-const STREAM_REFUSAL = /"(?:code|type)":\s*"(rate_limit_exceeded|too_many_requests|overloaded_error|insufficient_quota)"/;
+/** How providers name a refusal: a rate, a quota, no capacity, or a credential that is not accepted. */
+const REFUSAL_NAME = /rate_?limit|too_?many_?requests|overloaded|capacity|slow_down|unavailable|quota|exhausted|billing|authentication|unauthorized|permission|forbidden|invalid_api_key/i;
 const REASON = /"message":\s*"((?:[^"\\]|\\.)*)"/;
 /**
  * Two opt-in live files ask GitHub Copilot for a model without the integration id that the model needs, and check that
  * Copilot says no. Only that request, with only that answer, is no refusal. The other requests of these files carry the id.
  */
-const ASKS_WITHOUT_ID = new Set(["copilot-chat-completions-live", "copilot-integration-id-live"]);
-const INTEGRATION_ID = process.env.PILOTSWARM_COPILOT_INTEGRATION_ID || "copilot-developer-cli";
+const ASKS_WITHOUT_ID = {
+    "copilot-chat-completions-live": { route: NATIVE_ROUTES.PILOTSWARM_COPILOT_API_URL, usualId: () => "copilot-developer-cli" },
+    // Only this file reads the variable.
+    "copilot-integration-id-live": { route: NATIVE_ROUTES.COPILOT_API_URL, usualId: () => process.env.PILOTSWARM_COPILOT_INTEGRATION_ID || "copilot-developer-cli" },
+};
 const NOT_OFFERED = /not available for integrator/i;
-const isExpectedNo = ({ file, native, integrationId, status, text }) => ASKS_WITHOUT_ID.has(file) && native
-    && integrationId !== INTEGRATION_ID && status === 403 && NOT_OFFERED.test(text);
+function isExpectedNo({ file, route, integrationId, status, text }) {
+    const asks = Object.hasOwn(ASKS_WITHOUT_ID, file) ? ASKS_WITHOUT_ID[file] : null;
+    return asks?.route === route && integrationId !== asks.usualId() && status === 403 && NOT_OFFERED.test(text);
+}
+
+/**
+ * The refusal in one event of a stream that began with status 200, or in a whole JSON answer. A provider names it in the
+ * event's error object. Text that a model wrote is a string there, so an answer that quotes an error is none.
+ */
+function refusalIn(event) {
+    const lines = event.split(/\r\n|\r|\n/);
+    const field = name => lines.filter(line => line.startsWith(`${name}:`)).map(line => line.slice(name.length + 1).trim()).join("\n");
+    let payload;
+    try { payload = JSON.parse(field("data") || event); } catch { return null; }
+    const isError = field("event") === "error" || payload?.type === "error";
+    const error = payload?.error ?? payload?.response?.error ?? (isError ? payload : null);
+    if (!error) return null;
+    const names = typeof error === "string" ? [error] : [error.code, error.type, error.status];
+    if (!names.some(name => REFUSED_STATUS.has(Number(name)) || REFUSAL_NAME.test(String(name ?? "")))) return null;
+    return { message: typeof error === "string" ? error : error.message ?? "the provider gave no reason" };
+}
 
 /** The address of `upstream` behind the gateway. It keeps the path and the query, because the registry reads them. */
 export function behindGateway(gatewayUrl, file, route, upstream) {
@@ -87,15 +109,16 @@ export function catalogBehindGateway(catalog, { url, file, forward }) {
  *   - An own request is taken off until a report surely contains it, or until its
  *     minute is over. So one without an answer or without headers stays off.
  * The provider counts a request at some time between its send and its answer, so
- * its minute starts at the answer. Then its tokens are free again, unless the
- * provider refused it and never counted it. While the first request waits, no
- * later one is sent, so it waits a minute after the last answer at most.
+ * its minute starts at the answer. Then its tokens are free again, but only if
+ * the provider surely counted them: its whole answer arrived and was no refusal.
+ * While the first request waits, no later one is sent, so it waits a minute
+ * after the last answer at most.
  */
 export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {}) {
     let limit = null;
     /** Counts sends and answers, to tell which came first. */
     let step = 0;
-    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, refused }. */
+    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, spent }. */
     let own = [];
     const waiting = [];
 
@@ -112,7 +135,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         for (const request of own) {
             if (!isOver(request)) {
                 if (request.left === null && !contained(request)) left -= request.tokens;
-            } else if (!request.refused && contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
+            } else if (request.spent && contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
                 // Its minute ended after the last report, so no report has these tokens yet.
                 left += request.tokens * USED_AT_LEAST;
             }
@@ -126,7 +149,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         if (at < 0) return;
         waiting.splice(at, 1);
         if (outcome === "sent") {
-            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, refused: false };
+            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, spent: false };
             own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - 2 * WINDOW_MS), entry.request];
         }
         entry.resolve(outcome);
@@ -138,7 +161,8 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
     return {
         /**
          * `outcome` resolves to "sent", "expired" or, after `cancel`, "cancelled". After "sent", call `answered` with the
-         * headers, or without any when the request ended without an answer. Only the first call counts.
+         * headers, or without any when the request ended without an answer. Only the first call counts. Call `spent` when
+         * the whole answer arrived and was no refusal.
          */
         enter(tokens) {
             const entry = { tokens, since: now(), request: null };
@@ -151,13 +175,17 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
                     leave(entry, "cancelled");
                     advance();
                 },
-                answered(headers = {}, { refused = false } = {}) {
+                answered(headers = {}) {
                     if (entry.request.answeredAt !== null) return;
                     const max = Number(headers["x-ratelimit-limit-tokens"] ?? headers["anthropic-ratelimit-tokens-limit"]);
                     const left = Number(headers["x-ratelimit-remaining-tokens"] ?? headers["anthropic-ratelimit-tokens-remaining"]);
                     const reported = max > 0 && Number.isFinite(left);
                     if (reported) limit = max;
-                    Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, left: reported ? left : null, refused });
+                    Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, left: reported ? left : null });
+                    advance();
+                },
+                spent() {
+                    entry.request.spent = true;
                     advance();
                 },
             };
@@ -176,29 +204,36 @@ function watchForRefusal(status, { record, forget, isExpected }) {
     const decoder = new StringDecoder("utf8");
     let text = "";
     let refusal = null;
-    const found = (part) => {
+    const found = (message) => {
         if (!refusal) {
             refusal = { status, message: "the provider gave no reason" };
             record(refusal);
         }
-        refusal.message = REASON.exec(part)?.[1] ?? refusal.message;
-        if (isExpected(part)) forget(refusal);
+        refusal.message = message ?? refusal.message;
     };
-    if (refused) found("");
+    const look = (event) => {
+        const inEvent = refusalIn(event);
+        if (inEvent) found(inEvent.message);
+    };
+    if (refused) found();
     return {
         data(chunk) {
             text += decoder.write(chunk);
             if (refused) {
                 text = text.slice(0, 64_000);
-                found(text);
+                found(REASON.exec(text)?.[1]);
+                if (isExpected(text)) forget(refusal);
                 return;
             }
             const events = text.split(/\r?\n\r?\n/);
             text = events.pop();
-            for (const event of events) if (STREAM_REFUSAL.test(event)) found(event);
+            for (const event of events) look(event);
         },
-        /** The last event may have no blank line after it. */
-        close() { if (!refused && STREAM_REFUSAL.test(text)) found(text); },
+        /** The answer ended. Its last event may have no blank line after it. Returns whether the provider refused the request. */
+        close() {
+            if (!refused) look(text);
+            return refusal !== null;
+        },
     };
 }
 
@@ -293,12 +328,12 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
         const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
             method: req.method, headers: { ...headers, host: target.host },
         }, response => {
-            place?.answered(response.headers, { refused: REFUSED_STATUS.has(response.statusCode) });
+            place?.answered(response.headers);
             const watch = usesModel ? watchForRefusal(response.statusCode, {
                 record: refusal => record(file, refusal),
                 forget: refusal => forget(file, refusal),
                 isExpected: text => isExpectedNo({
-                    file, native: Object.values(NATIVE_ROUTES).includes(route), integrationId: req.headers["copilot-integration-id"], status: response.statusCode, text,
+                    file, route, integrationId: req.headers["copilot-integration-id"], status: response.statusCode, text,
                 }),
             }) : null;
             res.writeHead(response.statusCode, response.headers);
@@ -308,7 +343,10 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             });
             response.on("end", () => res.end());
             response.on("error", () => res.destroy());
-            response.on("close", () => watch?.close());
+            response.on("close", () => {
+                const refused = watch?.close();
+                if (response.complete && !refused) place?.spent();
+            });
         });
         upstream.on("close", () => place?.answered());
         upstream.on("error", error => {
