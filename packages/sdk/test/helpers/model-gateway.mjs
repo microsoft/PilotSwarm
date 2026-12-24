@@ -3,51 +3,124 @@
  * Vitest project of the suite (vitest.suite.config.js).
  *
  * In the real-model step it forwards each request and
- *   - paces: a request waits until the provider's token budget has room for
- *     it. The gateway reads the budget from the provider's own rate headers
- *     and never sends a request a second time.
+ *   - paces: requests wait in line until the provider's token budget has room
+ *     for the first of them. The gateway reads the budget from the provider's
+ *     own rate headers and never sends a request a second time.
  *   - reports: a request that the provider refused (rate limit, credential,
- *     capacity) is recorded for the test file that sent it. model-access.setup.mjs
- *     then fails the test and names the refusal.
- * In the other step it answers every request with an error: a file that is not
- * in test/real-model-files.json must not use the real provider.
+ *     capacity) is recorded for the test file that sent it, also when a later
+ *     one succeeds. model-access.setup.mjs then fails the test and names the
+ *     refusal. For a test that failed, it also says how long a request waited.
+ * In the other step it answers every model request with an error: a file that
+ * is not in test/real-model-files.json must not use the real provider.
  *
- * It sees providers with a base URL. A native GitHub Copilot provider has none,
- * so its requests do not pass here.
+ * A provider with a base URL and the native GitHub Copilot path both pass here.
  */
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { StringDecoder } from "node:string_decoder";
 
 export const UNLISTED_FILE = "this test file is not in packages/sdk/test/real-model-files.json, so it may not call a real model. "
     + "Use the scripted model (test/helpers/scripted-suite.mjs), or see docs/developer/contributing/local-ci-and-tests.md";
 
+/**
+ * GitHub Copilot's own API, by the environment variable that names it: COPILOT_API_URL for the requests of the Copilot
+ * runtime, the other one for copilot-chat-completions-live.test.js. The other routes are the providers of the catalog.
+ */
+export const NATIVE_ROUTES = { COPILOT_API_URL: "copilot", PILOTSWARM_COPILOT_API_URL: "copilot-chat" };
+export const NATIVE_UPSTREAM = "https://api.githubcopilot.com";
+
+/**
+ * A typesafe provider must keep an HTTPS base URL that ends in /v1, so it cannot name the gateway. Outside the
+ * real-model step it gets this address, which never resolves and says why.
+ */
+export const UNLISTED_DECISION_URL = "https://not-in-real-model-files.invalid/v1";
+
 const WINDOW_MS = 60_000;
-/** An upper estimate: a request of the Copilot CLI has more than five bytes for each token. */
+/** A request that finds no room in this time fails with that reason, before the time limit of its test. */
+export const MAX_WAIT_MS = 150_000;
+/** An upper estimate. In 525 requests of the Copilot CLI, a token had 4.6 to 5.8 bytes. */
 const BYTES_PER_TOKEN = 4;
+/** The part of that estimate that a request used at least. */
+const USED_AT_LEAST = 2 / 3;
+/** Requests that use tokens. The others (a model list, for example) pass in both steps. */
+const MODEL_PATH = /\/(?:completions|responses|messages|embeddings)(?:[/?]|$)/;
 const REFUSED_STATUS = new Set([401, 403, 429, 503, 529]);
 /** A provider can refuse a request inside a stream that began with status 200. */
 const STREAM_REFUSAL = /"(?:code|type)":\s*"(rate_limit_exceeded|too_many_requests|overloaded_error|insufficient_quota)"/;
+const REASON = /"message":\s*"((?:[^"\\]|\\.)*)"/;
+/** GitHub Copilot does not offer this model to this client. That answers the request, and a live test asks for it. */
+const NOT_OFFERED = /not available for integrator/i;
+
+/** The address of `upstream` behind the gateway. It keeps the path and the query, because the registry reads them. */
+export function behindGateway(gatewayUrl, file, route, upstream) {
+    const { pathname, search } = new URL(upstream);
+    return `${gatewayUrl}/m/${file}/${route}${pathname === "/" ? "" : pathname}${search}`;
+}
+
+/** The catalog of one test file: each provider with a base URL gets its address behind the gateway. */
+export function catalogBehindGateway(catalog, { url, file, forward }) {
+    return {
+        ...catalog,
+        providers: catalog.providers.map((provider, index) => {
+            if (!provider.baseUrl) return provider;
+            if (provider.type === "typesafe") return forward ? provider : { ...provider, baseUrl: UNLISTED_DECISION_URL };
+            return { ...provider, baseUrl: behindGateway(url, file, index, provider.baseUrl) };
+        }),
+    };
+}
 
 /**
- * The token budget of one model: what the headers of its last answer left,
- * less the requests on their way. The provider counts all its callers, so this
- * sees other users of the same provider too. A minute after the last answer
- * the provider's window is over, and the whole limit is free again.
+ * The line of requests for one model, first come, first served.
+ *
+ * The budget is what the headers of the last answer left, less the requests on
+ * their way. The provider counts all its callers, so this sees other users of
+ * the same provider too. It counts a request for a minute, so the tokens of an
+ * own request are free again a minute after it was sent, and the whole limit is
+ * free a minute after the last answer. While the first request waits, no later
+ * one is sent, so it waits a minute after the last answer at most.
  */
-export function createTokenBudget({ now = Date.now } = {}) {
+export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {}) {
     let limit = null;
     let remaining = 0;
     let seenAt = 0;
     let underway = 0;
+    /** The own requests that `remaining` counts, oldest first. */
+    let counted = [];
+    /** The own requests of the last minute. */
+    let sent = [];
+    const waiting = [];
+    /** A request larger than the limit goes alone. */
+    const fits = (tokens) => {
+        if (limit === null) return true;
+        const old = now() - WINDOW_MS;
+        const freed = counted.filter(({ at }) => at <= old).reduce((sum, request) => sum + request.tokens * USED_AT_LEAST, 0);
+        const left = seenAt <= old ? limit : Math.min(limit, remaining + freed);
+        return left - underway >= Math.min(tokens, limit);
+    };
+    const leave = (entry, outcome) => {
+        const at = waiting.indexOf(entry);
+        if (at < 0) return;
+        waiting.splice(at, 1);
+        if (outcome === "sent") {
+            underway += entry.tokens;
+            sent = [...sent.filter(({ at }) => at > now() - WINDOW_MS), { at: now(), tokens: entry.tokens }];
+        }
+        entry.resolve(outcome);
+    };
+    const advance = () => {
+        for (const entry of [...waiting]) if (now() - entry.since >= maxWaitMs) leave(entry, "expired");
+        while (waiting.length > 0 && fits(waiting[0].tokens)) leave(waiting[0], "sent");
+    };
     return {
-        /** Whether a request of `tokens` fits now. A request larger than the limit goes alone. */
-        fits(tokens) {
-            if (limit === null) return true;
-            const left = now() - seenAt >= WINDOW_MS ? limit : remaining;
-            return left - underway >= Math.min(tokens, limit);
+        /** `outcome` resolves to "sent" (call `end` later), "expired" or, after `cancel`, "cancelled". */
+        enter(tokens) {
+            const entry = { tokens, since: now() };
+            const outcome = new Promise(resolve => { entry.resolve = resolve; });
+            waiting.push(entry);
+            advance();
+            return { outcome, cancel() { leave(entry, "cancelled"); advance(); } };
         },
-        start(tokens) { underway += tokens; },
-        end(tokens) { underway -= tokens; },
+        end(tokens) { underway -= tokens; advance(); },
         observe(headers) {
             const max = Number(headers["x-ratelimit-limit-tokens"] ?? headers["anthropic-ratelimit-tokens-limit"]);
             const left = Number(headers["x-ratelimit-remaining-tokens"] ?? headers["anthropic-ratelimit-tokens-remaining"]);
@@ -55,7 +128,46 @@ export function createTokenBudget({ now = Date.now } = {}) {
             limit = max;
             remaining = left;
             seenAt = now();
+            counted = sent.filter(({ at }) => at > seenAt - WINDOW_MS);
+            advance();
         },
+        /** Look at the clock: the window ends, and a wait expires, without another request. */
+        tick: advance,
+    };
+}
+
+/**
+ * Reads one answer as it arrives. A refusal counts when its status or its error
+ * event arrives: a client may never read the rest. The reason is added later.
+ */
+function watchForRefusal(status, { record, forget }) {
+    const refused = REFUSED_STATUS.has(status);
+    const decoder = new StringDecoder("utf8");
+    let text = "";
+    let refusal = null;
+    const found = (part) => {
+        if (!refusal) {
+            refusal = { status, message: "the provider gave no reason" };
+            record(refusal);
+        }
+        refusal.message = REASON.exec(part)?.[1] ?? refusal.message;
+        if (NOT_OFFERED.test(part)) forget(refusal);
+    };
+    if (refused) found("");
+    return {
+        data(chunk) {
+            text += decoder.write(chunk);
+            if (refused) {
+                text = text.slice(0, 64_000);
+                found(text);
+                return;
+            }
+            const events = text.split(/\r?\n\r?\n/);
+            text = events.pop();
+            for (const event of events) if (STREAM_REFUSAL.test(event)) found(event);
+        },
+        /** The last event may have no blank line after it. */
+        close() { if (!refused && STREAM_REFUSAL.test(text)) found(text); },
     };
 }
 
@@ -63,90 +175,140 @@ export function createTokenBudget({ now = Date.now } = {}) {
  * Start the gateway.
  *
  * @param {object} opts
- * @param {string[]} opts.upstreams  the base URL of each provider, by index
- * @param {boolean} opts.forward     false: refuse every request (the step without a real model)
+ * @param {Record<string, string|null>} opts.upstreams  the base URL of each route
+ * @param {boolean} opts.forward  false: refuse every model request (the step without a real model)
+ * @param {typeof createTokenQueue} [opts.createQueue]  for a test with its own clock
  * @returns {Promise<{ url: string, close: () => Promise<void> }>}
- *   A file uses `<url>/m/<file>/<provider index>` as the provider's base URL.
- *   `GET <url>/refusals/<file>` returns the file's refusals and forgets them.
+ *   A file uses `behindGateway(url, file, route, upstream)` as a base URL.
+ *   `GET <url>/report/<file>` returns `{ refusals, longestWaitMs }` of the file since the last report.
  */
-export async function startModelGateway({ upstreams, forward }) {
+export async function startModelGateway({ upstreams, forward, createQueue = createTokenQueue }) {
     const refusals = new Map();
-    const refuse = (file, refusal) => refusals.set(file, [...(refusals.get(file) ?? []), refusal]);
+    const record = (file, refusal) => refusals.set(file, [...(refusals.get(file) ?? []), refusal]);
+    /** By file: how long its requests waited in line, and since when others still wait. */
+    const waits = new Map();
+    const waitsOf = (file) => {
+        if (!waits.has(file)) waits.set(file, { longest: 0, since: new Set() });
+        return waits.get(file);
+    };
+    const reportOf = (file) => {
+        const { longest, since } = waitsOf(file);
+        const report = { refusals: refusals.get(file) ?? [], longestWaitMs: Math.max(longest, ...[...since].map(({ at }) => Date.now() - at)) };
+        refusals.delete(file);
+        waitsOf(file).longest = 0;
+        return report;
+    };
+    const forget = (file, refusal) => refusals.set(file, (refusals.get(file) ?? []).filter(entry => entry !== refusal));
     /** A provider limits each model on its own. */
-    const budgets = new Map();
-    const budgetOf = (index, body) => {
+    const queues = new Map();
+    const queueOf = (route, body) => {
         let model = "";
-        try { model = JSON.parse(body.toString("utf8")).model ?? ""; } catch { /* not a model request */ }
-        const key = `${index}/${model}`;
-        if (!budgets.has(key)) budgets.set(key, createTokenBudget());
-        return budgets.get(key);
+        try { model = JSON.parse(body.toString("utf8")).model ?? ""; } catch { /* the provider will say so */ }
+        const key = `${route}/${model}`;
+        if (!queues.has(key)) queues.set(key, createQueue());
+        return queues.get(key);
+    };
+    const clock = setInterval(() => { for (const queue of queues.values()) queue.tick(); }, 250);
+    const reject = (res, message) => {
+        // 400: the Copilot CLI does not send such a request again.
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }));
     };
 
-    const server = createServer(async (req, res) => {
-        const [, kind, file, index, ...rest] = req.url.split("/");
-        if (kind === "refusals") {
+    const answer = async (req, res) => {
+        const [, kind, file, route] = req.url.split("/");
+        if (kind === "report") {
             res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(refusals.get(file) ?? []));
-            refusals.delete(file);
+            res.end(JSON.stringify(reportOf(file)));
             return;
         }
         const chunks = [];
         try { for await (const chunk of req) chunks.push(chunk); } catch { return; }
         const body = Buffer.concat(chunks);
-        if (!forward) {
-            refuse(file, { status: null, message: UNLISTED_FILE });
-            res.writeHead(400, { "content-type": "application/json" });
-            res.end(JSON.stringify({ error: { message: UNLISTED_FILE, type: "invalid_request_error" } }));
+        // The Copilot runtime calls the GitHub tool server at the root of COPILOT_API_URL, without the path of its file.
+        const named = kind === "m";
+        const target = named
+            ? new URL(new URL(upstreams[route]).origin + req.url.slice(`/m/${file}/${route}`.length))
+            : new URL(new URL(upstreams[NATIVE_ROUTES.COPILOT_API_URL]).origin + req.url);
+        const usesModel = req.method === "POST" && MODEL_PATH.test(target.pathname);
+        if (usesModel && !named) {
+            reject(res, `a model request without the name of its test file: ${req.url}`);
+            return;
+        }
+        if (usesModel && !forward) {
+            record(file, { status: null, message: UNLISTED_FILE });
+            reject(res, UNLISTED_FILE);
             return;
         }
 
-        const budget = budgetOf(index, body);
-        const tokens = Math.ceil(body.length / BYTES_PER_TOKEN);
-        while (!budget.fits(tokens) && !res.destroyed) await new Promise(resolve => setTimeout(resolve, 250));
-        if (res.destroyed) return;
-        budget.start(tokens);
-        let underway = true;
-        const settled = () => {
-            if (underway) budget.end(tokens);
-            underway = false;
-        };
+        let settled = () => {};
+        const queue = usesModel ? queueOf(route, body) : null;
+        if (queue) {
+            const tokens = Math.ceil(body.length / BYTES_PER_TOKEN);
+            const place = queue.enter(tokens);
+            res.on("close", place.cancel);
+            const wait = { at: Date.now() };
+            waitsOf(file).since.add(wait);
+            const outcome = await place.outcome;
+            waitsOf(file).since.delete(wait);
+            waitsOf(file).longest = Math.max(waitsOf(file).longest, Date.now() - wait.at);
+            if (outcome === "expired") {
+                const message = `the provider's token limit had no room for this request in ${MAX_WAIT_MS / 1000} seconds; it was not sent`;
+                record(file, { status: null, message });
+                reject(res, message);
+            }
+            if (outcome !== "sent") return;
+            let underway = true;
+            settled = () => {
+                if (underway) queue.end(tokens);
+                underway = false;
+            };
+            if (res.destroyed) {
+                settled();
+                return;
+            }
+        }
 
-        const base = new URL(upstreams[Number(index)]);
-        const target = new URL(`${base.origin}${base.pathname.replace(/\/$/, "")}/${rest.join("/")}`);
+        // Without accept-encoding the answer is plain text, so a refusal in it can be read.
+        const { "accept-encoding": _encoding, connection: _connection, upgrade: _upgrade, ...headers } = req.headers;
         const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
-            method: req.method, headers: { ...req.headers, host: target.host },
+            method: req.method, headers: { ...headers, host: target.host },
         }, response => {
             // The headers already count this request.
-            budget.observe(response.headers);
+            queue?.observe(response.headers);
             settled();
+            const watch = usesModel
+                ? watchForRefusal(response.statusCode, { record: refusal => record(file, refusal), forget: refusal => forget(file, refusal) })
+                : null;
             res.writeHead(response.statusCode, response.headers);
-            let tail = "";
             response.on("data", chunk => {
-                tail = (tail + chunk.toString("utf8")).slice(-8_000);
+                watch?.data(chunk);
                 res.write(chunk);
             });
-            response.on("end", () => {
-                res.end();
-                const inStream = STREAM_REFUSAL.exec(tail)?.[1] ?? null;
-                if (REFUSED_STATUS.has(response.statusCode) || inStream) {
-                    refuse(file, { status: response.statusCode, message: /"message":\s*"((?:[^"\\]|\\.)*)"/.exec(tail)?.[1] ?? inStream ?? "no message" });
-                }
-            });
+            response.on("end", () => res.end());
             response.on("error", () => res.destroy());
+            response.on("close", () => watch?.close());
         });
         upstream.on("close", settled);
         upstream.on("error", error => {
-            if (res.destroyed) return;
-            refuse(file, { status: null, message: `the provider did not answer: ${error.code ?? error.message}` });
+            if (res.destroyed || res.headersSent) return;
+            if (usesModel) record(file, { status: null, message: `the provider did not answer: ${error.code ?? error.message}` });
             res.destroy();
         });
         res.on("close", () => { if (!res.writableFinished) upstream.destroy(); });
         upstream.end(body);
+    };
+    const server = createServer((req, res) => {
+        answer(req, res).catch(error => {
+            if (res.headersSent) res.destroy();
+            else reject(res, `the model gateway cannot send ${req.method} ${req.url}: ${error.message}`);
+        });
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     return {
         url: `http://127.0.0.1:${server.address().port}`,
         async close() {
+            clearInterval(clock);
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
         },

@@ -550,13 +550,24 @@ async function testNamedAgentTitleAfterSummarization(env) {
         respondAuxiliary: () => ({ content: summary }),
     });
     try {
-        await titleAfterSummarization(env, summary);
+        const title = await titleAfterSummarization(env);
+        // The agent prefix stays, and the suffix is the model's summary, not the shortId or the fallback title.
+        assertEqual(title, `Alpha: ${summary}`, "title is the agent prefix and the summary");
     } finally {
         await scripted.close();
     }
 }
 
-async function titleAfterSummarization(env, summary) {
+// A real model follows the runtime's title prompt. Without its answer the runtime uses the first three words of the prompt.
+async function testNamedAgentTitleFromRealModel(env) {
+    const title = await titleAfterSummarization(env);
+    assert(/^Alpha: \S/.test(title), `title still has agent prefix after summarization (got ${title})`);
+    assert(title !== "Alpha: Explain database migration", "the title is the model's, not the fallback title");
+}
+
+/** The title after two turns and the summary between them. It is not the initial one, which holds the shortId. */
+async function titleAfterSummarization(env) {
+    let title;
     await withClient(env, { worker: { pluginDirs: [POLICY_PLUGIN] } }, async (client, worker) => {
         const session = await client.createSessionForAgent("alpha");
         assertNotNull(session, "session created");
@@ -593,12 +604,13 @@ async function titleAfterSummarization(env, summary) {
             assertNotNull(row, "CMS row exists");
             console.log(`  Title after summarization: "${row.title}"`);
 
-            // The agent prefix stays, and the suffix is the model's summary, not the shortId or the fallback title.
-            assertEqual(row.title, `Alpha: ${summary}`, "title is the agent prefix and the summary");
+            assert(row.title !== initialTitle, "title was updated by summarization (not still shortId)");
+            title = row.title;
         } finally {
             await catalog.close();
         }
     });
+    return title;
 }
 
 async function testGenericSessionTitleNoPrefix(env) {
@@ -967,5 +979,8 @@ describe("Level 10b: Session Policy — Behavior", () => {
     });
     it("Named Agent Title Preserved After Summarization", { timeout: TIMEOUT * 3 }, async () => {
         await testNamedAgentTitleAfterSummarization(getEnv());
+    });
+    it("Named Agent Title Comes From a Real Model", { timeout: TIMEOUT * 3 }, async () => {
+        await testNamedAgentTitleFromRealModel(getEnv());
     });
 });

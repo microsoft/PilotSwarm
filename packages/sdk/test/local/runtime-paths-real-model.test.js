@@ -1,11 +1,14 @@
 /**
  * What only a real model can show about the runtime paths that the scripted
- * tests cover: that it finds an always-on tool in its tool list, starts and
- * survives an interrupted timer, asks the user, and reads a steer.
+ * tests cover: that its provider accepts every worker tool, and that it finds
+ * an always-on tool in its tool list, starts and survives an interrupted timer,
+ * asks for a wait on the same worker, asks the user, reads a steer, and checks
+ * on a sub-agent.
  *
  * The rules of each path are proven with a scripted model: contracts,
- * wait-interrupt, durability and turn-control. Each case here is one sample of
- * the default model. The file runs in the suite's real-model step
+ * tool-name-collisions, wait-interrupt, wait-affinity, durability, turn-control
+ * and sub-agents/check-agents. Each case here is one sample of the default
+ * model. The file runs in the suite's real-model step
  * (test/real-model-files.json).
  *
  * PS_INTERRUPT_TEST_MODEL selects another model for the timer case.
@@ -29,7 +32,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 async function withCatalog(env, opts, fn) {
     const catalog = await createCatalog(env);
     try {
-        await withClient(env, opts, (client) => fn(client, catalog));
+        await withClient(env, opts, (client, worker) => fn(client, catalog, worker));
     } finally {
         await catalog.close();
     }
@@ -42,9 +45,10 @@ const answersOf = async (catalog, sessionId) => (await eventsOf(catalog, session
 describe("runtime paths on a real model", () => {
     beforeAll(async () => { await preflightChecks(); });
 
-    it("finds an always-on tool in its tool list and uses it", { timeout: TIMEOUT }, async () => {
-        await withCatalog(getEnv(), {}, async (client, catalog) => {
-            const session = await client.createSession();
+    it("gets every worker tool, finds an always-on one and uses it", { timeout: TIMEOUT }, async () => {
+        await withCatalog(getEnv(), {}, async (client, catalog, worker) => {
+            // The provider checks the schema of each tool before the model runs.
+            const session = await client.createSession({ toolNames: [...worker.toolRegistry.keys()] });
             const answer = await session.sendAndWait(
                 "Store one durable fact with the key probe/color and the value teal. Read it back, then reply with only the value that you read.",
                 TURN_TIMEOUT,
@@ -78,6 +82,35 @@ describe("runtime paths on a real model", () => {
             expect(reply.seq, "the reply came before the timer ended").toBeLessThan(ended.seq);
             await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.seq > ended.seq && answer.text.includes("TIMER-ENDED")),
                 "the turn after the timer", TURN_TIMEOUT);
+        });
+    });
+
+    it("asks for a wait on the same worker, and goes on after it", { timeout: TIMEOUT }, async () => {
+        await withCatalog(getEnv(), { client: { waitThreshold: 0 } }, async (client, catalog) => {
+            const session = await client.createSession();
+            await session.send(
+                "Your next step depends on a file on this worker's local disk. Wait durably for 5 seconds in the way that keeps you on this worker. "
+                + "After the wait, reply with exactly SAME-WORKER.",
+            );
+            const started = await until(async () => (await eventsOf(catalog, session.sessionId, "session.wait_started"))[0], "the wait started", TURN_TIMEOUT);
+            expect(started.data).toMatchObject({ seconds: 5, preserveWorkerAffinity: true });
+            await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.seq > started.seq && answer.text.includes("SAME-WORKER")),
+                "the turn after the wait", TURN_TIMEOUT);
+        });
+    });
+
+    it("starts a sub-agent and checks on it", { timeout: TIMEOUT }, async () => {
+        await withCatalog(getEnv(), {}, async (client, catalog) => {
+            const session = await client.createSession();
+            await session.send(
+                "Do these steps in order. 1. Use spawn_agent to start one sub-agent with the task: Reply with the word hello. "
+                + "2. Call check_agents once. 3. Reply with one line: CHILD-ID followed by the full id of the sub-agent that check_agents reported.",
+            );
+            const child = await until(async () => (await catalog.listSessions()).find((row) => row.parentSessionId === session.sessionId), "the child session", TURN_TIMEOUT);
+            await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.text.includes("CHILD-ID") && answer.text.includes(child.sessionId)),
+                "the reply with the child's id", TURN_TIMEOUT);
+            const called = (await eventsOf(catalog, session.sessionId, "tool.execution_start")).map((event) => event.data?.toolName);
+            expect(called).toEqual(expect.arrayContaining(["spawn_agent", "check_agents"]));
         });
     });
 

@@ -37,6 +37,13 @@ const unscripted = (_body, position) => ({
 
 const CATALOG_ENV = ["PS_MODEL_PROVIDERS_PATH", "MODEL_PROVIDERS_PATH"];
 
+const credentialOf = (providerId) => `synthetic-${providerId}`;
+
+/** The id of the catalog provider whose credential a recorded request carried. */
+export function providerOfRequest(record) {
+    return record.authorization?.replace(`Bearer ${credentialOf("")}`, "");
+}
+
 /**
  * Start a scripted model and make its catalog the process's model catalog,
  * until `close()` puts the earlier one back.
@@ -46,7 +53,8 @@ const CATALOG_ENV = ["PS_MODEL_PROVIDERS_PATH", "MODEL_PROVIDERS_PATH"];
  * @param {Function} [opts.respond]           answers session requests; without it, every request fails the turn
  * @param {Function} [opts.respondAuxiliary]  answers requests without tools (titles, summaries)
  * @param {string[]} [opts.extraModels]       more model names on every provider
- * @param {string[]} [opts.providers]         more provider ids that serve the same models from the same endpoint
+ * @param {string[]} [opts.providers]         more provider ids that serve the same models from the same endpoint, each with
+ *   its own credential: `providerOfRequest(record)` says which one a request used
  */
 export async function startScriptedCatalog(label, { respond = unscripted, respondAuxiliary, extraModels = [], providers = [] } = {}) {
     const model = await startScriptedModel({ respond, respondAuxiliary });
@@ -54,7 +62,7 @@ export async function startScriptedCatalog(label, { respond = unscripted, respon
     const modelProvidersPath = path.join(dir, "model-providers.json");
     fs.writeFileSync(modelProvidersPath, JSON.stringify({
         providers: [SCRIPTED_PROVIDER, ...providers].map(id => ({
-            id, type: "openai", baseUrl: model.baseUrl, apiKey: "synthetic",
+            id, type: "openai", baseUrl: model.baseUrl, apiKey: credentialOf(id),
             models: [SCRIPTED_MODEL, ...extraModels].map(name => ({ name, description: "Scripted test model." })),
         })),
         defaultModel: SCRIPTED_MODEL_REF,
@@ -79,9 +87,9 @@ export async function startScriptedCatalog(label, { respond = unscripted, respon
  * startScriptedCatalog for every test of a file. Call it at the top level,
  * before any other hook, so that a preflight check already sees the catalog.
  *
- * Each test starts with `opts.respond` and no recorded request. A
- * `describe.concurrent` file sets only `opts.respond`: its tests share the
- * endpoint.
+ * Each test starts with `opts.respond`. A `describe.concurrent` file sets only
+ * `opts.respond`: its tests share the endpoint. The requests of the whole file
+ * stay recorded, because another test may still read them: select by prompt.
  *
  * @param {string} moduleUrl  import.meta.url of the test file
  * @param {object} [opts]     see startScriptedCatalog
@@ -93,9 +101,7 @@ export function useScriptedModel(moduleUrl, opts = {}) {
 
     beforeAll(async () => { scripted = await startScriptedCatalog(label, opts); });
     afterEach(() => {
-        if (!scripted) return;
-        scripted.model.setResponder(opts.respond ?? unscripted);
-        scripted.model.requests.length = 0;
+        scripted?.model.setResponder(opts.respond ?? unscripted);
     });
     afterAll(async () => { await scripted?.close(); });
 
